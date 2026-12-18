@@ -1,0 +1,54 @@
+[project]
+name = "test-lens"
+version = "0.1.0"
+description = "自动测试 / 测评平台后端"
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.20",
+    "asyncpg>=0.32",
+    "boto3>=1.45",
+    "fastapi>=0.168",
+    "pydantic-settings>=2.16",
+    "redis>=8.2",
+    "sqlalchemy[asyncio]>=2.1",
+    "taskiq>=0.13",
+    "taskiq-redis>=1.2.4",
+    "uvicorn[standard]>=0.58",
+]
+
+[project.scripts]
+test-lens-openapi = "test_lens.export_openapi:main"
+
+[dependency-groups]
+dev = [
+    "asgi-lifespan>=2.1",
+    "httpx>=0.29",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "ruff>=0.17",
+    "ty>=1.5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/test_lens"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+
+[tool.ty.environment]
+python-version = "3.14"
