@@ -1,12 +1,32 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { api } from '@/api/client'
+import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { ErrorAlert, LoadingState } from '@/components/feedback'
+import { CopyButton } from '@/components/copy-button'
+import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
+import { RunLink } from '@/components/run-link'
+import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { formatMs } from '@/lib/format'
+import { activePollInterval, isActive, runStateMeta } from '@/lib/run-status'
 
 type HealthResponse = components['schemas']['HealthResponse']
 
@@ -33,22 +53,40 @@ function OverviewPage() {
     refetchInterval: 10_000,
   })
 
+  const runs = useQuery({
+    queryKey: ['runs', 'recent'],
+    queryFn: async () => unwrap(await api.GET('/api/v1/runs', { params: { query: { limit: 5 } } })),
+    refetchInterval: (query) =>
+      query.state.data?.items.some((run) => isActive(run.state)) ? activePollInterval() : false,
+    refetchIntervalInBackground: true,
+  })
+
   const body = health.data
+  const runItems = runs.data?.items ?? []
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="概览" description="自动测试 / 测评平台的基础服务状态与入口。" />
+      <PageHeader title="概览" description="查看服务状态与最近的评测运行。" />
 
       <Card>
         <CardHeader>
           <CardTitle>基础服务</CardTitle>
-          <CardDescription>来自后端 /api/health 的实时检查，每 10 秒刷新。</CardDescription>
+          <CardDescription>实时检查 PostgreSQL、Redis 与 RustFS 状态，每 10 秒刷新。</CardDescription>
         </CardHeader>
         <CardContent>
           {health.isPending && <LoadingState label="检测中…" />}
           {health.isError && (
             <div className="flex items-center justify-between gap-3">
-              <ErrorAlert className="flex-1">无法连接后端：{health.error.message}</ErrorAlert>
+              <ErrorAlert
+                className="flex-1"
+                action={
+                  <Button variant="outline" size="sm" onClick={() => void health.refetch()}>
+                    重试
+                  </Button>
+                }
+              >
+                无法连接后端：{health.error.message}
+              </ErrorAlert>
               <Badge variant="destructive">异常</Badge>
             </div>
           )}
@@ -79,15 +117,74 @@ function OverviewPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>评测运行</CardTitle>
-          <CardDescription>
-            创建一次运行后，任务经 Redis 队列交给 worker 异步执行，报告写入 RustFS。
-          </CardDescription>
+          <CardTitle>最近运行</CardTitle>
+          <CardDescription>最近创建的 5 次评测运行。进行中的运行会自动刷新。</CardDescription>
+          <CardAction>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/runs">查看全部运行</Link>
+            </Button>
+          </CardAction>
         </CardHeader>
         <CardContent>
-          <Button asChild>
-            <Link to="/runs">查看评测运行</Link>
-          </Button>
+          {runs.isPending && <LoadingState />}
+          {runs.isError && (
+            <ErrorAlert
+              action={
+                <Button variant="outline" size="sm" onClick={() => void runs.refetch()}>
+                  重试
+                </Button>
+              }
+            >
+              {formatApiError(runs.error)}
+            </ErrorAlert>
+          )}
+          {runs.isSuccess && runItems.length === 0 && (
+            <EmptyState
+              title="还没有评测运行"
+              description="在运行页创建第一次运行后，这里会显示最新状态。"
+            />
+          )}
+          {runs.isSuccess && runItems.length > 0 && (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>运行</TableHead>
+                  <TableHead>目标</TableHead>
+                  <TableHead>测试集</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>进度</TableHead>
+                  <TableHead>创建时间</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {runItems.map((run) => (
+                  <TableRow key={run.id}>
+                    <TableCell>
+                      <div className="flex items-center gap-1">
+                        <RunLink runId={run.id} short />
+                        <CopyButton value={run.id} label="复制运行 ID" />
+                      </div>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {run.target.id}@{run.target.rev}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {run.suite.id}@{run.suite.rev}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge meta={runStateMeta} code={run.state} />
+                    </TableCell>
+                    <TableCell className="tabular-nums">
+                      {run.settled} / {run.expected}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {formatMs(run.created_ms)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </CardContent>
       </Card>
     </div>

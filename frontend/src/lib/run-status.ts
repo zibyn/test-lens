@@ -86,6 +86,16 @@ export const scopeLabels: Record<RunScope, string> = {
   failed: '失败复跑',
 }
 
+export const countHelp = {
+  planned: '本次运行的试验总数，等于参与行数乘以重复次数',
+  passed: '判定为通过的试验数',
+  failed: '判定为失败的试验数',
+  unknown: '判定为未知的试验数',
+  blocked: '包含阻断性检查失败的试验数',
+  stable: '多次重复结果稳定一致的用例行数',
+  rows: '本次运行涉及的用例行数',
+} as const
+
 export function isActive(state: RunState): boolean {
   return state === 'QUEUED' || state === 'RUNNING' || state === 'CANCELLING'
 }
