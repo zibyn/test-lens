@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { api } from '@/api/client'
 import type { components } from '@/api/schema'
+import { ErrorAlert, LoadingState } from '@/components/feedback'
+import { PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -34,13 +36,8 @@ function OverviewPage() {
   const body = health.data
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">概览</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          自动测试 / 测评平台的基础服务状态与入口。
-        </p>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader title="概览" description="自动测试 / 测评平台的基础服务状态与入口。" />
 
       <Card>
         <CardHeader>
@@ -48,10 +45,10 @@ function OverviewPage() {
           <CardDescription>来自后端 /api/health 的实时检查，每 10 秒刷新。</CardDescription>
         </CardHeader>
         <CardContent>
-          {health.isPending && <p className="text-sm text-muted-foreground">检测中…</p>}
+          {health.isPending && <LoadingState label="检测中…" />}
           {health.isError && (
-            <div className="flex items-center justify-between text-sm">
-              <span>无法连接后端：{health.error.message}</span>
+            <div className="flex items-center justify-between gap-3">
+              <ErrorAlert className="flex-1">无法连接后端：{health.error.message}</ErrorAlert>
               <Badge variant="destructive">异常</Badge>
             </div>
           )}
@@ -69,12 +66,7 @@ function OverviewPage() {
                         {check.detail}
                       </span>
                     )}
-                    <Badge
-                      variant={check.ok ? 'outline' : 'destructive'}
-                      className={
-                        check.ok ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400' : ''
-                      }
-                    >
+                    <Badge variant={check.ok ? 'success' : 'destructive'}>
                       {check.ok ? '正常' : '异常'}
                     </Badge>
                   </div>
