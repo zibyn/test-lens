@@ -3,9 +3,20 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { Badge } from '@/components/ui/badge'
+import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { PageHeader } from '@/components/page-header'
+import { RunLink } from '@/components/run-link'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
   TableBody,
@@ -14,6 +25,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { formatMs } from '@/lib/format'
 import {
   activePollInterval,
@@ -193,40 +205,43 @@ function RunDetailPage({ runId }: { runId: string }) {
   const safeRunId = encodeURIComponent(runId)
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">评测运行</h1>
-          <p className="mt-1 font-mono text-xs text-muted-foreground">{runId}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          {run && active && (
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={cancelRun.isPending || run.state === 'CANCELLING'}
-              onClick={() => cancelRun.mutate()}
-            >
-              {run.state === 'CANCELLING'
-                ? '取消中…'
-                : cancelRun.isPending
-                  ? '提交中…'
-                  : '取消运行'}
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="评测运行"
+        description={<span className="font-mono text-xs">{runId}</span>}
+        actions={
+          <>
+            {run && active && (
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={cancelRun.isPending || run.state === 'CANCELLING'}
+                onClick={() => cancelRun.mutate()}
+              >
+                {(cancelRun.isPending || run.state === 'CANCELLING') && (
+                  <Spinner data-icon="inline-start" />
+                )}
+                {run.state === 'CANCELLING'
+                  ? '取消中…'
+                  : cancelRun.isPending
+                    ? '提交中…'
+                    : '取消运行'}
+              </Button>
+            )}
+            <Button variant="outline" asChild>
+              <Link to="/runs">返回列表</Link>
             </Button>
-          )}
-          <Button variant="outline" asChild>
-            <Link to="/runs">返回列表</Link>
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {cancelRun.isError && (
-        <p className="text-sm text-destructive">取消失败：{formatApiError(cancelRun.error)}</p>
+        <ErrorAlert>取消失败：{formatApiError(cancelRun.error)}</ErrorAlert>
       )}
 
-      {runQuery.isPending && <p className="text-sm text-muted-foreground">加载中…</p>}
+      {runQuery.isPending && <LoadingState />}
       {runQuery.isError && (
-        <p className="text-sm text-destructive">加载失败：{formatApiError(runQuery.error)}</p>
+        <ErrorAlert>加载失败：{formatApiError(runQuery.error)}</ErrorAlert>
       )}
 
       {run && (
@@ -238,13 +253,7 @@ function RunDetailPage({ runId }: { runId: string }) {
             <CardContent>
               <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <Meta label="状态">
-                  <Badge
-                    variant={runStateMeta[run.state].variant}
-                    className={runStateMeta[run.state].className}
-                    title={run.state}
-                  >
-                    {runStateMeta[run.state].label}
-                  </Badge>
+                  <StatusBadge meta={runStateMeta} code={run.state} />
                 </Meta>
                 <Meta label="目标">
                   <span className="font-mono text-xs">
@@ -271,30 +280,10 @@ function RunDetailPage({ runId }: { runId: string }) {
                   </span>
                 </Meta>
                 <Meta label="基准运行（basis_id）">
-                  {run.basis_id ? (
-                    <Link
-                      to="/runs/$runId"
-                      params={{ runId: run.basis_id }}
-                      className="font-mono text-xs underline-offset-4 hover:underline"
-                    >
-                      {run.basis_id}
-                    </Link>
-                  ) : (
-                    '—'
-                  )}
+                  {run.basis_id ? <RunLink runId={run.basis_id} /> : '—'}
                 </Meta>
                 <Meta label="父运行（parent_id）">
-                  {run.parent_id ? (
-                    <Link
-                      to="/runs/$runId"
-                      params={{ runId: run.parent_id }}
-                      className="font-mono text-xs underline-offset-4 hover:underline"
-                    >
-                      {run.parent_id}
-                    </Link>
-                  ) : (
-                    '—'
-                  )}
+                  {run.parent_id ? <RunLink runId={run.parent_id} /> : '—'}
                 </Meta>
                 <Meta label="创建时间">{formatMs(run.created_ms)}</Meta>
                 <Meta label="结束时间">{formatMs(run.ended_ms)}</Meta>
@@ -304,14 +293,12 @@ function RunDetailPage({ runId }: { runId: string }) {
 
           <Card>
             <CardHeader>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle>结果汇总</CardTitle>
-                  <CardDescription>
-                    直接展示后端 summary 快照，不在前端计算达标率或判定结论。
-                  </CardDescription>
-                </div>
-                {summaryQuery.data && (
+              <CardTitle>结果汇总</CardTitle>
+              <CardDescription>
+                直接展示后端 summary 快照，不在前端计算达标率或判定结论。
+              </CardDescription>
+              {summaryQuery.data && (
+                <CardAction>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button variant="outline" size="sm" asChild>
                       <a href={`/api/v1/runs/${safeRunId}/reports/test`} download>
@@ -324,8 +311,8 @@ function RunDetailPage({ runId }: { runId: string }) {
                       </a>
                     </Button>
                   </div>
-                )}
-              </div>
+                </CardAction>
+              )}
             </CardHeader>
             <CardContent>
               {!terminal && (
@@ -333,61 +320,54 @@ function RunDetailPage({ runId }: { runId: string }) {
                   运行尚未结束，进入终态后自动加载汇总与报告。
                 </p>
               )}
-              {terminal && summaryQuery.isPending && (
-                <p className="text-sm text-muted-foreground">加载汇总…</p>
-              )}
-              {terminal && summaryQuery.isError && (
-                <p
-                  className={
-                    reportPending
-                      ? 'text-sm text-muted-foreground'
-                      : 'text-sm text-destructive'
-                  }
-                >
-                  {reportPending
-                    ? '报告生成中，正在等待…'
-                    : `汇总加载失败：${formatApiError(summaryQuery.error)}`}
-                </p>
-              )}
+              {terminal && summaryQuery.isPending && <LoadingState label="加载汇总…" />}
+              {terminal &&
+                summaryQuery.isError &&
+                (reportPending ? (
+                  <LoadingState label="报告生成中，正在等待…" />
+                ) : (
+                  <ErrorAlert>汇总加载失败：{formatApiError(summaryQuery.error)}</ErrorAlert>
+                ))}
               {summaryQuery.data && <SummaryView summary={summaryQuery.data} />}
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle>试验列表</CardTitle>
-                  <CardDescription>
-                    {trialsQuery.data
-                      ? `共 ${trialsTotal} 条，点击一行按需加载试验详情。`
-                      : '点击一行按需加载试验详情。'}
-                  </CardDescription>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="判定筛选">
+              <CardTitle>试验列表</CardTitle>
+              <CardDescription>
+                {trialsQuery.data
+                  ? `共 ${trialsTotal} 条，点击一行按需加载试验详情。`
+                  : '点击一行按需加载试验详情。'}
+              </CardDescription>
+              <CardAction>
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  size="sm"
+                  value={verdictFilter}
+                  onValueChange={(value) => {
+                    if (value) {
+                      changeVerdictFilter(value as Verdict | 'ALL')
+                    }
+                  }}
+                  aria-label="判定筛选"
+                >
                   {VERDICT_FILTERS.map((option) => (
-                    <Button
-                      key={option.value}
-                      type="button"
-                      size="sm"
-                      variant={verdictFilter === option.value ? 'default' : 'outline'}
-                      onClick={() => changeVerdictFilter(option.value)}
-                    >
+                    <ToggleGroupItem key={option.value} value={option.value}>
                       {option.label}
-                    </Button>
+                    </ToggleGroupItem>
                   ))}
-                </div>
-              </div>
+                </ToggleGroup>
+              </CardAction>
             </CardHeader>
             <CardContent>
-              {trialsQuery.isPending && <p className="text-sm text-muted-foreground">加载中…</p>}
+              {trialsQuery.isPending && <LoadingState />}
               {trialsQuery.isError && (
-                <p className="text-sm text-destructive">
-                  加载失败：{formatApiError(trialsQuery.error)}
-                </p>
+                <ErrorAlert>加载失败：{formatApiError(trialsQuery.error)}</ErrorAlert>
               )}
               {trialsQuery.data && trialsQuery.data.items.length === 0 && (
-                <p className="text-sm text-muted-foreground">没有匹配的试验。</p>
+                <EmptyState title="没有匹配的试验" />
               )}
               {trialsQuery.data && trialsQuery.data.items.length > 0 && (
                 <>
@@ -404,57 +384,37 @@ function RunDetailPage({ runId }: { runId: string }) {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {trialsQuery.data.items.map((trial) => {
-                        const stateMeta = trialStateMeta[trial.state]
-                        const verdictMetaItem = trial.verdict
-                          ? verdictMeta[trial.verdict]
-                          : null
-                        return (
-                          <TableRow
-                            key={trial.id}
-                            data-state={
-                              selectedTrialId === trial.id ? 'selected' : undefined
-                            }
-                            tabIndex={0}
-                            className="cursor-pointer"
-                            onClick={() => setSelectedTrialId(trial.id)}
-                            onKeyDown={(event) => handleTrialRowKeyDown(event, trial.id)}
+                      {trialsQuery.data.items.map((trial) => (
+                        <TableRow
+                          key={trial.id}
+                          data-state={selectedTrialId === trial.id ? 'selected' : undefined}
+                          tabIndex={0}
+                          className="cursor-pointer"
+                          onClick={() => setSelectedTrialId(trial.id)}
+                          onKeyDown={(event) => handleTrialRowKeyDown(event, trial.id)}
+                        >
+                          <TableCell className="font-mono text-xs">{trial.case_id}</TableCell>
+                          <TableCell className="font-mono text-xs">{trial.row_id}</TableCell>
+                          <TableCell className="tabular-nums">{trial.rep}</TableCell>
+                          <TableCell>
+                            <StatusBadge meta={trialStateMeta} code={trial.state} />
+                          </TableCell>
+                          <TableCell className="tabular-nums">{trial.epoch}</TableCell>
+                          <TableCell>
+                            {trial.verdict ? (
+                              <StatusBadge meta={verdictMeta} code={trial.verdict} />
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                          <TableCell
+                            className="max-w-xs truncate text-muted-foreground"
+                            title={trial.reason ?? undefined}
                           >
-                            <TableCell className="font-mono text-xs">{trial.case_id}</TableCell>
-                            <TableCell className="font-mono text-xs">{trial.row_id}</TableCell>
-                            <TableCell className="tabular-nums">{trial.rep}</TableCell>
-                            <TableCell>
-                              <Badge
-                                variant={stateMeta.variant}
-                                className={stateMeta.className}
-                                title={trial.state}
-                              >
-                                {stateMeta.label}
-                              </Badge>
-                            </TableCell>
-                            <TableCell className="tabular-nums">{trial.epoch}</TableCell>
-                            <TableCell>
-                              {trial.verdict && verdictMetaItem ? (
-                                <Badge
-                                  variant={verdictMetaItem.variant}
-                                  className={verdictMetaItem.className}
-                                  title={trial.verdict}
-                                >
-                                  {verdictMetaItem.label}
-                                </Badge>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </TableCell>
-                            <TableCell
-                              className="max-w-xs truncate text-muted-foreground"
-                              title={trial.reason ?? undefined}
-                            >
-                              {trial.reason ?? '—'}
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })}
+                            {trial.reason ?? '—'}
+                          </TableCell>
+                        </TableRow>
+                      ))}
                     </TableBody>
                   </Table>
 
@@ -494,13 +454,11 @@ function RunDetailPage({ runId }: { runId: string }) {
           {selectedTrialId && (
             <Card>
               <CardHeader>
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <CardTitle>试验详情</CardTitle>
-                    <CardDescription className="font-mono text-xs">
-                      {selectedTrialId}
-                    </CardDescription>
-                  </div>
+                <CardTitle>试验详情</CardTitle>
+                <CardDescription className="font-mono text-xs">
+                  {selectedTrialId}
+                </CardDescription>
+                <CardAction>
                   <Button
                     type="button"
                     variant="outline"
@@ -509,16 +467,12 @@ function RunDetailPage({ runId }: { runId: string }) {
                   >
                     关闭
                   </Button>
-                </div>
+                </CardAction>
               </CardHeader>
               <CardContent>
-                {trialDetailQuery.isPending && (
-                  <p className="text-sm text-muted-foreground">加载中…</p>
-                )}
+                {trialDetailQuery.isPending && <LoadingState />}
                 {trialDetailQuery.isError && (
-                  <p className="text-sm text-destructive">
-                    加载失败：{formatApiError(trialDetailQuery.error)}
-                  </p>
+                  <ErrorAlert>加载失败：{formatApiError(trialDetailQuery.error)}</ErrorAlert>
                 )}
                 {trialDetailQuery.data && <TrialDetailView detail={trialDetailQuery.data} />}
               </CardContent>
@@ -539,66 +493,56 @@ function Meta({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-sm font-medium">{title}</h3>
+      {children}
+    </section>
+  )
+}
+
 function RowStateValue({ value }: { value: keyof typeof rowStateMeta }) {
-  const meta = rowStateMeta[value]
   return (
     <span className="inline-flex items-center gap-1.5">
-      <Badge variant={meta.variant} className={meta.className} title={value}>
-        {meta.label}
-      </Badge>
+      <StatusBadge meta={rowStateMeta} code={value} />
       <span className="font-mono text-xs text-muted-foreground">{value}</span>
     </span>
   )
 }
 
 function SummaryView({ summary }: { summary: Summary }) {
-  const decision = decisionMeta[summary.decision]
   const byCase = Object.entries(summary.by_case)
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-sm text-muted-foreground">判定结论</span>
-        <Badge
-          variant={decision.variant}
-          className={decision.className}
-          title={summary.decision}
-        >
-          {decision.label}
-        </Badge>
+        <StatusBadge meta={decisionMeta} code={summary.decision} />
         <span className="font-mono text-xs text-muted-foreground">{summary.decision}</span>
         {summary.basis_id && (
           <span className="text-xs text-muted-foreground">
-            基准：
-            <Link
-              to="/runs/$runId"
-              params={{ runId: summary.basis_id }}
-              className="font-mono underline-offset-4 hover:underline"
-            >
-              {summary.basis_id}
-            </Link>
+            基准：<RunLink runId={summary.basis_id} />
           </span>
         )}
       </div>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium">总计</h3>
+      <Section title="总计">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
           {TOTAL_FIELDS.map(({ key, label }) => (
-            <div key={key} className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{label}</div>
-              <div className="mt-1 text-xl font-semibold tabular-nums">
-                {summary.totals[key]}
-              </div>
-            </div>
+            <Card key={key} size="sm">
+              <CardContent className="flex flex-col gap-1">
+                <div className="text-xs text-muted-foreground">{label}</div>
+                <div className="text-xl font-semibold tabular-nums">{summary.totals[key]}</div>
+              </CardContent>
+            </Card>
           ))}
         </div>
-      </section>
+      </Section>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium">按用例统计</h3>
+      <Section title="按用例统计">
         {byCase.length === 0 ? (
-          <p className="text-sm text-muted-foreground">无</p>
+          <EmptyState title="无" compact />
         ) : (
           <Table>
             <TableHeader>
@@ -623,12 +567,11 @@ function SummaryView({ summary }: { summary: Summary }) {
             </TableBody>
           </Table>
         )}
-      </section>
+      </Section>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium">变化对比</h3>
+      <Section title="变化对比">
         {summary.changes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">无变化</p>
+          <EmptyState title="无变化" compact />
         ) : (
           <Table>
             <TableHeader>
@@ -655,12 +598,11 @@ function SummaryView({ summary }: { summary: Summary }) {
             </TableBody>
           </Table>
         )}
-      </section>
+      </Section>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium">评分</h3>
+      <Section title="评分">
         {summary.scores.length === 0 ? (
-          <p className="text-sm text-muted-foreground">无评分</p>
+          <EmptyState title="无评分" compact />
         ) : (
           <Table>
             <TableHeader>
@@ -687,31 +629,21 @@ function SummaryView({ summary }: { summary: Summary }) {
             </TableBody>
           </Table>
         )}
-      </section>
+      </Section>
     </div>
   )
 }
 
 function TrialDetailView({ detail }: { detail: TrialDetail }) {
   const { trial, row, result, attempts, artifacts } = detail
-  const stateMeta = trialStateMeta[trial.state]
-  const verdictMetaItem = trial.verdict ? verdictMeta[trial.verdict] : null
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-mono text-xs text-muted-foreground">{trial.id}</span>
-        <Badge variant={stateMeta.variant} className={stateMeta.className} title={trial.state}>
-          {stateMeta.label}
-        </Badge>
-        {trial.verdict && verdictMetaItem ? (
-          <Badge
-            variant={verdictMetaItem.variant}
-            className={verdictMetaItem.className}
-            title={trial.verdict}
-          >
-            {verdictMetaItem.label}
-          </Badge>
+        <StatusBadge meta={trialStateMeta} code={trial.state} />
+        {trial.verdict ? (
+          <StatusBadge meta={verdictMeta} code={trial.verdict} />
         ) : (
           <span className="text-muted-foreground">未判定</span>
         )}
@@ -726,11 +658,10 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
         {trial.reason && <span className="text-muted-foreground">原因：{trial.reason}</span>}
       </div>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium">输入行</h3>
-        <p className="mb-2 font-mono text-xs text-muted-foreground">row_id: {row.id}</p>
+      <Section title="输入行">
+        <p className="font-mono text-xs text-muted-foreground">row_id: {row.id}</p>
         {Object.keys(row.values).length === 0 ? (
-          <p className="text-sm text-muted-foreground">无输入值</p>
+          <EmptyState title="无输入值" compact />
         ) : (
           <Table>
             <TableHeader>
@@ -751,15 +682,14 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
             </TableBody>
           </Table>
         )}
-      </section>
+      </Section>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium">判定检查</h3>
+      <Section title="判定检查">
         {!result ? (
-          <p className="text-sm text-muted-foreground">尚无判定结果。</p>
+          <EmptyState title="尚无判定结果" compact />
         ) : (
           <>
-            <div className="mb-3 flex flex-wrap gap-4 text-xs text-muted-foreground">
+            <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
               <span>
                 source_id:{' '}
                 <span className="font-mono">{result.source_id ?? '—'}</span>
@@ -767,7 +697,7 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
               <span>阻断：{result.blocked ? '是' : '否'}</span>
             </div>
             {result.checks.length === 0 ? (
-              <p className="text-sm text-muted-foreground">无检查项</p>
+              <EmptyState title="无检查项" compact />
             ) : (
               <Table>
                 <TableHeader>
@@ -781,37 +711,28 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {result.checks.map((check) => {
-                    const meta = checkStatusMeta[check.status]
-                    return (
-                      <TableRow key={check.id}>
-                        <TableCell className="font-mono text-xs">{check.id}</TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={meta.variant}
-                            className={meta.className}
-                            title={check.status}
-                          >
-                            {meta.label}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="whitespace-normal break-all font-mono text-xs">
-                          {formatValue(check.actual)}
-                        </TableCell>
-                        <TableCell className="whitespace-normal break-all font-mono text-xs">
-                          {formatValue(check.expected)}
-                        </TableCell>
-                        <TableCell>{check.block ? '是' : '否'}</TableCell>
-                        <TableCell className="whitespace-normal text-xs text-muted-foreground">
-                          {check.reason ?? '—'}
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
+                  {result.checks.map((check) => (
+                    <TableRow key={check.id}>
+                      <TableCell className="font-mono text-xs">{check.id}</TableCell>
+                      <TableCell>
+                        <StatusBadge meta={checkStatusMeta} code={check.status} />
+                      </TableCell>
+                      <TableCell className="whitespace-normal break-all font-mono text-xs">
+                        {formatValue(check.actual)}
+                      </TableCell>
+                      <TableCell className="whitespace-normal break-all font-mono text-xs">
+                        {formatValue(check.expected)}
+                      </TableCell>
+                      <TableCell>{check.block ? '是' : '否'}</TableCell>
+                      <TableCell className="whitespace-normal text-xs text-muted-foreground">
+                        {check.reason ?? '—'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
                 </TableBody>
               </Table>
             )}
-            <details className="mt-3">
+            <details>
               <summary className="cursor-pointer text-xs text-muted-foreground">facts</summary>
               <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">
                 {JSON.stringify(result.facts, null, 2)}
@@ -819,12 +740,11 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
             </details>
           </>
         )}
-      </section>
+      </Section>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium">尝试记录</h3>
+      <Section title="尝试记录">
         {attempts.length === 0 ? (
-          <p className="text-sm text-muted-foreground">暂无尝试。</p>
+          <EmptyState title="暂无尝试" compact />
         ) : (
           <Table>
             <TableHeader>
@@ -839,45 +759,35 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {attempts.map((attempt) => {
-                const meta = attemptStateMeta[attempt.state]
-                return (
-                  <TableRow key={`${attempt.epoch}:${attempt.worker_id}`}>
-                    <TableCell className="tabular-nums">{attempt.epoch}</TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={meta.variant}
-                        className={meta.className}
-                        title={attempt.state}
-                      >
-                        {meta.label}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">{attempt.worker_id}</TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {formatMs(attempt.started_ms)}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {formatMs(attempt.dispatched_ms)}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {formatMs(attempt.ended_ms)}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {attempt.error_code ?? '—'}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
+              {attempts.map((attempt) => (
+                <TableRow key={`${attempt.epoch}:${attempt.worker_id}`}>
+                  <TableCell className="tabular-nums">{attempt.epoch}</TableCell>
+                  <TableCell>
+                    <StatusBadge meta={attemptStateMeta} code={attempt.state} />
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{attempt.worker_id}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {formatMs(attempt.started_ms)}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {formatMs(attempt.dispatched_ms)}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {formatMs(attempt.ended_ms)}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {attempt.error_code ?? '—'}
+                  </TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         )}
-      </section>
+      </Section>
 
-      <section>
-        <h3 className="mb-2 text-sm font-medium">附件</h3>
+      <Section title="附件">
         {artifacts.length === 0 ? (
-          <p className="text-sm text-muted-foreground">无附件。</p>
+          <EmptyState title="无附件" compact />
         ) : (
           <Table>
             <TableHeader>
@@ -903,20 +813,21 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
                     {artifact.sha256}
                   </TableCell>
                   <TableCell>
-                    <a
-                      href={`/api/v1/artifacts/${encodeURIComponent(artifact.id)}`}
-                      download={artifact.id}
-                      className="text-xs font-medium text-primary underline-offset-4 hover:underline"
-                    >
-                      下载
-                    </a>
+                    <Button variant="link" size="xs" asChild>
+                      <a
+                        href={`/api/v1/artifacts/${encodeURIComponent(artifact.id)}`}
+                        download={artifact.id}
+                      >
+                        下载
+                      </a>
+                    </Button>
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         )}
-      </section>
+      </Section>
     </div>
   )
 }

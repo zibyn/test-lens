@@ -3,11 +3,14 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useState, type FormEvent, type KeyboardEvent } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import {
   Table,
@@ -119,13 +122,11 @@ function SuitesPage() {
   const errorText = formError ?? (saveSuite.isError ? formatApiError(saveSuite.error) : null)
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">测试集</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          管理测试集的不可变修订，并查看每个修订的完整用例定义。
-        </p>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="测试集"
+        description="管理测试集的不可变修订，并查看每个修订的完整用例定义。"
+      />
 
       <Card>
         <CardHeader>
@@ -135,10 +136,10 @@ function SuitesPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="grid gap-1.5">
-                <Label htmlFor="suite-id">测试集 ID</Label>
+          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            <FieldGroup className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="suite-id">测试集 ID</FieldLabel>
                 <Input
                   id="suite-id"
                   value={id}
@@ -146,9 +147,9 @@ function SuitesPage() {
                   placeholder="例如：approval"
                   autoComplete="off"
                 />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="suite-expected-rev">expected_rev</Label>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="suite-expected-rev">expected_rev</FieldLabel>
                 <Input
                   id="suite-expected-rev"
                   type="number"
@@ -157,11 +158,11 @@ function SuitesPage() {
                   value={expectedRev}
                   onChange={(event) => setExpectedRev(event.target.value)}
                 />
-              </div>
-            </div>
-            <div className="grid gap-1.5">
+              </Field>
+            </FieldGroup>
+            <Field>
               <div className="flex items-center justify-between gap-3">
-                <Label htmlFor="suite-spec">spec JSON</Label>
+                <FieldLabel htmlFor="suite-spec">spec JSON</FieldLabel>
                 {selected && (
                   <Button
                     type="button"
@@ -181,9 +182,10 @@ function SuitesPage() {
                 placeholder={'{\n  "name": "审批门槛",\n  "cases": []\n}'}
                 className="min-h-72 resize-y font-mono text-xs leading-relaxed"
               />
-            </div>
+            </Field>
             <div className="flex items-center gap-3">
               <Button type="submit" disabled={saveSuite.isPending}>
+                {saveSuite.isPending && <Spinner data-icon="inline-start" />}
                 {saveSuite.isPending ? '提交中…' : '保存修订'}
               </Button>
               {saved && (
@@ -196,7 +198,7 @@ function SuitesPage() {
               )}
             </div>
           </form>
-          {errorText && <p className="mt-3 text-sm text-destructive">{errorText}</p>}
+          {errorText && <ErrorAlert className="mt-3">{errorText}</ErrorAlert>}
         </CardContent>
       </Card>
 
@@ -208,12 +210,10 @@ function SuitesPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {suites.isPending && <p className="text-sm text-muted-foreground">加载中…</p>}
-          {suites.isError && (
-            <p className="text-sm text-destructive">加载失败：{formatApiError(suites.error)}</p>
-          )}
+          {suites.isPending && <LoadingState />}
+          {suites.isError && <ErrorAlert>加载失败：{formatApiError(suites.error)}</ErrorAlert>}
           {suites.data && suites.data.items.length === 0 && (
-            <p className="text-sm text-muted-foreground">还没有测试集修订，先创建一个。</p>
+            <EmptyState title="还没有测试集修订" description="先创建一个。" />
           )}
           {suites.data && suites.data.items.length > 0 && (
             <Table>
@@ -275,7 +275,7 @@ function SuitesPage() {
               {JSON.stringify(selected.spec, null, 2)}
             </pre>
           ) : (
-            <p className="text-sm text-muted-foreground">暂无可展示的修订。</p>
+            <EmptyState title="暂无可展示的修订" />
           )}
         </CardContent>
       </Card>

@@ -1,15 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { Badge } from '@/components/ui/badge'
+import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { PageHeader } from '@/components/page-header'
+import { RunLink } from '@/components/run-link'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { Separator } from '@/components/ui/separator'
+import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
   TableBody,
@@ -18,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
 import { formatMs } from '@/lib/format'
 import {
   activePollInterval,
@@ -178,13 +183,11 @@ function RunsPage() {
   const errorText = formError ?? (createRun.isError ? formatApiError(createRun.error) : null)
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">运行</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          创建评测运行，查看执行进度、试验明细与结构化汇总。
-        </p>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="运行"
+        description="创建评测运行，查看执行进度、试验明细与结构化汇总。"
+      />
 
       <Card>
         <CardHeader>
@@ -194,10 +197,10 @@ function RunsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-5">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="grid gap-1.5">
-                <Label htmlFor="run-target-id">目标 ID</Label>
+          <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+            <FieldGroup className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="run-target-id">目标 ID</FieldLabel>
                 <Input
                   id="run-target-id"
                   value={targetId}
@@ -205,9 +208,9 @@ function RunsPage() {
                   placeholder="例如：checkout"
                   autoComplete="off"
                 />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="run-target-rev">目标修订号</Label>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="run-target-rev">目标修订号</FieldLabel>
                 <Input
                   id="run-target-rev"
                   type="number"
@@ -216,9 +219,9 @@ function RunsPage() {
                   value={targetRev}
                   onChange={(event) => setTargetRev(event.target.value)}
                 />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="run-suite-id">测试集 ID</Label>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="run-suite-id">测试集 ID</FieldLabel>
                 <Input
                   id="run-suite-id"
                   value={suiteId}
@@ -226,9 +229,9 @@ function RunsPage() {
                   placeholder="例如：approval"
                   autoComplete="off"
                 />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="run-suite-rev">测试集修订号</Label>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="run-suite-rev">测试集修订号</FieldLabel>
                 <Input
                   id="run-suite-rev"
                   type="number"
@@ -237,9 +240,9 @@ function RunsPage() {
                   value={suiteRev}
                   onChange={(event) => setSuiteRev(event.target.value)}
                 />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="run-repeats">重复次数（1-10）</Label>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="run-repeats">重复次数（1-10）</FieldLabel>
                 <Input
                   id="run-repeats"
                   type="number"
@@ -249,41 +252,43 @@ function RunsPage() {
                   value={repeats}
                   onChange={(event) => setRepeats(event.target.value)}
                 />
-              </div>
+              </Field>
               <div className="grid gap-4 sm:grid-cols-2">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="run-mode">模式</Label>
-                  <Select
+                <Field>
+                  <FieldLabel htmlFor="run-mode">模式</FieldLabel>
+                  <NativeSelect
                     id="run-mode"
                     value={mode}
                     onChange={(event) => setMode(event.target.value as RunMode)}
                   >
-                    <option value="live">实时 (live)</option>
-                    <option value="import">导入 (import)</option>
-                  </Select>
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="run-scope">范围</Label>
-                  <Select
+                    <NativeSelectOption value="live">实时 (live)</NativeSelectOption>
+                    <NativeSelectOption value="import">导入 (import)</NativeSelectOption>
+                  </NativeSelect>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="run-scope">范围</FieldLabel>
+                  <NativeSelect
                     id="run-scope"
                     value={scope}
                     onChange={(event) => setScope(event.target.value as RunScope)}
                   >
-                    <option value="all">全部 (all)</option>
-                    <option value="selected">选定行 (selected)</option>
-                    <option value="failed">失败复跑 (failed)</option>
-                  </Select>
-                </div>
+                    <NativeSelectOption value="all">全部 (all)</NativeSelectOption>
+                    <NativeSelectOption value="selected">选定行 (selected)</NativeSelectOption>
+                    <NativeSelectOption value="failed">失败复跑 (failed)</NativeSelectOption>
+                  </NativeSelect>
+                </Field>
               </div>
-            </div>
+            </FieldGroup>
 
-            <div className="space-y-4 border-t pt-4">
+            <Separator />
+
+            <div className="flex flex-col gap-4">
               <p className="text-xs text-muted-foreground">
                 以下字段均可留空；范围、模式相关的必填约束由后端校验。
               </p>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="run-basis-id">基准运行 ID（basis_id，可选）</Label>
+              <FieldGroup className="grid gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="run-basis-id">基准运行 ID（basis_id，可选）</FieldLabel>
                   <Input
                     id="run-basis-id"
                     value={basisId}
@@ -291,9 +296,9 @@ function RunsPage() {
                     placeholder="用于对比的已完成运行"
                     autoComplete="off"
                   />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="run-parent-id">父运行 ID（parent_id，可选）</Label>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="run-parent-id">父运行 ID（parent_id，可选）</FieldLabel>
                   <Input
                     id="run-parent-id"
                     value={parentId}
@@ -301,13 +306,13 @@ function RunsPage() {
                     placeholder="scope=failed 时必填"
                     autoComplete="off"
                   />
-                </div>
-              </div>
-              <div className="grid gap-4 lg:grid-cols-2">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="run-selection">
+                </Field>
+              </FieldGroup>
+              <FieldGroup className="grid gap-4 lg:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="run-selection">
                     selection JSON 数组（scope=selected 时必填）
-                  </Label>
+                  </FieldLabel>
                   <Textarea
                     id="run-selection"
                     value={selectionJson}
@@ -316,11 +321,11 @@ function RunsPage() {
                     placeholder={'[{"case_id": "approval", "row_id": "low"}]'}
                     className="min-h-28 resize-y font-mono text-xs leading-relaxed"
                   />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="run-observations">
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="run-observations">
                     observations JSON 数组（mode=import 时必填）
-                  </Label>
+                  </FieldLabel>
                   <Textarea
                     id="run-observations"
                     value={observationsJson}
@@ -331,15 +336,18 @@ function RunsPage() {
                     }
                     className="min-h-28 resize-y font-mono text-xs leading-relaxed"
                   />
-                </div>
-              </div>
+                </Field>
+              </FieldGroup>
             </div>
 
-            <Button type="submit" disabled={createRun.isPending}>
-              {createRun.isPending ? '提交中…' : '开始运行'}
-            </Button>
+            <div>
+              <Button type="submit" disabled={createRun.isPending}>
+                {createRun.isPending && <Spinner data-icon="inline-start" />}
+                {createRun.isPending ? '提交中…' : '开始运行'}
+              </Button>
+            </div>
           </form>
-          {errorText && <p className="mt-3 text-sm text-destructive">{errorText}</p>}
+          {errorText && <ErrorAlert className="mt-3">{errorText}</ErrorAlert>}
         </CardContent>
       </Card>
 
@@ -349,12 +357,10 @@ function RunsPage() {
           <CardDescription>进行中的运行会自动刷新状态。</CardDescription>
         </CardHeader>
         <CardContent>
-          {runs.isPending && <p className="text-sm text-muted-foreground">加载中…</p>}
-          {runs.isError && (
-            <p className="text-sm text-destructive">加载失败：{formatApiError(runs.error)}</p>
-          )}
+          {runs.isPending && <LoadingState />}
+          {runs.isError && <ErrorAlert>加载失败：{formatApiError(runs.error)}</ErrorAlert>}
           {runs.data && runs.data.items.length === 0 && (
-            <p className="text-sm text-muted-foreground">还没有评测运行，先创建一个。</p>
+            <EmptyState title="还没有评测运行" description="先创建一个。" />
           )}
           {runs.data && runs.data.items.length > 0 && (
             <Table>
@@ -373,67 +379,44 @@ function RunsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {runs.data.items.map((run) => {
-                  const meta = runStateMeta[run.state]
-                  return (
-                    <TableRow key={run.id}>
-                      <TableCell>
-                        <Link
-                          to="/runs/$runId"
-                          params={{ runId: run.id }}
-                          className="font-mono text-xs font-medium underline-offset-4 hover:underline"
-                        >
-                          {run.id}
-                        </Link>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {run.target.id}@{run.target.rev}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {run.suite.id}@{run.suite.rev}
-                      </TableCell>
-                      <TableCell title={run.mode}>{modeLabels[run.mode]}</TableCell>
-                      <TableCell title={run.scope}>{scopeLabels[run.scope]}</TableCell>
-                      <TableCell>
-                        <Badge variant={meta.variant} className={meta.className} title={run.state}>
-                          {meta.label}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="tabular-nums">
-                        {run.settled} / {run.expected}
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {formatMs(run.created_ms)}
-                      </TableCell>
-                      <TableCell>
-                        {run.basis_id ? (
-                          <Link
-                            to="/runs/$runId"
-                            params={{ runId: run.basis_id }}
-                            className="font-mono text-xs underline-offset-4 hover:underline"
-                          >
-                            {run.basis_id}
-                          </Link>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        {run.parent_id ? (
-                          <Link
-                            to="/runs/$runId"
-                            params={{ runId: run.parent_id }}
-                            className="font-mono text-xs underline-offset-4 hover:underline"
-                          >
-                            {run.parent_id}
-                          </Link>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  )
-                })}
+                {runs.data.items.map((run) => (
+                  <TableRow key={run.id}>
+                    <TableCell>
+                      <RunLink runId={run.id} className="font-medium" />
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {run.target.id}@{run.target.rev}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {run.suite.id}@{run.suite.rev}
+                    </TableCell>
+                    <TableCell title={run.mode}>{modeLabels[run.mode]}</TableCell>
+                    <TableCell title={run.scope}>{scopeLabels[run.scope]}</TableCell>
+                    <TableCell>
+                      <StatusBadge meta={runStateMeta} code={run.state} />
+                    </TableCell>
+                    <TableCell className="tabular-nums">
+                      {run.settled} / {run.expected}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {formatMs(run.created_ms)}
+                    </TableCell>
+                    <TableCell>
+                      {run.basis_id ? (
+                        <RunLink runId={run.basis_id} />
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {run.parent_id ? (
+                        <RunLink runId={run.parent_id} />
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
           )}

@@ -25,5 +25,5 @@ make up / down    # 全容器构建启动 / 停止
 - **测试**：`backend/tests` 直接连真实依赖，不 mock。测试使用 `<db>_test` 库和 Redis DB 15；运行前确保 `make infra`。
 - **端口**：PG 5433、Redis 6379、RustFS 9100（控制台 9101）、API 8010、前端容器 5180、Vite 开发 5173。改 `API_PORT` 时同步 `frontend/vite.config.ts` 代理。
 - **依赖**：后端用 `uv add`，前端用 `pnpm add`；前端 TypeScript 固定在 5.9.x（`openapi-typescript` 只支持 TS 5）。
-- **UI**：组件来自 shadcn/ui（Radix，`src/components/ui`），界面文案为中文。
+- **UI**：组件来自 shadcn/ui（Radix，`src/components/ui`），页面级组合放在 `src/components/`（`PageHeader`、`StatusBadge`、`RunLink`、`feedback`）。表单用 `FieldGroup` + `Field`，二到五项切换用 `ToggleGroup`，空态用 `Empty`，加载用 `Spinner`，错误提示用 `Alert`，状态徽章用 `success` / `warning` 语义变体，不要写裸色值或 `dark:` 覆盖；界面文案为中文。
 - 新增 Worker 异步逻辑：`tasks.py` 只放 Taskiq 入口与唤醒提示，调度、租约、执行与封存在 `worker.py` / `application.py` / `domain/`；领域判定与编译逻辑保持纯函数。

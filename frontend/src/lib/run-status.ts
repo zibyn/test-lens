@@ -12,65 +12,67 @@ export type AttemptState = components['schemas']['AttemptState']
 export type CheckStatus = components['schemas']['CheckResult']['status']
 export type RowState = components['schemas']['Delta']['before']
 
-export type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline'
+export type BadgeVariant =
+  | 'default'
+  | 'secondary'
+  | 'destructive'
+  | 'outline'
+  | 'success'
+  | 'warning'
 
 export interface BadgeMeta {
   label: string
   variant: BadgeVariant
-  className?: string
 }
-
-const successClass = 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400'
-const warningClass = 'border-amber-500/40 text-amber-700 dark:text-amber-400'
 
 export const runStateMeta: Record<RunState, BadgeMeta> = {
   QUEUED: { label: '排队中', variant: 'secondary' },
   RUNNING: { label: '运行中', variant: 'default' },
-  CANCELLING: { label: '取消中', variant: 'outline', className: warningClass },
-  FINISHED: { label: '已结束', variant: 'outline', className: successClass },
+  CANCELLING: { label: '取消中', variant: 'warning' },
+  FINISHED: { label: '已结束', variant: 'success' },
   CANCELLED: { label: '已取消', variant: 'outline' },
 }
 
 export const verdictMeta: Record<Verdict, BadgeMeta> = {
-  PASS: { label: '通过', variant: 'outline', className: successClass },
+  PASS: { label: '通过', variant: 'success' },
   FAIL: { label: '失败', variant: 'destructive' },
-  UNKNOWN: { label: '未知', variant: 'outline', className: warningClass },
+  UNKNOWN: { label: '未知', variant: 'warning' },
 }
 
 export const decisionMeta: Record<Decision, BadgeMeta> = {
   BLOCKED: { label: '阻断', variant: 'destructive' },
-  INCOMPLETE: { label: '不完整', variant: 'outline', className: warningClass },
+  INCOMPLETE: { label: '不完整', variant: 'warning' },
   REGRESSION: { label: '回归', variant: 'destructive' },
   FAILED: { label: '失败', variant: 'destructive' },
-  CLEAR: { label: '通过', variant: 'outline', className: successClass },
+  CLEAR: { label: '通过', variant: 'success' },
 }
 
 export const trialStateMeta: Record<TrialState, BadgeMeta> = {
   READY: { label: '待执行', variant: 'secondary' },
   RUNNING: { label: '执行中', variant: 'default' },
-  DONE: { label: '已完成', variant: 'outline', className: successClass },
+  DONE: { label: '已完成', variant: 'success' },
   CANCELLED: { label: '已取消', variant: 'secondary' },
 }
 
 export const attemptStateMeta: Record<AttemptState, BadgeMeta> = {
   ACTIVE: { label: '进行中', variant: 'default' },
-  COMPLETED: { label: '已完成', variant: 'outline', className: successClass },
-  EXPIRED: { label: '已过期', variant: 'outline', className: warningClass },
+  COMPLETED: { label: '已完成', variant: 'success' },
+  EXPIRED: { label: '已过期', variant: 'warning' },
   CANCELLED: { label: '已取消', variant: 'secondary' },
 }
 
 export const checkStatusMeta: Record<CheckStatus, BadgeMeta> = {
-  PASS: { label: '通过', variant: 'outline', className: successClass },
+  PASS: { label: '通过', variant: 'success' },
   FAIL: { label: '失败', variant: 'destructive' },
-  UNKNOWN: { label: '未知', variant: 'outline', className: warningClass },
+  UNKNOWN: { label: '未知', variant: 'warning' },
   SCORED: { label: '已评分', variant: 'secondary' },
   UNSCORED: { label: '未评分', variant: 'secondary' },
 }
 
 export const rowStateMeta: Record<RowState, BadgeMeta> = {
-  STABLE: { label: '稳定', variant: 'outline', className: successClass },
+  STABLE: { label: '稳定', variant: 'success' },
   UNSTABLE: { label: '不稳定', variant: 'destructive' },
-  INCOMPLETE: { label: '不完整', variant: 'outline', className: warningClass },
+  INCOMPLETE: { label: '不完整', variant: 'warning' },
 }
 
 export const modeLabels: Record<RunMode, string> = {
