@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { useState, type FormEvent } from 'react'
-import { api, formatApiError, unwrap } from '@/api/client'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import {
@@ -20,19 +20,37 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { formatMs } from '@/lib/format'
+import { groupRevisions, latestRevOf } from '@/lib/revisions'
 
 type SaveTarget = components['schemas']['SaveTarget']
 type TargetRevision = components['schemas']['TargetRevision']
+
+type FieldName = 'id' | 'name' | 'profile' | 'build'
+type FieldErrors = Partial<Record<FieldName, string>>
+
+const FIELD_ORDER: FieldName[] = ['id', 'name', 'profile', 'build']
+
+const FIELD_INPUT_IDS: Record<FieldName, string> = {
+  id: 'target-id',
+  name: 'target-name',
+  profile: 'target-profile',
+  build: 'target-build',
+}
+
+const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+
+const CONFLICT_MESSAGE = '目标定义已被更新，请确认最新列表后重新保存。'
 
 export const Route = createFileRoute('/targets/')({ component: TargetsPage })
 
 function TargetsPage() {
   const queryClient = useQueryClient()
+  const formRef = useRef<HTMLFormElement>(null)
   const [id, setId] = useState('')
-  const [expectedRev, setExpectedRev] = useState('0')
   const [name, setName] = useState('')
   const [profile, setProfile] = useState('')
   const [build, setBuild] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [saved, setSaved] = useState<{ id: string; rev: number } | null>(null)
 
@@ -42,6 +60,10 @@ function TargetsPage() {
       unwrap(await api.GET('/api/v1/targets', { params: { query: { limit: 100 } } })),
   })
 
+  const groups = useMemo(() => groupRevisions(targets.data?.items ?? []), [targets.data])
+  const targetIds = [...groups.keys()]
+  const latestRev = id.trim() ? latestRevOf(groups.get(id.trim()) ?? []) : null
+
   const saveTarget = useMutation({
     mutationFn: async (body: SaveTarget) =>
       unwrap(await api.POST('/api/v1/targets', { body })),
@@ -49,10 +71,23 @@ function TargetsPage() {
       setSaved(ref)
       setFormError(null)
       setId(ref.id)
-      setExpectedRev(String(ref.rev))
       await queryClient.invalidateQueries({ queryKey: ['targets'] })
     },
+    onError: (error) => {
+      setSaved(null)
+      if (isApiError(error) && error.field === 'expected_rev') {
+        setFormError(CONFLICT_MESSAGE)
+        void queryClient.invalidateQueries({ queryKey: ['targets'] })
+        return
+      }
+      setFormError(formatApiError(error))
+    },
   })
+
+  function clearFieldError(field: FieldName) {
+    setFieldErrors((prev) => ({ ...prev, [field]: undefined }))
+    setFormError(null)
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -60,119 +95,147 @@ function TargetsPage() {
     setSaved(null)
 
     const trimmedId = id.trim()
-    const revNumber = Number(expectedRev)
+    const trimmedName = name.trim()
+    const trimmedProfile = profile.trim()
+    const trimmedBuild = build.trim()
+
+    const errors: FieldErrors = {}
     if (!trimmedId) {
-      setFormError('请填写目标 ID')
-      return
+      errors.id = '请填写目标 ID'
+    } else if (!ID_PATTERN.test(trimmedId)) {
+      errors.id = '目标 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
     }
-    if (!Number.isInteger(revNumber) || revNumber < 0) {
-      setFormError('expected_rev 必须是非负整数')
-      return
+    if (!trimmedName) {
+      errors.name = '请填写名称'
     }
-    if (!name.trim()) {
-      setFormError('请填写名称')
-      return
+    if (!trimmedProfile) {
+      errors.profile = '请填写 profile'
     }
-    if (!profile.trim()) {
-      setFormError('请填写 profile')
-      return
+    if (!trimmedBuild) {
+      errors.build = '请填写 build'
     }
-    if (!build.trim()) {
-      setFormError('请填写 build')
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors)
+      const firstInvalid = FIELD_ORDER.find((field) => errors[field])
+      if (firstInvalid) {
+        document.getElementById(FIELD_INPUT_IDS[firstInvalid])?.focus()
+      }
       return
     }
 
+    setFieldErrors({})
     saveTarget.mutate({
       id: trimmedId,
-      expected_rev: revNumber,
+      expected_rev: latestRev ?? 0,
       spec: {
-        name: name.trim(),
-        profile: profile.trim(),
-        build: build.trim(),
+        name: trimmedName,
+        profile: trimmedProfile,
+        build: trimmedBuild,
       },
     })
   }
 
   function loadFromRevision(row: TargetRevision) {
     setId(row.id)
-    setExpectedRev(String(row.rev))
     setName(row.spec.name)
     setProfile(row.spec.profile)
     setBuild(row.spec.build)
+    setFieldErrors({})
     setSaved(null)
     setFormError(null)
     saveTarget.reset()
+    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    document.getElementById('target-name')?.focus({ preventScroll: true })
   }
 
-  const errorText = formError ?? (saveTarget.isError ? formatApiError(saveTarget.error) : null)
+  const idDescription = id.trim()
+    ? latestRev !== null
+      ? `当前最新修订 v${latestRev}，保存后创建 v${latestRev + 1}`
+      : '将创建新目标修订 v1'
+    : '填写已有目标 ID 可追加修订，或填写新 ID 创建目标。'
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="目标"
-        description="管理测试目标的不可变修订（名称、环境 profile 与构建版本）。"
+        description="管理测试目标及其修订版本。每次保存都会追加一个不可变修订。"
       />
 
       <Card>
         <CardHeader>
           <CardTitle>追加目标修订</CardTitle>
-          <CardDescription>
-            提交后生成新修订；expected_rev 必须等于当前最大修订号（新目标为 0）。
-          </CardDescription>
+          <CardDescription>填写目标信息并保存，将在当前最新修订基础上追加新版本。</CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-4">
+            <datalist id="target-ids">
+              {targetIds.map((targetId) => (
+                <option key={targetId} value={targetId} />
+              ))}
+            </datalist>
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
-              <Field>
+              <Field data-invalid={fieldErrors.id ? true : undefined}>
                 <FieldLabel htmlFor="target-id">目标 ID</FieldLabel>
                 <Input
                   id="target-id"
+                  list="target-ids"
                   value={id}
-                  onChange={(event) => setId(event.target.value)}
+                  aria-invalid={fieldErrors.id ? true : undefined}
+                  onChange={(event) => {
+                    setId(event.target.value)
+                    clearFieldError('id')
+                  }}
                   placeholder="例如：checkout"
                   autoComplete="off"
                 />
+                <FieldDescription>{idDescription}</FieldDescription>
+                <FieldError>{fieldErrors.id}</FieldError>
               </Field>
-              <Field>
-                <FieldLabel htmlFor="target-expected-rev">expected_rev</FieldLabel>
-                <Input
-                  id="target-expected-rev"
-                  type="number"
-                  min={0}
-                  step={1}
-                  value={expectedRev}
-                  onChange={(event) => setExpectedRev(event.target.value)}
-                />
-              </Field>
-              <Field>
+              <Field data-invalid={fieldErrors.name ? true : undefined}>
                 <FieldLabel htmlFor="target-name">名称</FieldLabel>
                 <Input
                   id="target-name"
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  aria-invalid={fieldErrors.name ? true : undefined}
+                  onChange={(event) => {
+                    setName(event.target.value)
+                    clearFieldError('name')
+                  }}
                   placeholder="例如：收银台"
                   autoComplete="off"
                 />
+                <FieldError>{fieldErrors.name}</FieldError>
               </Field>
-              <Field>
+              <Field data-invalid={fieldErrors.profile ? true : undefined}>
                 <FieldLabel htmlFor="target-profile">Profile</FieldLabel>
                 <Input
                   id="target-profile"
                   value={profile}
-                  onChange={(event) => setProfile(event.target.value)}
+                  aria-invalid={fieldErrors.profile ? true : undefined}
+                  onChange={(event) => {
+                    setProfile(event.target.value)
+                    clearFieldError('profile')
+                  }}
                   placeholder="例如：staging"
                   autoComplete="off"
                 />
+                <FieldError>{fieldErrors.profile}</FieldError>
               </Field>
-              <Field className="sm:col-span-2">
+              <Field className="sm:col-span-2" data-invalid={fieldErrors.build ? true : undefined}>
                 <FieldLabel htmlFor="target-build">Build</FieldLabel>
                 <Input
                   id="target-build"
                   value={build}
-                  onChange={(event) => setBuild(event.target.value)}
+                  aria-invalid={fieldErrors.build ? true : undefined}
+                  onChange={(event) => {
+                    setBuild(event.target.value)
+                    clearFieldError('build')
+                  }}
                   placeholder="例如：2026.12.18-1"
                   autoComplete="off"
                 />
+                <FieldError>{fieldErrors.build}</FieldError>
               </Field>
             </FieldGroup>
             <div className="flex items-center gap-3">
@@ -190,7 +253,25 @@ function TargetsPage() {
               )}
             </div>
           </form>
-          {errorText && <ErrorAlert className="mt-3">{errorText}</ErrorAlert>}
+          {formError && (
+            <ErrorAlert
+              className="mt-3"
+              action={
+                formError === CONFLICT_MESSAGE ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void targets.refetch()}
+                  >
+                    刷新列表
+                  </Button>
+                ) : undefined
+              }
+            >
+              {formError}
+            </ErrorAlert>
+          )}
         </CardContent>
       </Card>
 
@@ -204,10 +285,26 @@ function TargetsPage() {
         <CardContent>
           {targets.isPending && <LoadingState />}
           {targets.isError && (
-            <ErrorAlert>加载失败：{formatApiError(targets.error)}</ErrorAlert>
+            <ErrorAlert
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void targets.refetch()}
+                >
+                  重试
+                </Button>
+              }
+            >
+              加载失败：{formatApiError(targets.error)}
+            </ErrorAlert>
           )}
           {targets.data && targets.data.items.length === 0 && (
-            <EmptyState title="还没有目标修订" description="先创建一个。" />
+            <EmptyState
+              title="还没有目标修订"
+              description="填写上方表单创建第一个目标修订。"
+            />
           )}
           {targets.data && targets.data.items.length > 0 && (
             <Table>

@@ -1,13 +1,33 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { ChevronRightIcon, DownloadIcon, XIcon } from 'lucide-react'
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { RunLink } from '@/components/run-link'
 import { StatusBadge } from '@/components/status-badge'
-import { Button } from '@/components/ui/button'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Card,
   CardAction,
@@ -31,6 +51,7 @@ import {
   activePollInterval,
   attemptStateMeta,
   checkStatusMeta,
+  countHelp,
   decisionMeta,
   isActive,
   modeLabels,
@@ -41,6 +62,7 @@ import {
   verdictMeta,
   type Verdict,
 } from '@/lib/run-status'
+import { cn } from '@/lib/utils'
 
 type Counts = components['schemas']['Counts']
 type Summary = components['schemas']['Summary']
@@ -52,19 +74,19 @@ const TRIALS_PAGE_SIZE = 50
 
 const VERDICT_FILTERS: Array<{ value: Verdict | 'ALL'; label: string }> = [
   { value: 'ALL', label: '全部' },
-  { value: 'PASS', label: 'PASS' },
-  { value: 'FAIL', label: 'FAIL' },
-  { value: 'UNKNOWN', label: 'UNKNOWN' },
+  { value: 'PASS', label: '通过' },
+  { value: 'FAIL', label: '失败' },
+  { value: 'UNKNOWN', label: '未知' },
 ]
 
-const TOTAL_FIELDS: Array<{ key: keyof Counts; label: string }> = [
-  { key: 'planned', label: '计划' },
-  { key: 'passed', label: '通过' },
-  { key: 'failed', label: '失败' },
-  { key: 'unknown', label: '未知' },
-  { key: 'blocked', label: '阻断' },
-  { key: 'stable', label: '稳定' },
-  { key: 'rows', label: '行数' },
+const TOTAL_FIELDS: Array<{ key: keyof Counts; label: string; hint: string }> = [
+  { key: 'planned', label: '计划', hint: countHelp.planned },
+  { key: 'passed', label: '通过', hint: countHelp.passed },
+  { key: 'failed', label: '失败', hint: countHelp.failed },
+  { key: 'unknown', label: '未知', hint: countHelp.unknown },
+  { key: 'blocked', label: '阻断', hint: countHelp.blocked },
+  { key: 'stable', label: '稳定', hint: countHelp.stable },
+  { key: 'rows', label: '行数', hint: countHelp.rows },
 ]
 
 function formatValue(value: unknown): string {
@@ -98,6 +120,18 @@ function RunDetailPage({ runId }: { runId: string }) {
   const [verdictFilter, setVerdictFilter] = useState<Verdict | 'ALL'>('ALL')
   const [offset, setOffset] = useState(0)
   const [selectedTrialId, setSelectedTrialId] = useState<string | null>(null)
+  const [cancelOpen, setCancelOpen] = useState(false)
+  const detailRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!selectedTrialId) {
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      detailRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [selectedTrialId])
 
   const runQuery = useQuery({
     queryKey: ['runs', runId],
@@ -146,6 +180,9 @@ function RunDetailPage({ runId }: { runId: string }) {
       queryClient.setQueryData(['runs', runId], updated)
       void queryClient.invalidateQueries({ queryKey: ['runs'], exact: true })
     },
+    onSettled: () => {
+      setCancelOpen(false)
+    },
   })
 
   const trialsQuery = useQuery({
@@ -192,10 +229,14 @@ function RunDetailPage({ runId }: { runId: string }) {
     setSelectedTrialId(null)
   }
 
+  function toggleTrial(trialId: string) {
+    setSelectedTrialId((prev) => (prev === trialId ? null : trialId))
+  }
+
   function handleTrialRowKeyDown(event: KeyboardEvent<HTMLTableRowElement>, trialId: string) {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      setSelectedTrialId(trialId)
+      toggleTrial(trialId)
     }
   }
 
@@ -203,30 +244,51 @@ function RunDetailPage({ runId }: { runId: string }) {
   const reportPending = isApiError(summaryError) && summaryError.code === 'REPORT_PENDING'
   const trialsTotal = trialsQuery.data?.total ?? 0
   const safeRunId = encodeURIComponent(runId)
+  const cancelling = cancelRun.isPending || run?.state === 'CANCELLING'
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="评测运行"
-        description={<span className="font-mono text-xs">{runId}</span>}
+        description={
+          <span className="inline-flex items-center gap-1">
+            <span className="font-mono text-xs">{runId}</span>
+            <CopyButton value={runId} label="复制运行 ID" />
+          </span>
+        }
         actions={
           <>
             {run && active && (
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={cancelRun.isPending || run.state === 'CANCELLING'}
-                onClick={() => cancelRun.mutate()}
-              >
-                {(cancelRun.isPending || run.state === 'CANCELLING') && (
-                  <Spinner data-icon="inline-start" />
-                )}
-                {run.state === 'CANCELLING'
-                  ? '取消中…'
-                  : cancelRun.isPending
-                    ? '提交中…'
-                    : '取消运行'}
-              </Button>
+              <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
+                <AlertDialogTrigger asChild>
+                  <Button type="button" variant="destructive" disabled={cancelling}>
+                    {cancelling && <Spinner data-icon="inline-start" />}
+                    {cancelling ? '取消中…' : '取消运行'}
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>取消这次运行？</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      运行 <span className="font-mono">{runId}</span>{' '}
+                      将停止执行，未完成的试验不再继续。此操作不可撤销。
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel disabled={cancelRun.isPending}>继续运行</AlertDialogCancel>
+                    <AlertDialogAction
+                      className={buttonVariants({ variant: 'destructive' })}
+                      disabled={cancelRun.isPending}
+                      onClick={(event) => {
+                        event.preventDefault()
+                        cancelRun.mutate()
+                      }}
+                    >
+                      {cancelRun.isPending ? '正在取消…' : '确认取消'}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
             )}
             <Button variant="outline" asChild>
               <Link to="/runs">返回列表</Link>
@@ -241,7 +303,20 @@ function RunDetailPage({ runId }: { runId: string }) {
 
       {runQuery.isPending && <LoadingState />}
       {runQuery.isError && (
-        <ErrorAlert>加载失败：{formatApiError(runQuery.error)}</ErrorAlert>
+        <ErrorAlert
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void runQuery.refetch()}
+            >
+              重试
+            </Button>
+          }
+        >
+          加载失败：{formatApiError(runQuery.error)}
+        </ErrorAlert>
       )}
 
       {run && (
@@ -265,24 +340,18 @@ function RunDetailPage({ runId }: { runId: string }) {
                     {run.suite.id}@{run.suite.rev}
                   </span>
                 </Meta>
-                <Meta label="模式">
-                  {modeLabels[run.mode]}（<span className="font-mono">{run.mode}</span>）
-                </Meta>
-                <Meta label="范围">
-                  {scopeLabels[run.scope]}（<span className="font-mono">{run.scope}</span>）
-                </Meta>
+                <Meta label="模式">{modeLabels[run.mode]}</Meta>
+                <Meta label="范围">{scopeLabels[run.scope]}</Meta>
                 <Meta label="重复次数">{run.repeats}</Meta>
-                <Meta label="计划试验">{run.expected}</Meta>
-                <Meta label="已结算">{run.settled}</Meta>
                 <Meta label="进度">
                   <span className="tabular-nums">
                     {run.settled} / {run.expected}
                   </span>
                 </Meta>
-                <Meta label="基准运行（basis_id）">
+                <Meta label="基准运行">
                   {run.basis_id ? <RunLink runId={run.basis_id} /> : '—'}
                 </Meta>
-                <Meta label="父运行（parent_id）">
+                <Meta label="父运行">
                   {run.parent_id ? <RunLink runId={run.parent_id} /> : '—'}
                 </Meta>
                 <Meta label="创建时间">{formatMs(run.created_ms)}</Meta>
@@ -295,19 +364,27 @@ function RunDetailPage({ runId }: { runId: string }) {
             <CardHeader>
               <CardTitle>结果汇总</CardTitle>
               <CardDescription>
-                直接展示后端 summary 快照，不在前端计算达标率或判定结论。
+                运行结束后自动展示判定结论、指标汇总、变化对比与评分。
               </CardDescription>
               {summaryQuery.data && (
                 <CardAction>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button variant="outline" size="sm" asChild>
-                      <a href={`/api/v1/runs/${safeRunId}/reports/test`} download>
+                      <a
+                        href={`/api/v1/runs/${safeRunId}/reports/test`}
+                        download={`${runId}-test-report.md`}
+                      >
                         下载测试报告
+                        <DownloadIcon data-icon="inline-end" />
                       </a>
                     </Button>
                     <Button variant="outline" size="sm" asChild>
-                      <a href={`/api/v1/runs/${safeRunId}/reports/analysis`} download>
+                      <a
+                        href={`/api/v1/runs/${safeRunId}/reports/analysis`}
+                        download={`${runId}-analysis-report.md`}
+                      >
                         下载分析报告
+                        <DownloadIcon data-icon="inline-end" />
                       </a>
                     </Button>
                   </div>
@@ -326,7 +403,20 @@ function RunDetailPage({ runId }: { runId: string }) {
                 (reportPending ? (
                   <LoadingState label="报告生成中，正在等待…" />
                 ) : (
-                  <ErrorAlert>汇总加载失败：{formatApiError(summaryQuery.error)}</ErrorAlert>
+                  <ErrorAlert
+                    action={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void summaryQuery.refetch()}
+                      >
+                        重试
+                      </Button>
+                    }
+                  >
+                    汇总加载失败：{formatApiError(summaryQuery.error)}
+                  </ErrorAlert>
                 ))}
               {summaryQuery.data && <SummaryView summary={summaryQuery.data} />}
             </CardContent>
@@ -337,8 +427,8 @@ function RunDetailPage({ runId }: { runId: string }) {
               <CardTitle>试验列表</CardTitle>
               <CardDescription>
                 {trialsQuery.data
-                  ? `共 ${trialsTotal} 条，点击一行按需加载试验详情。`
-                  : '点击一行按需加载试验详情。'}
+                  ? `共 ${trialsTotal} 条，点击一行展开试验详情。`
+                  : '点击一行展开试验详情。'}
               </CardDescription>
               <CardAction>
                 <ToggleGroup
@@ -364,7 +454,20 @@ function RunDetailPage({ runId }: { runId: string }) {
             <CardContent>
               {trialsQuery.isPending && <LoadingState />}
               {trialsQuery.isError && (
-                <ErrorAlert>加载失败：{formatApiError(trialsQuery.error)}</ErrorAlert>
+                <ErrorAlert
+                  action={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void trialsQuery.refetch()}
+                    >
+                      重试
+                    </Button>
+                  }
+                >
+                  加载失败：{formatApiError(trialsQuery.error)}
+                </ErrorAlert>
               )}
               {trialsQuery.data && trialsQuery.data.items.length === 0 && (
                 <EmptyState title="没有匹配的试验" />
@@ -384,37 +487,129 @@ function RunDetailPage({ runId }: { runId: string }) {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {trialsQuery.data.items.map((trial) => (
-                        <TableRow
-                          key={trial.id}
-                          data-state={selectedTrialId === trial.id ? 'selected' : undefined}
-                          tabIndex={0}
-                          className="cursor-pointer"
-                          onClick={() => setSelectedTrialId(trial.id)}
-                          onKeyDown={(event) => handleTrialRowKeyDown(event, trial.id)}
-                        >
-                          <TableCell className="font-mono text-xs">{trial.case_id}</TableCell>
-                          <TableCell className="font-mono text-xs">{trial.row_id}</TableCell>
-                          <TableCell className="tabular-nums">{trial.rep}</TableCell>
-                          <TableCell>
-                            <StatusBadge meta={trialStateMeta} code={trial.state} />
-                          </TableCell>
-                          <TableCell className="tabular-nums">{trial.epoch}</TableCell>
-                          <TableCell>
-                            {trial.verdict ? (
-                              <StatusBadge meta={verdictMeta} code={trial.verdict} />
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
+                      {trialsQuery.data.items.map((trial) => {
+                        const isSelected = selectedTrialId === trial.id
+                        return (
+                          <Fragment key={trial.id}>
+                            <TableRow
+                              data-state={isSelected ? 'selected' : undefined}
+                              aria-expanded={isSelected}
+                              tabIndex={0}
+                              className="cursor-pointer"
+                              onClick={() => toggleTrial(trial.id)}
+                              onKeyDown={(event) => handleTrialRowKeyDown(event, trial.id)}
+                            >
+                              <TableCell
+                                className={cn(
+                                  'border-l-2 border-l-transparent font-mono text-xs',
+                                  isSelected && 'border-l-primary',
+                                )}
+                              >
+                                <span className="inline-flex items-center gap-1.5">
+                                  <ChevronRightIcon
+                                    className={cn(
+                                      'size-3.5 shrink-0 text-muted-foreground transition-transform',
+                                      isSelected && 'rotate-90',
+                                    )}
+                                  />
+                                  {trial.case_id}
+                                </span>
+                              </TableCell>
+                              <TableCell className="font-mono text-xs">{trial.row_id}</TableCell>
+                              <TableCell className="tabular-nums">{trial.rep}</TableCell>
+                              <TableCell>
+                                <StatusBadge meta={trialStateMeta} code={trial.state} />
+                              </TableCell>
+                              <TableCell className="tabular-nums">{trial.epoch}</TableCell>
+                              <TableCell>
+                                {trial.verdict ? (
+                                  <StatusBadge meta={verdictMeta} code={trial.verdict} />
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
+                              <TableCell
+                                className="max-w-xs truncate text-muted-foreground"
+                                title={trial.reason ?? undefined}
+                              >
+                                {trial.reason ?? '—'}
+                              </TableCell>
+                            </TableRow>
+                            {isSelected && (
+                              <TableRow>
+                                <TableCell
+                                  colSpan={7}
+                                  className="whitespace-normal bg-muted/30 p-4"
+                                >
+                                  <div ref={detailRef} className="flex flex-col gap-4">
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-2 text-sm">
+                                        <span className="font-mono text-xs text-muted-foreground">
+                                          {trial.id}
+                                        </span>
+                                        <StatusBadge meta={trialStateMeta} code={trial.state} />
+                                        {trial.verdict ? (
+                                          <StatusBadge meta={verdictMeta} code={trial.verdict} />
+                                        ) : (
+                                          <span className="text-muted-foreground">未判定</span>
+                                        )}
+                                        <span>
+                                          用例{' '}
+                                          <span className="font-mono text-xs">
+                                            {trial.case_id}
+                                          </span>
+                                        </span>
+                                        <span>
+                                          行{' '}
+                                          <span className="font-mono text-xs">
+                                            {trial.row_id}
+                                          </span>
+                                        </span>
+                                        <span>重复 {trial.rep}</span>
+                                        <span>Epoch {trial.epoch}</span>
+                                        {trial.reason && (
+                                          <span className="text-muted-foreground">
+                                            原因：{trial.reason}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => setSelectedTrialId(null)}
+                                      >
+                                        <XIcon />
+                                        关闭
+                                      </Button>
+                                    </div>
+                                    {trialDetailQuery.isPending && <LoadingState />}
+                                    {trialDetailQuery.isError && (
+                                      <ErrorAlert
+                                        action={
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => void trialDetailQuery.refetch()}
+                                          >
+                                            重试
+                                          </Button>
+                                        }
+                                      >
+                                        加载失败：{formatApiError(trialDetailQuery.error)}
+                                      </ErrorAlert>
+                                    )}
+                                    {trialDetailQuery.data && (
+                                      <TrialDetailSections detail={trialDetailQuery.data} />
+                                    )}
+                                  </div>
+                                </TableCell>
+                              </TableRow>
                             )}
-                          </TableCell>
-                          <TableCell
-                            className="max-w-xs truncate text-muted-foreground"
-                            title={trial.reason ?? undefined}
-                          >
-                            {trial.reason ?? '—'}
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                          </Fragment>
+                        )
+                      })}
                     </TableBody>
                   </Table>
 
@@ -430,7 +625,10 @@ function RunDetailPage({ runId }: { runId: string }) {
                           variant="outline"
                           size="sm"
                           disabled={offset === 0}
-                          onClick={() => setOffset(Math.max(0, offset - TRIALS_PAGE_SIZE))}
+                          onClick={() => {
+                            setOffset(Math.max(0, offset - TRIALS_PAGE_SIZE))
+                            setSelectedTrialId(null)
+                          }}
                         >
                           上一页
                         </Button>
@@ -439,7 +637,10 @@ function RunDetailPage({ runId }: { runId: string }) {
                           variant="outline"
                           size="sm"
                           disabled={offset + TRIALS_PAGE_SIZE >= trialsTotal}
-                          onClick={() => setOffset(offset + TRIALS_PAGE_SIZE)}
+                          onClick={() => {
+                            setOffset(offset + TRIALS_PAGE_SIZE)
+                            setSelectedTrialId(null)
+                          }}
                         >
                           下一页
                         </Button>
@@ -450,34 +651,6 @@ function RunDetailPage({ runId }: { runId: string }) {
               )}
             </CardContent>
           </Card>
-
-          {selectedTrialId && (
-            <Card>
-              <CardHeader>
-                <CardTitle>试验详情</CardTitle>
-                <CardDescription className="font-mono text-xs">
-                  {selectedTrialId}
-                </CardDescription>
-                <CardAction>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setSelectedTrialId(null)}
-                  >
-                    关闭
-                  </Button>
-                </CardAction>
-              </CardHeader>
-              <CardContent>
-                {trialDetailQuery.isPending && <LoadingState />}
-                {trialDetailQuery.isError && (
-                  <ErrorAlert>加载失败：{formatApiError(trialDetailQuery.error)}</ErrorAlert>
-                )}
-                {trialDetailQuery.data && <TrialDetailView detail={trialDetailQuery.data} />}
-              </CardContent>
-            </Card>
-          )}
         </>
       )}
     </div>
@@ -503,12 +676,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function RowStateValue({ value }: { value: keyof typeof rowStateMeta }) {
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <StatusBadge meta={rowStateMeta} code={value} />
-      <span className="font-mono text-xs text-muted-foreground">{value}</span>
-    </span>
-  )
+  return <StatusBadge meta={rowStateMeta} code={value} />
 }
 
 function SummaryView({ summary }: { summary: Summary }) {
@@ -519,20 +687,21 @@ function SummaryView({ summary }: { summary: Summary }) {
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-sm text-muted-foreground">判定结论</span>
         <StatusBadge meta={decisionMeta} code={summary.decision} />
-        <span className="font-mono text-xs text-muted-foreground">{summary.decision}</span>
         {summary.basis_id && (
           <span className="text-xs text-muted-foreground">
-            基准：<RunLink runId={summary.basis_id} />
+            基准运行：<RunLink runId={summary.basis_id} />
           </span>
         )}
       </div>
 
       <Section title="总计">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
-          {TOTAL_FIELDS.map(({ key, label }) => (
+          {TOTAL_FIELDS.map(({ key, label, hint }) => (
             <Card key={key} size="sm">
               <CardContent className="flex flex-col gap-1">
-                <div className="text-xs text-muted-foreground">{label}</div>
+                <div className="cursor-help text-xs text-muted-foreground" title={hint}>
+                  {label}
+                </div>
                 <div className="text-xl font-semibold tabular-nums">{summary.totals[key]}</div>
               </CardContent>
             </Card>
@@ -548,8 +717,10 @@ function SummaryView({ summary }: { summary: Summary }) {
             <TableHeader>
               <TableRow>
                 <TableHead>用例</TableHead>
-                {TOTAL_FIELDS.map(({ key, label }) => (
-                  <TableHead key={key}>{label}</TableHead>
+                {TOTAL_FIELDS.map(({ key, label, hint }) => (
+                  <TableHead key={key} title={hint}>
+                    {label}
+                  </TableHead>
                 ))}
               </TableRow>
             </TableHeader>
@@ -634,30 +805,11 @@ function SummaryView({ summary }: { summary: Summary }) {
   )
 }
 
-function TrialDetailView({ detail }: { detail: TrialDetail }) {
-  const { trial, row, result, attempts, artifacts } = detail
+function TrialDetailSections({ detail }: { detail: TrialDetail }) {
+  const { row, result, attempts, artifacts } = detail
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-mono text-xs text-muted-foreground">{trial.id}</span>
-        <StatusBadge meta={trialStateMeta} code={trial.state} />
-        {trial.verdict ? (
-          <StatusBadge meta={verdictMeta} code={trial.verdict} />
-        ) : (
-          <span className="text-muted-foreground">未判定</span>
-        )}
-        <span>
-          用例 <span className="font-mono text-xs">{trial.case_id}</span>
-        </span>
-        <span>
-          行 <span className="font-mono text-xs">{trial.row_id}</span>
-        </span>
-        <span>重复 {trial.rep}</span>
-        <span>Epoch {trial.epoch}</span>
-        {trial.reason && <span className="text-muted-foreground">原因：{trial.reason}</span>}
-      </div>
-
       <Section title="输入行">
         <p className="font-mono text-xs text-muted-foreground">row_id: {row.id}</p>
         {Object.keys(row.values).length === 0 ? (
@@ -691,8 +843,7 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
           <>
             <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
               <span>
-                source_id:{' '}
-                <span className="font-mono">{result.source_id ?? '—'}</span>
+                来源 <span className="font-mono">{result.source_id ?? '—'}</span>
               </span>
               <span>阻断：{result.blocked ? '是' : '否'}</span>
             </div>
@@ -733,7 +884,9 @@ function TrialDetailView({ detail }: { detail: TrialDetail }) {
               </Table>
             )}
             <details>
-              <summary className="cursor-pointer text-xs text-muted-foreground">facts</summary>
+              <summary className="cursor-pointer text-xs text-muted-foreground">
+                原始事实（facts）
+              </summary>
               <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">
                 {JSON.stringify(result.facts, null, 2)}
               </pre>
