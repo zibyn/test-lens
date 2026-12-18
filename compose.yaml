@@ -96,8 +96,10 @@ services:
   worker:
     <<: *logging
     build: ./backend
-    environment: *backend-env
-    command: ["taskiq", "worker", "test_lens.tasks:broker"]
+    environment:
+      <<: *backend-env
+      TEST_LENS_WORKER_LOOP: "1"
+    command: ["taskiq", "worker", "test_lens.tasks:broker", "--workers", "1"]
     depends_on:
       backend:
         condition: service_healthy

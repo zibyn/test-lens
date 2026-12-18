@@ -1,6 +1,8 @@
 import asyncio
+import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic import command
@@ -15,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from test_lens.config import settings
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
 # 测试使用独立的数据库和 Redis DB，避免影响开发数据、也避免被开发 worker 消费
 _base_url = make_url(settings.database_url)
@@ -25,6 +28,11 @@ settings.redis_url = f"{_redis_prefix}/15"
 
 from test_lens.db import engine  # noqa: E402
 from test_lens.main import app  # noqa: E402
+from test_lens.worker import HEARTBEAT_KEY, now_ms  # noqa: E402
+
+
+def fixture(name: str) -> Any:
+    return json.loads((FIXTURES_DIR / f"{name}.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -48,9 +56,15 @@ async def _prepare_database() -> AsyncGenerator[None]:
 @pytest.fixture(autouse=True)
 async def _clean_state() -> AsyncIterator[None]:
     async with engine.begin() as conn:
-        await conn.execute(text("TRUNCATE TABLE runs"))
+        await conn.execute(
+            text(
+                "TRUNCATE TABLE reports, artifacts, attempts, trials, runs, targets, suites "
+                "RESTART IDENTITY CASCADE"
+            )
+        )
     redis = Redis.from_url(settings.redis_url)
     await redis.flushdb()
+    await redis.set(HEARTBEAT_KEY, str(now_ms()), ex=120)
     await redis.aclose()
     yield
 
@@ -61,3 +75,21 @@ async def client() -> AsyncIterator[AsyncClient]:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as http:
             yield http
+
+
+async def post_json(
+    client: AsyncClient,
+    path: str,
+    body: Any,
+    *,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    return await client.post(path, json=body, headers=headers or {})
+
+
+async def save_fixture(client: AsyncClient, name: str, *, path: str = "/api/v1") -> dict[str, Any]:
+    payload = fixture(name)
+    target = "targets" if name.endswith("target-v1") or "target" in name else "suites"
+    response = await client.post(f"{path}/{target}", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()

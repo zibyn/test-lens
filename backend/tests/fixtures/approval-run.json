@@ -1,0 +1,13 @@
+{
+  "suite": {
+    "id": "approval",
+    "rev": 1
+  },
+  "target": {
+    "id": "checkout",
+    "rev": 2
+  },
+  "scope": "all",
+  "mode": "live",
+  "repeats": 1
+}

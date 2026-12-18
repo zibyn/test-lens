@@ -26,4 +26,4 @@ make up / down    # 全容器构建启动 / 停止
 - **端口**：PG 5433、Redis 6379、RustFS 9100（控制台 9101）、API 8010、前端容器 5180、Vite 开发 5173。改 `API_PORT` 时同步 `frontend/vite.config.ts` 代理。
 - **依赖**：后端用 `uv add`，前端用 `pnpm add`；前端 TypeScript 固定在 5.9.x（`openapi-typescript` 只支持 TS 5）。
 - **UI**：组件来自 shadcn/ui（Radix，`src/components/ui`），界面文案为中文。
-- 新增 Worker 异步逻辑放在 `backend/src/test_lens/tasks.py` 的 `broker.task`；当前的 `process_run` 是占位实现。
+- 新增 Worker 异步逻辑：`tasks.py` 只放 Taskiq 入口与唤醒提示，调度、租约、执行与封存在 `worker.py` / `application.py` / `domain/`；领域判定与编译逻辑保持纯函数。

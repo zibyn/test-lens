@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from test_lens import storage
 from test_lens.api import api_router
+from test_lens.api.common import register_exception_handlers
 from test_lens.config import settings
 from test_lens.log import setup_logging
 from test_lens.tasks import broker
@@ -24,7 +25,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await broker.shutdown()
 
 
-app = FastAPI(title="Test Lens API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="团队测试与测评 API",
+    version="1.0.0",
+    servers=[{"url": "/"}],
+    lifespan=lifespan,
+)
+register_exception_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,

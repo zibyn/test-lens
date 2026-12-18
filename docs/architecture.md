@@ -4,9 +4,9 @@
 
 ## 1. 目标与范围
 
-- 面向「自动测试 / 测评」的平台底座：可提交评测运行、异步执行、产物（报告/文件）落到对象存储、前端查看结果。
-- 本期只交付**基础架构 + 一条纵向切片**（`runs` 资源），不预设具体评测领域模型（数据集、被测目标、评测器、指标等留待需求明确后再设计）。
-- `process_run` 中的报告生成为占位逻辑，用来验证 队列 → DB → RustFS 全链路。
+- 面向「自动测试 / 测评」的平台底座：支持目标与测试集不可变修订、运行清单冻结与幂等创建、Worker 租约调度与实际执行（live 子进程 / import 事实导入）、纯函数判定与汇总、Markdown 双报告与附件证据。
+- v1 领域模型：`targets`、`suites`、`runs`、`trials`、`attempts`、`artifacts`、`reports`；API 前缀 `/api/v1`，健康检查保留 `/api/health`。
+- 技术栈保持既有选型：PostgreSQL 替代随包 SQLite 契约实现、Redis Streams（Taskiq）作为唤醒提示 + DB 租约轮询作为持久化调度、附件与证据对象存入 RustFS。
 
 ## 2. 架构概览
 
@@ -24,9 +24,10 @@ flowchart LR
 
 请求流程（以创建评测运行为例）：
 
-1. `POST /api/runs` 在 PostgreSQL 插入 `runs` 行（`pending`），随后 `execute_run.kiq()` 把任务写入 Redis Stream；入队失败会把记录标为 `failed` 并返回 503，不留下永久 `pending` 的行。
-2. Taskiq worker 消费任务：置为 `running` → 生成报告 JSON → 写入 RustFS `runs/<id>/report.json` → 记录 `report_key`、`summary`，置为 `succeeded`；异常时置为 `failed` 并写入 `error`。
-3. `GET /api/runs/{id}/report` 生成预签名 URL 并返回 307，浏览器直接向 RustFS 下载。
+1. `POST /api/v1/runs` 校验幂等键与请求摘要，冻结目标/测试集/范围/操作版本清单，在 PostgreSQL 事务内写入 `runs` 和全部 `READY` 试验；提交后 `execute_run.kiq()` 仅作为唤醒提示（Redis 不可用不影响 DB 轮询领取）。
+2. Taskiq worker 主进程（`--workers 1`）由 `worker.Supervisor` 驱动：每 500ms 按租约领取试验，最多 4 个槽位（browser 池 1 个），live 试验通过独立子进程 JSONL 协议执行并在派发前登记 `dispatched_ms`，import 试验直接映射观测事实；每 10s 续租并刷新 Redis 心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。
+3. 试验提交（T4）与封存（T5）均在单事务内完成：校验租约/尝试/终态/清单完整性，写入判定、附件索引与两份 Markdown 报告；封存后状态 `FINISHED` 或 `CANCELLED`。
+4. `GET /api/v1/artifacts/{id}` 从 RustFS 读取附件并校验大小与 SHA-256；`/summary` 与 `/reports/{kind}` 只读已封存结果。
 
 ## 3. 技术选型
 
@@ -56,7 +57,7 @@ flowchart LR
 5. **对象存储实现细节**：API 启动时 `ensure_bucket`（带重试，等 RustFS 就绪），worker 执行任务前也会幂等确保 bucket 存在；因此 compose 不需要额外的 bucket 初始化容器。健康检查 `storage.check` 在 bucket 不存在时失败（返回 503）。
 6. **测试直连真实依赖**：测试创建独立数据库 `<db>_test` 并通过 Alembic 升级到 head；Redis 使用 DB 15 并在每个用例前清空。`make infra` 必须先启动。未做测试容器自动拉起。测试覆盖健康检查正常/降级、入队失败、worker 存储失败、重复投递跳过，以及经真实 Redis Stream 投递并由 Taskiq Receiver 消费。
 7. **健康检查**：`GET /api/health` 并行检查 PG（`SELECT 1`）、Redis（`PING`）、RustFS（`HEAD bucket`），全部正常返回 200，否则 503 + 各依赖明细；compose 的 backend healthcheck 与 worker/frontend 启动顺序都依赖它。
-8. **数据模型最小化**：仅有 `runs` 表（`id`、`name`、`status`、`report_key`、`summary`、`error`、时间戳）；`status` 为 PostgreSQL 原生枚举 `run_status`。名称去除首尾空白、拒绝控制字符（如 NUL）。列表接口支持 `limit`（默认 50）+ `offset`；前端目前只展示第一页。
+8. **数据模型与不可变约束**：`targets`/`suites` 以 `(id, rev)` 为主键并通过触发器禁止更新删除；`runs` 冻结清单字段；`trials`/`attempts` 用部分唯一索引与触发器保证单活动尝试、终态不可改、派发标记只写一次；`reports` 插入由触发器校验全部试验终态、更新运行终态前要求报告已存在。
 
 ## 5. 约定
 
@@ -68,7 +69,7 @@ flowchart LR
 ## 6. 尚未包含
 
 - 鉴权 / 多租户 / RBAC、限流
-- 评测领域模型与真实执行器（沙箱、并发控制、重试策略）
-- 结构化日志、指标、链路追踪
-- CI 配置、发布流程、备份策略
+- 浏览器 / 模型客户端真实接入与 HTTP 目标 profile 配置（当前实现 sandbox 模拟目标与 import 导入；操作注册表与子进程协议已预留扩展点）
+- 孤立附件定时清理、结构化日志 / 指标 / 链路追踪
+- CI 配置、备份恢复演练
 - WebSocket/SSE 实时进度推送（目前前端轮询）

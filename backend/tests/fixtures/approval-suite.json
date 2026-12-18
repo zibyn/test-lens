@@ -1,0 +1,83 @@
+{
+  "id": "approval",
+  "expected_rev": 0,
+  "spec": {
+    "name": "审批门槛",
+    "cases": [
+      {
+        "id": "approval",
+        "name": "审批门槛",
+        "rows": [
+          {
+            "id": "low",
+            "values": {
+              "cents": 99900,
+              "state": "ISSUED",
+              "count": 1
+            }
+          },
+          {
+            "id": "edge",
+            "values": {
+              "cents": 100000,
+              "state": "PENDING",
+              "count": 0
+            }
+          },
+          {
+            "id": "high",
+            "values": {
+              "cents": 100100,
+              "state": "PENDING",
+              "count": 0
+            }
+          }
+        ],
+        "steps": [
+          {
+            "id": "apply",
+            "uses": "refund.submit@1",
+            "role": "staff",
+            "args": {
+              "cents": {
+                "$": "row.cents"
+              }
+            },
+            "timeout_ms": 10000
+          },
+          {
+            "id": "audit",
+            "uses": "refund.audit@1",
+            "role": "auditor",
+            "args": {
+              "order_id": {
+                "$": "facts.apply.order_id"
+              }
+            },
+            "timeout_ms": 10000
+          }
+        ],
+        "checks": [
+          {
+            "id": "state",
+            "actual": "facts.audit.state",
+            "expected": {
+              "$": "row.state"
+            },
+            "block": true,
+            "op": "eq"
+          },
+          {
+            "id": "unique",
+            "actual": "facts.audit.count",
+            "expected": {
+              "$": "row.count"
+            },
+            "block": true,
+            "op": "eq"
+          }
+        ]
+      }
+    ]
+  }
+}

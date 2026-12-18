@@ -1,0 +1,97 @@
+{
+  "id": "handoff",
+  "expected_rev": 0,
+  "spec": {
+    "name": "多人审批",
+    "cases": [
+      {
+        "id": "handoff",
+        "name": "多人审批",
+        "rows": [
+          {
+            "id": "small",
+            "values": {
+              "cents": 99900,
+              "review": false,
+              "issued": 1
+            }
+          },
+          {
+            "id": "large",
+            "values": {
+              "cents": 100000,
+              "review": true,
+              "issued": 1
+            }
+          }
+        ],
+        "steps": [
+          {
+            "id": "apply",
+            "uses": "refund.submit@1",
+            "role": "staff",
+            "args": {
+              "cents": {
+                "$": "row.cents"
+              }
+            },
+            "timeout_ms": 10000
+          },
+          {
+            "id": "review",
+            "uses": "refund.review@1",
+            "role": "manager",
+            "args": {
+              "order_id": {
+                "$": "facts.apply.order_id"
+              }
+            },
+            "timeout_ms": 10000,
+            "when": {
+              "path": "row.review",
+              "equals": true
+            }
+          },
+          {
+            "id": "audit",
+            "uses": "refund.audit@1",
+            "role": "auditor",
+            "args": {
+              "order_id": {
+                "$": "facts.apply.order_id"
+              }
+            },
+            "timeout_ms": 10000
+          }
+        ],
+        "checks": [
+          {
+            "id": "issued",
+            "actual": "facts.audit.count",
+            "expected": {
+              "$": "row.issued"
+            },
+            "block": true,
+            "op": "eq"
+          },
+          {
+            "id": "reviewed",
+            "actual": "facts.audit.was_reviewed",
+            "expected": {
+              "$": "row.review"
+            },
+            "block": true,
+            "op": "eq"
+          },
+          {
+            "id": "early",
+            "actual": "facts.audit.issued_before_required_review",
+            "expected": false,
+            "block": true,
+            "op": "eq"
+          }
+        ]
+      }
+    ]
+  }
+}

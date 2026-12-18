@@ -21,8 +21,14 @@ function RootLayout() {
             >
               概览
             </Link>
+            <Link to="/targets" className={navIdle} activeProps={{ className: navActive }}>
+              目标
+            </Link>
+            <Link to="/suites" className={navIdle} activeProps={{ className: navActive }}>
+              测试集
+            </Link>
             <Link to="/runs" className={navIdle} activeProps={{ className: navActive }}>
-              评测运行
+              运行
             </Link>
           </nav>
         </div>
