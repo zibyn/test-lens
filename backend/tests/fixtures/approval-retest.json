@@ -1,0 +1,14 @@
+{
+  "suite": {
+    "id": "approval",
+    "rev": 1
+  },
+  "target": {
+    "id": "checkout",
+    "rev": 3
+  },
+  "scope": "failed",
+  "mode": "live",
+  "repeats": 1,
+  "parent_id": "run_B"
+}

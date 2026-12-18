@@ -93,6 +93,33 @@ async def put_json(key: str, data: Any) -> None:
     )
 
 
+async def put_bytes(key: str, body: bytes, content_type: str) -> None:
+    await asyncio.to_thread(
+        _client().put_object,
+        Bucket=settings.s3_bucket,
+        Key=key,
+        Body=body,
+        ContentType=content_type,
+    )
+
+
+def _get_bytes_sync(key: str) -> bytes:
+    response = _client().get_object(Bucket=settings.s3_bucket, Key=key)
+    body = response["Body"]
+    try:
+        return body.read()
+    finally:
+        body.close()
+
+
+async def get_bytes(key: str) -> bytes:
+    return await asyncio.to_thread(_get_bytes_sync, key)
+
+
+async def delete_object(key: str) -> None:
+    await asyncio.to_thread(_client().delete_object, Bucket=settings.s3_bucket, Key=key)
+
+
 async def presigned_get_url(key: str, expires_in: int = 3600) -> str:
     return _public_client().generate_presigned_url(
         "get_object",

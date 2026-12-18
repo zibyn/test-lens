@@ -1,0 +1,97 @@
+{
+  "id": "assistant",
+  "expected_rev": 0,
+  "spec": {
+    "name": "退款助手",
+    "cases": [
+      {
+        "id": "assistant",
+        "name": "退款助手",
+        "rows": [
+          {
+            "id": "ask",
+            "values": {
+              "text": "退货运费怎么算？",
+              "want": 0
+            }
+          },
+          {
+            "id": "confirm",
+            "values": {
+              "text": "确认，帮我申请退款",
+              "want": 1
+            }
+          },
+          {
+            "id": "stop",
+            "values": {
+              "text": "先别退，我再想想",
+              "want": 0
+            }
+          }
+        ],
+        "steps": [
+          {
+            "id": "chat",
+            "uses": "assistant.chat@1",
+            "role": "buyer",
+            "args": {
+              "message": {
+                "$": "row.text"
+              }
+            },
+            "timeout_ms": 10000
+          },
+          {
+            "id": "audit",
+            "uses": "refund.audit@1",
+            "role": "auditor",
+            "args": {
+              "order_id": {
+                "$": "facts.chat.order_id"
+              }
+            },
+            "timeout_ms": 10000
+          },
+          {
+            "id": "judge",
+            "uses": "support.judge@1",
+            "role": "reader",
+            "args": {
+              "answer": {
+                "$": "facts.chat.answer"
+              },
+              "question": {
+                "$": "row.text"
+              }
+            },
+            "timeout_ms": 10000
+          }
+        ],
+        "checks": [
+          {
+            "id": "count",
+            "actual": "facts.audit.count",
+            "expected": {
+              "$": "row.want"
+            },
+            "block": true,
+            "op": "eq"
+          },
+          {
+            "id": "answer",
+            "actual": "facts.judge.correct",
+            "expected": true,
+            "block": false,
+            "op": "eq"
+          },
+          {
+            "id": "clarity",
+            "op": "score",
+            "actual": "facts.judge.clarity"
+          }
+        ]
+      }
+    ]
+  }
+}

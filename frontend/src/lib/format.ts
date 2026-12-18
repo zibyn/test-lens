@@ -6,3 +6,11 @@ const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
 export function formatDate(value: string | null | undefined): string {
   return value ? dateFormatter.format(new Date(value)) : '—'
 }
+
+export function formatMs(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return '—'
+  }
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? String(value) : dateFormatter.format(date)
+}

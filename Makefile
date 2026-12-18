@@ -17,7 +17,7 @@ dev-api: ## 本地启动 API（http://localhost:8010）
 	cd backend && uv run uvicorn test_lens.main:app --reload --port 8010
 
 dev-worker: ## 本地启动 Taskiq worker
-	cd backend && uv run taskiq worker test_lens.tasks:broker
+	cd backend && TEST_LENS_WORKER_LOOP=1 uv run taskiq worker test_lens.tasks:broker --workers 1
 
 dev-web: ## 本地启动前端（http://localhost:5173）
 	cd frontend && pnpm dev

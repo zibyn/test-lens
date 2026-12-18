@@ -1,0 +1,186 @@
+{
+  "suite": {
+    "id": "assistant",
+    "rev": 1
+  },
+  "target": {
+    "id": "chatbot",
+    "rev": 1
+  },
+  "scope": "all",
+  "mode": "import",
+  "repeats": 3,
+  "observations": [
+    {
+      "case_id": "assistant",
+      "row_id": "ask",
+      "rep": 1,
+      "source_id": "v1-ask-1",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-ask-1",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 0
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    },
+    {
+      "case_id": "assistant",
+      "row_id": "ask",
+      "rep": 2,
+      "source_id": "v1-ask-2",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-ask-2",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 0
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    },
+    {
+      "case_id": "assistant",
+      "row_id": "ask",
+      "rep": 3,
+      "source_id": "v1-ask-3",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-ask-3",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 0
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    },
+    {
+      "case_id": "assistant",
+      "row_id": "confirm",
+      "rep": 1,
+      "source_id": "v1-confirm-1",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-confirm-1",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 1
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    },
+    {
+      "case_id": "assistant",
+      "row_id": "confirm",
+      "rep": 2,
+      "source_id": "v1-confirm-2",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-confirm-2",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 1
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    },
+    {
+      "case_id": "assistant",
+      "row_id": "confirm",
+      "rep": 3,
+      "source_id": "v1-confirm-3",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-confirm-3",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 0
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    },
+    {
+      "case_id": "assistant",
+      "row_id": "stop",
+      "rep": 1,
+      "source_id": "v1-stop-1",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-stop-1",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 0
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    },
+    {
+      "case_id": "assistant",
+      "row_id": "stop",
+      "rep": 2,
+      "source_id": "v1-stop-2",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-stop-2",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 1
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    },
+    {
+      "case_id": "assistant",
+      "row_id": "stop",
+      "rep": 3,
+      "source_id": "v1-stop-3",
+      "facts": {
+        "chat": {
+          "order_id": "demo-v1-stop-3",
+          "answer": "测试答复"
+        },
+        "audit": {
+          "count": 1
+        },
+        "judge": {
+          "correct": true,
+          "clarity": 0.8
+        }
+      }
+    }
+  ]
+}

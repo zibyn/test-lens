@@ -19,6 +19,18 @@ class Settings(BaseSettings):
     s3_secret_access_key: str = "testlens-secret"
     s3_bucket: str = "test-lens"
 
+    # v1 runtime parameters (see docs/spec contract)
+    data_dir: str = "/data"
+    worker_slots: int = 4
+    poll_ms: int = 500
+    lease_ms: int = 30_000
+    heartbeat_ms: int = 10_000
+    worker_heartbeat_timeout_ms: int = 30_000
+    trial_timeout_ms: int = 180_000
+    cancel_grace_ms: int = 10_000
+    max_body_bytes: int = 8_388_608
+    min_free_bytes: int = 1_073_741_824
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

@@ -1,75 +1,88 @@
-import uuid
-from datetime import UTC, datetime
-from typing import Annotated
+from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import RedirectResponse
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from typing import Annotated, Literal
 
-from test_lens import storage
-from test_lens.db import get_session
-from test_lens.models import Run, RunStatus
-from test_lens.schemas import RunCreate, RunRead
-from test_lens.tasks import execute_run
+from fastapi import APIRouter, Header, Path, Query, Response, status
 
-router = APIRouter()
+from test_lens import application
+from test_lens.api.common import ERROR_RESPONSE, StrictAPIRoute
+from test_lens.domain.states import RunState, Verdict
+from test_lens.schemas import (
+    ID_PATTERN,
+    Run,
+    RunList,
+    StartRun,
+    Summary,
+    TrialList,
+)
 
-SessionDep = Annotated[AsyncSession, Depends(get_session)]
-
-
-@router.post("", response_model=RunRead, status_code=status.HTTP_201_CREATED)
-async def create_run(payload: RunCreate, session: SessionDep) -> Run:
-    run = Run(name=payload.name)
-    session.add(run)
-    await session.commit()
-    await session.refresh(run)
-
-    try:
-        await execute_run.kiq(str(run.id))
-    except Exception as exc:
-        # 入队失败时不能留下永远 pending 的记录
-        run.status = RunStatus.failed
-        run.error = f"任务入队失败: {exc}"
-        run.finished_at = datetime.now(UTC)
-        await session.commit()
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="任务队列不可用"
-        ) from exc
-    return run
+router = APIRouter(route_class=StrictAPIRoute, responses=ERROR_RESPONSE)
 
 
-@router.get("", response_model=list[RunRead])
+class MarkdownResponse(Response):
+    media_type = "text/markdown"
+
+
+@router.post("/runs", response_model=Run, status_code=status.HTTP_202_ACCEPTED)
+async def start_run(
+    payload: StartRun,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+) -> Run:
+    return await application.start_run(payload, idempotency_key)
+
+
+@router.get("/runs", response_model=RunList)
 async def list_runs(
-    session: SessionDep,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
-) -> list[Run]:
-    result = await session.scalars(
-        select(Run).order_by(Run.created_at.desc()).limit(limit).offset(offset)
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    suite_id: Annotated[str | None, Query(pattern=ID_PATTERN)] = None,
+    state: RunState | None = None,
+) -> RunList:
+    return await application.list_runs(
+        offset, limit, suite_id, state.value if state is not None else None
     )
-    return list(result)
 
 
-@router.get("/{run_id}", response_model=RunRead)
-async def get_run(run_id: uuid.UUID, session: SessionDep) -> Run:
-    run = await session.get(Run, run_id)
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="评测运行不存在")
-    return run
+@router.get("/runs/{run_id}", response_model=Run)
+async def get_run(run_id: Annotated[str, Path(pattern=ID_PATTERN)]) -> Run:
+    return await application.get_run(run_id)
+
+
+@router.post("/runs/{run_id}/cancel", response_model=Run)
+async def cancel_run(run_id: Annotated[str, Path(pattern=ID_PATTERN)]) -> Run:
+    return await application.cancel_run(run_id)
+
+
+@router.get("/runs/{run_id}/trials", response_model=TrialList)
+async def list_trials(
+    run_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    verdict: Verdict | None = None,
+) -> TrialList:
+    return await application.list_trials(
+        run_id, offset, limit, verdict.value if verdict is not None else None
+    )
+
+
+@router.get("/runs/{run_id}/summary", response_model=Summary)
+async def get_summary(run_id: Annotated[str, Path(pattern=ID_PATTERN)]) -> Summary:
+    return await application.get_summary(run_id)
 
 
 @router.get(
-    "/{run_id}/report",
-    status_code=status.HTTP_307_TEMPORARY_REDIRECT,
-    response_class=RedirectResponse,
-    responses={404: {"description": "运行或报告不存在"}},
+    "/runs/{run_id}/reports/{kind}",
+    response_class=MarkdownResponse,
+    responses={
+        200: {
+            "content": {"text/markdown": {"schema": {"type": "string", "minLength": 1}}},
+            "description": "成功",
+        }
+    },
 )
-async def download_report(run_id: uuid.UUID, session: SessionDep) -> RedirectResponse:
-    run = await session.get(Run, run_id)
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="评测运行不存在")
-    if not run.report_key:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="报告尚未生成")
-    url = await storage.presigned_get_url(run.report_key)
-    return RedirectResponse(url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+async def get_report(
+    run_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    kind: Literal["test", "analysis"],
+) -> MarkdownResponse:
+    markdown = await application.get_report(run_id, kind)
+    return MarkdownResponse(content=markdown)
