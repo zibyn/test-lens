@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     s3_secret_access_key: str = "testlens-secret"
     s3_bucket: str = "test-lens"
 
-    # v1 runtime parameters (see docs/spec contract)
+    # runtime parameters
     data_dir: str = "/data"
     worker_slots: int = 4
     poll_ms: int = 500

@@ -26,7 +26,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { formatMs } from '@/lib/format'
-import { activePollInterval, isActive, runStateMeta } from '@/lib/run-status'
+import { activePollInterval, isActive, runStateMeta, selectionLabel } from '@/lib/run-status'
 
 type HealthResponse = components['schemas']['HealthResponse']
 
@@ -149,8 +149,9 @@ function OverviewPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>运行</TableHead>
-                  <TableHead>目标</TableHead>
+                  <TableHead>被测系统 / 构建</TableHead>
                   <TableHead>测试集</TableHead>
+                  <TableHead>选择范围</TableHead>
                   <TableHead>状态</TableHead>
                   <TableHead>进度</TableHead>
                   <TableHead>创建时间</TableHead>
@@ -166,11 +167,12 @@ function OverviewPage() {
                       </div>
                     </TableCell>
                     <TableCell className="font-mono text-xs">
-                      {run.target.id}@{run.target.rev}
+                      {run.system.name} / {run.build.build}
                     </TableCell>
                     <TableCell className="font-mono text-xs">
-                      {run.suite.id}@{run.suite.rev}
+                      {run.suite.id} v{run.suite.version}
                     </TableCell>
+                    <TableCell>{selectionLabel(run.selection)}</TableCell>
                     <TableCell>
                       <StatusBadge meta={runStateMeta} code={run.state} />
                     </TableCell>

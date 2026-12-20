@@ -2,33 +2,37 @@
 
 > 见微知著 —— 从一次运行的细节，洞察测试与评测的整体质量。
 
-见微是一个面向自动测试与评测场景的平台。v1 提供完整的评测闭环：提交目标与测试集不可变修订 → 冻结运行清单并幂等排队 → Worker 领取试验并执行（live 子进程 / import 事实导入）→ 纯函数判定与汇总 → 封存结构化快照、Markdown 双报告与附件证据 → 前端查看进度、定位失败与下载报告。
+见微是一个面向自动测试与评测场景的平台。当前实现按业务上下文组织：被测资产（系统、构建、环境）、测试资产（测试集与不可变版本）、执行（运行、试验、尝试、租约、附件）、评测结果（观测、试验判定、度量汇总）以及对比与报告（基线对比、门禁策略、报告封存）。
 
-技术选型、决策与边界详见 [`docs/architecture.md`](docs/architecture.md)，协作约定见 [`AGENTS.md`](AGENTS.md)。
+领域设计见 [`docs/domain-design.md`](docs/domain-design.md)，技术选型与实现说明见 [`docs/architecture.md`](docs/architecture.md)，协作约定见 [`AGENTS.md`](AGENTS.md)。
 
 ## 当前能力
 
-- **目标与测试集修订**：`(id, rev)` 不可变追加，`expected_rev` 乐观并发控制；测试集定义在保存与编译时校验操作注册表、引用、类型与限制
-- **运行与范围**：`scope=all/selected/failed`、`mode=live/import`、重复次数与基准/父运行校验、幂等键与请求摘要、对比指纹
+- **被测资产**：被测系统（名称可更新）、不可变构建版本（`(system_id, build)` 唯一）、工作区共享运行环境配置（适配器 + 配置）
+- **测试资产**：测试集身份与不可变版本（`expected_version` 乐观并发控制）；保存与编译时校验操作契约、引用、类型与限制；列表只展示最新状态，版本历史在详情中维护
+- **实时运行**：选择被测系统、构建版本、运行环境与测试集版本；选择范围为判别联合 `all` / `selected` / `failed`；失败复跑显式携带 `parent_run_id`
+- **导入评测**：独立入口，提交观测列表与来源标识，不需要环境或 Worker，同步完成判定、汇总与报告封存
 - **Worker 调度**：Taskiq（Redis Streams 仅作唤醒提示）+ 数据库租约轮询、4 个运行槽 / browser 池 1 个、派发前登记、10s 续租、过期回收、取消宽限与封存扫描
-- **执行器**：独立子进程 JSON Lines 协议；sandbox 模拟退款/审批目标；import 导入历史观测并保持缺失项为 `UNKNOWN / MISSING_RECORD`
-- **判定与报告**：与 `reference.py` 一致的纯函数 `evaluate` / `summarize`（指标版本 v1），同一份数据渲染测试报告与分析报告，附件写入 RustFS 并校验摘要
-- **前端**：目标、测试集、运行列表与运行详情页；2s 轮询（后台降频、终态停止）、取消运行、按需加载试验证据、下载报告
+- **执行器**：独立子进程 JSON Lines 协议；环境适配器接收环境配置与构建信息；sandbox 适配器模拟退款/审批目标
+- **评测结果**：纯函数判定、评分与汇总（指标版本 `metric_version = "v1"`），`TrialResult` 与 `Observation` 独立存储
+- **对比与报告**：对比基于显式基线计算 `Delta`；默认门禁策略 `v1` 复现原结论规则；运行封存时原子写入结构化汇总、门禁结论与双份 Markdown 报告
+- **前端**：被测系统（含构建历史）、运行环境、测试集（含版本历史）、实时运行创建、独立导入入口、运行详情（汇总、门禁结论、基线对比、试验详情、报告下载）
 - **健康检查**：`/api/health` 并行探测 PostgreSQL、Redis、RustFS
 
 ## 架构
 
 ```mermaid
 flowchart LR
-    Web["React SPA<br/>Vite + TanStack + shadcn/ui"] -->|/api| API["FastAPI API"]
+    Web["React SPA<br/>Vite + TanStack + shadcn/ui"] -->|/api/v1| API["FastAPI API"]
     API --> PG[(PostgreSQL 18)]
     API -->|wake-up hint| Redis[(Redis 8 / Streams)]
     Worker["Taskiq worker<br/>租约调度 + 子进程执行"] -->|claim / renew / commit| PG
     Worker -->|read| Redis
     Worker -->|facts / trace| RustFS[(RustFS S3)]
     API -->|read artifact| RustFS
-    Browser["浏览器"] -->|/api/v1| API
 ```
+
+后端按上下文垂直分层：`catalog`、`suites`、`execution`、`evaluation`、`reporting`，共享基础设施位于 `shared/`。跨上下文通过 ID 引用与只读投影交互，写入由对象所属上下文负责。
 
 ## 技术栈
 
@@ -78,11 +82,11 @@ make up                   # 构建并启动 backend / worker / frontend 及依�
 | --- | --- | --- |
 | PostgreSQL | 5433 | 避开常见的 5432 |
 | Redis | 6379 | Stream 唤醒队列与 worker 心跳 |
-| RustFS | 9100 / 9101 | 9100 为 S3 API，9101 为控制台 |
+| RustFS | 9100 / 9101 | 9100 为 S3 API，9100 控制台在 9101 |
 | API | 8010 | 本地 uvicorn 与 compose backend 共用 |
 | 前端 | 5173（开发）/ 5180（容器） | 开发走 Vite 代理，容器走 nginx 代理 |
 
-配置集中在后端 `config.py` 与根目录 `.env.example`，可按需覆盖；修改 `API_PORT` 时需同步 `frontend/vite.config.ts` 的代理目标。
+配置集中在后端 `config.py` 与根目录 `.env.example`，可按需覆盖；修改 `API_PORT` 时需同步修改 `frontend/vite.config.ts` 的代理目标。
 
 ## 常用命令
 
@@ -100,22 +104,30 @@ make up                   # 构建并启动 backend / worker / frontend 及依�
 
 ## API 一览
 
-全部资源接口位于 `/api/v1`，错误统一返回 `{"code","message","field","retryable"}`。
+业务资源接口位于 `/api/v1`，错误统一返回 `{"code","message","field","retryable"}`。
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/health` | 依赖健康检查；全部正常 200，否则 503 并返回明细 |
-| POST / GET | `/api/v1/targets` | 追加目标修订 / 列出修订 |
-| GET | `/api/v1/targets/{id}/{rev}` | 读取指定目标修订 |
-| POST / GET | `/api/v1/suites` | 追加测试集修订 / 列出修订 |
-| GET | `/api/v1/suites/{id}/{rev}` | 读取指定测试集修订 |
-| POST / GET | `/api/v1/runs` | 冻结清单并排队（必须携带 `Idempotency-Key`）/ 列出运行 |
-| GET / POST | `/api/v1/runs/{run_id}` `/cancel` | 查询进度 / 请求取消 |
-| GET | `/api/v1/runs/{run_id}/trials` | 列出试验（可按 `verdict` 过滤） |
-| GET | `/api/v1/trials/{trial_id}` | 输入行、判定检查、尝试与附件元数据 |
-| GET | `/api/v1/artifacts/{artifact_id}` | 下载证据附件（校验大小与 SHA-256） |
-| GET | `/api/v1/runs/{run_id}/summary` | 已封存结构化汇总快照 |
-| GET | `/api/v1/runs/{run_id}/reports/{kind}` | Markdown 报告（`test` / `analysis`） |
+| 方法 | 路径 | 上下文 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/health` | 基础服务 | 依赖健康检查；全部正常 200，否则 503 并返回明细 |
+| GET / POST | `/api/v1/systems` | 被测资产 | 列出或创建被测系统 |
+| GET / PATCH | `/api/v1/systems/{system_id}` | 被测资产 | 读取或修改系统展示信息 |
+| GET / POST | `/api/v1/systems/{system_id}/builds` | 被测资产 | 列出或登记不可变构建版本 |
+| GET / POST | `/api/v1/environments` | 被测资产 | 管理运行环境配置 |
+| GET | `/api/v1/suites` | 测试资产 | 列出测试集最新状态 |
+| GET | `/api/v1/suites/{suite_id}` | 测试资产 | 读取测试集与版本历史摘要 |
+| POST | `/api/v1/suites/{suite_id}/versions` | 测试资产 | 追加不可变测试集版本 |
+| GET | `/api/v1/suites/{suite_id}/versions/{version}` | 测试资产 | 读取指定版本定义 |
+| POST | `/api/v1/runs` | 执行 | 创建实时运行（必须携带 `Idempotency-Key`） |
+| POST | `/api/v1/runs/import` | 执行与评测结果 | 创建导入评测运行（同步封存） |
+| GET | `/api/v1/runs` / `/runs/{run_id}` | 执行 | 列出或查询运行进度 |
+| POST | `/api/v1/runs/{run_id}/cancel` | 执行 | 请求取消运行 |
+| GET | `/api/v1/runs/{run_id}/trials` | 执行与评测结果 | 列出试验（可按 `verdict` 过滤） |
+| GET | `/api/v1/trials/{trial_id}` | 执行与评测结果 | 输入行、判定结果、尝试与附件元数据 |
+| GET | `/api/v1/artifacts/{artifact_id}` | 执行 | 下载证据附件（校验大小与 SHA-256） |
+| GET | `/api/v1/runs/{run_id}/summary` | 评测结果 | 读取已封存度量快照 |
+| GET | `/api/v1/runs/{run_id}/gate-decision` | 对比与报告 | 读取封存的门禁结论 |
+| POST | `/api/v1/runs/{run_id}/comparisons` | 对比与报告 | 基于指定基线计算对比与门禁结论 |
+| GET | `/api/v1/runs/{run_id}/reports/{kind}` | 对比与报告 | Markdown 报告（`test` / `analysis`） |
 
 运行状态：`QUEUED` → `RUNNING` → `FINISHED` / `CANCELLED`，取消经过 `CANCELLING`。完整契约见 [`openapi.json`](openapi.json)。
 
@@ -125,25 +137,23 @@ make up                   # 构建并启动 backend / worker / frontend 及依�
 backend/
   src/test_lens/
     main.py            FastAPI 入口、lifespan、异常处理注册
-    config.py          pydantic-settings 配置（含 v1 运行时参数）
-    models.py          SQLAlchemy 模型（targets/suites/runs/trials/attempts/artifacts/reports）
-    schemas.py         Pydantic 请求/响应模型（冻结 /api/v1 契约）
-    application.py     修订保存、运行创建/取消、查询、附件与报告读取
-    worker.py          租约领取、续租、派发、提交、回收、封存、监督循环
-    executor.py        隔离试验子进程（JSON Lines 协议）
-    adapters.py        sandbox 模拟目标操作
-    storage.py         RustFS / S3 封装
-    tasks.py           Taskiq broker 与唤醒任务
-    domain/            纯函数：编译校验、判定、汇总、报告渲染、注册表
-    api/               health 与 /api/v1 路由
-    export_openapi.py  导出 openapi.json
-  migrations/          Alembic 迁移（002 为 v1 领域表与触发器）
+    config.py          pydantic-settings 配置
+    tasks.py           Taskiq 入口与唤醒提示
+    catalog/           被测资产：System / Build / Environment
+    suites/            测试资产：Suite / SuiteVersion、操作契约与运行编译
+    execution/         执行：Run / Trial / Attempt / Artifact、租约调度、Worker、适配器、子进程
+    evaluation/        评测结果：Observation / TrialResult / Summary、纯函数判定与导入校验
+    reporting/         对比与报告：Comparison / GatePolicy / GateDecision / Report、Markdown 渲染
+    shared/            db、clock、ids、errors、storage、task_broker 等共享基础设施
+    api/               health 与 /api/v1 路由装配
+  migrations/          Alembic 迁移（003 为 v2 上下文表与触发器）
   tests/               pytest 集成测试 + 契约样例夹具
 frontend/
-  src/routes/          TanStack Router 文件路由（概览、目标、测试集、运行列表、运行详情）
+  src/routes/          TanStack Router 文件路由（概览、被测系统、运行环境、测试集、运行、导入评测、运行详情）
   src/api/             openapi-fetch 客户端与生成的 schema.d.ts
   src/components/ui/   shadcn/ui 组件
-docs/architecture.md   架构、选型、决策与边界
+docs/architecture.md   架构、选型与实现说明
+docs/domain-design.md  领域设计
 compose.yaml           postgres / redis / rustfs / backend / worker / frontend
 openapi.json           由后端导出的 API 契约
 ```
@@ -157,10 +167,11 @@ openapi.json           由后端导出的 API 契约
 
 ## 路线图
 
-- [x] 评测领域模型：目标、测试集、运行、试验、尝试、附件与报告
-- [x] Worker 租约调度、live 子进程执行与 import 事实导入
-- [x] 判定/汇总纯函数与测试/分析双报告
-- [ ] 浏览器 / 模型客户端真实接入、HTTP 目标 profile 配置
+- [x] 领域上下文重构：被测资产、测试资产、执行、评测结果、对比与报告
+- [x] Worker 租约调度、live 子进程执行、同步导入评测
+- [x] 纯函数判定/汇总、默认门禁策略与测试/分析双报告
+- [x] 前端按业务任务组织：被测系统/构建、运行环境、测试集版本、实时运行、独立导入入口
+- [ ] 浏览器 / 模型客户端真实接入、HTTP 环境适配器配置
 - [ ] 孤立附件定时清理、结构化日志、指标与链路追踪
 - [ ] 鉴权与权限、限流
 - [ ] CI 流水线（测试 / 类型检查 / 镜像构建）

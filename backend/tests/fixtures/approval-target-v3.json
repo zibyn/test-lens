@@ -1,9 +1,0 @@
-{
-  "id": "checkout",
-  "expected_rev": 2,
-  "spec": {
-    "name": "checkout",
-    "profile": "sandbox",
-    "build": "v3"
-  }
-}

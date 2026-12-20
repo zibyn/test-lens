@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "团队测试与测评 API",
-    "version": "1.0.0"
+    "version": "2.0.0"
   },
   "servers": [
     {
@@ -41,52 +41,13 @@
         }
       }
     },
-    "/api/v1/targets": {
-      "post": {
-        "tags": [
-          "targets"
-        ],
-        "summary": "Save Target",
-        "operationId": "save_target_api_v1_targets_post",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SaveTarget"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Ref"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "请求失败，按 code 处理",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      },
+    "/api/v1/systems": {
       "get": {
         "tags": [
-          "targets"
+          "catalog"
         ],
-        "summary": "List Targets",
-        "operationId": "list_targets_api_v1_targets_get",
+        "summary": "List Systems",
+        "operationId": "list_systems_api_v1_systems_get",
         "parameters": [
           {
             "name": "offset",
@@ -110,23 +71,6 @@
               "default": 50,
               "title": "Limit"
             }
-          },
-          {
-            "name": "id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Id"
-            }
           }
         ],
         "responses": {
@@ -135,7 +79,46 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TargetList"
+                  "$ref": "#/components/schemas/SystemList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Create System",
+        "operationId": "create_system_api_v1_systems_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SystemCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/System"
                 }
               }
             }
@@ -153,32 +136,22 @@
         }
       }
     },
-    "/api/v1/targets/{id}/{rev}": {
+    "/api/v1/systems/{system_id}": {
       "get": {
         "tags": [
-          "targets"
+          "catalog"
         ],
-        "summary": "Get Target",
-        "operationId": "get_target_api_v1_targets__id___rev__get",
+        "summary": "Get System",
+        "operationId": "get_system_api_v1_systems__system_id__get",
         "parameters": [
           {
-            "name": "id",
+            "name": "system_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-              "title": "Id"
-            }
-          },
-          {
-            "name": "rev",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "title": "Rev"
+              "title": "System Id"
             }
           }
         ],
@@ -188,7 +161,323 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TargetRevision"
+                  "$ref": "#/components/schemas/System"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Update System",
+        "operationId": "update_system_api_v1_systems__system_id__patch",
+        "parameters": [
+          {
+            "name": "system_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "System Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SystemPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/System"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/systems/{system_id}/builds": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "List Builds",
+        "operationId": "list_builds_api_v1_systems__system_id__builds_get",
+        "parameters": [
+          {
+            "name": "system_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "System Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Create Build",
+        "operationId": "create_build_api_v1_systems__system_id__builds_post",
+        "parameters": [
+          {
+            "name": "system_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "System Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuildCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Build"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/environments": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "List Environments",
+        "operationId": "list_environments_api_v1_environments_get",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Create Environment",
+        "operationId": "create_environment_api_v1_environments_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/suites/{suite_id}/versions": {
+      "post": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "Save Suite Version",
+        "operationId": "save_suite_version_api_v1_suites__suite_id__versions_post",
+        "parameters": [
+          {
+            "name": "suite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Suite Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveSuiteVersion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuiteVersionRef"
                 }
               }
             }
@@ -207,45 +496,6 @@
       }
     },
     "/api/v1/suites": {
-      "post": {
-        "tags": [
-          "suites"
-        ],
-        "summary": "Save Suite",
-        "operationId": "save_suite_api_v1_suites_post",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SaveSuite"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Ref"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "请求失败，按 code 处理",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      },
       "get": {
         "tags": [
           "suites"
@@ -275,23 +525,6 @@
               "default": 50,
               "title": "Limit"
             }
-          },
-          {
-            "name": "id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Id"
-            }
           }
         ],
         "responses": {
@@ -318,32 +551,22 @@
         }
       }
     },
-    "/api/v1/suites/{id}/{rev}": {
+    "/api/v1/suites/{suite_id}": {
       "get": {
         "tags": [
           "suites"
         ],
         "summary": "Get Suite",
-        "operationId": "get_suite_api_v1_suites__id___rev__get",
+        "operationId": "get_suite_api_v1_suites__suite_id__get",
         "parameters": [
           {
-            "name": "id",
+            "name": "suite_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-              "title": "Id"
-            }
-          },
-          {
-            "name": "rev",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "title": "Rev"
+              "title": "Suite Id"
             }
           }
         ],
@@ -353,7 +576,60 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuiteRevision"
+                  "$ref": "#/components/schemas/SuiteDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/suites/{suite_id}/versions/{version}": {
+      "get": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "Get Suite Version",
+        "operationId": "get_suite_version_api_v1_suites__suite_id__versions__version__get",
+        "parameters": [
+          {
+            "name": "suite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Suite Id"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuiteVersion"
                 }
               }
             }
@@ -374,10 +650,10 @@
     "/api/v1/runs": {
       "post": {
         "tags": [
-          "runs"
+          "execution"
         ],
-        "summary": "Start Run",
-        "operationId": "start_run_api_v1_runs_post",
+        "summary": "Start Live Run",
+        "operationId": "start_live_run_api_v1_runs_post",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -396,7 +672,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/StartRun"
+                "$ref": "#/components/schemas/LiveRunRequest"
               }
             }
           }
@@ -426,7 +702,7 @@
       },
       "get": {
         "tags": [
-          "runs"
+          "execution"
         ],
         "summary": "List Runs",
         "operationId": "list_runs_api_v1_runs_get",
@@ -515,7 +791,7 @@
     "/api/v1/runs/{run_id}": {
       "get": {
         "tags": [
-          "runs"
+          "execution"
         ],
         "summary": "Get Run",
         "operationId": "get_run_api_v1_runs__run_id__get",
@@ -558,7 +834,7 @@
     "/api/v1/runs/{run_id}/cancel": {
       "post": {
         "tags": [
-          "runs"
+          "execution"
         ],
         "summary": "Cancel Run",
         "operationId": "cancel_run_api_v1_runs__run_id__cancel_post",
@@ -601,7 +877,7 @@
     "/api/v1/runs/{run_id}/trials": {
       "get": {
         "tags": [
-          "runs"
+          "execution"
         ],
         "summary": "List Trials",
         "operationId": "list_trials_api_v1_runs__run_id__trials_get",
@@ -680,10 +956,151 @@
         }
       }
     },
+    "/api/v1/trials/{trial_id}": {
+      "get": {
+        "tags": [
+          "execution"
+        ],
+        "summary": "Get Trial",
+        "operationId": "get_trial_api_v1_trials__trial_id__get",
+        "parameters": [
+          {
+            "name": "trial_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Trial Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/artifacts/{artifact_id}": {
+      "get": {
+        "tags": [
+          "execution"
+        ],
+        "summary": "Get Artifact",
+        "operationId": "get_artifact_api_v1_artifacts__artifact_id__get",
+        "parameters": [
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Artifact Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/import": {
+      "post": {
+        "tags": [
+          "evaluation"
+        ],
+        "summary": "Import Run",
+        "operationId": "import_run_api_v1_runs_import_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs/{run_id}/summary": {
       "get": {
         "tags": [
-          "runs"
+          "evaluation"
         ],
         "summary": "Get Summary",
         "operationId": "get_summary_api_v1_runs__run_id__summary_get",
@@ -723,10 +1140,106 @@
         }
       }
     },
+    "/api/v1/runs/{run_id}/comparisons": {
+      "post": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Create Comparison",
+        "operationId": "create_comparison_api_v1_runs__run_id__comparisons_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompareResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/gate-decision": {
+      "get": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Get Gate Decision",
+        "operationId": "get_gate_decision_api_v1_runs__run_id__gate_decision_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateDecision"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs/{run_id}/reports/{kind}": {
       "get": {
         "tags": [
-          "runs"
+          "reporting"
         ],
         "summary": "Get Report",
         "operationId": "get_report_api_v1_runs__run_id__reports__kind__get",
@@ -771,93 +1284,6 @@
             "description": "请求失败，按 code 处理",
             "content": {
               "text/markdown": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/trials/{trial_id}": {
-      "get": {
-        "tags": [
-          "trials"
-        ],
-        "summary": "Get Trial",
-        "operationId": "get_trial_api_v1_trials__trial_id__get",
-        "parameters": [
-          {
-            "name": "trial_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-              "title": "Trial Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Detail"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "请求失败，按 code 处理",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/artifacts/{artifact_id}": {
-      "get": {
-        "tags": [
-          "artifacts"
-        ],
-        "summary": "Get Artifact",
-        "operationId": "get_artifact_api_v1_artifacts__artifact_id__get",
-        "parameters": [
-          {
-            "name": "artifact_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-              "title": "Artifact Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功",
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "请求失败，按 code 处理",
-            "content": {
-              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
@@ -995,6 +1421,133 @@
         ],
         "title": "AttemptState"
       },
+      "Build": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "system_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "System Id"
+          },
+          "build": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Build"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "system_id",
+          "build",
+          "commit",
+          "created_ms"
+        ],
+        "title": "Build"
+      },
+      "BuildCreate": {
+        "properties": {
+          "build": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Build"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "build"
+        ],
+        "title": "BuildCreate"
+      },
+      "BuildList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Build"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "BuildList"
+      },
+      "BuildRef": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "build": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Build"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "build",
+          "commit"
+        ],
+        "title": "BuildRef"
+      },
       "Case": {
         "properties": {
           "id": {
@@ -1114,6 +1667,82 @@
         ],
         "title": "CheckResult"
       },
+      "CompareRequest": {
+        "properties": {
+          "basis_run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Basis Run Id"
+          },
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version",
+            "default": "v1"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "basis_run_id"
+        ],
+        "title": "CompareRequest"
+      },
+      "CompareResult": {
+        "properties": {
+          "comparison": {
+            "$ref": "#/components/schemas/Comparison"
+          },
+          "gate_decision": {
+            "$ref": "#/components/schemas/GateDecision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "comparison",
+          "gate_decision"
+        ],
+        "title": "CompareResult"
+      },
+      "Comparison": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "basis_run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Basis Run Id"
+          },
+          "comparison_sha": {
+            "type": "string",
+            "title": "Comparison Sha"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/Delta"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "created_ms": {
+            "type": "integer",
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "basis_run_id",
+          "comparison_sha",
+          "changes",
+          "created_ms"
+        ],
+        "title": "Comparison"
+      },
       "Counts": {
         "properties": {
           "planned": {
@@ -1178,22 +1807,10 @@
             "title": "Row Id"
           },
           "before": {
-            "type": "string",
-            "enum": [
-              "STABLE",
-              "UNSTABLE",
-              "INCOMPLETE"
-            ],
-            "title": "Before"
+            "$ref": "#/components/schemas/Stability"
           },
           "after": {
-            "type": "string",
-            "enum": [
-              "STABLE",
-              "UNSTABLE",
-              "INCOMPLETE"
-            ],
-            "title": "After"
+            "$ref": "#/components/schemas/Stability"
           }
         },
         "additionalProperties": false,
@@ -1206,49 +1823,126 @@
         ],
         "title": "Delta"
       },
-      "Detail": {
+      "Environment": {
         "properties": {
-          "trial": {
-            "$ref": "#/components/schemas/Trial"
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
           },
-          "row": {
-            "$ref": "#/components/schemas/Row"
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
           },
-          "result": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Result"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "adapter": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Adapter"
           },
-          "attempts": {
-            "items": {
-              "$ref": "#/components/schemas/Attempt"
-            },
-            "type": "array",
-            "title": "Attempts"
+          "config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config"
           },
-          "artifacts": {
-            "items": {
-              "$ref": "#/components/schemas/Artifact"
-            },
-            "type": "array",
-            "title": "Artifacts"
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "trial",
-          "row",
-          "result",
-          "attempts",
-          "artifacts"
+          "id",
+          "name",
+          "adapter",
+          "config",
+          "created_ms"
         ],
-        "title": "Detail"
+        "title": "Environment"
+      },
+      "EnvironmentCreate": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "adapter": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Adapter"
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "adapter"
+        ],
+        "title": "EnvironmentCreate"
+      },
+      "EnvironmentList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Environment"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "EnvironmentList"
+      },
+      "EnvironmentRef": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "adapter": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Adapter"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "adapter"
+        ],
+        "title": "EnvironmentRef"
       },
       "Error": {
         "properties": {
@@ -1287,6 +1981,41 @@
           "retryable"
         ],
         "title": "Error"
+      },
+      "GateConclusion": {
+        "type": "string",
+        "enum": [
+          "BLOCKED",
+          "INCOMPLETE",
+          "REGRESSION",
+          "FAILED",
+          "CLEAR"
+        ],
+        "title": "GateConclusion"
+      },
+      "GateDecision": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/GateConclusion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "policy_version",
+          "decision"
+        ],
+        "title": "GateDecision"
       },
       "HealthCheck": {
         "properties": {
@@ -1337,6 +2066,138 @@
         ],
         "title": "HealthResponse"
       },
+      "ImportRunRequest": {
+        "properties": {
+          "system_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "System Id"
+          },
+          "build_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Build Id"
+          },
+          "suite": {
+            "$ref": "#/components/schemas/SuiteRef"
+          },
+          "repeats": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeats"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelectionAll"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionSelected"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionFailed"
+              }
+            ],
+            "title": "Selection",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "all": "#/components/schemas/SelectionAll",
+                "failed": "#/components/schemas/SelectionFailed",
+                "selected": "#/components/schemas/SelectionSelected"
+              }
+            }
+          },
+          "source_label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Label"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/Observation"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Observations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "system_id",
+          "build_id",
+          "suite",
+          "repeats",
+          "selection",
+          "source_label",
+          "observations"
+        ],
+        "title": "ImportRunRequest"
+      },
+      "LiveRunRequest": {
+        "properties": {
+          "system_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "System Id"
+          },
+          "build_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Build Id"
+          },
+          "environment_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Environment Id"
+          },
+          "suite": {
+            "$ref": "#/components/schemas/SuiteRef"
+          },
+          "repeats": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeats"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelectionAll"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionSelected"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionFailed"
+              }
+            ],
+            "title": "Selection",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "all": "#/components/schemas/SelectionAll",
+                "failed": "#/components/schemas/SelectionFailed",
+                "selected": "#/components/schemas/SelectionSelected"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "system_id",
+          "build_id",
+          "environment_id",
+          "suite",
+          "repeats",
+          "selection"
+        ],
+        "title": "LiveRunRequest"
+      },
       "Observation": {
         "properties": {
           "case_id": {
@@ -1376,27 +2237,6 @@
           "facts"
         ],
         "title": "Observation"
-      },
-      "Ref": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Id"
-          },
-          "rev": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Rev"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "rev"
-        ],
-        "title": "Ref"
       },
       "Result": {
         "properties": {
@@ -1484,28 +2324,64 @@
           "state": {
             "$ref": "#/components/schemas/RunState"
           },
-          "target": {
-            "$ref": "#/components/schemas/Ref"
+          "system": {
+            "$ref": "#/components/schemas/SystemRef"
+          },
+          "build": {
+            "$ref": "#/components/schemas/BuildRef"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvironmentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "suite": {
-            "$ref": "#/components/schemas/Ref"
+            "$ref": "#/components/schemas/SuiteSnapshot"
           },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "live",
-              "import"
+          "selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelectionAll"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionSelected"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionFailed"
+              }
             ],
-            "title": "Mode"
+            "title": "Selection",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "all": "#/components/schemas/SelectionAll",
+                "failed": "#/components/schemas/SelectionFailed",
+                "selected": "#/components/schemas/SelectionSelected"
+              }
+            }
           },
-          "scope": {
-            "type": "string",
-            "enum": [
-              "all",
-              "selected",
-              "failed"
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SourceLive"
+              },
+              {
+                "$ref": "#/components/schemas/SourceImported"
+              }
             ],
-            "title": "Scope"
+            "title": "Source",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "imported": "#/components/schemas/SourceImported",
+                "live": "#/components/schemas/SourceLive"
+              }
+            }
           },
           "repeats": {
             "type": "integer",
@@ -1523,30 +2399,6 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Settled"
-          },
-          "basis_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Basis Id"
-          },
-          "parent_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Parent Id"
           },
           "created_ms": {
             "type": "integer",
@@ -1570,15 +2422,15 @@
         "required": [
           "id",
           "state",
-          "target",
+          "system",
+          "build",
+          "environment",
           "suite",
-          "mode",
-          "scope",
+          "selection",
+          "source",
           "repeats",
           "expected",
           "settled",
-          "basis_id",
-          "parent_id",
           "created_ms",
           "ended_ms"
         ],
@@ -1618,55 +2470,24 @@
         ],
         "title": "RunState"
       },
-      "SaveSuite": {
+      "SaveSuiteVersion": {
         "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Id"
-          },
-          "expected_rev": {
+          "expected_version": {
             "type": "integer",
             "minimum": 0.0,
-            "title": "Expected Rev"
+            "title": "Expected Version"
           },
           "spec": {
-            "$ref": "#/components/schemas/Suite"
+            "$ref": "#/components/schemas/SuiteDefinition"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "id",
-          "expected_rev",
+          "expected_version",
           "spec"
         ],
-        "title": "SaveSuite"
-      },
-      "SaveTarget": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Id"
-          },
-          "expected_rev": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Expected Rev"
-          },
-          "spec": {
-            "$ref": "#/components/schemas/Target"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "expected_rev",
-          "spec"
-        ],
-        "title": "SaveTarget"
+        "title": "SaveSuiteVersion"
       },
       "Score": {
         "properties": {
@@ -1740,7 +2561,43 @@
         ],
         "title": "ScoreCheck"
       },
-      "Selection": {
+      "SelectionAll": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "all",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "SelectionAll"
+      },
+      "SelectionFailed": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "failed",
+            "title": "Kind"
+          },
+          "parent_run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Parent Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "parent_run_id"
+        ],
+        "title": "SelectionFailed"
+      },
+      "SelectionPair": {
         "properties": {
           "case_id": {
             "type": "string",
@@ -1759,106 +2616,77 @@
           "case_id",
           "row_id"
         ],
-        "title": "Selection"
+        "title": "SelectionPair"
       },
-      "StartRun": {
+      "SelectionSelected": {
         "properties": {
-          "target": {
-            "$ref": "#/components/schemas/Ref"
-          },
-          "suite": {
-            "$ref": "#/components/schemas/Ref"
-          },
-          "repeats": {
-            "type": "integer",
-            "maximum": 10.0,
-            "minimum": 1.0,
-            "title": "Repeats"
-          },
-          "mode": {
+          "kind": {
             "type": "string",
-            "enum": [
-              "live",
-              "import"
-            ],
-            "title": "Mode"
+            "const": "selected",
+            "title": "Kind"
           },
-          "scope": {
-            "type": "string",
-            "enum": [
-              "all",
-              "selected",
-              "failed"
-            ],
-            "title": "Scope"
-          },
-          "selection": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/Selection"
-                },
-                "type": "array",
-                "maxItems": 1000,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Selection"
-          },
-          "basis_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Basis Id"
-          },
-          "parent_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Parent Id"
-          },
-          "observations": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/Observation"
-                },
-                "type": "array",
-                "maxItems": 1000,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Observations"
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/SelectionPair"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Pairs"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "target",
-          "suite",
-          "repeats",
-          "mode",
-          "scope"
+          "kind",
+          "pairs"
         ],
-        "title": "StartRun"
+        "title": "SelectionSelected"
+      },
+      "SourceImported": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "imported",
+            "title": "Kind"
+          },
+          "source_label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "source_label"
+        ],
+        "title": "SourceImported"
+      },
+      "SourceLive": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "live",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "SourceLive"
+      },
+      "Stability": {
+        "type": "string",
+        "enum": [
+          "STABLE",
+          "UNSTABLE",
+          "INCOMPLETE"
+        ],
+        "title": "Stability"
       },
       "Step": {
         "properties": {
@@ -1928,7 +2756,7 @@
         ],
         "title": "Step"
       },
-      "Suite": {
+      "SuiteDefinition": {
         "properties": {
           "name": {
             "type": "string",
@@ -1951,13 +2779,54 @@
           "name",
           "cases"
         ],
-        "title": "Suite"
+        "title": "SuiteDefinition"
+      },
+      "SuiteDetail": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "latest_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Latest Version"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/SuiteVersionSummary"
+            },
+            "type": "array",
+            "title": "Versions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "created_ms",
+          "name",
+          "latest_version",
+          "versions"
+        ],
+        "title": "SuiteDetail"
       },
       "SuiteList": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/SuiteRevision"
+              "$ref": "#/components/schemas/SuiteListItem"
             },
             "type": "array",
             "title": "Items"
@@ -1976,20 +2845,22 @@
         ],
         "title": "SuiteList"
       },
-      "SuiteRevision": {
+      "SuiteListItem": {
         "properties": {
           "id": {
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
             "title": "Id"
           },
-          "rev": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "latest_version": {
             "type": "integer",
             "minimum": 1.0,
-            "title": "Rev"
-          },
-          "spec": {
-            "$ref": "#/components/schemas/Suite"
+            "title": "Latest Version"
           },
           "created_ms": {
             "type": "integer",
@@ -2001,11 +2872,144 @@
         "type": "object",
         "required": [
           "id",
-          "rev",
+          "name",
+          "latest_version",
+          "created_ms"
+        ],
+        "title": "SuiteListItem"
+      },
+      "SuiteRef": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "SuiteRef"
+      },
+      "SuiteSnapshot": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "name"
+        ],
+        "title": "SuiteSnapshot"
+      },
+      "SuiteVersion": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/SuiteDefinition"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version",
           "spec",
           "created_ms"
         ],
-        "title": "SuiteRevision"
+        "title": "SuiteVersion"
+      },
+      "SuiteVersionRef": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "SuiteVersionRef"
+      },
+      "SuiteVersionSummary": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "case_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Case Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "name",
+          "created_ms",
+          "case_count"
+        ],
+        "title": "SuiteVersionSummary"
       },
       "Summary": {
         "properties": {
@@ -2013,18 +3017,6 @@
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
             "title": "Run Id"
-          },
-          "basis_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Basis Id"
           },
           "totals": {
             "$ref": "#/components/schemas/Counts"
@@ -2036,30 +3028,12 @@
             "type": "object",
             "title": "By Case"
           },
-          "changes": {
-            "items": {
-              "$ref": "#/components/schemas/Delta"
-            },
-            "type": "array",
-            "title": "Changes"
-          },
           "scores": {
             "items": {
               "$ref": "#/components/schemas/Score"
             },
             "type": "array",
             "title": "Scores"
-          },
-          "decision": {
-            "type": "string",
-            "enum": [
-              "BLOCKED",
-              "INCOMPLETE",
-              "REGRESSION",
-              "FAILED",
-              "CLEAR"
-            ],
-            "title": "Decision"
           },
           "metric_version": {
             "type": "string",
@@ -2071,48 +3045,76 @@
         "type": "object",
         "required": [
           "run_id",
-          "basis_id",
           "totals",
           "by_case",
-          "changes",
           "scores",
-          "decision",
           "metric_version"
         ],
         "title": "Summary"
       },
-      "Target": {
+      "System": {
         "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
           "name": {
             "type": "string",
             "minLength": 1,
             "title": "Name"
           },
-          "profile": {
+          "description": {
             "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Profile"
+            "title": "Description"
           },
-          "build": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Build"
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "id",
           "name",
-          "profile",
-          "build"
+          "description",
+          "created_ms"
         ],
-        "title": "Target"
+        "title": "System"
       },
-      "TargetList": {
+      "SystemCreate": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "SystemCreate"
+      },
+      "SystemList": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/TargetRevision"
+              "$ref": "#/components/schemas/System"
             },
             "type": "array",
             "title": "Items"
@@ -2129,38 +3131,58 @@
           "items",
           "total"
         ],
-        "title": "TargetList"
+        "title": "SystemList"
       },
-      "TargetRevision": {
+      "SystemPatch": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SystemPatch"
+      },
+      "SystemRef": {
         "properties": {
           "id": {
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
             "title": "Id"
           },
-          "rev": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Rev"
-          },
-          "spec": {
-            "$ref": "#/components/schemas/Target"
-          },
-          "created_ms": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Created Ms"
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
-          "rev",
-          "spec",
-          "created_ms"
+          "name"
         ],
-        "title": "TargetRevision"
+        "title": "SystemRef"
       },
       "Trial": {
         "properties": {
@@ -2235,6 +3257,50 @@
           "reason"
         ],
         "title": "Trial"
+      },
+      "TrialDetail": {
+        "properties": {
+          "trial": {
+            "$ref": "#/components/schemas/Trial"
+          },
+          "row": {
+            "$ref": "#/components/schemas/Row"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Result"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/Attempt"
+            },
+            "type": "array",
+            "title": "Attempts"
+          },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "trial",
+          "row",
+          "result",
+          "attempts",
+          "artifacts"
+        ],
+        "title": "TrialDetail"
       },
       "TrialList": {
         "properties": {

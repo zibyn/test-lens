@@ -1,7 +1,7 @@
 import pytest
 from httpx import AsyncClient
 
-from test_lens import storage
+from test_lens.shared import storage
 
 
 async def test_health_reports_all_dependencies_ok(client: AsyncClient) -> None:

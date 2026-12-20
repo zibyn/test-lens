@@ -1,9 +1,0 @@
-{
-  "id": "chatbot",
-  "expected_rev": 0,
-  "spec": {
-    "name": "chatbot",
-    "profile": "sandbox",
-    "build": "v1"
-  }
-}

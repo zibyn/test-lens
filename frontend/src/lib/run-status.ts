@@ -2,15 +2,15 @@ import type { components } from '@/api/schema'
 
 export type Run = components['schemas']['Run']
 export type RunState = components['schemas']['RunState']
-export type RunMode = Run['mode']
-export type RunScope = Run['scope']
+export type RunSelection = Run['selection']
+export type RunSource = Run['source']
 export type Verdict = components['schemas']['Verdict']
-export type Decision = components['schemas']['Summary']['decision']
+export type Decision = components['schemas']['GateConclusion']
+export type Stability = components['schemas']['Stability']
 export type Trial = components['schemas']['Trial']
 export type TrialState = components['schemas']['TrialState']
 export type AttemptState = components['schemas']['AttemptState']
 export type CheckStatus = components['schemas']['CheckResult']['status']
-export type RowState = components['schemas']['Delta']['before']
 
 export type BadgeVariant =
   | 'default'
@@ -69,21 +69,38 @@ export const checkStatusMeta: Record<CheckStatus, BadgeMeta> = {
   UNSCORED: { label: '未评分', variant: 'secondary' },
 }
 
-export const rowStateMeta: Record<RowState, BadgeMeta> = {
+export const rowStateMeta: Record<Stability, BadgeMeta> = {
   STABLE: { label: '稳定', variant: 'success' },
   UNSTABLE: { label: '不稳定', variant: 'destructive' },
   INCOMPLETE: { label: '不完整', variant: 'warning' },
 }
 
-export const modeLabels: Record<RunMode, string> = {
-  live: '实时',
-  import: '导入',
-}
-
-export const scopeLabels: Record<RunScope, string> = {
+export const selectionKindLabels: Record<RunSelection['kind'], string> = {
   all: '全部',
   selected: '选定行',
   failed: '失败复跑',
+}
+
+export const sourceKindLabels: Record<RunSource['kind'], string> = {
+  live: '实时执行',
+  imported: '导入评测',
+}
+
+export function selectionLabel(selection: RunSelection): string {
+  if (selection.kind === 'selected') {
+    return `${selectionKindLabels.selected}（${selection.pairs.length} 行）`
+  }
+  if (selection.kind === 'failed') {
+    return selectionKindLabels.failed
+  }
+  return selectionKindLabels.all
+}
+
+export function sourceLabel(source: RunSource): string {
+  if (source.kind === 'imported') {
+    return `导入（${source.source_label}）`
+  }
+  return sourceKindLabels.live
 }
 
 export const countHelp = {
