@@ -9,18 +9,18 @@ import { PageHeader } from '@/components/page-header'
 import { RunLink } from '@/components/run-link'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '@/components/ui/field'
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
@@ -30,35 +30,32 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { formatMs, shortId } from '@/lib/format'
-import { groupRevisions, latestRevOf } from '@/lib/revisions'
 import {
   activePollInterval,
   isActive,
-  modeLabels,
   runStateMeta,
-  scopeLabels,
-  type RunMode,
-  type RunScope,
+  selectionLabel,
+  sourceLabel,
+  type Run,
+  type RunSelection,
   type RunState,
 } from '@/lib/run-status'
 
-type StartRun = components['schemas']['StartRun']
-type Selection = components['schemas']['Selection']
-type Observation = components['schemas']['Observation']
-type Run = components['schemas']['Run']
+type LiveRunRequest = components['schemas']['LiveRunRequest']
+type SuiteVersion = components['schemas']['SuiteVersion']
+
+type SelectionKind = RunSelection['kind']
 type RunField =
-  | 'targetId'
-  | 'targetRev'
+  | 'systemId'
+  | 'buildId'
+  | 'environmentId'
   | 'suiteId'
-  | 'suiteRev'
+  | 'suiteVersion'
   | 'repeats'
-  | 'scope'
   | 'selection'
   | 'parentId'
-  | 'observations'
-  | 'basisId'
 
 interface SelectionRow {
   caseId: string
@@ -68,18 +65,15 @@ interface SelectionRow {
 }
 
 const RUNS_PAGE_SIZE = 50
-
 const FIELD_IDS: Record<RunField, string> = {
-  targetId: 'run-target-id',
-  targetRev: 'run-target-rev',
-  suiteId: 'run-suite-id',
-  suiteRev: 'run-suite-rev',
+  systemId: 'run-system',
+  buildId: 'run-build',
+  environmentId: 'run-environment',
+  suiteId: 'run-suite',
+  suiteVersion: 'run-suite-version',
   repeats: 'run-repeats',
-  scope: 'run-scope',
   selection: 'run-selection',
-  parentId: 'run-parent-id',
-  observations: 'run-observations',
-  basisId: 'run-basis-id',
+  parentId: 'run-parent',
 }
 
 export const Route = createFileRoute('/runs/')({ component: RunsPage })
@@ -92,44 +86,14 @@ function newIdempotencyKey(): string {
 }
 
 function mapServerField(field: string): RunField | null {
-  if (
-    field === 'selection' ||
-    field.startsWith('selection[') ||
-    field.startsWith('selection.')
-  ) {
-    return 'selection'
-  }
-  if (
-    field === 'observations' ||
-    field.startsWith('observations[') ||
-    field.startsWith('observations.')
-  ) {
-    return 'observations'
-  }
-  if (field === 'parent_id') {
-    return 'parentId'
-  }
-  if (field === 'basis_id') {
-    return 'basisId'
-  }
-  if (field === 'repeats') {
-    return 'repeats'
-  }
-  if (field === 'scope') {
-    return 'scope'
-  }
-  if (field === 'target' || field.startsWith('target.')) {
-    return 'targetId'
-  }
-  if (field === 'suite' || field.startsWith('suite.')) {
-    return 'suiteId'
-  }
+  if (field === 'system_id') return 'systemId'
+  if (field === 'build_id') return 'buildId'
+  if (field === 'environment_id') return 'environmentId'
+  if (field === 'suite' || field.startsWith('suite.')) return 'suiteId'
+  if (field === 'repeats') return 'repeats'
+  if (field === 'selection.parent_run_id') return 'parentId'
+  if (field === 'selection' || field.startsWith('selection.')) return 'selection'
   return null
-}
-
-function describedBy(...ids: Array<string | false | null | undefined>): string | undefined {
-  const present = ids.filter((id): id is string => Boolean(id))
-  return present.length > 0 ? present.join(' ') : undefined
 }
 
 function rowSummaryOf(values: Record<string, boolean | number | string | null>): string {
@@ -138,82 +102,108 @@ function rowSummaryOf(values: Record<string, boolean | number | string | null>):
     .join(' · ')
 }
 
-function compareSelection(a: Selection, b: Selection): number {
-  if (a.case_id !== b.case_id) {
-    return a.case_id < b.case_id ? -1 : 1
-  }
-  if (a.row_id !== b.row_id) {
-    return a.row_id < b.row_id ? -1 : 1
-  }
-  return 0
+function describeSelection(kind: SelectionKind): string {
+  if (kind === 'all') return '全部用例行'
+  if (kind === 'selected') return '选定用例行'
+  return '失败复跑'
 }
 
 function RunsPage() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
-  const [targetId, setTargetId] = useState('')
-  const [targetRev, setTargetRev] = useState('')
+  const [systemId, setSystemId] = useState('')
+  const [buildId, setBuildId] = useState('')
+  const [environmentId, setEnvironmentId] = useState('')
   const [suiteId, setSuiteId] = useState('')
-  const [suiteRev, setSuiteRev] = useState('')
+  const [suiteVersion, setSuiteVersion] = useState('')
   const [repeats, setRepeats] = useState('1')
-  const [mode, setMode] = useState<RunMode>('live')
-  const [scope, setScope] = useState<RunScope>('all')
+  const [selectionKind, setSelectionKind] = useState<SelectionKind>('all')
   const [selectionKeys, setSelectionKeys] = useState<string[]>([])
-  const [basisId, setBasisId] = useState('')
-  const [parentId, setParentId] = useState('')
-  const [observationsJson, setObservationsJson] = useState('')
+  const [parentRunId, setParentRunId] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RunField, string>>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [offset, setOffset] = useState(0)
   const [stateFilter, setStateFilter] = useState<RunState | ''>('')
   const pendingKeyRef = useRef<{ body: string; key: string } | null>(null)
 
-  const targets = useQuery({
-    queryKey: ['targets'],
+  const systems = useQuery({
+    queryKey: ['systems'],
     queryFn: async () =>
-      unwrap(await api.GET('/api/v1/targets', { params: { query: { limit: 100 } } })),
+      unwrap(await api.GET('/api/v1/systems', { params: { query: { limit: 100 } } })),
   })
-
+  const environments = useQuery({
+    queryKey: ['environments'],
+    queryFn: async () =>
+      unwrap(await api.GET('/api/v1/environments', { params: { query: { limit: 100 } } })),
+  })
   const suites = useQuery({
     queryKey: ['suites'],
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/suites', { params: { query: { limit: 100 } } })),
   })
 
-  const targetGroups = useMemo(
-    () => groupRevisions(targets.data?.items ?? []),
-    [targets.data],
-  )
-  const suiteGroups = useMemo(() => groupRevisions(suites.data?.items ?? []), [suites.data])
-  const targetIds = useMemo(() => Array.from(targetGroups.keys()), [targetGroups])
-  const suiteIds = useMemo(() => Array.from(suiteGroups.keys()), [suiteGroups])
+  const systemIds = systems.data?.items.map((item) => item.id) ?? []
+  const environmentIds = environments.data?.items.map((item) => item.id) ?? []
+  const suiteIds = suites.data?.items.map((item) => item.id) ?? []
+  const effectiveSystemId = systemIds.includes(systemId) ? systemId : (systemIds[0] ?? '')
+  const effectiveEnvironmentId = environmentIds.includes(environmentId)
+    ? environmentId
+    : (environmentIds[0] ?? '')
+  const effectiveSuiteId = suiteIds.includes(suiteId) ? suiteId : (suiteIds[0] ?? '')
 
-  const effectiveTargetId = targetGroups.has(targetId) ? targetId : (targetIds[0] ?? '')
-  const effectiveTargetRevisions = targetGroups.get(effectiveTargetId) ?? []
-  const effectiveTargetRev = effectiveTargetRevisions.some(
-    (revision) => String(revision.rev) === targetRev,
-  )
-    ? targetRev
-    : String(latestRevOf(effectiveTargetRevisions) ?? '')
-  const effectiveSuiteId = suiteGroups.has(suiteId) ? suiteId : (suiteIds[0] ?? '')
-  const effectiveSuiteRevisions = suiteGroups.get(effectiveSuiteId) ?? []
-  const effectiveSuiteRev = effectiveSuiteRevisions.some(
-    (revision) => String(revision.rev) === suiteRev,
-  )
-    ? suiteRev
-    : String(latestRevOf(effectiveSuiteRevisions) ?? '')
+  const buildsQuery = useQuery({
+    queryKey: ['systems', effectiveSystemId, 'builds'],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/systems/{system_id}/builds', {
+          params: { path: { system_id: effectiveSystemId }, query: { limit: 100 } },
+        }),
+      ),
+    enabled: effectiveSystemId !== '',
+  })
+  const builds = buildsQuery.data?.items ?? []
+  const effectiveBuildId = builds.some((item) => item.id === buildId)
+    ? buildId
+    : (builds[0]?.id ?? '')
 
-  const selectedSuite = useMemo(() => {
-    const revisions = suiteGroups.get(effectiveSuiteId) ?? []
-    return revisions.find((revision) => String(revision.rev) === effectiveSuiteRev) ?? null
-  }, [suiteGroups, effectiveSuiteId, effectiveSuiteRev])
+  const suiteDetailQuery = useQuery({
+    queryKey: ['suites', effectiveSuiteId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/suites/{suite_id}', {
+          params: { path: { suite_id: effectiveSuiteId } },
+        }),
+      ),
+    enabled: effectiveSuiteId !== '',
+  })
+  const suiteVersions = suiteDetailQuery.data?.versions ?? []
+  const effectiveSuiteVersion = suiteVersions.some(
+    (item) => String(item.version) === suiteVersion,
+  )
+    ? suiteVersion
+    : String(suiteDetailQuery.data?.latest_version ?? '')
 
+  const versionSpecQuery = useQuery({
+    queryKey: ['suites', effectiveSuiteId, 'versions', effectiveSuiteVersion],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/suites/{suite_id}/versions/{version}', {
+          params: {
+            path: {
+              suite_id: effectiveSuiteId,
+              version: Number(effectiveSuiteVersion),
+            },
+          },
+        }),
+      ),
+    enabled: selectionKind === 'selected' && effectiveSuiteVersion !== '',
+  })
+
+  const selectedSpec = versionSpecQuery.data as SuiteVersion | undefined
   const suiteRows = useMemo<SelectionRow[]>(() => {
-    if (!selectedSuite) {
-      return []
-    }
-    return selectedSuite.spec.cases.flatMap((testCase) =>
+    if (!selectedSpec) return []
+    return selectedSpec.spec.cases.flatMap((testCase) =>
       testCase.rows.map((row) => ({
         caseId: testCase.id,
         rowId: row.id,
@@ -221,7 +211,7 @@ function RunsPage() {
         rowSummary: rowSummaryOf(row.values),
       })),
     )
-  }, [selectedSuite])
+  }, [selectedSpec])
 
   const runs = useQuery({
     queryKey: ['runs', { offset, state: stateFilter }],
@@ -242,37 +232,33 @@ function RunsPage() {
     refetchIntervalInBackground: true,
   })
 
-  const runOptions = useQuery({
-    queryKey: ['runs', 'options'],
+  const parentRunsQuery = useQuery({
+    queryKey: ['runs', 'finished-options'],
     queryFn: async () =>
-      unwrap(await api.GET('/api/v1/runs', { params: { query: { limit: 100 } } })),
+      unwrap(
+        await api.GET('/api/v1/runs', {
+          params: { query: { limit: 100, state: 'FINISHED' } },
+        }),
+      ),
   })
-
-  const basisOptions = useMemo(
-    () => (runOptions.data?.items ?? []).filter((run) => run.state === 'FINISHED'),
-    [runOptions.data],
-  )
   const parentOptions = useMemo(
     () =>
-      (runOptions.data?.items ?? []).filter(
+      (parentRunsQuery.data?.items ?? []).filter(
         (run) =>
-          run.state === 'FINISHED' &&
-          run.target.id === effectiveTargetId &&
-          String(run.target.rev) === effectiveTargetRev &&
+          run.system.id === effectiveSystemId &&
           run.suite.id === effectiveSuiteId &&
-          String(run.suite.rev) === effectiveSuiteRev &&
-          run.mode === mode,
+          String(run.suite.version) === effectiveSuiteVersion &&
+          run.source.kind === 'live',
       ),
-    [runOptions.data, effectiveTargetId, effectiveTargetRev, effectiveSuiteId, effectiveSuiteRev, mode],
+    [parentRunsQuery.data, effectiveSystemId, effectiveSuiteId, effectiveSuiteVersion],
   )
-  const effectiveParentId = parentOptions.some((run) => run.id === parentId) ? parentId : ''
-  const effectiveBasisId = basisOptions.some((run) => run.id === basisId) ? basisId : ''
+  const effectiveParentId = parentOptions.some((run) => run.id === parentRunId)
+    ? parentRunId
+    : ''
 
   function clearFieldError(field: RunField) {
     setFieldErrors((prev) => {
-      if (!(field in prev)) {
-        return prev
-      }
+      if (!(field in prev)) return prev
       const next = { ...prev }
       delete next[field]
       return next
@@ -281,10 +267,7 @@ function RunsPage() {
 
   function focusField(field: RunField) {
     if (field === 'selection') {
-      const target = document.getElementById(
-        suiteRows.length > 0 ? 'run-selection-0' : 'run-selection',
-      )
-      target?.focus()
+      document.getElementById(suiteRows.length > 0 ? 'run-selection-0' : 'run-selection')?.focus()
       return
     }
     document.getElementById(FIELD_IDS[field])?.focus()
@@ -297,40 +280,36 @@ function RunsPage() {
     clearFieldError('selection')
   }
 
-  function handleTargetChange(nextId: string) {
-    setTargetId(nextId)
-    clearFieldError('targetId')
-    clearFieldError('targetRev')
-    setParentId('')
-    const revisions = targetGroups.get(nextId) ?? []
-    const latest = latestRevOf(revisions)
-    setTargetRev(latest === null ? '' : String(latest))
+  function handleSystemChange(next: string) {
+    setSystemId(next)
+    setBuildId('')
+    setParentRunId('')
+    clearFieldError('systemId')
+    clearFieldError('buildId')
   }
 
-  function handleSuiteChange(nextId: string) {
-    setSuiteId(nextId)
+  function handleSuiteChange(next: string) {
+    setSuiteId(next)
+    setSuiteVersion('')
+    setSelectionKeys([])
+    setParentRunId('')
     clearFieldError('suiteId')
-    clearFieldError('suiteRev')
+    clearFieldError('suiteVersion')
     clearFieldError('selection')
-    setSelectionKeys([])
-    setParentId('')
-    const revisions = suiteGroups.get(nextId) ?? []
-    const latest = latestRevOf(revisions)
-    setSuiteRev(latest === null ? '' : String(latest))
   }
 
-  function handleSuiteRevChange(nextRev: string) {
-    setSuiteRev(nextRev)
-    clearFieldError('suiteRev')
-    clearFieldError('selection')
+  function handleSuiteVersionChange(next: string) {
+    setSuiteVersion(next)
     setSelectionKeys([])
-    setParentId('')
+    setParentRunId('')
+    clearFieldError('suiteVersion')
+    clearFieldError('selection')
   }
 
-  function handleParentChange(nextId: string) {
-    setParentId(nextId)
+  function handleParentChange(next: string) {
+    setParentRunId(next)
     clearFieldError('parentId')
-    const parent = parentOptions.find((run) => run.id === nextId)
+    const parent = parentOptions.find((run) => run.id === next)
     if (parent) {
       setRepeats(String(parent.repeats))
       clearFieldError('repeats')
@@ -338,7 +317,7 @@ function RunsPage() {
   }
 
   const createRun = useMutation({
-    mutationFn: async ({ body, key }: { body: StartRun; key: string }) =>
+    mutationFn: async ({ body, key }: { body: LiveRunRequest; key: string }) =>
       unwrap(
         await api.POST('/api/v1/runs', {
           params: { header: { 'Idempotency-Key': key } },
@@ -368,214 +347,194 @@ function RunsPage() {
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
-
     const errors: Partial<Record<RunField, string>> = {}
-    if (!effectiveTargetId) {
-      errors.targetId = '请选择目标'
-    }
-    if (!effectiveTargetRev) {
-      errors.targetRev = '请选择修订'
-    }
-    if (!effectiveSuiteId) {
-      errors.suiteId = '请选择测试集'
-    }
-    if (!effectiveSuiteRev) {
-      errors.suiteRev = '请选择修订'
-    }
+    if (!effectiveSystemId) errors.systemId = '请选择被测系统'
+    if (!effectiveBuildId) errors.buildId = '请选择构建版本'
+    if (!effectiveEnvironmentId) errors.environmentId = '请选择运行环境'
+    if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
+    if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
     const repeatsNumber = Number(repeats)
     if (!Number.isInteger(repeatsNumber) || repeatsNumber < 1 || repeatsNumber > 10) {
       errors.repeats = '重复次数必须是 1 到 10 之间的整数'
     }
-    if (scope === 'selected' && selectionKeys.length === 0) {
+    if (selectionKind === 'selected' && selectionKeys.length === 0) {
       errors.selection = '请至少选择一行'
     }
-    if (scope === 'failed' && !effectiveParentId) {
+    if (selectionKind === 'failed' && !effectiveParentId) {
       errors.parentId = '请选择父运行'
     }
-    let parsedObservations: Observation[] | null = null
-    if (mode === 'import') {
-      const trimmed = observationsJson.trim()
-      if (!trimmed) {
-        errors.observations = '请填写观测数据 JSON 数组'
-      } else {
-        try {
-          const parsed: unknown = JSON.parse(trimmed)
-          if (!Array.isArray(parsed)) {
-            errors.observations = '观测数据必须是 JSON 数组'
-          } else {
-            parsedObservations = parsed as Observation[]
-          }
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error)
-          errors.observations = `观测数据不是合法 JSON：${detail}`
-        }
-      }
-    }
-
     const firstField = (Object.keys(errors) as RunField[])[0]
     if (firstField) {
       setFieldErrors(errors)
       focusField(firstField)
       return
     }
-
-    const body: StartRun = {
-      target: { id: effectiveTargetId, rev: Number(effectiveTargetRev) },
-      suite: { id: effectiveSuiteId, rev: Number(effectiveSuiteRev) },
+    let selection: RunSelection
+    if (selectionKind === 'selected') {
+      selection = {
+        kind: 'selected',
+        pairs: selectionKeys
+          .map((key) => {
+            const slash = key.indexOf('/')
+            return { case_id: key.slice(0, slash), row_id: key.slice(slash + 1) }
+          })
+          .sort((a, b) =>
+            a.case_id === b.case_id
+              ? a.row_id.localeCompare(b.row_id)
+              : a.case_id.localeCompare(b.case_id),
+          ),
+      }
+    } else if (selectionKind === 'failed') {
+      selection = { kind: 'failed', parent_run_id: effectiveParentId }
+    } else {
+      selection = { kind: 'all' }
+    }
+    const body: LiveRunRequest = {
+      system_id: effectiveSystemId,
+      build_id: effectiveBuildId,
+      environment_id: effectiveEnvironmentId,
+      suite: { id: effectiveSuiteId, version: Number(effectiveSuiteVersion) },
       repeats: repeatsNumber,
-      mode,
-      scope,
+      selection,
     }
-    if (scope === 'selected') {
-      body.selection = selectionKeys
-        .map((key) => {
-          const matched = suiteRows.find((row) => `${row.caseId}/${row.rowId}` === key)
-          if (matched) {
-            return { case_id: matched.caseId, row_id: matched.rowId }
-          }
-          const slash = key.indexOf('/')
-          return { case_id: key.slice(0, slash), row_id: key.slice(slash + 1) }
-        })
-        .sort(compareSelection)
-    }
-    if (effectiveBasisId) {
-      body.basis_id = effectiveBasisId
-    }
-    if (scope === 'failed' && effectiveParentId) {
-      body.parent_id = effectiveParentId
-    }
-    if (mode === 'import' && parsedObservations) {
-      body.observations = parsedObservations
-    }
-
     const bodyJson = JSON.stringify(body)
     if (!pendingKeyRef.current || pendingKeyRef.current.body !== bodyJson) {
       pendingKeyRef.current = { body: bodyJson, key: newIdempotencyKey() }
     }
-
     createRun.mutate({ body, key: pendingKeyRef.current.key })
   }
 
   const runItems = runs.data?.items ?? []
   const runsTotal = runs.data?.total ?? 0
 
-  const renderRelated = (run: Run) =>
-    run.basis_id || run.parent_id ? (
-      <div className="flex flex-col gap-0.5">
-        {run.basis_id && (
-          <span className="whitespace-nowrap text-xs">
-            基准 <RunLink runId={run.basis_id} short />
-          </span>
-        )}
-        {run.parent_id && (
-          <span className="whitespace-nowrap text-xs">
-            父运行 <RunLink runId={run.parent_id} short />
-          </span>
-        )}
-      </div>
-    ) : (
-      <span className="text-muted-foreground">—</span>
-    )
-
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="运行"
-        description="创建评测运行，查看执行进度、试验明细与结构化汇总。"
+        description="创建实时评测运行，查看执行进度、试验明细与封存结果。导入评测使用独立入口。"
+        actions={
+          <Button variant="outline" asChild>
+            <Link to="/runs/import">导入评测</Link>
+          </Button>
+        }
       />
 
       <Card>
         <CardHeader>
-          <CardTitle>新建评测运行</CardTitle>
-          <CardDescription>选择目标与测试集修订，设置执行范围与重复次数。</CardDescription>
+          <CardTitle>新建实时运行</CardTitle>
+          <CardDescription>
+            选择被测系统、构建版本、运行环境与测试集版本，设置选择范围与重复次数。
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex flex-col gap-5">
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
-              <Field data-invalid={fieldErrors.targetId ? true : undefined}>
-                <FieldLabel htmlFor="run-target-id">目标</FieldLabel>
+              <Field data-invalid={fieldErrors.systemId ? true : undefined}>
+                <FieldLabel htmlFor="run-system">被测系统</FieldLabel>
                 <NativeSelect
-                  id="run-target-id"
+                  id="run-system"
                   className="w-full"
-                  value={effectiveTargetId}
-                  disabled={targetIds.length === 0}
-                  aria-invalid={fieldErrors.targetId ? true : undefined}
-                  aria-describedby={describedBy(
-                    'run-target-id-description',
-                    fieldErrors.targetId && 'run-target-id-error',
-                  )}
-                  onChange={(event) => handleTargetChange(event.target.value)}
+                  value={effectiveSystemId}
+                  disabled={systemIds.length === 0}
+                  aria-invalid={fieldErrors.systemId ? true : undefined}
+                  onChange={(event) => handleSystemChange(event.target.value)}
                 >
-                  {targetIds.length === 0 && (
+                  {systemIds.length === 0 && (
                     <NativeSelectOption value="" disabled>
-                      {targets.isPending ? '加载中…' : '暂无目标'}
+                      {systems.isPending ? '加载中…' : '暂无被测系统'}
                     </NativeSelectOption>
                   )}
-                  {targetIds.map((id) => (
-                    <NativeSelectOption key={id} value={id}>
-                      {id}
+                  {systems.data?.items.map((item) => (
+                    <NativeSelectOption key={item.id} value={item.id}>
+                      {item.name}（{item.id}）
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-                <FieldDescription id="run-target-id-description">
-                  {targets.isPending
-                    ? '正在加载目标列表…'
-                    : targets.isError
-                      ? '目标列表加载失败，请刷新页面重试。'
-                      : targets.data && targetIds.length === 0
-                        ? (
-                            <>
-                              还没有目标，先到
-                              <Link to="/targets">目标页</Link>
-                              创建。
-                            </>
-                          )
-                        : '选择已有目标与修订。'}
+                <FieldDescription>
+                  {systemIds.length === 0 && !systems.isPending ? (
+                    <>
+                      还没有被测系统，先到 <Link to="/systems">被测系统页</Link> 创建。
+                    </>
+                  ) : (
+                    '选择已登记的被测系统。'
+                  )}
                 </FieldDescription>
-                <FieldError id="run-target-id-error">{fieldErrors.targetId}</FieldError>
+                <FieldError>{fieldErrors.systemId}</FieldError>
               </Field>
 
-              <Field data-invalid={fieldErrors.targetRev ? true : undefined}>
-                <FieldLabel htmlFor="run-target-rev">目标修订</FieldLabel>
+              <Field data-invalid={fieldErrors.buildId ? true : undefined}>
+                <FieldLabel htmlFor="run-build">构建版本</FieldLabel>
                 <NativeSelect
-                  id="run-target-rev"
+                  id="run-build"
                   className="w-full"
-                  value={effectiveTargetRev}
-                  disabled={!effectiveTargetId}
-                  aria-invalid={fieldErrors.targetRev ? true : undefined}
-                  aria-describedby={describedBy(
-                    fieldErrors.targetRev && 'run-target-rev-error',
-                  )}
+                  value={effectiveBuildId}
+                  disabled={builds.length === 0}
+                  aria-invalid={fieldErrors.buildId ? true : undefined}
                   onChange={(event) => {
-                    setTargetRev(event.target.value)
-                    clearFieldError('targetRev')
-                    setParentId('')
+                    setBuildId(event.target.value)
+                    clearFieldError('buildId')
                   }}
                 >
-                  {effectiveTargetRevisions.map((revision) => {
-                    const latest = latestRevOf(effectiveTargetRevisions)
-                    return (
-                      <NativeSelectOption key={revision.rev} value={String(revision.rev)}>
-                        {`v${revision.rev}${revision.rev === latest ? '（最新）' : ''}`}
-                      </NativeSelectOption>
-                    )
-                  })}
+                  {builds.length === 0 && (
+                    <NativeSelectOption value="" disabled>
+                      {buildsQuery.isPending && effectiveSystemId ? '加载中…' : '暂无构建版本'}
+                    </NativeSelectOption>
+                  )}
+                  {builds.map((item) => (
+                    <NativeSelectOption key={item.id} value={item.id}>
+                      {item.build}
+                      {item.commit ? `（${item.commit}）` : ''}
+                    </NativeSelectOption>
+                  ))}
                 </NativeSelect>
-                <FieldError id="run-target-rev-error">{fieldErrors.targetRev}</FieldError>
+                <FieldDescription>构建版本登记后不可修改。</FieldDescription>
+                <FieldError>{fieldErrors.buildId}</FieldError>
+              </Field>
+
+              <Field data-invalid={fieldErrors.environmentId ? true : undefined}>
+                <FieldLabel htmlFor="run-environment">运行环境</FieldLabel>
+                <NativeSelect
+                  id="run-environment"
+                  className="w-full"
+                  value={effectiveEnvironmentId}
+                  disabled={environmentIds.length === 0}
+                  aria-invalid={fieldErrors.environmentId ? true : undefined}
+                  onChange={(event) => {
+                    setEnvironmentId(event.target.value)
+                    clearFieldError('environmentId')
+                  }}
+                >
+                  {environmentIds.length === 0 && (
+                    <NativeSelectOption value="" disabled>
+                      {environments.isPending ? '加载中…' : '暂无运行环境'}
+                    </NativeSelectOption>
+                  )}
+                  {environments.data?.items.map((env) => (
+                    <NativeSelectOption key={env.id} value={env.id}>
+                      {env.name}（{env.adapter}）
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <FieldDescription>
+                  {environmentIds.length === 0 && !environments.isPending ? (
+                    <>
+                      还没有运行环境，先到 <Link to="/environments">运行环境页</Link> 创建。
+                    </>
+                  ) : (
+                    '当前只有 sandbox 时保持默认环境即可。'
+                  )}
+                </FieldDescription>
+                <FieldError>{fieldErrors.environmentId}</FieldError>
               </Field>
 
               <Field data-invalid={fieldErrors.suiteId ? true : undefined}>
-                <FieldLabel htmlFor="run-suite-id">测试集</FieldLabel>
+                <FieldLabel htmlFor="run-suite">测试集</FieldLabel>
                 <NativeSelect
-                  id="run-suite-id"
+                  id="run-suite"
                   className="w-full"
                   value={effectiveSuiteId}
                   disabled={suiteIds.length === 0}
                   aria-invalid={fieldErrors.suiteId ? true : undefined}
-                  aria-describedby={describedBy(
-                    'run-suite-id-description',
-                    fieldErrors.suiteId && 'run-suite-id-error',
-                  )}
                   onChange={(event) => handleSuiteChange(event.target.value)}
                 >
                   {suiteIds.length === 0 && (
@@ -583,57 +542,53 @@ function RunsPage() {
                       {suites.isPending ? '加载中…' : '暂无测试集'}
                     </NativeSelectOption>
                   )}
-                  {suiteIds.map((id) => (
-                    <NativeSelectOption key={id} value={id}>
-                      {id}
+                  {suites.data?.items.map((suite) => (
+                    <NativeSelectOption key={suite.id} value={suite.id}>
+                      {suite.name}（{suite.id}）
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-                <FieldDescription id="run-suite-id-description">
-                  {suites.isPending
-                    ? '正在加载测试集列表…'
-                    : suites.isError
-                      ? '测试集列表加载失败，请刷新页面重试。'
-                      : suites.data && suiteIds.length === 0
-                        ? (
-                            <>
-                              还没有测试集，先到
-                              <Link to="/suites">测试集页</Link>
-                              创建。
-                            </>
-                          )
-                        : '选择已有测试集与修订。'}
-                </FieldDescription>
-                <FieldError id="run-suite-id-error">{fieldErrors.suiteId}</FieldError>
-              </Field>
-
-              <Field data-invalid={fieldErrors.suiteRev ? true : undefined}>
-                <FieldLabel htmlFor="run-suite-rev">测试集修订</FieldLabel>
-                <NativeSelect
-                  id="run-suite-rev"
-                  className="w-full"
-                  value={effectiveSuiteRev}
-                  disabled={!effectiveSuiteId}
-                  aria-invalid={fieldErrors.suiteRev ? true : undefined}
-                  aria-describedby={describedBy(
-                    fieldErrors.suiteRev && 'run-suite-rev-error',
+                <FieldDescription>
+                  {suiteIds.length === 0 && !suites.isPending ? (
+                    <>
+                      还没有测试集，先到 <Link to="/suites">测试集页</Link> 创建。
+                    </>
+                  ) : (
+                    '选择已有测试集与版本。'
                   )}
-                  onChange={(event) => handleSuiteRevChange(event.target.value)}
-                >
-                  {effectiveSuiteRevisions.map((revision) => {
-                    const latest = latestRevOf(effectiveSuiteRevisions)
-                    return (
-                      <NativeSelectOption key={revision.rev} value={String(revision.rev)}>
-                        {`v${revision.rev}${revision.rev === latest ? '（最新）' : ''}`}
-                      </NativeSelectOption>
-                    )
-                  })}
-                </NativeSelect>
-                <FieldError id="run-suite-rev-error">{fieldErrors.suiteRev}</FieldError>
+                </FieldDescription>
+                <FieldError>{fieldErrors.suiteId}</FieldError>
               </Field>
-            </FieldGroup>
 
-            <FieldGroup className="grid gap-4 sm:grid-cols-3">
+              <Field data-invalid={fieldErrors.suiteVersion ? true : undefined}>
+                <FieldLabel htmlFor="run-suite-version">测试集版本</FieldLabel>
+                <NativeSelect
+                  id="run-suite-version"
+                  className="w-full"
+                  value={effectiveSuiteVersion}
+                  disabled={suiteVersions.length === 0}
+                  aria-invalid={fieldErrors.suiteVersion ? true : undefined}
+                  onChange={(event) => handleSuiteVersionChange(event.target.value)}
+                >
+                  {suiteVersions.length === 0 && (
+                    <NativeSelectOption value="" disabled>
+                      {suiteDetailQuery.isPending && effectiveSuiteId ? '加载中…' : '暂无版本'}
+                    </NativeSelectOption>
+                  )}
+                  {suiteVersions.map((version) => (
+                    <NativeSelectOption key={version.version} value={String(version.version)}>
+                      {`v${version.version} · ${version.name}${version.version === suiteDetailQuery.data?.latest_version ? '（最新）' : ''}`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <FieldDescription>
+                  {suiteDetailQuery.data
+                    ? `用例数 ${suiteVersions.find((v) => String(v.version) === effectiveSuiteVersion)?.case_count ?? 0}`
+                    : '选择测试集后加载版本。'}
+                </FieldDescription>
+                <FieldError>{fieldErrors.suiteVersion}</FieldError>
+              </Field>
+
               <Field data-invalid={fieldErrors.repeats ? true : undefined}>
                 <FieldLabel htmlFor="run-repeats">重复次数（1-10）</FieldLabel>
                 <Input
@@ -644,85 +599,58 @@ function RunsPage() {
                   step={1}
                   value={repeats}
                   aria-invalid={fieldErrors.repeats ? true : undefined}
-                  aria-describedby={describedBy(fieldErrors.repeats && 'run-repeats-error')}
                   onChange={(event) => {
                     setRepeats(event.target.value)
                     clearFieldError('repeats')
                   }}
                 />
-                <FieldError id="run-repeats-error">{fieldErrors.repeats}</FieldError>
-              </Field>
-
-              <Field>
-                <FieldLabel htmlFor="run-mode">模式</FieldLabel>
-                <NativeSelect
-                  id="run-mode"
-                  className="w-full"
-                  value={mode}
-                  onChange={(event) => {
-                    setMode(event.target.value as RunMode)
-                    clearFieldError('observations')
-                    setParentId('')
-                  }}
-                >
-                  <NativeSelectOption value="live">实时</NativeSelectOption>
-                  <NativeSelectOption value="import">导入</NativeSelectOption>
-                </NativeSelect>
-              </Field>
-
-              <Field data-invalid={fieldErrors.scope ? true : undefined}>
-                <FieldLabel htmlFor="run-scope">范围</FieldLabel>
-                <NativeSelect
-                  id="run-scope"
-                  className="w-full"
-                  value={scope}
-                  aria-invalid={fieldErrors.scope ? true : undefined}
-                  aria-describedby={describedBy(fieldErrors.scope && 'run-scope-error')}
-                  onChange={(event) => {
-                    const next = event.target.value as RunScope
-                    setScope(next)
-                    clearFieldError('scope')
-                    clearFieldError('selection')
-                    clearFieldError('parentId')
-                    if (next !== 'failed') {
-                      setParentId('')
-                    }
-                  }}
-                >
-                  <NativeSelectOption value="all">全部</NativeSelectOption>
-                  <NativeSelectOption value="selected">选定行</NativeSelectOption>
-                  <NativeSelectOption value="failed">失败复跑</NativeSelectOption>
-                </NativeSelect>
-                <FieldError id="run-scope-error">{fieldErrors.scope}</FieldError>
+                <FieldError>{fieldErrors.repeats}</FieldError>
               </Field>
             </FieldGroup>
 
-            {scope === 'selected' && (
+            <Field data-invalid={fieldErrors.selection || fieldErrors.parentId ? true : undefined}>
+              <FieldLabel>选择范围</FieldLabel>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                value={selectionKind}
+                onValueChange={(value) => {
+                  if (!value) return
+                  const next = value as SelectionKind
+                  setSelectionKind(next)
+                  clearFieldError('selection')
+                  clearFieldError('parentId')
+                  if (next !== 'failed') setParentRunId('')
+                  if (next !== 'selected') setSelectionKeys([])
+                }}
+                aria-label="选择范围"
+              >
+                <ToggleGroupItem value="all">全部</ToggleGroupItem>
+                <ToggleGroupItem value="selected">选定行</ToggleGroupItem>
+                <ToggleGroupItem value="failed">失败复跑</ToggleGroupItem>
+              </ToggleGroup>
+              <FieldDescription>
+                当前模式：{describeSelection(selectionKind)}。全量运行覆盖测试集的所有用例行。
+              </FieldDescription>
+              <FieldError>{fieldErrors.selection ?? fieldErrors.parentId}</FieldError>
+            </Field>
+
+            {selectionKind === 'selected' && (
               <Field data-invalid={fieldErrors.selection ? true : undefined}>
                 <FieldLabel htmlFor="run-selection">选择用例行（必选）</FieldLabel>
-                <FieldDescription id="run-selection-description">
-                  {selectedSuite ? (
-                    <span className="font-mono">{`${effectiveSuiteId}@${effectiveSuiteRev}`}</span>
-                  ) : (
-                    '请先选择测试集与修订。'
-                  )}
-                </FieldDescription>
                 <div
                   id="run-selection"
                   tabIndex={-1}
                   aria-invalid={fieldErrors.selection ? true : undefined}
-                  aria-describedby={describedBy(
-                    'run-selection-description',
-                    fieldErrors.selection && 'run-selection-error',
-                  )}
                   className="max-h-56 overflow-auto rounded-lg border p-2"
                 >
-                  {suites.isPending ? (
-                    <p className="px-2 py-1.5 text-sm text-muted-foreground">正在加载测试集列表…</p>
-                  ) : !selectedSuite ? (
-                    <p className="px-2 py-1.5 text-sm text-muted-foreground">请先选择测试集修订。</p>
+                  {versionSpecQuery.isPending ? (
+                    <p className="px-2 py-1.5 text-sm text-muted-foreground">正在加载测试集定义…</p>
+                  ) : versionSpecQuery.isError ? (
+                    <ErrorAlert>{formatApiError(versionSpecQuery.error)}</ErrorAlert>
                   ) : suiteRows.length === 0 ? (
-                    <EmptyState title="该测试集修订没有可选用例行" compact />
+                    <EmptyState title="该测试集版本没有可选用例行" compact />
                   ) : (
                     <>
                       <p className="px-2 pb-1 text-xs text-muted-foreground">
@@ -761,109 +689,36 @@ function RunsPage() {
                     </>
                   )}
                 </div>
-                <FieldError id="run-selection-error">{fieldErrors.selection}</FieldError>
+                <FieldError>{fieldErrors.selection}</FieldError>
               </Field>
             )}
 
-            {mode === 'import' && (
-              <Field data-invalid={fieldErrors.observations ? true : undefined}>
-                <FieldLabel htmlFor="run-observations">
-                  观测数据 JSON 数组（必选）
-                </FieldLabel>
-                <FieldDescription id="run-observations-description">
-                  导入模式需要提供每次试验的观测记录，数组元素包含 case_id、row_id、rep、source_id、facts。
+            {selectionKind === 'failed' && (
+              <Field data-invalid={fieldErrors.parentId ? true : undefined}>
+                <FieldLabel htmlFor="run-parent">父运行（必选）</FieldLabel>
+                <NativeSelect
+                  id="run-parent"
+                  className="w-full"
+                  value={effectiveParentId}
+                  aria-invalid={fieldErrors.parentId ? true : undefined}
+                  onChange={(event) => handleParentChange(event.target.value)}
+                >
+                  <NativeSelectOption value="">请选择父运行</NativeSelectOption>
+                  {parentOptions.map((run) => (
+                    <NativeSelectOption key={run.id} value={run.id}>
+                      {`${shortId(run.id)} · ${run.build.build} · ${formatMs(run.created_ms)}`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <FieldDescription>
+                  仅列出同系统、同测试集版本且已完成的实时运行；复跑会沿用父运行重复次数。
                 </FieldDescription>
-                <Textarea
-                  id="run-observations"
-                  value={observationsJson}
-                  spellCheck={false}
-                  aria-invalid={fieldErrors.observations ? true : undefined}
-                  aria-describedby={describedBy(
-                    'run-observations-description',
-                    fieldErrors.observations && 'run-observations-error',
-                  )}
-                  onChange={(event) => {
-                    setObservationsJson(event.target.value)
-                    clearFieldError('observations')
-                  }}
-                  placeholder={
-                    '[{"case_id": "approval", "row_id": "low", "rep": 1, "source_id": "s1", "facts": {}}]'
-                  }
-                  className="min-h-36 resize-y font-mono text-xs leading-relaxed"
-                />
-                <FieldError id="run-observations-error">{fieldErrors.observations}</FieldError>
+                {parentOptions.length === 0 && (
+                  <FieldDescription>当前条件下没有可作为父运行的已结束运行。</FieldDescription>
+                )}
+                <FieldError>{fieldErrors.parentId}</FieldError>
               </Field>
             )}
-
-            <Separator />
-
-            <div className="flex flex-col gap-4">
-              <p className="text-xs text-muted-foreground">关联运行用于对比或复跑，按需填写。</p>
-              <FieldGroup className="grid gap-4 sm:grid-cols-2">
-                <Field data-invalid={fieldErrors.basisId ? true : undefined}>
-                  <FieldLabel htmlFor="run-basis-id">基准运行（可选）</FieldLabel>
-                  <NativeSelect
-                    id="run-basis-id"
-                    className="w-full"
-                    value={effectiveBasisId}
-                    aria-invalid={fieldErrors.basisId ? true : undefined}
-                    aria-describedby={describedBy(
-                      'run-basis-id-description',
-                      fieldErrors.basisId && 'run-basis-id-error',
-                    )}
-                    onChange={(event) => {
-                      setBasisId(event.target.value)
-                      clearFieldError('basisId')
-                    }}
-                  >
-                    <NativeSelectOption value="">不选择基准</NativeSelectOption>
-                    {basisOptions.map((run) => (
-                      <NativeSelectOption key={run.id} value={run.id}>
-                        {`${shortId(run.id)} · ${run.target.id}@${run.target.rev} / ${run.suite.id}@${run.suite.rev} · ${formatMs(run.created_ms)}`}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                  <FieldDescription id="run-basis-id-description">
-                    选择一次已结束的运行作为对比基准。
-                  </FieldDescription>
-                  <FieldError id="run-basis-id-error">{fieldErrors.basisId}</FieldError>
-                </Field>
-
-                {scope === 'failed' && (
-                  <Field data-invalid={fieldErrors.parentId ? true : undefined}>
-                    <FieldLabel htmlFor="run-parent-id">父运行（必选）</FieldLabel>
-                    <NativeSelect
-                      id="run-parent-id"
-                      className="w-full"
-                      value={effectiveParentId}
-                      aria-invalid={fieldErrors.parentId ? true : undefined}
-                      aria-describedby={describedBy(
-                        'run-parent-id-description',
-                        parentOptions.length === 0 && 'run-parent-id-empty',
-                        fieldErrors.parentId && 'run-parent-id-error',
-                      )}
-                      onChange={(event) => handleParentChange(event.target.value)}
-                    >
-                      <NativeSelectOption value="">请选择父运行</NativeSelectOption>
-                      {parentOptions.map((run) => (
-                        <NativeSelectOption key={run.id} value={run.id}>
-                          {`${shortId(run.id)} · ${formatMs(run.created_ms)}`}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                    <FieldDescription id="run-parent-id-description">
-                      仅列出同目标、同测试集修订、同模式且已结束的运行。
-                    </FieldDescription>
-                    {parentOptions.length === 0 && (
-                      <FieldDescription id="run-parent-id-empty">
-                        当前条件下没有可作为父运行的已结束运行。
-                      </FieldDescription>
-                    )}
-                    <FieldError id="run-parent-id-error">{fieldErrors.parentId}</FieldError>
-                  </Field>
-                )}
-              </FieldGroup>
-            </div>
 
             <div>
               <Button type="submit" disabled={createRun.isPending}>
@@ -924,27 +779,28 @@ function RunsPage() {
             <EmptyState
               title={stateFilter ? '没有符合条件的运行' : '还没有评测运行'}
               description={
-                stateFilter ? '调整状态筛选或新建一次运行。' : '使用上方表单创建第一次运行。'
+                stateFilter ? '调整状态筛选或新建一次运行。' : '使用上方表单创建第一次实时运行。'
               }
             />
           )}
           {runs.data && runItems.length > 0 && (
             <>
-              <div className="hidden md:block">
+              <div className="overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>运行</TableHead>
-                      <TableHead>目标 / 测试集</TableHead>
-                      <TableHead>模式 / 范围</TableHead>
+                      <TableHead>被测系统 / 构建</TableHead>
+                      <TableHead>测试集</TableHead>
+                      <TableHead>来源 / 范围</TableHead>
                       <TableHead>状态</TableHead>
                       <TableHead>进度</TableHead>
                       <TableHead>创建时间</TableHead>
-                      <TableHead>关联</TableHead>
+                      <TableHead>父运行</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {runItems.map((run) => (
+                    {runItems.map((run: Run) => (
                       <TableRow key={run.id}>
                         <TableCell>
                           <div className="flex items-center gap-1">
@@ -952,22 +808,16 @@ function RunsPage() {
                             <CopyButton value={run.id} label="复制运行 ID" />
                           </div>
                         </TableCell>
-                        <TableCell className="max-w-44 font-mono text-xs">
-                          <div
-                            className="max-w-44 truncate"
-                            title={`${run.target.id}@${run.target.rev}`}
-                          >
-                            {run.target.id}@{run.target.rev}
-                          </div>
-                          <div
-                            className="max-w-44 truncate text-muted-foreground"
-                            title={`${run.suite.id}@${run.suite.rev}`}
-                          >
-                            {run.suite.id}@{run.suite.rev}
-                          </div>
+                        <TableCell className="font-mono text-xs">
+                          <div>{run.system.id}</div>
+                          <div className="text-muted-foreground">{run.build.build}</div>
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          {`${modeLabels[run.mode]} · ${scopeLabels[run.scope]}`}
+                        <TableCell className="font-mono text-xs">
+                          {run.suite.id} v{run.suite.version}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs">
+                          <div>{sourceLabel(run.source)}</div>
+                          <div className="text-muted-foreground">{selectionLabel(run.selection)}</div>
                         </TableCell>
                         <TableCell>
                           <StatusBadge meta={runStateMeta} code={run.state} />
@@ -978,39 +828,17 @@ function RunsPage() {
                         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                           {formatMs(run.created_ms)}
                         </TableCell>
-                        <TableCell>{renderRelated(run)}</TableCell>
+                        <TableCell>
+                          {run.selection.kind === 'failed' ? (
+                            <RunLink runId={run.selection.parent_run_id} short />
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
-              </div>
-
-              <div className="flex flex-col gap-3 md:hidden">
-                {runItems.map((run) => (
-                  <div key={run.id} className="rounded-lg border p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <RunLink runId={run.id} short className="font-medium" />
-                      <StatusBadge meta={runStateMeta} code={run.state} />
-                    </div>
-                    <div className="mt-2 flex flex-col gap-1 text-xs">
-                      <div className="font-mono text-muted-foreground">
-                        {run.target.id}@{run.target.rev}
-                      </div>
-                      <div className="font-mono text-muted-foreground">
-                        {run.suite.id}@{run.suite.rev}
-                      </div>
-                      <div>{`${modeLabels[run.mode]} · ${scopeLabels[run.scope]}`}</div>
-                      <div className="tabular-nums">
-                        {run.settled} / {run.expected}
-                        <span className="text-muted-foreground">
-                          {' · '}
-                          {formatMs(run.created_ms)}
-                        </span>
-                      </div>
-                      {(run.basis_id || run.parent_id) && renderRelated(run)}
-                    </div>
-                  </div>
-                ))}
               </div>
 
               {runsTotal > RUNS_PAGE_SIZE && (

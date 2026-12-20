@@ -1,0 +1,141 @@
+"""Isolated live trial executor process.
+
+Started by the worker as `python -I -m test_lens.execution.runners.live <context.json>`.
+Communicates with the worker over stdin/stdout using UTF-8 JSON Lines. It only
+receives the minimal context needed for one attempt and never touches the
+database or object storage.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from test_lens.execution.adapters import StepFailure, get_adapter
+
+
+def _write_message(message: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def _read_message() -> dict[str, Any] | None:
+    line = sys.stdin.readline()
+    if not line:
+        return None
+    return json.loads(line)
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        return 2
+    context_path = Path(sys.argv[1])
+    context = json.loads(context_path.read_text(encoding="utf-8"))
+    trial_id = context["trial_id"]
+    epoch = context["epoch"]
+    env_snapshot = context["environment"]
+    adapter = get_adapter(env_snapshot["adapter"])
+    if adapter is None:
+        _write_message(
+            {
+                "trial_id": trial_id,
+                "epoch": epoch,
+                "seq": 1,
+                "type": "INIT_ERROR",
+                "payload": {"error_code": "UNSUPPORTED_ADAPTER"},
+            }
+        )
+        return 1
+    try:
+        environment = adapter.create_environment(context["build"], env_snapshot["config"])
+    except (StepFailure, ValueError) as exc:
+        code = exc.code if isinstance(exc, StepFailure) else "INVALID_CONFIG"
+        _write_message(
+            {
+                "trial_id": trial_id,
+                "epoch": epoch,
+                "seq": 1,
+                "type": "INIT_ERROR",
+                "payload": {"error_code": code},
+            }
+        )
+        return 1
+
+    out_seq = 1
+    _write_message(
+        {
+            "trial_id": trial_id,
+            "epoch": epoch,
+            "seq": out_seq,
+            "type": "READY",
+            "payload": {},
+        }
+    )
+
+    while True:
+        message = _read_message()
+        if message is None:
+            return 0
+        msg_type = message.get("type")
+        if msg_type == "STOP":
+            out_seq += 1
+            _write_message(
+                {
+                    "trial_id": trial_id,
+                    "epoch": epoch,
+                    "seq": out_seq,
+                    "type": "CLOSED",
+                    "payload": {},
+                }
+            )
+            return 0
+        if msg_type != "STEP":
+            continue
+        payload = message.get("payload", {})
+        step_id = payload.get("step_id", "")
+        out_seq += 1
+        try:
+            outcome = environment.execute(
+                payload["uses"],
+                payload["role"],
+                payload.get("args", {}),
+            )
+            response_payload = {
+                "step_id": step_id,
+                "status": outcome.status,
+                "facts": outcome.facts,
+                "files": outcome.files,
+                "error_code": outcome.error_code,
+            }
+        except StepFailure as exc:
+            response_payload = {
+                "step_id": step_id,
+                "status": "ERROR",
+                "facts": {},
+                "files": [],
+                "error_code": exc.code,
+            }
+        except Exception as exc:  # noqa: BLE001 - report any adapter failure as a fact
+            print(f"step {step_id} crashed: {exc}", file=sys.stderr)
+            response_payload = {
+                "step_id": step_id,
+                "status": "ERROR",
+                "facts": {},
+                "files": [],
+                "error_code": "STEP_ERROR",
+            }
+        _write_message(
+            {
+                "trial_id": trial_id,
+                "epoch": epoch,
+                "seq": out_seq,
+                "type": "STEP_RESULT",
+                "payload": response_payload,
+            }
+        )
+
+
+if __name__ == "__main__":  # pragma: no cover - process entrypoint
+    raise SystemExit(main())

@@ -27,12 +27,12 @@ function RootLayout() {
               概览
             </Link>
             <Link
-              to="/targets"
+              to="/systems"
               className={navBase}
               activeProps={{ className: navActive }}
               inactiveProps={{ className: navIdle }}
             >
-              目标
+              被测系统
             </Link>
             <Link
               to="/suites"

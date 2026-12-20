@@ -36,6 +36,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
@@ -46,7 +47,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { formatMs } from '@/lib/format'
+import { formatMs, shortId } from '@/lib/format'
 import {
   activePollInterval,
   attemptStateMeta,
@@ -54,19 +55,21 @@ import {
   countHelp,
   decisionMeta,
   isActive,
-  modeLabels,
   rowStateMeta,
   runStateMeta,
-  scopeLabels,
+  selectionLabel,
+  sourceLabel,
   trialStateMeta,
   verdictMeta,
+  type Stability,
   type Verdict,
 } from '@/lib/run-status'
 import { cn } from '@/lib/utils'
 
 type Counts = components['schemas']['Counts']
 type Summary = components['schemas']['Summary']
-type TrialDetail = components['schemas']['Detail']
+type TrialDetail = components['schemas']['TrialDetail']
+type GateDecision = components['schemas']['GateDecision']
 
 export const Route = createFileRoute('/runs/$runId')({ component: RunDetailRoute })
 
@@ -121,6 +124,7 @@ function RunDetailPage({ runId }: { runId: string }) {
   const [offset, setOffset] = useState(0)
   const [selectedTrialId, setSelectedTrialId] = useState<string | null>(null)
   const [cancelOpen, setCancelOpen] = useState(false)
+  const [baselineId, setBaselineId] = useState('')
   const detailRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -136,7 +140,9 @@ function RunDetailPage({ runId }: { runId: string }) {
   const runQuery = useQuery({
     queryKey: ['runs', runId],
     queryFn: async () =>
-      unwrap(await api.GET('/api/v1/runs/{run_id}', { params: { path: { run_id: runId } } })),
+      unwrap(
+        await api.GET('/api/v1/runs/{run_id}', { params: { path: { run_id: runId } } }),
+      ),
     retry: false,
     refetchInterval: (query) => {
       const state = query.state.data?.state
@@ -169,6 +175,48 @@ function RunDetailPage({ runId }: { runId: string }) {
         ? activePollInterval()
         : false,
     refetchIntervalInBackground: true,
+  })
+
+  const gateQuery = useQuery({
+    queryKey: ['runs', runId, 'gate-decision'],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/runs/{run_id}/gate-decision', {
+          params: { path: { run_id: runId } },
+        }),
+      ),
+    enabled: terminal,
+    retry: false,
+    refetchInterval: (query) =>
+      isApiError(query.state.error) && query.state.error.code === 'REPORT_PENDING'
+        ? activePollInterval()
+        : false,
+    refetchIntervalInBackground: true,
+  })
+
+  const baselineRunsQuery = useQuery({
+    queryKey: ['runs', 'finished-options'],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/runs', { params: { query: { limit: 100, state: 'FINISHED' } } }),
+      ),
+    enabled: terminal,
+  })
+  const baselineOptions = (baselineRunsQuery.data?.items ?? []).filter(
+    (item) => item.id !== runId,
+  )
+  const effectiveBaselineId = baselineOptions.some((item) => item.id === baselineId)
+    ? baselineId
+    : ''
+
+  const compareMutation = useMutation({
+    mutationFn: async (basisRunId: string) =>
+      unwrap(
+        await api.POST('/api/v1/runs/{run_id}/comparisons', {
+          params: { path: { run_id: runId } },
+          body: { basis_run_id: basisRunId, policy_version: 'v1' },
+        }),
+      ),
   })
 
   const cancelRun = useMutation({
@@ -330,29 +378,50 @@ function RunDetailPage({ runId }: { runId: string }) {
                 <Meta label="状态">
                   <StatusBadge meta={runStateMeta} code={run.state} />
                 </Meta>
-                <Meta label="目标">
-                  <span className="font-mono text-xs">
-                    {run.target.id}@{run.target.rev}
+                <Meta label="被测系统">
+                  <span className="text-sm">{run.system.name}</span>{' '}
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {run.system.id}
                   </span>
+                </Meta>
+                <Meta label="构建版本">
+                  <span className="text-sm">{run.build.build}</span>{' '}
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {run.build.commit ?? run.build.id}
+                  </span>
+                </Meta>
+                <Meta label="运行环境">
+                  {run.environment ? (
+                    <>
+                      <span className="text-sm">{run.environment.name}</span>{' '}
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {run.environment.adapter}
+                      </span>
+                    </>
+                  ) : (
+                    '—'
+                  )}
                 </Meta>
                 <Meta label="测试集">
                   <span className="font-mono text-xs">
-                    {run.suite.id}@{run.suite.rev}
-                  </span>
+                    {run.suite.id} v{run.suite.version}
+                  </span>{' '}
+                  <span className="text-sm">{run.suite.name}</span>
                 </Meta>
-                <Meta label="模式">{modeLabels[run.mode]}</Meta>
-                <Meta label="范围">{scopeLabels[run.scope]}</Meta>
+                <Meta label="来源">{sourceLabel(run.source)}</Meta>
+                <Meta label="选择范围">
+                  {selectionLabel(run.selection)}
+                  {run.selection.kind === 'failed' && (
+                    <span className="ml-2 text-xs text-muted-foreground">
+                      父运行 <RunLink runId={run.selection.parent_run_id} short />
+                    </span>
+                  )}
+                </Meta>
                 <Meta label="重复次数">{run.repeats}</Meta>
                 <Meta label="进度">
                   <span className="tabular-nums">
                     {run.settled} / {run.expected}
                   </span>
-                </Meta>
-                <Meta label="基准运行">
-                  {run.basis_id ? <RunLink runId={run.basis_id} /> : '—'}
-                </Meta>
-                <Meta label="父运行">
-                  {run.parent_id ? <RunLink runId={run.parent_id} /> : '—'}
                 </Meta>
                 <Meta label="创建时间">{formatMs(run.created_ms)}</Meta>
                 <Meta label="结束时间">{formatMs(run.ended_ms)}</Meta>
@@ -364,7 +433,7 @@ function RunDetailPage({ runId }: { runId: string }) {
             <CardHeader>
               <CardTitle>结果汇总</CardTitle>
               <CardDescription>
-                运行结束后自动展示判定结论、指标汇总、变化对比与评分。
+                运行封存后展示发布结论、指标汇总与评分；对比需在基线对比中选择基线。
               </CardDescription>
               {summaryQuery.data && (
                 <CardAction>
@@ -418,9 +487,65 @@ function RunDetailPage({ runId }: { runId: string }) {
                     汇总加载失败：{formatApiError(summaryQuery.error)}
                   </ErrorAlert>
                 ))}
-              {summaryQuery.data && <SummaryView summary={summaryQuery.data} />}
+              {summaryQuery.data && (
+                <SummaryView summary={summaryQuery.data} gate={gateQuery.data} />
+              )}
             </CardContent>
           </Card>
+
+          {terminal && (
+            <Card>
+              <CardHeader>
+                <CardTitle>基线对比</CardTitle>
+                <CardDescription>
+                  选择一次已完成的同口径运行作为基线，计算用例行稳定性变化与门禁结论。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="flex min-w-64 flex-1 flex-col gap-1">
+                    <label htmlFor="baseline-run" className="text-xs text-muted-foreground">
+                      基线运行
+                    </label>
+                    <NativeSelect
+                      id="baseline-run"
+                      className="w-full"
+                      value={effectiveBaselineId}
+                      onChange={(event) => {
+                        setBaselineId(event.target.value)
+                        compareMutation.reset()
+                      }}
+                    >
+                      <NativeSelectOption value="">请选择基线运行</NativeSelectOption>
+                      {baselineOptions.map((item) => (
+                        <NativeSelectOption key={item.id} value={item.id}>
+                          {`${shortId(item.id)} · ${item.system.id}/${item.build.build} · ${item.suite.id} v${item.suite.version} · ${formatMs(item.created_ms)}`}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <Button
+                    type="button"
+                    disabled={!effectiveBaselineId || compareMutation.isPending}
+                    onClick={() => {
+                      if (effectiveBaselineId) {
+                        compareMutation.mutate(effectiveBaselineId)
+                      }
+                    }}
+                  >
+                    {compareMutation.isPending && <Spinner data-icon="inline-start" />}
+                    计算对比
+                  </Button>
+                </div>
+                {compareMutation.isError && (
+                  <ErrorAlert>对比失败：{formatApiError(compareMutation.error)}</ErrorAlert>
+                )}
+                {compareMutation.data && (
+                  <ComparisonView result={compareMutation.data} />
+                )}
+              </CardContent>
+            </Card>
+          )}
 
           <Card>
             <CardHeader>
@@ -675,22 +800,78 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-function RowStateValue({ value }: { value: keyof typeof rowStateMeta }) {
+function RowStateValue({ value }: { value: Stability }) {
   return <StatusBadge meta={rowStateMeta} code={value} />
 }
 
-function SummaryView({ summary }: { summary: Summary }) {
+function GateBadge({ gate }: { gate: GateDecision }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-sm text-muted-foreground">发布结论</span>
+      <StatusBadge meta={decisionMeta} code={gate.decision} />
+      <span className="font-mono text-xs text-muted-foreground">
+        策略 {gate.policy_version}
+      </span>
+    </div>
+  )
+}
+
+function ComparisonView({
+  result,
+}: {
+  result: components['schemas']['CompareResult']
+}) {
+  const { comparison, gate_decision } = result
+  return (
+    <div className="flex flex-col gap-4 rounded-lg border p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm">
+          与基线 <RunLink runId={comparison.basis_run_id} /> 对比
+        </div>
+        <GateBadge gate={gate_decision} />
+      </div>
+      {comparison.changes.length === 0 ? (
+        <EmptyState title="无稳定性变化" compact />
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>用例</TableHead>
+              <TableHead>行</TableHead>
+              <TableHead>基线</TableHead>
+              <TableHead>当前</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {comparison.changes.map((change) => (
+              <TableRow key={`${change.case_id}:${change.row_id}`}>
+                <TableCell className="font-mono text-xs">{change.case_id}</TableCell>
+                <TableCell className="font-mono text-xs">{change.row_id}</TableCell>
+                <TableCell>
+                  <RowStateValue value={change.before} />
+                </TableCell>
+                <TableCell>
+                  <RowStateValue value={change.after} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </div>
+  )
+}
+
+function SummaryView({ summary, gate }: { summary: Summary; gate?: GateDecision }) {
   const byCase = Object.entries(summary.by_case)
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm text-muted-foreground">判定结论</span>
-        <StatusBadge meta={decisionMeta} code={summary.decision} />
-        {summary.basis_id && (
-          <span className="text-xs text-muted-foreground">
-            基准运行：<RunLink runId={summary.basis_id} />
-          </span>
+        {gate ? (
+          <GateBadge gate={gate} />
+        ) : (
+          <span className="text-sm text-muted-foreground">门禁结论加载中…</span>
         )}
       </div>
 
@@ -733,37 +914,6 @@ function SummaryView({ summary }: { summary: Summary }) {
                       {counts[key]}
                     </TableCell>
                   ))}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </Section>
-
-      <Section title="变化对比">
-        {summary.changes.length === 0 ? (
-          <EmptyState title="无变化" compact />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>用例</TableHead>
-                <TableHead>行</TableHead>
-                <TableHead>之前</TableHead>
-                <TableHead>之后</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {summary.changes.map((change) => (
-                <TableRow key={`${change.case_id}:${change.row_id}`}>
-                  <TableCell className="font-mono text-xs">{change.case_id}</TableCell>
-                  <TableCell className="font-mono text-xs">{change.row_id}</TableCell>
-                  <TableCell>
-                    <RowStateValue value={change.before} />
-                  </TableCell>
-                  <TableCell>
-                    <RowStateValue value={change.after} />
-                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>

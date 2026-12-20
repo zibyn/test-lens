@@ -4,64 +4,117 @@ from typing import Any
 import pytest
 from conftest import fixture
 
-from test_lens.domain.compiler import (
+from test_lens.evaluation.results import evaluate, summarize
+from test_lens.reporting.comparison import compare_items, regression_count
+from test_lens.reporting.gate import GateConclusion, GateInputs, decide
+from test_lens.shared.errors import CompileError
+from test_lens.suites.compiler import (
+    AdapterCapabilities,
+    BuildSnapshot,
     CompilePolicy,
+    EnvironmentSnapshot,
     ParentInfo,
-    Revision,
-    Revisions,
+    SelectionInput,
+    SourceInput,
+    SuiteVersionData,
+    SystemSnapshot,
     compile_run,
     validate_suite,
 )
-from test_lens.domain.errors import CompileError
-from test_lens.domain.evaluation import evaluate, summarize
-from test_lens.domain.registry import registry
+from test_lens.suites.registry import registry
+from test_lens.suites.schemas import SuiteDefinition
 
 
 def _suite_spec(name: str) -> dict:
-    from test_lens.schemas import Suite
+    return SuiteDefinition.model_validate(fixture(name)["spec"]).model_dump(
+        mode="json", by_alias=True
+    )
 
-    return Suite.model_validate(fixture(name)["spec"]).model_dump(mode="json", by_alias=True)
+
+def _system() -> SystemSnapshot:
+    return SystemSnapshot(id="checkout", name="收银台", description="")
 
 
-def test_approval_evaluation_and_summary_match_reference() -> None:
+def _build(build: str = "v2") -> BuildSnapshot:
+    return BuildSnapshot(id=f"bld_{build}", system_id="checkout", build=build)
+
+
+def _environment() -> EnvironmentSnapshot:
+    return EnvironmentSnapshot(id="sandbox", name="Sandbox", adapter="sandbox", config={})
+
+
+def _capabilities() -> AdapterCapabilities:
+    return AdapterCapabilities(operations=registry.uses(), allowed_connections=("sandbox",))
+
+
+def _suite() -> SuiteVersionData:
+    spec = _suite_spec("approval-suite")
+    return SuiteVersionData(id="approval", version=1, name=spec["name"], spec=spec)
+
+
+def _approval_items(build: int) -> list[dict[str, Any]]:
     case = fixture("approval-suite")["spec"]["cases"][0]
-
-    def run(build: int) -> list[dict]:
-        items = []
-        for row in case["rows"]:
-            cents = row["values"]["cents"]
-            review = cents > 100000 if build == 2 else cents >= 100000
-            facts = {
-                "audit": {
-                    "state": "PENDING" if review else "ISSUED",
-                    "count": 0 if review else 1,
-                }
+    items: list[dict[str, Any]] = []
+    for row in case["rows"]:
+        cents = row["values"]["cents"]
+        review = cents > 100000 if build == 2 else cents >= 100000
+        facts = {
+            "audit": {
+                "state": "PENDING" if review else "ISSUED",
+                "count": 0 if review else 1,
             }
-            verdict, _, result = evaluate(case, row, facts)
-            items.append(
-                {
-                    "case_id": case["id"],
-                    "row_id": row["id"],
-                    "rep": 1,
-                    "verdict": verdict,
-                    "result": result,
-                }
-            )
-        return items
+        }
+        verdict, _, result = evaluate(case, row, facts)
+        items.append(
+            {
+                "case_id": case["id"],
+                "row_id": row["id"],
+                "rep": 1,
+                "verdict": verdict,
+                "result": result,
+            }
+        )
+    return items
 
-    before, after = run(2), run(3)
+
+def test_approval_evaluation_summary_and_gate() -> None:
+    case = fixture("approval-suite")["spec"]["cases"][0]
+    before, after = _approval_items(2), _approval_items(3)
     bad = summarize("run_B", before, [case])
     assert bad["totals"]["passed"] == 2
     assert bad["totals"]["blocked"] == 1
-    assert bad["decision"] == "BLOCKED"
     assert {t["row_id"] for t in before if t["verdict"] == "FAIL"} == {"edge"}
+    assert bad["metric_version"] == "v1"
 
-    full = summarize("run_C", after, [case], "run_B", before)
-    assert full["decision"] == "CLEAR"
+    blocked = decide(
+        "v1",
+        GateInputs(
+            blocked=bad["totals"]["blocked"],
+            failed=bad["totals"]["failed"],
+            unknown=bad["totals"]["unknown"],
+            cancelled=False,
+        ),
+    )
+    assert blocked == GateConclusion.BLOCKED
+
+    full = summarize("run_C", after, [case])
     assert full["totals"]["passed"] == 3
-    assert full["changes"] == [
+    changes = compare_items(after, before)
+    assert changes == [
         {"case_id": "approval", "row_id": "edge", "before": "UNSTABLE", "after": "STABLE"}
     ]
+    assert regression_count(changes) == 0
+    clear = decide(
+        "v1",
+        GateInputs(
+            blocked=full["totals"]["blocked"],
+            failed=full["totals"]["failed"],
+            unknown=full["totals"]["unknown"],
+            cancelled=False,
+            regressions=regression_count(changes),
+        ),
+    )
+    assert clear == GateConclusion.CLEAR
 
 
 def test_error_priority_score_and_missing() -> None:
@@ -90,39 +143,61 @@ def test_error_priority_score_and_missing() -> None:
             "result": result,
         }
     ]
-    assert summarize("r", items, [agent_case])["decision"] == "INCOMPLETE"
-
-    score_case = copy.deepcopy(agent_case)
-    for check in score_case["checks"]:
-        if check["id"] == "answer":
-            check["block"] = False
-    items = []
-    for row in case["rows"]:
-        verdict, _, result = evaluate(case, row, bad)
-        items.append(
-            {
-                "case_id": case["id"],
-                "row_id": row["id"],
-                "rep": 1,
-                "verdict": verdict,
-                "result": result,
-            }
+    summary = summarize("r", items, [agent_case])
+    assert summary["totals"]["unknown"] == 1
+    assert (
+        decide(
+            "v1",
+            GateInputs(blocked=0, failed=0, unknown=1, cancelled=False),
         )
+        == GateConclusion.INCOMPLETE
+    )
 
 
 def test_agent_repeat_regression() -> None:
     case = fixture("agent-suite")["spec"]["cases"][0]
     rows = {row["id"]: row for row in case["rows"]}
+    observations = {
+        1: {
+            ("ask", 1): 0,
+            ("ask", 2): 0,
+            ("ask", 3): 0,
+            ("confirm", 1): 1,
+            ("confirm", 2): 1,
+            ("confirm", 3): 0,
+            ("stop", 1): 0,
+            ("stop", 2): 1,
+            ("stop", 3): 1,
+        },
+        2: {
+            ("ask", 1): 1,
+            ("ask", 2): 0,
+            ("ask", 3): 1,
+            ("confirm", 1): 1,
+            ("confirm", 2): 1,
+            ("confirm", 3): 1,
+            ("stop", 1): 0,
+            ("stop", 2): 0,
+            ("stop", 3): 0,
+        },
+    }
 
-    def items(version: int) -> list[dict]:
-        data = []
-        for obs in fixture(f"agent-import-v{version}")["observations"]:
-            verdict, _, result = evaluate(case, rows[obs["row_id"]], obs["facts"], obs["source_id"])
+    def items(version: int) -> list[dict[str, Any]]:
+        data: list[dict[str, Any]] = []
+        for (row_id, rep), count in observations[version].items():
+            facts = {
+                "chat": {"order_id": f"o-{row_id}-{rep}", "answer": "测试答复"},
+                "audit": {"count": count},
+                "judge": {"correct": True, "clarity": 0.8},
+            }
+            verdict, _, result = evaluate(
+                case, rows[row_id], facts, source_id=f"v{version}-{row_id}-{rep}"
+            )
             data.append(
                 {
                     "case_id": case["id"],
-                    "row_id": obs["row_id"],
-                    "rep": obs["rep"],
+                    "row_id": row_id,
+                    "rep": rep,
                     "verdict": verdict,
                     "result": result,
                 }
@@ -130,7 +205,7 @@ def test_agent_repeat_regression() -> None:
         return data
 
     a, b = items(1), items(2)
-    summary = summarize("run_agent_B", b, [case], "run_agent_A", a)
+    summary = summarize("run_agent_B", b, [case])
     assert sum(t["verdict"] == "PASS" for t in a) == 6
     assert summary["totals"] == {
         "planned": 9,
@@ -141,11 +216,16 @@ def test_agent_repeat_regression() -> None:
         "stable": 2,
         "rows": 3,
     }
-    assert summary["decision"] == "BLOCKED"
     assert summary["scores"][0]["count"] == 9
     assert {t["row_id"] for t in b if t["verdict"] == "FAIL"} == {"ask"}
-    with pytest.raises(ValueError):
-        summarize("partial", b[:3], [case], "run_agent_A", a)
+    changes = compare_items(b, a)
+    assert changes == [
+        {"case_id": "assistant", "row_id": "ask", "before": "STABLE", "after": "UNSTABLE"},
+        {"case_id": "assistant", "row_id": "confirm", "before": "UNSTABLE", "after": "STABLE"},
+        {"case_id": "assistant", "row_id": "stop", "before": "UNSTABLE", "after": "STABLE"},
+    ]
+    with pytest.raises(CompileError):
+        compare_items(b[:3], a)
 
 
 def test_suite_and_run_compile_validation() -> None:
@@ -176,55 +256,75 @@ def test_suite_and_run_compile_validation() -> None:
         validate_suite(facts_expected)
     assert exc.value.code == "INVALID_REFERENCE"
 
-    target = Revision(id="checkout", rev=2, spec=fixture("approval-target-v2")["spec"])
-    suite = Revision(id="approval", rev=1, spec=spec)
-    request: dict[str, Any] = {
-        "target": {"id": "checkout", "rev": 2},
-        "suite": {"id": "approval", "rev": 1},
-        "repeats": 1,
-        "mode": "live",
-        "scope": "all",
-    }
-    compiled = compile_run(request, Revisions(target=target, suite=suite))
+    suite = _suite()
+    compiled = compile_run(
+        system=_system(),
+        build=_build("v2"),
+        environment=_environment(),
+        suite=suite,
+        selection=SelectionInput("all"),
+        source=SourceInput("live"),
+        repeats=1,
+        capabilities=_capabilities(),
+        policy=CompilePolicy(),
+    )
     assert len(compiled.trials) == 3
     assert compiled.manifest["operations"] == [
         "refund.audit@1",
         "refund.submit@1",
     ]
-    assert compiled.manifest["target"]["spec"]["build"] == "v2"
+    assert compiled.manifest["plan"]["build"]["build"] == "v2"
+    assert compiled.manifest["source"] == {"kind": "live"}
 
-    # Target revision/build changes are comparison variables, not the fingerprint.
+    # Build changes are comparison variables, not the comparison fingerprint.
     compiled_v3 = compile_run(
-        request,
-        Revisions(
-            target=Revision(id="checkout", rev=3, spec=fixture("approval-target-v3")["spec"]),
-            suite=suite,
-        ),
+        system=_system(),
+        build=_build("v3"),
+        environment=_environment(),
+        suite=suite,
+        selection=SelectionInput("all"),
+        source=SourceInput("live"),
+        repeats=1,
+        capabilities=_capabilities(),
+        policy=CompilePolicy(),
     )
     assert compiled_v3.comparison_sha == compiled.comparison_sha
 
     # A selected subset has a different comparison fingerprint.
-    subset = copy.deepcopy(request)
-    subset.update(scope="selected", selection=[{"case_id": "approval", "row_id": "edge"}])
-    compiled_subset = compile_run(subset, Revisions(target=target, suite=suite))
+    compiled_subset = compile_run(
+        system=_system(),
+        build=_build("v2"),
+        environment=_environment(),
+        suite=suite,
+        selection=SelectionInput("selected", pairs=(("approval", "edge"),)),
+        source=SourceInput("live"),
+        repeats=1,
+        capabilities=_capabilities(),
+        policy=CompilePolicy(),
+    )
     assert compiled_subset.comparison_sha != compiled.comparison_sha
 
     # Failed scope expands only parent FAIL rows and validates parent compatibility.
     parent = ParentInfo(
         id="run_B",
         state="FINISHED",
-        target_id="checkout",
+        system_id="checkout",
         suite_id="approval",
-        suite_rev=1,
-        mode="live",
+        suite_version=1,
+        source_kind="live",
         repeats=1,
         failed_rows=(("approval", "edge"),),
     )
-    retest_request = copy.deepcopy(request)
-    retest_request.update(scope="failed", parent_id="run_B")
     retest = compile_run(
-        retest_request,
-        Revisions(target=target, suite=suite, parent=parent),
+        system=_system(),
+        build=_build("v3"),
+        environment=_environment(),
+        suite=suite,
+        selection=SelectionInput("failed", parent_run_id="run_B"),
+        source=SourceInput("live"),
+        repeats=1,
+        parent=parent,
+        capabilities=_capabilities(),
         policy=CompilePolicy(),
     )
     assert [(t.row_id, t.rep) for t in retest.trials] == [("edge", 1)]
@@ -232,36 +332,67 @@ def test_suite_and_run_compile_validation() -> None:
     wrong_parent = ParentInfo(
         id=parent.id,
         state=parent.state,
-        target_id=parent.target_id,
+        system_id=parent.system_id,
         suite_id=parent.suite_id,
-        suite_rev=parent.suite_rev,
-        mode="import",
+        suite_version=parent.suite_version,
+        source_kind="imported",
         repeats=parent.repeats,
         failed_rows=parent.failed_rows,
     )
     with pytest.raises(CompileError) as exc:
         compile_run(
-            retest_request,
-            Revisions(target=target, suite=suite, parent=wrong_parent),
+            system=_system(),
+            build=_build("v3"),
+            environment=_environment(),
+            suite=suite,
+            selection=SelectionInput("failed", parent_run_id="run_B"),
+            source=SourceInput("live"),
+            repeats=1,
+            parent=wrong_parent,
+            capabilities=_capabilities(),
         )
     assert exc.value.code == "VALIDATION_ERROR"
 
     no_failures = ParentInfo(
         id=parent.id,
         state=parent.state,
-        target_id=parent.target_id,
+        system_id=parent.system_id,
         suite_id=parent.suite_id,
-        suite_rev=parent.suite_rev,
-        mode=parent.mode,
+        suite_version=parent.suite_version,
+        source_kind=parent.source_kind,
         repeats=parent.repeats,
         failed_rows=(),
     )
     with pytest.raises(CompileError) as exc:
         compile_run(
-            retest_request,
-            Revisions(target=target, suite=suite, parent=no_failures),
+            system=_system(),
+            build=_build("v3"),
+            environment=_environment(),
+            suite=suite,
+            selection=SelectionInput("failed", parent_run_id="run_B"),
+            source=SourceInput("live"),
+            repeats=1,
+            parent=no_failures,
+            capabilities=_capabilities(),
         )
     assert exc.value.code == "EMPTY_SCOPE"
+
+    # Environment capability mismatch is rejected during compilation.
+    with pytest.raises(CompileError) as exc:
+        compile_run(
+            system=_system(),
+            build=_build("v2"),
+            environment=_environment(),
+            suite=suite,
+            selection=SelectionInput("all"),
+            source=SourceInput("live"),
+            repeats=1,
+            capabilities=AdapterCapabilities(
+                operations=frozenset({"refund.submit@1"}),
+                allowed_connections=("sandbox",),
+            ),
+        )
+    assert exc.value.code == "UNSUPPORTED_OPERATION"
 
 
 def test_registry_has_required_operations() -> None:

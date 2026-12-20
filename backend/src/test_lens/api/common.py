@@ -13,8 +13,8 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from test_lens.config import settings
-from test_lens.errors import ApiError
-from test_lens.schemas import Error
+from test_lens.shared.errors import ApiError
+from test_lens.shared.schemas import Error
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +121,7 @@ async def validation_error_handler(request: Request, exc: Exception) -> JSONResp
     code = "VALIDATION_ERROR"
     if field == "limit" and err_type in ("less_than_equal", "greater_than_equal"):
         code = "LIMIT_EXCEEDED"
-    elif field == "selection" and err_type == "too_short":
+    elif field in ("selection", "selection.pairs") and err_type == "too_short":
         code = "EMPTY_SCOPE"
     message = str(first.get("msg") or "请求参数无效")
     return _error_response(

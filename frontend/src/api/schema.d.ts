@@ -21,35 +21,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/targets": {
+    "/api/v1/systems": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** List Targets */
-        get: operations["list_targets_api_v1_targets_get"];
+        /** List Systems */
+        get: operations["list_systems_api_v1_systems_get"];
         put?: never;
-        /** Save Target */
-        post: operations["save_target_api_v1_targets_post"];
+        /** Create System */
+        post: operations["create_system_api_v1_systems_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/targets/{id}/{rev}": {
+    "/api/v1/systems/{system_id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Target */
-        get: operations["get_target_api_v1_targets__id___rev__get"];
+        /** Get System */
+        get: operations["get_system_api_v1_systems__system_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update System */
+        patch: operations["update_system_api_v1_systems__system_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/systems/{system_id}/builds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Builds */
+        get: operations["list_builds_api_v1_systems__system_id__builds_get"];
+        put?: never;
+        /** Create Build */
+        post: operations["create_build_api_v1_systems__system_id__builds_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Environments */
+        get: operations["list_environments_api_v1_environments_get"];
+        put?: never;
+        /** Create Environment */
+        post: operations["create_environment_api_v1_environments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suites/{suite_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Suite Version */
+        post: operations["save_suite_version_api_v1_suites__suite_id__versions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -66,15 +120,14 @@ export interface paths {
         /** List Suites */
         get: operations["list_suites_api_v1_suites_get"];
         put?: never;
-        /** Save Suite */
-        post: operations["save_suite_api_v1_suites_post"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/suites/{id}/{rev}": {
+    "/api/v1/suites/{suite_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -82,7 +135,24 @@ export interface paths {
             cookie?: never;
         };
         /** Get Suite */
-        get: operations["get_suite_api_v1_suites__id___rev__get"];
+        get: operations["get_suite_api_v1_suites__suite_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suites/{suite_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Suite Version */
+        get: operations["get_suite_version_api_v1_suites__suite_id__versions__version__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -101,8 +171,8 @@ export interface paths {
         /** List Runs */
         get: operations["list_runs_api_v1_runs_get"];
         put?: never;
-        /** Start Run */
-        post: operations["start_run_api_v1_runs_post"];
+        /** Start Live Run */
+        post: operations["start_live_run_api_v1_runs_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -160,40 +230,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{run_id}/summary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Summary */
-        get: operations["get_summary_api_v1_runs__run_id__summary_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/runs/{run_id}/reports/{kind}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Report */
-        get: operations["get_report_api_v1_runs__run_id__reports__kind__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/trials/{trial_id}": {
         parameters: {
             query?: never;
@@ -220,6 +256,91 @@ export interface paths {
         };
         /** Get Artifact */
         get: operations["get_artifact_api_v1_artifacts__artifact_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Run */
+        post: operations["import_run_api_v1_runs_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Summary */
+        get: operations["get_summary_api_v1_runs__run_id__summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/comparisons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Comparison */
+        post: operations["create_comparison_api_v1_runs__run_id__comparisons_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/gate-decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Gate Decision */
+        get: operations["get_gate_decision_api_v1_runs__run_id__gate_decision_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/reports/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Report */
+        get: operations["get_report_api_v1_runs__run_id__reports__kind__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -268,6 +389,42 @@ export interface components {
          * @enum {string}
          */
         AttemptState: "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED";
+        /** Build */
+        Build: {
+            /** Id */
+            id: string;
+            /** System Id */
+            system_id: string;
+            /** Build */
+            build: string;
+            /** Commit */
+            commit: string | null;
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** BuildCreate */
+        BuildCreate: {
+            /** Build */
+            build: string;
+            /** Commit */
+            commit?: string | null;
+        };
+        /** BuildList */
+        BuildList: {
+            /** Items */
+            items: components["schemas"]["Build"][];
+            /** Total */
+            total: number;
+        };
+        /** BuildRef */
+        BuildRef: {
+            /** Id */
+            id: string;
+            /** Build */
+            build: string;
+            /** Commit */
+            commit: string | null;
+        };
         /** Case */
         Case: {
             /** Id */
@@ -299,6 +456,34 @@ export interface components {
             /** Reason */
             reason: string | null;
         };
+        /** CompareRequest */
+        CompareRequest: {
+            /** Basis Run Id */
+            basis_run_id: string;
+            /**
+             * Policy Version
+             * @default v1
+             */
+            policy_version: string;
+        };
+        /** CompareResult */
+        CompareResult: {
+            comparison: components["schemas"]["Comparison"];
+            gate_decision: components["schemas"]["GateDecision"];
+        };
+        /** Comparison */
+        Comparison: {
+            /** Run Id */
+            run_id: string;
+            /** Basis Run Id */
+            basis_run_id: string;
+            /** Comparison Sha */
+            comparison_sha: string;
+            /** Changes */
+            changes: components["schemas"]["Delta"][];
+            /** Created Ms */
+            created_ms: number;
+        };
         /** Counts */
         Counts: {
             /** Planned */
@@ -322,26 +507,52 @@ export interface components {
             case_id: string;
             /** Row Id */
             row_id: string;
-            /**
-             * Before
-             * @enum {string}
-             */
-            before: "STABLE" | "UNSTABLE" | "INCOMPLETE";
-            /**
-             * After
-             * @enum {string}
-             */
-            after: "STABLE" | "UNSTABLE" | "INCOMPLETE";
+            before: components["schemas"]["Stability"];
+            after: components["schemas"]["Stability"];
         };
-        /** Detail */
-        Detail: {
-            trial: components["schemas"]["Trial"];
-            row: components["schemas"]["Row"];
-            result: components["schemas"]["Result"] | null;
-            /** Attempts */
-            attempts: components["schemas"]["Attempt"][];
-            /** Artifacts */
-            artifacts: components["schemas"]["Artifact"][];
+        /** Environment */
+        Environment: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Adapter */
+            adapter: string;
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** EnvironmentCreate */
+        EnvironmentCreate: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Adapter */
+            adapter: string;
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            };
+        };
+        /** EnvironmentList */
+        EnvironmentList: {
+            /** Items */
+            items: components["schemas"]["Environment"][];
+            /** Total */
+            total: number;
+        };
+        /** EnvironmentRef */
+        EnvironmentRef: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Adapter */
+            adapter: string;
         };
         /** Error */
         Error: {
@@ -353,6 +564,19 @@ export interface components {
             field: string | null;
             /** Retryable */
             retryable: boolean;
+        };
+        /**
+         * GateConclusion
+         * @enum {string}
+         */
+        GateConclusion: "BLOCKED" | "INCOMPLETE" | "REGRESSION" | "FAILED" | "CLEAR";
+        /** GateDecision */
+        GateDecision: {
+            /** Run Id */
+            run_id: string;
+            /** Policy Version */
+            policy_version: string;
+            decision: components["schemas"]["GateConclusion"];
         };
         /** HealthCheck */
         HealthCheck: {
@@ -373,6 +597,36 @@ export interface components {
                 [key: string]: components["schemas"]["HealthCheck"];
             };
         };
+        /** ImportRunRequest */
+        ImportRunRequest: {
+            /** System Id */
+            system_id: string;
+            /** Build Id */
+            build_id: string;
+            suite: components["schemas"]["SuiteRef"];
+            /** Repeats */
+            repeats: number;
+            /** Selection */
+            selection: components["schemas"]["SelectionAll"] | components["schemas"]["SelectionSelected"] | components["schemas"]["SelectionFailed"];
+            /** Source Label */
+            source_label: string;
+            /** Observations */
+            observations: components["schemas"]["Observation"][];
+        };
+        /** LiveRunRequest */
+        LiveRunRequest: {
+            /** System Id */
+            system_id: string;
+            /** Build Id */
+            build_id: string;
+            /** Environment Id */
+            environment_id: string;
+            suite: components["schemas"]["SuiteRef"];
+            /** Repeats */
+            repeats: number;
+            /** Selection */
+            selection: components["schemas"]["SelectionAll"] | components["schemas"]["SelectionSelected"] | components["schemas"]["SelectionFailed"];
+        };
         /** Observation */
         Observation: {
             /** Case Id */
@@ -387,13 +641,6 @@ export interface components {
             facts: {
                 [key: string]: unknown;
             };
-        };
-        /** Ref */
-        Ref: {
-            /** Id */
-            id: string;
-            /** Rev */
-            rev: number;
         };
         /** Result */
         Result: {
@@ -422,28 +669,20 @@ export interface components {
             /** Id */
             id: string;
             state: components["schemas"]["RunState"];
-            target: components["schemas"]["Ref"];
-            suite: components["schemas"]["Ref"];
-            /**
-             * Mode
-             * @enum {string}
-             */
-            mode: "live" | "import";
-            /**
-             * Scope
-             * @enum {string}
-             */
-            scope: "all" | "selected" | "failed";
+            system: components["schemas"]["SystemRef"];
+            build: components["schemas"]["BuildRef"];
+            environment: components["schemas"]["EnvironmentRef"] | null;
+            suite: components["schemas"]["SuiteSnapshot"];
+            /** Selection */
+            selection: components["schemas"]["SelectionAll"] | components["schemas"]["SelectionSelected"] | components["schemas"]["SelectionFailed"];
+            /** Source */
+            source: components["schemas"]["SourceLive"] | components["schemas"]["SourceImported"];
             /** Repeats */
             repeats: number;
             /** Expected */
             expected: number;
             /** Settled */
             settled: number;
-            /** Basis Id */
-            basis_id: string | null;
-            /** Parent Id */
-            parent_id: string | null;
             /** Created Ms */
             created_ms: number;
             /** Ended Ms */
@@ -461,21 +700,11 @@ export interface components {
          * @enum {string}
          */
         RunState: "QUEUED" | "RUNNING" | "CANCELLING" | "FINISHED" | "CANCELLED";
-        /** SaveSuite */
-        SaveSuite: {
-            /** Id */
-            id: string;
-            /** Expected Rev */
-            expected_rev: number;
-            spec: components["schemas"]["Suite"];
-        };
-        /** SaveTarget */
-        SaveTarget: {
-            /** Id */
-            id: string;
-            /** Expected Rev */
-            expected_rev: number;
-            spec: components["schemas"]["Target"];
+        /** SaveSuiteVersion */
+        SaveSuiteVersion: {
+            /** Expected Version */
+            expected_version: number;
+            spec: components["schemas"]["SuiteDefinition"];
         };
         /** Score */
         Score: {
@@ -502,38 +731,64 @@ export interface components {
              */
             op: "score";
         };
-        /** Selection */
-        Selection: {
+        /** SelectionAll */
+        SelectionAll: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "all";
+        };
+        /** SelectionFailed */
+        SelectionFailed: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "failed";
+            /** Parent Run Id */
+            parent_run_id: string;
+        };
+        /** SelectionPair */
+        SelectionPair: {
             /** Case Id */
             case_id: string;
             /** Row Id */
             row_id: string;
         };
-        /** StartRun */
-        StartRun: {
-            target: components["schemas"]["Ref"];
-            suite: components["schemas"]["Ref"];
-            /** Repeats */
-            repeats: number;
+        /** SelectionSelected */
+        SelectionSelected: {
             /**
-             * Mode
+             * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            mode: "live" | "import";
-            /**
-             * Scope
-             * @enum {string}
-             */
-            scope: "all" | "selected" | "failed";
-            /** Selection */
-            selection?: components["schemas"]["Selection"][] | null;
-            /** Basis Id */
-            basis_id?: string | null;
-            /** Parent Id */
-            parent_id?: string | null;
-            /** Observations */
-            observations?: components["schemas"]["Observation"][] | null;
+            kind: "selected";
+            /** Pairs */
+            pairs: components["schemas"]["SelectionPair"][];
         };
+        /** SourceImported */
+        SourceImported: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "imported";
+            /** Source Label */
+            source_label: string;
+        };
+        /** SourceLive */
+        SourceLive: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "live";
+        };
+        /**
+         * Stability
+         * @enum {string}
+         */
+        Stability: "STABLE" | "UNSTABLE" | "INCOMPLETE";
         /** Step */
         Step: {
             /** Id */
@@ -550,81 +805,148 @@ export interface components {
             timeout_ms: number;
             when?: components["schemas"]["When"] | null;
         };
-        /** Suite */
-        Suite: {
+        /** SuiteDefinition */
+        SuiteDefinition: {
             /** Name */
             name: string;
             /** Cases */
             cases: components["schemas"]["Case"][];
         };
+        /** SuiteDetail */
+        SuiteDetail: {
+            /** Id */
+            id: string;
+            /** Created Ms */
+            created_ms: number;
+            /** Name */
+            name: string;
+            /** Latest Version */
+            latest_version: number;
+            /** Versions */
+            versions: components["schemas"]["SuiteVersionSummary"][];
+        };
         /** SuiteList */
         SuiteList: {
             /** Items */
-            items: components["schemas"]["SuiteRevision"][];
+            items: components["schemas"]["SuiteListItem"][];
             /** Total */
             total: number;
         };
-        /** SuiteRevision */
-        SuiteRevision: {
+        /** SuiteListItem */
+        SuiteListItem: {
             /** Id */
             id: string;
-            /** Rev */
-            rev: number;
-            spec: components["schemas"]["Suite"];
+            /** Name */
+            name: string;
+            /** Latest Version */
+            latest_version: number;
             /** Created Ms */
             created_ms: number;
+        };
+        /** SuiteRef */
+        SuiteRef: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+        };
+        /** SuiteSnapshot */
+        SuiteSnapshot: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+            /** Name */
+            name: string;
+        };
+        /** SuiteVersion */
+        SuiteVersion: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+            spec: components["schemas"]["SuiteDefinition"];
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** SuiteVersionRef */
+        SuiteVersionRef: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+        };
+        /** SuiteVersionSummary */
+        SuiteVersionSummary: {
+            /** Version */
+            version: number;
+            /** Name */
+            name: string;
+            /** Created Ms */
+            created_ms: number;
+            /** Case Count */
+            case_count: number;
         };
         /** Summary */
         Summary: {
             /** Run Id */
             run_id: string;
-            /** Basis Id */
-            basis_id: string | null;
             totals: components["schemas"]["Counts"];
             /** By Case */
             by_case: {
                 [key: string]: components["schemas"]["Counts"];
             };
-            /** Changes */
-            changes: components["schemas"]["Delta"][];
             /** Scores */
             scores: components["schemas"]["Score"][];
-            /**
-             * Decision
-             * @enum {string}
-             */
-            decision: "BLOCKED" | "INCOMPLETE" | "REGRESSION" | "FAILED" | "CLEAR";
             /**
              * Metric Version
              * @constant
              */
             metric_version: "v1";
         };
-        /** Target */
-        Target: {
+        /** System */
+        System: {
+            /** Id */
+            id: string;
             /** Name */
             name: string;
-            /** Profile */
-            profile: string;
-            /** Build */
-            build: string;
+            /** Description */
+            description: string;
+            /** Created Ms */
+            created_ms: number;
         };
-        /** TargetList */
-        TargetList: {
+        /** SystemCreate */
+        SystemCreate: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+        };
+        /** SystemList */
+        SystemList: {
             /** Items */
-            items: components["schemas"]["TargetRevision"][];
+            items: components["schemas"]["System"][];
             /** Total */
             total: number;
         };
-        /** TargetRevision */
-        TargetRevision: {
+        /** SystemPatch */
+        SystemPatch: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+        };
+        /** SystemRef */
+        SystemRef: {
             /** Id */
             id: string;
-            /** Rev */
-            rev: number;
-            spec: components["schemas"]["Target"];
-            /** Created Ms */
-            created_ms: number;
+            /** Name */
+            name: string;
         };
         /** Trial */
         Trial: {
@@ -644,6 +966,16 @@ export interface components {
             verdict: components["schemas"]["Verdict"] | null;
             /** Reason */
             reason: string | null;
+        };
+        /** TrialDetail */
+        TrialDetail: {
+            trial: components["schemas"]["Trial"];
+            row: components["schemas"]["Row"];
+            result: components["schemas"]["Result"] | null;
+            /** Attempts */
+            attempts: components["schemas"]["Attempt"][];
+            /** Artifacts */
+            artifacts: components["schemas"]["Artifact"][];
         };
         /** TrialList */
         TrialList: {
@@ -728,12 +1060,11 @@ export interface operations {
             };
         };
     };
-    list_targets_api_v1_targets_get: {
+    list_systems_api_v1_systems_get: {
         parameters: {
             query?: {
                 offset?: number;
                 limit?: number;
-                id?: string | null;
             };
             header?: never;
             path?: never;
@@ -747,7 +1078,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TargetList"];
+                    "application/json": components["schemas"]["SystemList"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -761,7 +1092,7 @@ export interface operations {
             };
         };
     };
-    save_target_api_v1_targets_post: {
+    create_system_api_v1_systems_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -770,7 +1101,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SaveTarget"];
+                "application/json": components["schemas"]["SystemCreate"];
             };
         };
         responses: {
@@ -780,7 +1111,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Ref"];
+                    "application/json": components["schemas"]["System"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -794,13 +1125,12 @@ export interface operations {
             };
         };
     };
-    get_target_api_v1_targets__id___rev__get: {
+    get_system_api_v1_systems__system_id__get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                id: string;
-                rev: number;
+                system_id: string;
             };
             cookie?: never;
         };
@@ -812,7 +1142,211 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TargetRevision"];
+                    "application/json": components["schemas"]["System"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    update_system_api_v1_systems__system_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                system_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SystemPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["System"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_builds_api_v1_systems__system_id__builds_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                system_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_build_api_v1_systems__system_id__builds_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                system_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BuildCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Build"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_environments_api_v1_environments_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_environment_api_v1_environments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnvironmentCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Environment"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    save_suite_version_api_v1_suites__suite_id__versions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                suite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveSuiteVersion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteVersionRef"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -831,7 +1365,6 @@ export interface operations {
             query?: {
                 offset?: number;
                 limit?: number;
-                id?: string | null;
             };
             header?: never;
             path?: never;
@@ -859,26 +1392,24 @@ export interface operations {
             };
         };
     };
-    save_suite_api_v1_suites_post: {
+    get_suite_api_v1_suites__suite_id__get: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                suite_id: string;
+            };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SaveSuite"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
-            201: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Ref"];
+                    "application/json": components["schemas"]["SuiteDetail"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -892,13 +1423,13 @@ export interface operations {
             };
         };
     };
-    get_suite_api_v1_suites__id___rev__get: {
+    get_suite_version_api_v1_suites__suite_id__versions__version__get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                id: string;
-                rev: number;
+                suite_id: string;
+                version: number;
             };
             cookie?: never;
         };
@@ -910,7 +1441,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SuiteRevision"];
+                    "application/json": components["schemas"]["SuiteVersion"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -958,7 +1489,7 @@ export interface operations {
             };
         };
     };
-    start_run_api_v1_runs_post: {
+    start_live_run_api_v1_runs_post: {
         parameters: {
             query?: never;
             header: {
@@ -969,7 +1500,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["StartRun"];
+                "application/json": components["schemas"]["LiveRunRequest"];
             };
         };
         responses: {
@@ -1090,6 +1621,103 @@ export interface operations {
             };
         };
     };
+    get_trial_api_v1_trials__trial_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                trial_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrialDetail"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_artifact_api_v1_artifacts__artifact_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    import_run_api_v1_runs_import_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     get_summary_api_v1_runs__run_id__summary_get: {
         parameters: {
             query?: never;
@@ -1108,6 +1736,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Summary"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_comparison_api_v1_runs__run_id__comparisons_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompareRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompareResult"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_gate_decision_api_v1_runs__run_id__gate_decision_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateDecision"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -1149,68 +1843,6 @@ export interface operations {
                 };
                 content: {
                     "text/markdown": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    get_trial_api_v1_trials__trial_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                trial_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Detail"];
-                };
-            };
-            /** @description 请求失败，按 code 处理 */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    get_artifact_api_v1_artifacts__artifact_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                artifact_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 成功 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/octet-stream": string;
-                };
-            };
-            /** @description 请求失败，按 code 处理 */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
                 };
             };
         };

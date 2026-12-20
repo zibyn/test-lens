@@ -26,9 +26,10 @@ settings.database_url = _base_url.set(database=TEST_DB_NAME).render_as_string(hi
 _redis_prefix, _, _ = settings.redis_url.rpartition("/")
 settings.redis_url = f"{_redis_prefix}/15"
 
-from test_lens.db import engine  # noqa: E402
+from test_lens.execution.heartbeat import HEARTBEAT_KEY  # noqa: E402
 from test_lens.main import app  # noqa: E402
-from test_lens.worker import HEARTBEAT_KEY, now_ms  # noqa: E402
+from test_lens.shared.clock import now_ms  # noqa: E402
+from test_lens.shared.db import engine  # noqa: E402
 
 
 def fixture(name: str) -> Any:
@@ -58,8 +59,9 @@ async def _clean_state() -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "TRUNCATE TABLE reports, artifacts, attempts, trials, runs, targets, suites "
-                "RESTART IDENTITY CASCADE"
+                "TRUNCATE TABLE reports, comparisons, summaries, trial_results, observations, "
+                "artifacts, attempts, trials, runs, suite_versions, suites, environments, "
+                "builds, systems RESTART IDENTITY CASCADE"
             )
         )
     redis = Redis.from_url(settings.redis_url)
@@ -77,19 +79,63 @@ async def client() -> AsyncIterator[AsyncClient]:
             yield http
 
 
-async def post_json(
+async def create_system(
     client: AsyncClient,
-    path: str,
-    body: Any,
-    *,
-    headers: dict[str, str] | None = None,
-) -> Any:
-    return await client.post(path, json=body, headers=headers or {})
+    system_id: str,
+    name: str | None = None,
+    description: str = "",
+) -> dict[str, Any]:
+    res = await client.post(
+        "/api/v1/systems",
+        json={"id": system_id, "name": name or system_id, "description": description},
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
 
 
-async def save_fixture(client: AsyncClient, name: str, *, path: str = "/api/v1") -> dict[str, Any]:
-    payload = fixture(name)
-    target = "targets" if name.endswith("target-v1") or "target" in name else "suites"
-    response = await client.post(f"{path}/{target}", json=payload)
-    assert response.status_code == 201, response.text
-    return response.json()
+async def create_build(
+    client: AsyncClient,
+    system_id: str,
+    build: str,
+    commit: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"build": build}
+    if commit is not None:
+        body["commit"] = commit
+    res = await client.post(f"/api/v1/systems/{system_id}/builds", json=body)
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+async def create_environment(
+    client: AsyncClient,
+    environment_id: str = "sandbox",
+    name: str = "Sandbox",
+    adapter: str = "sandbox",
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    res = await client.post(
+        "/api/v1/environments",
+        json={
+            "id": environment_id,
+            "name": name,
+            "adapter": adapter,
+            "config": config or {},
+        },
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+async def save_suite(
+    client: AsyncClient,
+    suite_id: str,
+    spec: dict[str, Any],
+    expected_version: int = 0,
+) -> dict[str, Any]:
+    res = await client.post(
+        f"/api/v1/suites/{suite_id}/versions",
+        json={"expected_version": expected_version, "spec": spec},
+    )
+    assert res.status_code == 201, res.text
+    return res.json()

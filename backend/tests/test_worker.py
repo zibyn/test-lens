@@ -4,46 +4,62 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import fixture
+from conftest import (
+    create_build,
+    create_environment,
+    create_system,
+    fixture,
+    save_suite,
+)
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from test_lens.db import async_session_factory
-from test_lens.domain.errors import ProtocolError
-from test_lens.worker import (
+from test_lens.evaluation.results import minimal_result
+from test_lens.execution.scheduler import (
     TrialOutcome,
-    _stage_child_file,
     claim_next,
     commit_trial,
-    drain_run,
-    finalize_run,
     mark_dispatched,
-    minimal_result,
-    now_ms,
     reap_expired,
     release_undispatched,
 )
+from test_lens.execution.worker import _stage_child_file, drain_run
+from test_lens.reporting.service import finalize_run
+from test_lens.shared.clock import now_ms
+from test_lens.shared.db import async_session_factory
+from test_lens.shared.errors import ProtocolError
 
 
-async def _seed_target_and_suite(client: AsyncClient) -> None:
-    assert (
-        await client.post("/api/v1/targets", json=fixture("approval-target-v1"))
-    ).status_code == 201
-    assert (await client.post("/api/v1/suites", json=fixture("approval-suite"))).status_code == 201
+async def _seed(client: AsyncClient) -> dict:
+    await create_system(client, "checkout")
+    build = await create_build(client, "checkout", "v1")
+    await create_environment(client, "sandbox")
+    await save_suite(client, "approval", fixture("approval-suite")["spec"])
+    return build
+
+
+def _single_trial_payload(build_id: str) -> dict:
+    return {
+        "system_id": "checkout",
+        "build_id": build_id,
+        "environment_id": "sandbox",
+        "suite": {"id": "approval", "version": 1},
+        "repeats": 1,
+        "selection": {
+            "kind": "selected",
+            "pairs": [{"case_id": "approval", "row_id": "low"}],
+        },
+    }
 
 
 async def _single_trial_run(client: AsyncClient, key: str) -> str:
-    await _seed_target_and_suite(client)
-    payload = {
-        "target": {"id": "checkout", "rev": 1},
-        "suite": {"id": "approval", "rev": 1},
-        "scope": "selected",
-        "selection": [{"case_id": "approval", "row_id": "low"}],
-        "mode": "live",
-        "repeats": 1,
-    }
-    res = await client.post("/api/v1/runs", json=payload, headers={"Idempotency-Key": key})
+    build = await _seed(client)
+    res = await client.post(
+        "/api/v1/runs",
+        json=_single_trial_payload(build["id"]),
+        headers={"Idempotency-Key": key},
+    )
     assert res.status_code == 202, res.text
     return res.json()["id"]
 
@@ -109,7 +125,13 @@ async def test_claim_exclusivity_expiry_and_late_commit(client: AsyncClient) -> 
 async def test_dispatched_expiry_never_reruns_and_undispatched_retries_once(
     client: AsyncClient,
 ) -> None:
-    await _single_trial_run(client, "worker-dispatch-01")
+    build = await _seed(client)
+    res = await client.post(
+        "/api/v1/runs",
+        json=_single_trial_payload(build["id"]),
+        headers={"Idempotency-Key": "worker-dispatch-01"},
+    )
+    assert res.status_code == 202
     current = now_ms()
     lease = await claim_next("w1", current)
     assert lease is not None
@@ -128,14 +150,7 @@ async def test_dispatched_expiry_never_reruns_and_undispatched_retries_once(
     # A second run where both attempts expire before dispatch -> START_FAILED.
     other_run = await client.post(
         "/api/v1/runs",
-        json={
-            "target": {"id": "checkout", "rev": 1},
-            "suite": {"id": "approval", "rev": 1},
-            "scope": "selected",
-            "selection": [{"case_id": "approval", "row_id": "low"}],
-            "mode": "live",
-            "repeats": 1,
-        },
+        json=_single_trial_payload(build["id"]),
         headers={"Idempotency-Key": "worker-dispatch-02"},
     )
     assert other_run.status_code == 202
@@ -155,9 +170,15 @@ async def test_dispatched_expiry_never_reruns_and_undispatched_retries_once(
 
 
 async def test_cancel_running_and_ready_trials_e10(client: AsyncClient) -> None:
-    await _seed_target_and_suite(client)
-    cancel_body = fixture("approval-run")
-    cancel_body["target"]["rev"] = 1
+    build = await _seed(client)
+    cancel_body = {
+        "system_id": "checkout",
+        "build_id": build["id"],
+        "environment_id": "sandbox",
+        "suite": {"id": "approval", "version": 1},
+        "repeats": 1,
+        "selection": {"kind": "all"},
+    }
     created = await client.post(
         "/api/v1/runs",
         json=cancel_body,
@@ -191,7 +212,8 @@ async def test_cancel_running_and_ready_trials_e10(client: AsyncClient) -> None:
     assert summary["totals"]["planned"] == 3
     assert summary["totals"]["passed"] == 0
     assert summary["totals"]["unknown"] == 3
-    assert summary["decision"] == "INCOMPLETE"
+    gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
+    assert gate["decision"] == "INCOMPLETE"
 
     repeat = await client.post(f"/api/v1/runs/{run_id}/cancel")
     assert repeat.status_code == 200
@@ -209,7 +231,7 @@ async def test_report_barriers_and_immutability(client: AsyncClient) -> None:
                 await session.execute(
                     text(
                         """
-                        INSERT INTO reports(run_id, summary, test_md, analysis_md, created_ms)
+                        INSERT INTO reports(run_id, gate_decision, test_md, analysis_md, created_ms)
                         VALUES (:run_id, '{}'::jsonb, 't', 'a', 1)
                         """
                     ),
@@ -226,8 +248,8 @@ async def test_report_barriers_and_immutability(client: AsyncClient) -> None:
     detail = (await client.get(f"/api/v1/runs/{run_id}")).json()
     assert detail["state"] == "FINISHED"
     assert await finalize_run(run_id, now_ms()) is False
-    reports = (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
-    assert reports["decision"] == "CLEAR"
+    gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
+    assert gate["decision"] == "CLEAR"
 
     async with async_session_factory() as session:
         with pytest.raises((IntegrityError, DBAPIError)):
@@ -240,6 +262,23 @@ async def test_report_barriers_and_immutability(client: AsyncClient) -> None:
             async with session.begin():
                 await session.execute(
                     text("DELETE FROM reports WHERE run_id = :id"), {"id": run_id}
+                )
+        with pytest.raises((IntegrityError, DBAPIError)):
+            async with session.begin():
+                await session.execute(
+                    text(
+                        """
+                        UPDATE trial_results SET verdict = 'PASS'
+                        WHERE trial_id IN (SELECT id FROM trials WHERE run_id = :id)
+                        """
+                    ),
+                    {"id": run_id},
+                )
+        with pytest.raises((IntegrityError, DBAPIError)):
+            async with session.begin():
+                await session.execute(
+                    text("UPDATE summaries SET metric_version = 'v9' WHERE run_id = :id"),
+                    {"id": run_id},
                 )
 
 

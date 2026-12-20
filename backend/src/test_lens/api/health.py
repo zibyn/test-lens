@@ -1,16 +1,29 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import Literal
 
 from fastapi import APIRouter, Response
+from pydantic import BaseModel
 from redis.asyncio import Redis
 from sqlalchemy import text
 
-from test_lens import storage
 from test_lens.config import settings
-from test_lens.db import engine
-from test_lens.schemas import HealthCheck, HealthResponse
+from test_lens.shared import storage
+from test_lens.shared.db import engine
 
 router = APIRouter()
+
+
+class HealthCheck(BaseModel):
+    ok: bool
+    detail: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    checks: dict[str, HealthCheck]
 
 
 async def _check_database() -> None:
