@@ -23,6 +23,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { downloadJson } from '@/lib/download'
+import { parseHttpUrl } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
 import { activePollInterval, isActive, runStateMeta, selectionLabel } from '@/lib/run-status'
 
@@ -32,17 +33,6 @@ type CompareResult = components['schemas']['CompareResult']
 interface FailedRow {
   case_id: string
   row_id: string
-}
-
-function parseHttpUrl(value: string): URL | null {
-  try {
-    const parsed = new URL(value.trim())
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-    if (!parsed.host) return null
-    return parsed
-  } catch {
-    return null
-  }
 }
 
 export function RetestRequest({

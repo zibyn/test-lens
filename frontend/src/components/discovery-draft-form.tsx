@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { PlusIcon, Trash2Icon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { ErrorAlert } from '@/components/feedback'
@@ -28,6 +28,7 @@ import {
   FACT_ID_PATTERN,
   ID_PATTERN,
   inferSources,
+  newIdempotencyKey,
   type Evidence,
   type ExecutionBinding,
   type Exploration,
@@ -105,13 +106,6 @@ function parseLiteral(type: ValueType, raw: string): { ok: true; value: string |
   return { ok: true, value: parsed }
 }
 
-function newIdempotencyKey(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `draft-${crypto.randomUUID()}`
-  }
-  return `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`
-}
-
 function optionalClientError(suiteId: string): string | null {
   if (!suiteId.trim()) return '请填写测试集 ID'
   if (!ID_PATTERN.test(suiteId.trim())) {
@@ -167,6 +161,11 @@ export function DiscoveryDraftForm({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [published, setPublished] = useState<{ id: string; version: number } | null>(null)
+  const pendingPublishRef = useRef<{
+    fingerprint: string
+    expectedVersion: number
+    key: string
+  } | null>(null)
 
   const factOptions = sources.flatMap((source) =>
     source.fields
@@ -182,17 +181,21 @@ export function DiscoveryDraftForm({
 
   const publishVersion = useMutation({
     mutationFn: async ({
+      suiteId: targetSuiteId,
       expectedVersion,
       spec,
+      key,
     }: {
+      suiteId: string
       expectedVersion: number
       spec: SuiteDefinition
+      key: string
     }): Promise<SuiteVersionRef> =>
       unwrap(
         await api.POST('/api/v1/suites/{suite_id}/versions', {
           params: {
-            path: { suite_id: suiteId.trim() },
-            header: { 'Idempotency-Key': newIdempotencyKey() },
+            path: { suite_id: targetSuiteId },
+            header: { 'Idempotency-Key': key },
           },
           body: {
             expected_version: expectedVersion,
@@ -202,6 +205,7 @@ export function DiscoveryDraftForm({
         }),
       ),
     onSuccess: async (ref) => {
+      pendingPublishRef.current = null
       setPublished(ref)
       setFormError(null)
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
@@ -210,6 +214,7 @@ export function DiscoveryDraftForm({
     },
     onError: (error) => {
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
+        pendingPublishRef.current = null
         setFormError('任务版本已被更新，本次未创建版本。请刷新后重新提交。')
         void queryClient.invalidateQueries({ queryKey: ['suites', suiteId.trim()] })
         return
@@ -422,23 +427,36 @@ export function DiscoveryDraftForm({
       }
       return
     }
-    let expectedVersion = 0
-    try {
-      const listRes = await api.GET('/api/v1/suites/{suite_id}', {
-        params: { path: { suite_id: suiteId.trim() } },
-      })
-      if (listRes.response.ok && listRes.data) {
-        expectedVersion = listRes.data.latest_version
-      } else if (listRes.response.status !== 404) {
-        unwrap(listRes)
+    const trimmedSuiteId = suiteId.trim()
+    const fingerprint = JSON.stringify({ suiteId: trimmedSuiteId, spec })
+    const pending = pendingPublishRef.current
+    let submission = pending !== null && pending.fingerprint === fingerprint ? pending : null
+    if (submission === null) {
+      let expectedVersion = 0
+      try {
+        const listRes = await api.GET('/api/v1/suites/{suite_id}', {
+          params: { path: { suite_id: trimmedSuiteId } },
+        })
+        if (listRes.response.ok && listRes.data) {
+          expectedVersion = listRes.data.latest_version
+        } else if (listRes.response.status !== 404) {
+          unwrap(listRes)
+        }
+      } catch (error) {
+        if (!(isApiError(error) && error.status === 404)) {
+          setFormError(formatApiError(error))
+          return
+        }
       }
-    } catch (error) {
-      if (!(isApiError(error) && error.status === 404)) {
-        setFormError(formatApiError(error))
-        return
-      }
+      submission = { fingerprint, expectedVersion, key: newIdempotencyKey() }
+      pendingPublishRef.current = submission
     }
-    publishVersion.mutate({ expectedVersion, spec })
+    publishVersion.mutate({
+      suiteId: trimmedSuiteId,
+      expectedVersion: submission.expectedVersion,
+      spec,
+      key: submission.key,
+    })
   }
 
   if (published) {
