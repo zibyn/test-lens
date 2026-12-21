@@ -212,6 +212,8 @@ async def test_e01_to_e06_approval_and_handoff_flow(client: AsyncClient) -> None
             "row_id": "edge",
             "before": "UNSTABLE",
             "after": "STABLE",
+            "before_counts": {"planned": 1, "passed": 0, "failed": 1, "unknown": 0},
+            "after_counts": {"planned": 1, "passed": 1, "failed": 0, "unknown": 0},
         }
     ]
     assert compared_body["gate_decision"]["decision"] == "CLEAR"
@@ -399,18 +401,24 @@ async def test_e07_e08_agent_import_flow(client: AsyncClient) -> None:
             "row_id": "ask",
             "before": "STABLE",
             "after": "UNSTABLE",
+            "before_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 1, "failed": 2, "unknown": 0},
         },
         {
             "case_id": "assistant",
             "row_id": "confirm",
             "before": "UNSTABLE",
             "after": "STABLE",
+            "before_counts": {"planned": 3, "passed": 2, "failed": 1, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
         },
         {
             "case_id": "assistant",
             "row_id": "stop",
             "before": "UNSTABLE",
             "after": "STABLE",
+            "before_counts": {"planned": 3, "passed": 1, "failed": 2, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
         },
     ]
 
@@ -920,3 +928,410 @@ async def test_external_task_rejects_invalid_source(client: AsyncClient) -> None
     )
     assert good.status_code == 202, good.text
     assert good.json()["state"] == "FINISHED"
+
+
+async def _seed_repeat_suite(client: AsyncClient) -> dict[str, Any]:
+    await create_system(client, "repeat-system")
+    build = await create_build(client, "repeat-system", "v2")
+    spec = {
+        "name": "重复稳定性",
+        "cases": [
+            {
+                "id": "repeat",
+                "name": "重复稳定性",
+                "rows": [{"id": "row", "values": {"note": "sample"}}],
+                "sources": {"audit": {"count": "int"}},
+                "checks": [
+                    {
+                        "id": "no_issue",
+                        "actual": "facts.audit.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "repeat", spec)
+    return build
+
+
+def _repeat_observations(
+    failing_reps: set[int],
+    *,
+    label: str,
+    order_prefix: str,
+    missing_reps: set[int] | None = None,
+) -> list[dict[str, Any]]:
+    missing = missing_reps or set()
+    observations = []
+    for rep in range(1, 6):
+        if rep in missing:
+            observations.append(
+                {
+                    "case_id": "repeat",
+                    "row_id": "row",
+                    "rep": rep,
+                    "source_id": f"missing-{label}-{rep}",
+                    "facts": {},
+                }
+            )
+            continue
+        count = 1 if rep in failing_reps else 0
+        observations.append(
+            {
+                "case_id": "repeat",
+                "row_id": "row",
+                "rep": rep,
+                "evidence": [
+                    {
+                        "source": "audit",
+                        "step": 1,
+                        "object": f"{order_prefix}-{rep}",
+                        "observed_at_ms": 1760000100000 + rep,
+                        "facts": {"count": count},
+                    }
+                ],
+            }
+        )
+    return observations
+
+
+async def _import_repeat_run(
+    client: AsyncClient,
+    build_id: str,
+    observations: list[dict[str, Any]],
+    *,
+    label: str,
+    key: str,
+    repeats: int = 5,
+    selection: dict[str, Any] | None = None,
+    suite_version: int = 1,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "system_id": "repeat-system",
+        "build_id": build_id,
+        "suite": {"id": "repeat", "version": suite_version},
+        "repeats": repeats,
+        "selection": selection or {"kind": "all"},
+        "source_label": label,
+        "observations": observations,
+    }
+    res = await client.post("/api/v1/runs/import", json=payload, headers={"Idempotency-Key": key})
+    assert res.status_code == 202, res.text
+    return res.json()
+
+
+async def test_repeat_change_within_unstable(client: AsyncClient) -> None:
+    build = await _seed_repeat_suite(client)
+    baseline = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations({5}, label="baseline", order_prefix="old"),
+        label="baseline",
+        key="repeat-baseline-01",
+    )
+    candidate = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations({2, 3, 4, 5}, label="candidate", order_prefix="new"),
+        label="candidate",
+        key="repeat-candidate-01",
+    )
+
+    compared = await client.post(
+        f"/api/v1/runs/{candidate['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    body = compared.json()
+    assert body["comparison"]["changes"] == [
+        {
+            "case_id": "repeat",
+            "row_id": "row",
+            "before": "UNSTABLE",
+            "after": "UNSTABLE",
+            "before_counts": {"planned": 5, "passed": 4, "failed": 1, "unknown": 0},
+            "after_counts": {"planned": 5, "passed": 1, "failed": 4, "unknown": 0},
+        }
+    ]
+    assert body["comparison_decision"]["decision"] in ("BLOCKED", "REGRESSION")
+    assert body["sealed_decision"]["run_id"] == candidate["id"]
+    evidence = body["comparison"]["rule_evidence"]
+    assert len(evidence) == 5
+    candidate_failures = [entry for entry in evidence if entry["side"] == "candidate"]
+    assert {entry["rep"] for entry in candidate_failures} == {2, 3, 4, 5}
+    for entry in evidence:
+        assert entry["case_id"] == "repeat"
+        assert entry["row_id"] == "row"
+        assert entry["check_id"] == "no_issue"
+        assert entry["status"] == "FAIL"
+        assert entry["blocking"] is True
+        assert entry["first_failure"] is True
+        assert entry["trial_id"].startswith("tr_")
+        assert entry["sources"] == ["audit"]
+        assert entry["source_id"]
+
+
+async def test_evidence_comparability(client: AsyncClient) -> None:
+    build = await _seed_repeat_suite(client)
+    baseline = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="baseline-clean", order_prefix="tmp-order-a"),
+        label="baseline-clean",
+        key="compat-baseline-01",
+    )
+    same_conditions = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="candidate-clean", order_prefix="tmp-order-b"),
+        label="candidate-clean",
+        key="compat-candidate-01",
+    )
+
+    # Temporary order IDs are evidence data, not execution conditions.
+    compared = await client.post(
+        f"/api/v1/runs/{same_conditions['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    assert compared.json()["comparison"]["changes"] == []
+
+    # Partial rerun passes on its own but cannot release a full change.
+    partial = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="partial", order_prefix="tmp-order-p"),
+        label="partial",
+        key="compat-partial-01",
+        selection={"kind": "selected", "pairs": [{"case_id": "repeat", "row_id": "row"}]},
+    )
+    partial_compared = await client.post(
+        f"/api/v1/runs/{partial['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert partial_compared.status_code == 200, partial_compared.text
+    partial_body = partial_compared.json()
+    assert partial_body["sealed_decision"]["decision"] == "CLEAR"
+    assert partial_body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert partial_body["gate_decision"]["decision"] == "INCOMPLETE"
+
+    # Unknown evidence is never counted as passing and cannot release.
+    candidate_unknown = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(
+            set(), label="candidate-unknown", order_prefix="tmp-order-u", missing_reps={5}
+        ),
+        label="candidate-unknown",
+        key="compat-unknown-01",
+    )
+    unknown_compared = await client.post(
+        f"/api/v1/runs/{candidate_unknown['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert unknown_compared.status_code == 200, unknown_compared.text
+    unknown_body = unknown_compared.json()
+    assert unknown_body["comparison"]["changes"] == [
+        {
+            "case_id": "repeat",
+            "row_id": "row",
+            "before": "STABLE",
+            "after": "INCOMPLETE",
+            "before_counts": {"planned": 5, "passed": 5, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 5, "passed": 4, "failed": 0, "unknown": 1},
+        }
+    ]
+    assert unknown_body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert any(
+        entry["side"] == "candidate"
+        and entry["status"] == "UNKNOWN"
+        and entry["check_id"] == "no_issue"
+        for entry in unknown_body["comparison"]["rule_evidence"]
+    )
+
+    # Baseline evidence gaps also prevent release even when candidate passes.
+    baseline_incomplete = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(
+            set(), label="baseline-unknown", order_prefix="tmp-order-bu", missing_reps={1}
+        ),
+        label="baseline-unknown",
+        key="compat-baseline-unknown-01",
+    )
+    baseline_gap_compared = await client.post(
+        f"/api/v1/runs/{same_conditions['id']}/comparisons",
+        json={"basis_run_id": baseline_incomplete["id"]},
+    )
+    assert baseline_gap_compared.status_code == 200, baseline_gap_compared.text
+    baseline_gap_body = baseline_gap_compared.json()
+    assert baseline_gap_body["sealed_decision"]["decision"] == "CLEAR"
+    assert baseline_gap_body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert any(
+        entry["side"] == "baseline"
+        and entry["status"] == "UNKNOWN"
+        and entry["check_id"] == "no_issue"
+        for entry in baseline_gap_body["comparison"]["rule_evidence"]
+    )
+
+    # Device and data seed are fixed conditions and explained when mismatched.
+    async def import_with_condition(condition: dict[str, Any], key: str) -> dict[str, Any]:
+        res = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "repeat-system",
+                "build_id": build["id"],
+                "suite": {"id": "repeat", "version": 1},
+                "repeats": 5,
+                "selection": {"kind": "all"},
+                "source_label": key,
+                "observations": _repeat_observations(set(), label=key, order_prefix=f"tmp-{key}"),
+                **condition,
+            },
+            headers={"Idempotency-Key": key},
+        )
+        assert res.status_code == 202, res.text
+        return res.json()
+
+    for condition, field_name, label in (
+        ({"device": "mobile"}, "device", "设备"),
+        ({"data_seed": "seed-2"}, "data_seed", "数据种子"),
+    ):
+        conditioned = await import_with_condition(condition, f"compat-{field_name}-01")
+        res = await client.post(
+            f"/api/v1/runs/{conditioned['id']}/comparisons",
+            json={"basis_run_id": baseline["id"]},
+        )
+        assert res.status_code == 422
+        assert res.json()["code"] == "BASIS_MISMATCH"
+        assert label in res.json()["message"]
+        assert field_name in res.json()["message"]
+
+    # Different repeat count is incompatible and explained.
+    fewer_reps = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="fewer-reps", order_prefix="tmp-order-c")[:3],
+        label="fewer-reps",
+        key="compat-repeats-01",
+        repeats=3,
+    )
+    mismatch = await client.post(
+        f"/api/v1/runs/{fewer_reps['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert mismatch.json()["field"] == "basis_run_id"
+    assert "重复数" in mismatch.json()["message"]
+    assert "repeats" in mismatch.json()["message"]
+
+    # Different task version is incompatible and explained.
+    current_v1 = (await client.get("/api/v1/suites/repeat/versions/1")).json()["spec"]
+    edited = copy.deepcopy(current_v1)
+    edited["name"] = "重复稳定性 v2"
+    saved_v2 = await client.post(
+        "/api/v1/suites/repeat/versions",
+        json={"expected_version": 1, "spec": edited},
+    )
+    assert saved_v2.status_code == 201, saved_v2.text
+    new_version = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="new-version", order_prefix="tmp-order-d"),
+        label="new-version",
+        key="compat-version-01",
+        suite_version=2,
+    )
+    mismatch = await client.post(
+        f"/api/v1/runs/{new_version['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert "任务版本" in mismatch.json()["message"]
+    assert "suite_version" in mismatch.json()["message"]
+
+    # Different sample rows are incompatible and explained.
+    two_row_spec = {
+        "name": "样本行",
+        "cases": [
+            {
+                "id": "repeat",
+                "name": "样本行",
+                "rows": [
+                    {"id": "row", "values": {"note": "a"}},
+                    {"id": "row2", "values": {"note": "b"}},
+                ],
+                "sources": {"audit": {"count": "int"}},
+                "checks": [
+                    {
+                        "id": "no_issue",
+                        "actual": "facts.audit.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "sample-rows", two_row_spec)
+    full_obs = [
+        {
+            "case_id": "repeat",
+            "row_id": row_id,
+            "rep": 1,
+            "evidence": [
+                {
+                    "source": "audit",
+                    "step": 1,
+                    "object": f"ord-{row_id}",
+                    "observed_at_ms": 1760000200000,
+                    "facts": {"count": 0},
+                }
+            ],
+        }
+        for row_id in ("row", "row2")
+    ]
+
+    async def import_sample(selection: dict[str, Any], key: str) -> dict[str, Any]:
+        wanted_rows = (
+            {pair["row_id"] for pair in selection.get("pairs", [])}
+            if selection["kind"] == "selected"
+            else None
+        )
+        observations = [
+            obs for obs in full_obs if wanted_rows is None or obs["row_id"] in wanted_rows
+        ]
+        res = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "repeat-system",
+                "build_id": build["id"],
+                "suite": {"id": "sample-rows", "version": 1},
+                "repeats": 1,
+                "selection": selection,
+                "source_label": key,
+                "observations": observations,
+            },
+            headers={"Idempotency-Key": key},
+        )
+        assert res.status_code == 202, res.text
+        return res.json()
+
+    full = await import_sample({"kind": "all"}, "sample-full-01")
+    subset = await import_sample(
+        {"kind": "selected", "pairs": [{"case_id": "repeat", "row_id": "row"}]},
+        "sample-subset-01",
+    )
+    mismatch = await client.post(
+        f"/api/v1/runs/{subset['id']}/comparisons",
+        json={"basis_run_id": full["id"]},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert "样本" in mismatch.json()["message"] or "rows" in mismatch.json()["message"]

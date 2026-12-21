@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any
 
-from test_lens.evaluation.results import trial_groups
+from test_lens.evaluation.results import row_summaries
 from test_lens.shared.errors import CompileError
 
 
@@ -13,27 +14,227 @@ def compare_items(
     current_items: Sequence[dict[str, Any]],
     baseline_items: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    before = trial_groups(baseline_items)
-    after = trial_groups(current_items)
+    before = row_summaries(baseline_items)
+    after = row_summaries(current_items)
     if before.keys() != after.keys():
         raise CompileError(
             "BASIS_MISMATCH",
             "基线与本次运行的用例行范围不一致",
             "basis_run_id",
         )
-    return [
-        {
-            "case_id": key[0],
-            "row_id": key[1],
-            "before": before[key],
-            "after": after[key],
-        }
-        for key in sorted(after)
-        if before[key] != after[key]
-    ]
+    changes: list[dict[str, Any]] = []
+    for key in sorted(after):
+        old, new = before[key], after[key]
+        if old == new:
+            continue
+        changes.append(
+            {
+                "case_id": key[0],
+                "row_id": key[1],
+                "before": old["stability"],
+                "after": new["stability"],
+                "before_counts": {
+                    "planned": old["planned"],
+                    "passed": old["passed"],
+                    "failed": old["failed"],
+                    "unknown": old["unknown"],
+                },
+                "after_counts": {
+                    "planned": new["planned"],
+                    "passed": new["passed"],
+                    "failed": new["failed"],
+                    "unknown": new["unknown"],
+                },
+            }
+        )
+    return changes
 
 
 def regression_count(changes: Sequence[dict[str, Any]]) -> int:
-    return sum(
-        1 for change in changes if change["before"] == "STABLE" and change["after"] == "UNSTABLE"
+    count = 0
+    for change in changes:
+        before = change["before"]
+        after = change["after"]
+        before_counts = change.get("before_counts")
+        after_counts = change.get("after_counts")
+        if before_counts and after_counts:
+            if (
+                after_counts["passed"] < before_counts["passed"]
+                or after_counts["failed"] > before_counts["failed"]
+                or after_counts["unknown"] > before_counts["unknown"]
+            ):
+                count += 1
+                continue
+        if before == "STABLE" and after != "STABLE":
+            count += 1
+        elif before == "UNSTABLE" and after == "INCOMPLETE":
+            count += 1
+    return count
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Project frozen execution conditions that must match between versions."""
+    plan = _mapping(manifest.get("plan"))
+    system = _mapping(plan.get("system"))
+    suite = _mapping(plan.get("suite"))
+    environment = plan.get("environment")
+    environment_map = _mapping(environment)
+    environment_config = environment_map.get("config")
+    config = _mapping(environment_config)
+    selection_rows = manifest.get("selection_rows")
+    if not isinstance(selection_rows, list):
+        selection_rows = _mapping(manifest.get("selection")).get("pairs") or []
+    rows = sorted(
+        [
+            str(item.get("case_id")),
+            str(item.get("row_id")),
+        ]
+        for item in selection_rows
+        if isinstance(item, dict)
     )
+
+    def _value(name: str, config_names: tuple[str, ...] = ()) -> Any:
+        if manifest.get(name) is not None:
+            return manifest.get(name)
+        for key in config_names:
+            if key in config and config[key] is not None:
+                return config[key]
+        return None
+
+    policy_config = {
+        key: value for key, value in config.items() if key not in {"device", "data_seed", "seed"}
+    }
+    operations = manifest.get("operations") or []
+    allowed_connections = manifest.get("allowed_connections") or []
+    observation_window = manifest.get("observation_window")
+    return {
+        "system_id": system.get("id", manifest.get("system_id")),
+        "suite_id": suite.get("id"),
+        "suite_version": suite.get("version"),
+        "rows": rows,
+        "repeats": plan.get("repeats", manifest.get("repeats")),
+        "source_kind": _mapping(manifest.get("source")).get("kind"),
+        "operations": sorted(operations) if isinstance(operations, list) else operations,
+        "environment_adapter": environment_map.get("adapter") if environment is not None else None,
+        "device": _value("device", ("device",)),
+        "data_seed": _value("data_seed", ("data_seed", "seed")),
+        "execution_policy": policy_config,
+        "allowed_connections": (
+            sorted(allowed_connections)
+            if isinstance(allowed_connections, list)
+            else allowed_connections
+        ),
+        "evaluator_version": manifest.get("evaluator_version"),
+        "metric_version": manifest.get("metric_version"),
+        "observation_window": observation_window,
+    }
+
+
+COMPARISON_DIMENSIONS: tuple[tuple[str, str], ...] = (
+    ("system_id", "被测系统(system_id)"),
+    ("suite_id", "测试集(suite_id)"),
+    ("suite_version", "任务版本(suite_version)"),
+    ("rows", "样本行(rows)"),
+    ("repeats", "重复数(repeats)"),
+    ("source_kind", "入口(source_kind)"),
+    ("operations", "执行入口(operations)"),
+    ("environment_adapter", "运行环境(environment_adapter)"),
+    ("device", "设备(device)"),
+    ("data_seed", "数据种子(data_seed)"),
+    ("execution_policy", "执行策略(execution_policy)"),
+    ("allowed_connections", "执行策略连接白名单(allowed_connections)"),
+    ("evaluator_version", "评测器(evaluator_version)"),
+    ("metric_version", "指标版本(metric_version)"),
+    ("observation_window", "观测窗口(observation_window)"),
+)
+
+
+def compare_conditions(
+    current_manifest: dict[str, Any], basis_manifest: dict[str, Any]
+) -> list[dict[str, Any]]:
+    current = comparison_conditions(current_manifest)
+    baseline = comparison_conditions(basis_manifest)
+    mismatches: list[dict[str, Any]] = []
+    for key, label in COMPARISON_DIMENSIONS:
+        if baseline.get(key) != current.get(key):
+            mismatches.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "baseline": baseline.get(key),
+                    "candidate": current.get(key),
+                }
+            )
+    return mismatches
+
+
+def _plain(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def mismatch_message(mismatches: Sequence[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for mismatch in mismatches:
+        baseline = _plain(mismatch["baseline"])
+        candidate = _plain(mismatch["candidate"])
+        parts.append(f"{mismatch['label']}：基线 {baseline}，本次 {candidate}")
+    return "基线与本次运行的执行条件不一致：" + "；".join(parts)
+
+
+def build_rule_evidence(
+    current_items: Sequence[dict[str, Any]],
+    baseline_items: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Index failed and missing checks with trial and source references."""
+    evidence: list[dict[str, Any]] = []
+    for side, items in (("baseline", baseline_items), ("candidate", current_items)):
+        ordered = sorted(
+            items,
+            key=lambda item: (
+                item["case_id"],
+                item["row_id"],
+                item["rep"],
+                item.get("trial_id") or "",
+            ),
+        )
+        for item in ordered:
+            result = item.get("result") or {}
+            checks = result.get("checks") or []
+            seen_failure = False
+            seen_unknown = False
+            for check in checks:
+                status = check.get("status")
+                if status not in ("FAIL", "UNKNOWN"):
+                    continue
+                first_failure = status == "FAIL" and not seen_failure
+                first_unknown = status == "UNKNOWN" and not seen_unknown
+                if status == "FAIL":
+                    seen_failure = True
+                else:
+                    seen_unknown = True
+                evidence.append(
+                    {
+                        "side": side,
+                        "case_id": item["case_id"],
+                        "row_id": item["row_id"],
+                        "rep": item["rep"],
+                        "trial_id": item.get("trial_id") or item.get("id") or "",
+                        "verdict": item["verdict"],
+                        "check_id": check.get("id", ""),
+                        "status": status,
+                        "reason": check.get("reason"),
+                        "blocking": bool(check.get("block", False)),
+                        "first_failure": first_failure,
+                        "first_unknown": first_unknown,
+                        "actual": check.get("actual"),
+                        "expected": check.get("expected"),
+                        "source_id": result.get("source_id"),
+                        "sources": list(item.get("sources") or []),
+                        "artifact_ids": list(item.get("artifact_ids") or []),
+                    }
+                )
+    return evidence

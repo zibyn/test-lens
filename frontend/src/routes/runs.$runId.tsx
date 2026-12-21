@@ -804,13 +804,36 @@ function RowStateValue({ value }: { value: Stability }) {
   return <StatusBadge meta={rowStateMeta} code={value} />
 }
 
-function GateBadge({ gate }: { gate: GateDecision }) {
+function GateBadge({
+  gate,
+  label = '本次封存结论',
+}: {
+  gate: GateDecision
+  label?: string
+}) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="text-sm text-muted-foreground">发布结论</span>
+      <span className="text-sm text-muted-foreground">{label}</span>
       <StatusBadge meta={decisionMeta} code={gate.decision} />
       <span className="font-mono text-xs text-muted-foreground">
         策略 {gate.policy_version}
+      </span>
+    </div>
+  )
+}
+
+function RowCountSummary({
+  counts,
+}: {
+  counts: components['schemas']['RowCounts']
+}) {
+  return (
+    <div className="flex flex-col gap-0.5 text-xs tabular-nums">
+      <span>
+        {counts.passed}/{counts.planned} 通过
+      </span>
+      <span className="text-muted-foreground">
+        失败 {counts.failed}，未知 {counts.unknown}
       </span>
     </div>
   )
@@ -821,25 +844,31 @@ function ComparisonView({
 }: {
   result: components['schemas']['CompareResult']
 }) {
-  const { comparison, gate_decision } = result
+  const { comparison, sealed_decision, comparison_decision } = result
+  const evidence = comparison.rule_evidence
   return (
     <div className="flex flex-col gap-4 rounded-lg border p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm">
           与基线 <RunLink runId={comparison.basis_run_id} /> 对比
         </div>
-        <GateBadge gate={gate_decision} />
+        <div className="flex flex-wrap items-center gap-4">
+          <GateBadge gate={sealed_decision} label="本次封存结论" />
+          <GateBadge gate={comparison_decision} label="基线对比结论" />
+        </div>
       </div>
       {comparison.changes.length === 0 ? (
-        <EmptyState title="无稳定性变化" compact />
+        <EmptyState title="无行级计数变化" compact />
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>用例</TableHead>
               <TableHead>行</TableHead>
-              <TableHead>基线</TableHead>
-              <TableHead>当前</TableHead>
+              <TableHead>基线稳定性</TableHead>
+              <TableHead>当前稳定性</TableHead>
+              <TableHead>基线计数</TableHead>
+              <TableHead>当前计数</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -853,11 +882,56 @@ function ComparisonView({
                 <TableCell>
                   <RowStateValue value={change.after} />
                 </TableCell>
+                <TableCell>
+                  <RowCountSummary counts={change.before_counts} />
+                </TableCell>
+                <TableCell>
+                  <RowCountSummary counts={change.after_counts} />
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       )}
+      {evidence.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          <div className="text-sm font-medium">规则与证据索引</div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>侧</TableHead>
+                <TableHead>规则</TableHead>
+                <TableHead>样本</TableHead>
+                <TableHead>试验</TableHead>
+                <TableHead>来源</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {evidence.map((entry, index) => (
+                <TableRow
+                  key={`${entry.side}:${entry.trial_id}:${entry.check_id}:${index}`}
+                >
+                  <TableCell className="text-xs">
+                    {entry.side === 'candidate' ? '候选' : '基线'}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {entry.check_id}（{entry.status}）
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {entry.case_id}/{entry.row_id}#{entry.rep}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {shortId(entry.trial_id)}
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {entry.source_id || entry.sources.join('、') || '无'}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      ) : null}
     </div>
   )
 }

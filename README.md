@@ -102,6 +102,7 @@ make up                   # 构建并启动 backend / worker / frontend 及依�
 | `make typecheck` | 后端 ty + 前端 tsc |
 | `make openapi` | 后端导出 `openapi.json` 并刷新前端 `schema.d.ts` |
 | `make verify-browser` | 动作策略测试、真实浏览器边界/隔离、无模型脚本回归、真实模型探索与第二项目隔离验收；缺少环境或模型时明确显示未验证并返回非零退出码 |
+| `make verify-decision` | 独立进程验收版本对比与 CI 决策（退出码 0/1/2、局部复测、不可比条件、探索记录拒绝） |
 | `make up` / `make down` / `make logs` | 全容器构建启动 / 停止 / 查看日志 |
 
 ## 浏览器执行验收
@@ -112,6 +113,13 @@ make up                   # 构建并启动 backend / worker / frontend 及依�
 make verify-browser
 node runner/bin/explore.js --request examples/explore-refund.json
 node runner/bin/regression.js --request examples/refund-regression.json
+```
+
+版本对比可在项目 CI 本地运行，输出中文摘要与机器可读 JSON，退出码 0 可放行、1 明确失败或阻断、2 证据或条件不足：
+
+```bash
+node runner/bin/compare.js --run <候选运行ID> --baseline <基线运行ID> --api-url http://localhost:8010
+node runner/bin/compare.js --run <候选运行ID> --baseline <基线运行ID> --api-url http://localhost:8010 --json --output decision.json
 ```
 
 - 真实模型探索使用配置好的 `claude` CLI（可用 `TEST_LENS_MODEL_COMMAND` 指定授权模型命令）；未配置授权环境时该项显示“未验证”，其余动作策略、边界与无模型脚本回归仍会实际执行。

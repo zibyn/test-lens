@@ -1804,6 +1804,12 @@
           "comparison": {
             "$ref": "#/components/schemas/Comparison"
           },
+          "sealed_decision": {
+            "$ref": "#/components/schemas/GateDecision"
+          },
+          "comparison_decision": {
+            "$ref": "#/components/schemas/GateDecision"
+          },
           "gate_decision": {
             "$ref": "#/components/schemas/GateDecision"
           }
@@ -1812,6 +1818,8 @@
         "type": "object",
         "required": [
           "comparison",
+          "sealed_decision",
+          "comparison_decision",
           "gate_decision"
         ],
         "title": "CompareResult"
@@ -1839,6 +1847,13 @@
             "type": "array",
             "title": "Changes"
           },
+          "rule_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/RuleEvidence"
+            },
+            "type": "array",
+            "title": "Rule Evidence"
+          },
           "created_ms": {
             "type": "integer",
             "title": "Created Ms"
@@ -1851,6 +1866,7 @@
           "basis_run_id",
           "comparison_sha",
           "changes",
+          "rule_evidence",
           "created_ms"
         ],
         "title": "Comparison"
@@ -1923,6 +1939,12 @@
           },
           "after": {
             "$ref": "#/components/schemas/Stability"
+          },
+          "before_counts": {
+            "$ref": "#/components/schemas/RowCounts"
+          },
+          "after_counts": {
+            "$ref": "#/components/schemas/RowCounts"
           }
         },
         "additionalProperties": false,
@@ -1931,7 +1953,9 @@
           "case_id",
           "row_id",
           "before",
-          "after"
+          "after",
+          "before_counts",
+          "after_counts"
         ],
         "title": "Delta"
       },
@@ -2359,6 +2383,33 @@
             "maxItems": 1000,
             "minItems": 1,
             "title": "Observations"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "data_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Seed"
           }
         },
         "additionalProperties": false,
@@ -2421,6 +2472,33 @@
                 "selected": "#/components/schemas/SelectionSelected"
               }
             }
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "data_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Seed"
           }
         },
         "additionalProperties": false,
@@ -2569,6 +2647,164 @@
           "values"
         ],
         "title": "Row"
+      },
+      "RowCounts": {
+        "properties": {
+          "planned": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Planned"
+          },
+          "passed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Passed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unknown"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "planned",
+          "passed",
+          "failed",
+          "unknown"
+        ],
+        "title": "RowCounts"
+      },
+      "RuleEvidence": {
+        "properties": {
+          "side": {
+            "type": "string",
+            "enum": [
+              "baseline",
+              "candidate"
+            ],
+            "title": "Side"
+          },
+          "case_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Case Id"
+          },
+          "row_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Row Id"
+          },
+          "rep": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Rep"
+          },
+          "trial_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Trial Id"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "check_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Check Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "FAIL",
+              "UNKNOWN"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "blocking": {
+            "type": "boolean",
+            "title": "Blocking"
+          },
+          "first_failure": {
+            "type": "boolean",
+            "title": "First Failure"
+          },
+          "first_unknown": {
+            "type": "boolean",
+            "title": "First Unknown"
+          },
+          "actual": {
+            "title": "Actual"
+          },
+          "expected": {
+            "title": "Expected"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "artifact_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+            },
+            "type": "array",
+            "title": "Artifact Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "side",
+          "case_id",
+          "row_id",
+          "rep",
+          "trial_id",
+          "verdict",
+          "check_id",
+          "status",
+          "reason",
+          "blocking",
+          "first_failure",
+          "first_unknown",
+          "actual",
+          "expected",
+          "source_id",
+          "sources",
+          "artifact_ids"
+        ],
+        "title": "RuleEvidence"
       },
       "Run": {
         "properties": {

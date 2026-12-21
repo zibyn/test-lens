@@ -37,6 +37,8 @@ class ImportRunRequest(StrictModel):
     selection: RunSelection
     source_label: str = Field(min_length=1)
     observations: list[Observation] = Field(min_length=1, max_length=1000)
+    device: str | None = Field(default=None, min_length=1, max_length=64)
+    data_seed: int | str | None = None
 
 
 class Counts(StrictModel):

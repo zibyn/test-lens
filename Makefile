@@ -1,4 +1,4 @@
-.PHONY: help install infra migrate dev-api dev-worker dev-web test lint typecheck openapi verify-browser up down logs
+.PHONY: help install infra migrate dev-api dev-worker dev-web test lint typecheck openapi verify-browser verify-decision up down logs
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -36,6 +36,9 @@ typecheck: ## 前后端类型检查
 
 verify-browser: ## 浏览器执行端到端验收（动作策略、真实浏览器、模型与脚本回归、第二项目）
 	cd runner && pnpm verify
+
+verify-decision: ## 版本对比与 CI 退出码验收（独立进程检查 0/1/2、局部复测与不可比）
+	cd runner && node bin/verify-decision.js
 
 openapi: ## 导出 OpenAPI 并刷新前端类型
 	cd backend && uv run test-lens-openapi ../openapi.json

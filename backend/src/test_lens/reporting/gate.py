@@ -26,6 +26,7 @@ class GateInputs:
     unknown: int
     cancelled: bool
     baseline_incomplete: bool = False
+    partial_scope: bool = False
     regressions: int = 0
 
 
@@ -42,7 +43,7 @@ def decide(policy_version: str, inputs: GateInputs) -> GateConclusion:
     validate_policy_version(policy_version)
     if inputs.blocked:
         return GateConclusion.BLOCKED
-    if inputs.cancelled or inputs.unknown or inputs.baseline_incomplete:
+    if inputs.cancelled or inputs.unknown or inputs.baseline_incomplete or inputs.partial_scope:
         return GateConclusion.INCOMPLETE
     if inputs.regressions:
         return GateConclusion.REGRESSION

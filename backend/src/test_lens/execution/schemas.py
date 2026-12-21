@@ -89,6 +89,8 @@ class LiveRunRequest(StrictModel):
     suite: SuiteRef
     repeats: int = Field(ge=1, le=10)
     selection: RunSelection
+    device: str | None = Field(default=None, min_length=1, max_length=64)
+    data_seed: int | str | None = None
 
 
 class SystemRef(StrictModel):

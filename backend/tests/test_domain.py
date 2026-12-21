@@ -101,7 +101,14 @@ def test_approval_evaluation_summary_and_gate() -> None:
     assert full["totals"]["passed"] == 3
     changes = compare_items(after, before)
     assert changes == [
-        {"case_id": "approval", "row_id": "edge", "before": "UNSTABLE", "after": "STABLE"}
+        {
+            "case_id": "approval",
+            "row_id": "edge",
+            "before": "UNSTABLE",
+            "after": "STABLE",
+            "before_counts": {"planned": 1, "passed": 0, "failed": 1, "unknown": 0},
+            "after_counts": {"planned": 1, "passed": 1, "failed": 0, "unknown": 0},
+        }
     ]
     assert regression_count(changes) == 0
     clear = decide(
@@ -115,6 +122,20 @@ def test_approval_evaluation_summary_and_gate() -> None:
         ),
     )
     assert clear == GateConclusion.CLEAR
+    assert (
+        decide(
+            "v1",
+            GateInputs(blocked=0, failed=0, unknown=0, cancelled=False, partial_scope=True),
+        )
+        == GateConclusion.INCOMPLETE
+    )
+    assert (
+        decide(
+            "v1",
+            GateInputs(blocked=1, failed=0, unknown=2, cancelled=False, baseline_incomplete=True),
+        )
+        == GateConclusion.BLOCKED
+    )
 
 
 def test_error_priority_score_and_missing() -> None:
@@ -220,9 +241,30 @@ def test_agent_repeat_regression() -> None:
     assert {t["row_id"] for t in b if t["verdict"] == "FAIL"} == {"ask"}
     changes = compare_items(b, a)
     assert changes == [
-        {"case_id": "assistant", "row_id": "ask", "before": "STABLE", "after": "UNSTABLE"},
-        {"case_id": "assistant", "row_id": "confirm", "before": "UNSTABLE", "after": "STABLE"},
-        {"case_id": "assistant", "row_id": "stop", "before": "UNSTABLE", "after": "STABLE"},
+        {
+            "case_id": "assistant",
+            "row_id": "ask",
+            "before": "STABLE",
+            "after": "UNSTABLE",
+            "before_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 1, "failed": 2, "unknown": 0},
+        },
+        {
+            "case_id": "assistant",
+            "row_id": "confirm",
+            "before": "UNSTABLE",
+            "after": "STABLE",
+            "before_counts": {"planned": 3, "passed": 2, "failed": 1, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
+        },
+        {
+            "case_id": "assistant",
+            "row_id": "stop",
+            "before": "UNSTABLE",
+            "after": "STABLE",
+            "before_counts": {"planned": 3, "passed": 1, "failed": 2, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
+        },
     ]
     with pytest.raises(CompileError):
         compare_items(b[:3], a)
@@ -303,6 +345,70 @@ def test_suite_and_run_compile_validation() -> None:
         policy=CompilePolicy(),
     )
     assert compiled_subset.comparison_sha != compiled.comparison_sha
+
+    # Execution conditions are part of the comparison fingerprint; the build is not.
+    config_env = EnvironmentSnapshot(
+        id="sandbox", name="Sandbox", adapter="sandbox", config={"device": "desktop"}
+    )
+    compiled_config = compile_run(
+        system=_system(),
+        build=_build("v2"),
+        environment=config_env,
+        suite=suite,
+        selection=SelectionInput("all"),
+        source=SourceInput("live"),
+        repeats=1,
+        capabilities=_capabilities(),
+        policy=CompilePolicy(),
+    )
+    assert compiled_config.comparison_sha != compiled.comparison_sha
+    compiled_device = compile_run(
+        system=_system(),
+        build=_build("v2"),
+        environment=config_env,
+        suite=suite,
+        selection=SelectionInput("all"),
+        source=SourceInput("live"),
+        repeats=1,
+        capabilities=_capabilities(),
+        policy=CompilePolicy(device="desktop"),
+    )
+    compiled_other_device = compile_run(
+        system=_system(),
+        build=_build("v2"),
+        environment=config_env,
+        suite=suite,
+        selection=SelectionInput("all"),
+        source=SourceInput("live"),
+        repeats=1,
+        capabilities=_capabilities(),
+        policy=CompilePolicy(device="mobile"),
+    )
+    assert compiled_device.comparison_sha != compiled_other_device.comparison_sha
+    compiled_other_evaluator = compile_run(
+        system=_system(),
+        build=_build("v2"),
+        environment=_environment(),
+        suite=suite,
+        selection=SelectionInput("all"),
+        source=SourceInput("live"),
+        repeats=1,
+        capabilities=_capabilities(),
+        policy=CompilePolicy(evaluator_version="v2"),
+    )
+    assert compiled_other_evaluator.comparison_sha != compiled.comparison_sha
+    compiled_other_window = compile_run(
+        system=_system(),
+        build=_build("v2"),
+        environment=_environment(),
+        suite=suite,
+        selection=SelectionInput("all"),
+        source=SourceInput("live"),
+        repeats=1,
+        capabilities=_capabilities(),
+        policy=CompilePolicy(trial_timeout_ms=90_000),
+    )
+    assert compiled_other_window.comparison_sha != compiled.comparison_sha
 
     # Failed scope expands only parent FAIL rows and validates parent compatibility.
     parent = ParentInfo(

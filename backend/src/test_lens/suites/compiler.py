@@ -98,6 +98,8 @@ class CompilePolicy:
     trial_timeout_ms: int = 180_000
     evaluator_version: str = "v1"
     metric_version: str = "v1"
+    device: str | None = None
+    data_seed: int | str | None = None
 
 
 @dataclass(frozen=True)
@@ -560,6 +562,8 @@ def compile_run(
     )
     environment_adapter = environment.adapter if environment is not None else None
     observation_window = {"trial_timeout_ms": policy.trial_timeout_ms}
+    environment_config = environment.config if environment is not None else None
+    allowed_connections = list(capabilities.allowed_connections) if capabilities else []
     comparison_payload = {
         "system_id": system.id,
         "suite_id": suite.id,
@@ -568,7 +572,11 @@ def compile_run(
         "repeats": repeats,
         "source_kind": source.kind,
         "environment_adapter": environment_adapter,
+        "environment_config": environment_config,
         "operations": op_versions,
+        "allowed_connections": allowed_connections,
+        "device": policy.device,
+        "data_seed": policy.data_seed,
         "evaluator_version": policy.evaluator_version,
         "metric_version": policy.metric_version,
         "observation_window": observation_window,
@@ -577,7 +585,10 @@ def compile_run(
     environment_fingerprint = canonical_sha(
         {
             "environment_adapter": environment_adapter,
-            "environment_config": environment.config if environment is not None else None,
+            "environment_config": environment_config,
+            "allowed_connections": allowed_connections,
+            "device": policy.device,
+            "data_seed": policy.data_seed,
             "evaluator_version": policy.evaluator_version,
             "metric_version": policy.metric_version,
             "observation_window": observation_window,
@@ -616,7 +627,9 @@ def compile_run(
         "source": source.wire(),
         "operations": op_versions,
         "case_pools": case_pools,
-        "allowed_connections": list(capabilities.allowed_connections) if capabilities else [],
+        "allowed_connections": allowed_connections,
+        "device": policy.device,
+        "data_seed": policy.data_seed,
         "environment_fingerprint": environment_fingerprint,
         "evaluator_version": policy.evaluator_version,
         "metric_version": policy.metric_version,

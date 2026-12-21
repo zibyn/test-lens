@@ -106,8 +106,8 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         )
         + " |",
         "",
-        f"- 达标率：{_percent(totals['passed'], totals['passed'] + totals['failed'])}，"
-        f"未知 {totals['unknown']} 条不计入分母。",
+        f"- 通过占比：{_percent(totals['passed'], totals['planned'])}，"
+        f"以计划数为分母，未知 {totals['unknown']} 条不计为通过。",
         f"- 已判定覆盖：{_percent(totals['passed'] + totals['failed'], totals['planned'])}，"
         "仅代表本次运行清单。",
         "",
@@ -249,7 +249,14 @@ def render_analysis(
         lines.append(f"  - {item}")
     lines.append("")
 
-    lines.extend(["## 结论", "", f"- 门禁结论：{code(decision)}"])
+    lines.extend(
+        [
+            "## 结论",
+            "",
+            f"- 本次封存结论：{code(decision)}",
+            "- 基线对比结论：未包含在本次封存报告中；版本对比需显式指定基线后单独读取。",
+        ]
+    )
     blocking_trials = [t for t in trials if t.get("result") and t["result"].get("blocked")]
     regression_changes = [
         c for c in delta_changes if c["before"] == "STABLE" and c["after"] == "UNSTABLE"

@@ -509,6 +509,8 @@ export interface components {
         /** CompareResult */
         CompareResult: {
             comparison: components["schemas"]["Comparison"];
+            sealed_decision: components["schemas"]["GateDecision"];
+            comparison_decision: components["schemas"]["GateDecision"];
             gate_decision: components["schemas"]["GateDecision"];
         };
         /** Comparison */
@@ -521,6 +523,8 @@ export interface components {
             comparison_sha: string;
             /** Changes */
             changes: components["schemas"]["Delta"][];
+            /** Rule Evidence */
+            rule_evidence: components["schemas"]["RuleEvidence"][];
             /** Created Ms */
             created_ms: number;
         };
@@ -549,6 +553,8 @@ export interface components {
             row_id: string;
             before: components["schemas"]["Stability"];
             after: components["schemas"]["Stability"];
+            before_counts: components["schemas"]["RowCounts"];
+            after_counts: components["schemas"]["RowCounts"];
         };
         /** Environment */
         Environment: {
@@ -690,6 +696,10 @@ export interface components {
             source_label: string;
             /** Observations */
             observations: components["schemas"]["Observation"][];
+            /** Device */
+            device?: string | null;
+            /** Data Seed */
+            data_seed?: number | string | null;
         };
         /** LiveRunRequest */
         LiveRunRequest: {
@@ -704,6 +714,10 @@ export interface components {
             repeats: number;
             /** Selection */
             selection: components["schemas"]["SelectionAll"] | components["schemas"]["SelectionSelected"] | components["schemas"]["SelectionFailed"];
+            /** Device */
+            device?: string | null;
+            /** Data Seed */
+            data_seed?: number | string | null;
         };
         /** Observation */
         Observation: {
@@ -743,6 +757,59 @@ export interface components {
             values: {
                 [key: string]: boolean | number | string | null;
             };
+        };
+        /** RowCounts */
+        RowCounts: {
+            /** Planned */
+            planned: number;
+            /** Passed */
+            passed: number;
+            /** Failed */
+            failed: number;
+            /** Unknown */
+            unknown: number;
+        };
+        /** RuleEvidence */
+        RuleEvidence: {
+            /**
+             * Side
+             * @enum {string}
+             */
+            side: "baseline" | "candidate";
+            /** Case Id */
+            case_id: string;
+            /** Row Id */
+            row_id: string;
+            /** Rep */
+            rep: number;
+            /** Trial Id */
+            trial_id: string;
+            verdict: components["schemas"]["Verdict"];
+            /** Check Id */
+            check_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "FAIL" | "UNKNOWN";
+            /** Reason */
+            reason: string | null;
+            /** Blocking */
+            blocking: boolean;
+            /** First Failure */
+            first_failure: boolean;
+            /** First Unknown */
+            first_unknown: boolean;
+            /** Actual */
+            actual: unknown;
+            /** Expected */
+            expected: unknown;
+            /** Source Id */
+            source_id: string | null;
+            /** Sources */
+            sources: string[];
+            /** Artifact Ids */
+            artifact_ids: string[];
         };
         /** Run */
         Run: {

@@ -126,18 +126,30 @@ def evaluate(
     )
 
 
-def trial_groups(items: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
+def row_summaries(items: Iterable[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Aggregate each case row while keeping the existing stability semantics."""
     groups: dict[tuple[str, str], list[str]] = defaultdict(list)
     for trial in items:
         groups[(trial["case_id"], trial["row_id"])].append(trial["verdict"])
-    return {
-        key: (
+    summaries: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, verdicts in groups.items():
+        stability = (
             "INCOMPLETE"
             if "UNKNOWN" in verdicts
             else ("UNSTABLE" if "FAIL" in verdicts else "STABLE")
         )
-        for key, verdicts in groups.items()
-    }
+        summaries[key] = {
+            "stability": stability,
+            "planned": len(verdicts),
+            "passed": sum(verdict == "PASS" for verdict in verdicts),
+            "failed": sum(verdict == "FAIL" for verdict in verdicts),
+            "unknown": sum(verdict == "UNKNOWN" for verdict in verdicts),
+        }
+    return summaries
+
+
+def trial_groups(items: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    return {key: summary["stability"] for key, summary in row_summaries(items).items()}
 
 
 def counts(items: Sequence[dict[str, Any]]) -> dict[str, int]:

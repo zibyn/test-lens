@@ -370,7 +370,11 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
             repeats=request.repeats,
             parent=parent,
             capabilities=capabilities,
-            policy=CompilePolicy(trial_timeout_ms=settings.trial_timeout_ms),
+            policy=CompilePolicy(
+                trial_timeout_ms=settings.trial_timeout_ms,
+                device=request.device,
+                data_seed=request.data_seed,
+            ),
         )
     except CompileError as exc:
         raise _translate_compile_error(exc) from exc
@@ -483,7 +487,11 @@ async def create_import_run(request: ImportRunRequest, idempotency_key: str) -> 
             repeats=request.repeats,
             parent=parent,
             capabilities=None,
-            policy=CompilePolicy(trial_timeout_ms=settings.trial_timeout_ms),
+            policy=CompilePolicy(
+                trial_timeout_ms=settings.trial_timeout_ms,
+                device=request.device,
+                data_seed=request.data_seed,
+            ),
         )
     except CompileError as exc:
         raise _translate_compile_error(exc) from exc
