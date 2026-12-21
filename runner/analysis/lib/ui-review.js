@@ -1,5 +1,5 @@
 // Independent read-only UI review of self-test page observations.
-import { mkdir, writeFile } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const UI_REVIEW_CHECK_VERSION = "ui-review-v1";
@@ -10,7 +10,18 @@ const SEALED_FILE_NAMES = new Set([
   "analysis.md",
   "verification.json",
   "ui-observations.json",
+  "ui-review.json",
 ]);
+const SCREENSHOT_FILE_NAMES = new Set(["run-list.png", "run-detail.png", "run-evidence.png"]);
+
+async function fileExists(file) {
+  try {
+    await access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const DECISION_LABELS = {
   CLEAR: "通过",
@@ -30,10 +41,18 @@ function normalizeText(value) {
 
 function findRun(verification, observations) {
   const runs = Array.isArray(verification?.runs) ? verification.runs : [];
+  const runId = typeof observations?.run_id === "string" && observations.run_id
+    ? observations.run_id
+    : null;
+  const localRunId =
+    typeof observations?.local_run_id === "string" && observations.local_run_id
+      ? observations.local_run_id
+      : null;
+  if (!runId && !localRunId) throw new Error("界面分析输入缺少与核对清单对应的运行");
   const run = runs.find(
     (item) =>
-      item.run_id === observations?.run_id ||
-      (observations?.local_run_id && item.local_run_id === observations.local_run_id),
+      (!runId || item.run_id === runId) &&
+      (!localRunId || item.local_run_id === localRunId),
   );
   if (!run) throw new Error("界面分析输入缺少与核对清单对应的运行");
   return run;
@@ -44,6 +63,34 @@ function trialCounts(run) {
   const passed = trials.filter((trial) => trial.verdict === "PASS").length;
   const failed = trials.filter((trial) => trial.verdict === "FAIL").length;
   return { planned: trials.length, passed, failed };
+}
+
+function runTaskIdentity(run) {
+  return {
+    system_id: run.system?.id ?? null,
+    suite_id: run.task?.suite_id ?? null,
+    suite_version: run.task?.suite_version ?? null,
+  };
+}
+
+function runDataFingerprint(run) {
+  const trials = Array.isArray(run.trials) ? run.trials : [];
+  const selection = isObject(run.selection) ? run.selection : {};
+  return {
+    scope: run.scope ?? run.selection?.kind ?? null,
+    selection: {
+      kind: selection.kind ?? run.scope ?? null,
+      pairs: Array.isArray(selection.pairs)
+        ? selection.pairs.map((pair) => `${pair.case_id}/${pair.row_id}`).sort()
+        : [],
+    },
+    input_rows: [
+      ...new Set(
+        trials.map((trial) => trial.input_row ?? `${trial.case_id}/${trial.row_id}`),
+      ),
+    ].sort(),
+    trials: trials.length,
+  };
 }
 
 function expectedScopeLabel(run, scope) {
@@ -68,6 +115,9 @@ function geometryInsideViewport(geometry, viewport) {
   if (![x, y, width, height].every((value) => typeof value === "number" && Number.isFinite(value))) {
     return false;
   }
+  if (![viewport.width, viewport.height].every((value) => typeof value === "number" && Number.isFinite(value))) {
+    return false;
+  }
   if (width <= 0 || height <= 0) return false;
   if (viewport.width <= 0 || viewport.height <= 0) return false;
   return x + width > 0 && y + height > 0 && x < viewport.width && y < viewport.height;
@@ -78,7 +128,9 @@ function resolveVisibility(observation, fallbackViewport) {
   const viewport = observation.viewport ?? fallbackViewport;
   const geometry = observation.geometry;
   if (!isObject(viewport) || !isObject(geometry)) return "unverified";
-  if (observation.visibility === "after_scroll_visible") return "after_scroll_visible";
+  if (observation.visibility === "after_scroll_visible") {
+    return geometryInsideViewport(geometry, viewport) ? "after_scroll_visible" : "unverified";
+  }
   if (observation.visibility === "first_visible") {
     const scroll = observation.scroll ?? { x: 0, y: 0 };
     if (scroll.x === 0 && scroll.y === 0 && geometryInsideViewport(geometry, viewport)) {
@@ -100,6 +152,7 @@ function targetOutcome({
   expectedPresent,
   expectedText = null,
   expectedValue = null,
+  unknownReason = null,
   dimension = "ui",
 }) {
   const observation = observations?.targets?.[key] ?? null;
@@ -132,6 +185,14 @@ function targetOutcome({
       status: "UNKNOWN",
       reason_code: "UNAVAILABLE",
       reason: "无法采集页面观察",
+    };
+  }
+  if (unknownReason) {
+    return {
+      ...base,
+      status: "UNKNOWN",
+      reason_code: "UNKNOWN_GATE_DECISION",
+      reason: unknownReason,
     };
   }
   if (expectedPresent === true) {
@@ -202,6 +263,14 @@ function targetOutcome({
   // Text/value check without presence requirement.
   if (observation.present !== true) {
     return { ...base, status: "FAIL", reason_code: "NOT_SHOWN", reason: "页面文字未显示" };
+  }
+  if (observation.occlusion === "occluded") {
+    return {
+      ...base,
+      status: "FAIL",
+      reason_code: "OCCLUDED",
+      reason: "提示被遮挡",
+    };
   }
   if (base.visibility === "unverified") {
     return {
@@ -313,6 +382,10 @@ export function buildUiReview({ verification, observations } = {}) {
   const viewport = observations.viewport ?? run.viewport ?? null;
   const scopeLabel = expectedScopeLabel(run, scope);
   const passText = expectedPassText(counts);
+  const decisionLabel =
+    typeof run.gate_decision === "string" && Object.hasOwn(DECISION_LABELS, run.gate_decision)
+      ? DECISION_LABELS[run.gate_decision]
+      : null;
   const results = [
     targetOutcome({
       id: "list_run_id",
@@ -371,7 +444,8 @@ export function buildUiReview({ verification, observations } = {}) {
       observations,
       key: "detail_conclusion",
       expectedPresent: null,
-      expectedText: DECISION_LABELS[run.gate_decision] ?? "通过",
+      expectedText: decisionLabel,
+      unknownReason: decisionLabel ? null : "门禁结论未知或缺失，无法核对详情结论",
     }),
     targetOutcome({
       id: "detail_scope",
@@ -475,6 +549,8 @@ export function buildUiReview({ verification, observations } = {}) {
     run_id: run.run_id,
     local_run_id: run.local_run_id ?? observations.local_run_id ?? null,
     scope,
+    task: runTaskIdentity(run),
+    data: runDataFingerprint(run),
     viewport,
     browser_version: observations.browser_version ?? run.browser_version ?? null,
     read_only: true,
@@ -512,8 +588,21 @@ export async function writeUiReview({ verification, observations, outputPath } =
     throw new Error("缺少界面核对输出路径");
   }
   const resolved = path.resolve(outputPath);
-  if (SEALED_FILE_NAMES.has(path.basename(resolved))) {
-    throw new Error(`界面核对输出不能覆盖封存文件: ${path.basename(resolved)}`);
+  const basename = path.basename(resolved);
+  const parentDir = path.dirname(resolved);
+  const isRunDirectory =
+    (await fileExists(path.join(parentDir, "verification.json"))) ||
+    (await fileExists(path.join(parentDir, "result.json")));
+  if (isRunDirectory) {
+    if (basename !== "ui-review.json") {
+      throw new Error(`界面核对输出不能覆盖封存文件: ${basename}`);
+    }
+  } else if (
+    SEALED_FILE_NAMES.has(basename) ||
+    SCREENSHOT_FILE_NAMES.has(basename) ||
+    basename.toLowerCase().endsWith(".png")
+  ) {
+    throw new Error(`界面核对输出不能覆盖封存文件: ${basename}`);
   }
   const review = buildUiReview({ verification, observations });
   await mkdir(path.dirname(resolved), { recursive: true });
