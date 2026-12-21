@@ -135,7 +135,7 @@ function SystemsPage() {
                     setId(event.target.value)
                     clearFieldError('id')
                   }}
-                  placeholder="例如：checkout"
+                  placeholder="例如：test-lens"
                   autoComplete="off"
                 />
                 <FieldDescription>创建后作为稳定身份用于运行与对比。</FieldDescription>
@@ -151,7 +151,7 @@ function SystemsPage() {
                     setName(event.target.value)
                     clearFieldError('name')
                   }}
-                  placeholder="例如：收银台"
+                  placeholder="例如：见微"
                   autoComplete="off"
                 />
                 <FieldError>{fieldErrors.name}</FieldError>

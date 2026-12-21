@@ -329,7 +329,10 @@ class _LiveRunner:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise _StepTimeout()
-            raw = await self._read_line(remaining, allow_cancel_grace=cancel_grace)
+            try:
+                raw = await self._read_line(remaining, allow_cancel_grace=cancel_grace)
+            except ValueError as exc:
+                raise ProtocolError("PROTOCOL_ERROR", "JSON Lines 消息超出读取上限") from exc
             if raw == b"":
                 raise _ProcessExited()
             try:
@@ -471,8 +474,12 @@ class _LiveRunner:
                     cancelled_mid = True
                     break
                 op = registry.get(step["uses"])
-                assert op is not None
                 started_wall = now_ms()
+                if op is None:
+                    # A frozen run may predate removal of an operation.
+                    self._trace_step(step, "ERROR", started_wall, "UNKNOWN_OPERATOR")
+                    extra_errors.append("UNKNOWN_OPERATOR")
+                    break
                 if "when" in step and step["when"] is not None:
                     when = step["when"]
                     found, value = resolve_path(
@@ -652,76 +659,15 @@ class _LiveRunner:
                     ),
                     True,
                 )
-            if protocol_failed or extra_errors:
-                required = _uncovered_errors(self.case, self.step_errors, extra_errors)
-                if not required and protocol_failed:
-                    required = ("PROTOCOL_ERROR",)
-                verdict, _, result = evaluate(
-                    self.case, self.row, self.facts, source_id=None, required_errors=required
-                )
-                if verdict == "FAIL":
-                    return (
-                        TrialOutcome(
-                            state="DONE",
-                            verdict="FAIL",
-                            reason="ASSERTION_FAILED",
-                            result=result,
-                            artifacts=self.artifacts,
-                        ),
-                        True,
-                    )
-                if verdict == "PASS":
-                    # A failed protocol/process step must never pass silently.
-                    result = dict(result)
-                    result["checks"] = [
-                        *result["checks"],
-                        {
-                            "id": "sys_1",
-                            "status": "UNKNOWN",
-                            "reason": required[0] if required else "PROTOCOL_ERROR",
-                            "actual": None,
-                            "expected": None,
-                            "block": False,
-                        },
-                    ]
-                    verdict = "UNKNOWN"
-                    reason = str(result["checks"][-1]["reason"] or "PROTOCOL_ERROR")
-                    return (
-                        TrialOutcome(
-                            state="DONE",
-                            verdict="UNKNOWN",
-                            reason=reason,
-                            result=result,
-                            artifacts=self.artifacts,
-                        ),
-                        True,
-                    )
-                first_unknown = next(
-                    (c["reason"] for c in result["checks"] if c["status"] == "UNKNOWN"), None
-                )
-                if (
-                    verdict == "UNKNOWN"
-                    and extra_errors
-                    and not any(c["id"].startswith("sys_") for c in result["checks"])
-                ):
-                    reason = extra_errors[0]
-                else:
-                    reason = str(first_unknown or "PROTOCOL_ERROR")
-                return (
-                    TrialOutcome(
-                        state="DONE",
-                        verdict="UNKNOWN",
-                        reason=reason,
-                        result=result,
-                        artifacts=self.artifacts,
-                    ),
-                    True,
-                )
-
             required = _uncovered_errors(self.case, self.step_errors, extra_errors)
+            if protocol_failed and not required:
+                required = ("PROTOCOL_ERROR",)
             verdict, reason, result = evaluate(
                 self.case, self.row, self.facts, source_id=None, required_errors=required
             )
+            # Preserve an observed failure. Otherwise explain why later facts are missing.
+            if verdict == "UNKNOWN" and (protocol_failed or extra_errors):
+                reason = extra_errors[0] if extra_errors else required[0]
             return (
                 TrialOutcome(
                     state="DONE",

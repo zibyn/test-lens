@@ -29,7 +29,7 @@ export const runStateMeta: Record<RunState, BadgeMeta> = {
   QUEUED: { label: '排队中', variant: 'secondary' },
   RUNNING: { label: '运行中', variant: 'default' },
   CANCELLING: { label: '取消中', variant: 'warning' },
-  FINISHED: { label: '已结束', variant: 'success' },
+  FINISHED: { label: '已结束', variant: 'secondary' },
   CANCELLED: { label: '已取消', variant: 'outline' },
 }
 
@@ -50,13 +50,13 @@ export const decisionMeta: Record<Decision, BadgeMeta> = {
 export const trialStateMeta: Record<TrialState, BadgeMeta> = {
   READY: { label: '待执行', variant: 'secondary' },
   RUNNING: { label: '执行中', variant: 'default' },
-  DONE: { label: '已完成', variant: 'success' },
+  DONE: { label: '已完成', variant: 'secondary' },
   CANCELLED: { label: '已取消', variant: 'secondary' },
 }
 
 export const attemptStateMeta: Record<AttemptState, BadgeMeta> = {
   ACTIVE: { label: '进行中', variant: 'default' },
-  COMPLETED: { label: '已完成', variant: 'success' },
+  COMPLETED: { label: '已完成', variant: 'secondary' },
   EXPIRED: { label: '已过期', variant: 'warning' },
   CANCELLED: { label: '已取消', variant: 'secondary' },
 }
@@ -76,7 +76,7 @@ export const rowStateMeta: Record<Stability, BadgeMeta> = {
 }
 
 export const selectionKindLabels: Record<RunSelection['kind'], string> = {
-  all: '全部',
+  all: '全量',
   selected: '选定行',
   failed: '失败复跑',
 }

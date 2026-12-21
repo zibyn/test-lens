@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import { launchChromium } from '../../runner/lib/browser.js'
+import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
+import { PlatformClient } from '../../runner/lib/platform.js'
+import { serveFrontend } from './serve.mjs'
+
+test('探索请求和复核草稿', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'exploration_ux' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  const button = name => page.getByRole('button', { name, exact: true })
+  const generate = button('生成探索请求')
+  const download = button('下载探索请求')
+
+  await t.test('改目标或网址后，下载、命令和等待状态一起失效', async () => {
+    await page.goto(root + 'explorations/new')
+    await page.getByLabel('网址').fill(root)
+    await page.getByLabel('目标').fill('初始目标')
+    for (const [key, value] of [['目标', '核对名称'], ['网址', 'https://example.org/systems']]) {
+      await generate.click()
+      await download.waitFor()
+      await page.getByLabel(key).fill(value)
+      assert.equal(await download.count(), 0)
+      assert.equal(await page.getByText('项目侧执行命令').count(), 0)
+      assert.equal(await button('停止等待').count(), 0)
+      await page.getByText(/请重新生成/).waitFor()
+    }
+    await generate.click()
+    const pending = page.waitForEvent('download')
+    await download.click()
+    const file = JSON.parse(await readFile(await (await pending).path(), 'utf8'))
+    assert.equal(file.url, 'https://example.org/systems')
+    assert.equal(file.goal, '核对名称')
+    assert.deepEqual(file.authorized_origins, ['https://example.org'])
+    await page.getByText('查看请求内容').click()
+    assert.deepEqual(JSON.parse(await page.locator('details pre').innerText()), file)
+  })
+
+  await t.test('请求生成期间编辑也能作废旧结果', async () => {
+    await page.goto(root + 'explorations/new')
+    await page.getByLabel('网址').fill(root)
+    await page.getByLabel('目标').fill('旧目标')
+    const started = page.waitForRequest('**/api/v1/explorations?*')
+    const resume = Promise.withResolvers()
+    await page.route('**/api/v1/explorations?*', async route => {
+      await resume.promise
+      await route.continue()
+    }, { times: 1 })
+    await generate.click()
+    await started
+    await page.getByLabel('目标').fill('新目标')
+    const finished = page.waitForResponse('**/api/v1/explorations?*')
+    resume.resolve()
+    await (await finished).finished()
+    await page.getByText(/请重新生成/).waitFor()
+    assert.equal(await download.count(), 0)
+  })
+
+  const record = await api.submitExploration({
+    url: root, goal: '核对标题', stop_reason: 'GOAL_REACHED',
+    missing_evidence: ['操作录像', '操作录像', '回执'],
+    steps: [{
+      source: 'ui', step: 1, object: 'page', observed_at_ms: Date.now(),
+      facts: { title: '见微' }, missing_reason: '未采集截图',
+    }],
+  }, 'ux-explore')
+  const detail = root + 'explorations/' + record.id
+  await page.goto(detail)
+  await page.locator('#review-reason').fill('已核对标题')
+  await button('确认并生成草稿').click()
+  const suiteId = page.getByLabel('测试集 ID')
+  const name = page.getByLabel('任务名称')
+  const expected = page.getByLabel('验收条件 1 预期值')
+  const input = page.getByLabel('输入值', { exact: true })
+  const initialId = await suiteId.inputValue()
+
+  await t.test('返回、刷新均恢复编辑，查看草稿定位到编辑区，放弃不会发布', async () => {
+    await suiteId.fill('saved-draft')
+    await name.fill('标题检查')
+    await input.fill('标题')
+    await expected.fill('见微')
+    await page.getByRole('link', { name: '返回探索记录' }).click()
+    await page.getByRole('link', { name: '查看草稿' }).click()
+    assert.equal(await suiteId.inputValue(), 'saved-draft')
+    await page.waitForFunction(() => {
+      const y = document.querySelector('#draft-suiteId').getBoundingClientRect().top
+      return y >= 0 && y < innerHeight
+    })
+    await page.reload()
+    assert.equal(await name.inputValue(), '标题检查')
+    assert.equal(await input.inputValue(), '标题')
+    assert.equal(await expected.inputValue(), '见微')
+    await button('放弃修改').click()
+    await button('确认放弃').click()
+    await page.reload()
+    assert.equal(await suiteId.inputValue(), initialId)
+    assert.equal((await api.getSuite('saved-draft')).status, 404)
+  })
+
+  await t.test('复核轮次之间隔离，发布成功清除已发布草稿', async () => {
+    await suiteId.fill('old-draft')
+    await page.locator('#review-reason').fill('本轮重新确认')
+    await button('确认并生成草稿').click()
+    await page.getByRole('listitem').filter({ hasText: '本轮重新确认' }).waitFor()
+    assert.equal(await suiteId.inputValue(), initialId)
+    await suiteId.fill('title-check')
+    await page.locator('#draft-binding').click()
+    await page.getByLabel('验收条件 1 事实字段').selectOption('facts.ui.title')
+    await expected.fill('见微')
+    await button('发布任务版本').click()
+    await page.getByText('任务版本已发布', { exact: true }).waitFor()
+    await page.reload()
+    assert.equal(await suiteId.inputValue(), initialId)
+    assert.equal((await api.getSuite('title-check')).data.latest_version, 1)
+  })
+
+  await t.test('记录与步骤分别列出缺证，列表计数与详情去重结果一致', async () => {
+    await page.getByText('3 项', { exact: true }).waitFor()
+    await page.getByText('记录 2 项 · 步骤 1 项').waitFor()
+    await page.goto(root + 'explorations')
+    await page.getByText('1 步 · 缺证 3').waitFor()
+  })
+
+  await t.test('存储空间不足时保留输入并在离开前提醒', async () => {
+    await page.goto(detail)
+    await suiteId.waitFor()
+    await page.evaluate(() => {
+      const save = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key, value) {
+        if (this === sessionStorage) {
+          Storage.prototype.setItem = save
+          throw new DOMException('Storage full', 'QuotaExceededError')
+        }
+        save.call(this, key, value)
+      }
+    })
+    await suiteId.fill('quota-test')
+    await page.getByText(/草稿保存失败/).waitFor()
+    for (const action of ['驳回', '要求补证', '确认并生成草稿']) {
+      assert.ok(await button(action).isDisabled(), action)
+    }
+    await page.getByRole('link', { name: '返回探索记录' }).click()
+    await button('继续编辑').click()
+    assert.equal(await suiteId.inputValue(), 'quota-test')
+    await button('重试保存').click()
+    assert.ok(await button('确认并生成草稿').isEnabled())
+    await page.reload()
+    assert.equal(await suiteId.inputValue(), 'quota-test')
+  })
+})

@@ -29,6 +29,17 @@ interface ExplorationRequest {
   }
 }
 
+type Generation =
+  | { status: 'initial' | 'changed' | 'pending' }
+  | {
+      status: 'ready'
+      request: ExplorationRequest
+      file: string
+      startedMs: number
+      baselineIds: ReadonlySet<string>
+      stopped: boolean
+    }
+
 export const Route = createFileRoute('/explorations/new')({ component: NewExplorationPage })
 
 const EXPLORATION_LIST_LIMIT = 100
@@ -38,13 +49,10 @@ function NewExplorationPage() {
   const [goal, setGoal] = useState('')
   const [urlError, setUrlError] = useState<string | null>(null)
   const [goalError, setGoalError] = useState<string | null>(null)
-  const [request, setRequest] = useState<ExplorationRequest | null>(null)
-  const [requestFile, setRequestFile] = useState('')
-  const [startedMs, setStartedMs] = useState(0)
-  const [stoppedWaiting, setStoppedWaiting] = useState(false)
-  const [baselineIds, setBaselineIds] = useState<ReadonlySet<string> | null>(null)
+  const [generation, setGeneration] = useState<Generation>({ status: 'initial' })
+  const ready = generation.status === 'ready' ? generation : null
+  const waiting = ready !== null && !ready.stopped
 
-  const waiting = request !== null && !stoppedWaiting
   const explorations = useQuery({
     queryKey: ['explorations', { limit: EXPLORATION_LIST_LIMIT, source: 'exploration-wait' }],
     queryFn: async () =>
@@ -53,21 +61,21 @@ function NewExplorationPage() {
           params: { query: { limit: EXPLORATION_LIST_LIMIT } },
         }),
       ),
-    enabled: request !== null,
+    enabled: ready !== null,
     refetchInterval: waiting ? 3_000 : false,
     refetchIntervalInBackground: true,
   })
 
   const found: ExplorationListItem | undefined =
-    request === null || baselineIds === null
+    ready === null
       ? undefined
       : (explorations.data?.items ?? []).find(
           (item) =>
-            !baselineIds.has(item.id) &&
-            item.goal === request.goal &&
-            item.url === request.url,
+            !ready.baselineIds.has(item.id) &&
+            item.goal === ready.request.goal &&
+            item.url === ready.request.url,
         )
-  const showWaiting = request !== null && !stoppedWaiting && found === undefined
+  const showWaiting = waiting && found === undefined
   const apiUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8010'
 
   async function snapshotExplorationIds(): Promise<Set<string>> {
@@ -116,25 +124,33 @@ function NewExplorationPage() {
         max_duration_ms: 120_000,
       },
     }
-    const nextBaselineIds = await snapshotExplorationIds()
-    const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
-    setBaselineIds(nextBaselineIds)
-    setRequest(nextRequest)
-    setRequestFile(`explore-${stamp}.json`)
-    setStartedMs(Date.now())
-    setStoppedWaiting(false)
+    const pending = { status: 'pending' } as const
+    setGeneration(pending)
+    const baselineIds = await snapshotExplorationIds()
+    const startedMs = Date.now()
+    const stamp = new Date(startedMs).toISOString().replace(/[-:.TZ]/g, '')
+    setGeneration((current) => {
+      if (current !== pending) return current
+      return {
+        status: 'ready',
+        request: nextRequest,
+        file: `explore-${stamp}.json`,
+        startedMs,
+        baselineIds,
+        stopped: false,
+      }
+    })
   }
 
-  function handleDownload() {
-    if (!request) return
-    downloadJson(requestFile || 'explore-request.json', request)
+  function invalidateRequest() {
+    if (generation.status !== 'initial') setGeneration({ status: 'changed' })
   }
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="探索网址"
-        description="只填写网址和目标。平台不会代替执行器访问站点，也不会伪造运行进度。"
+        description="填写网址和目标，下载请求后在项目中执行。结果提交后可在这里复核。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/explorations">返回探索记录</Link>
@@ -150,7 +166,7 @@ function NewExplorationPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <form onSubmit={handleSubmit} onChange={invalidateRequest} className="flex flex-col gap-4">
             <FieldGroup className="grid gap-4">
               <Field data-invalid={urlError ? true : undefined}>
                 <FieldLabel htmlFor="exploration-url">网址</FieldLabel>
@@ -186,7 +202,10 @@ function NewExplorationPage() {
               </Field>
             </FieldGroup>
             <div className="flex flex-wrap items-center gap-3">
-              <Button type="submit">生成探索请求</Button>
+              <Button type="submit" disabled={generation.status === 'pending'}>
+                {generation.status === 'pending' && <Spinner />}
+                生成探索请求
+              </Button>
               <span className="text-xs text-muted-foreground">
                 已有正式任务？可直接到
                 <Link to="/runs" className="ml-1 underline-offset-4 hover:underline">
@@ -196,15 +215,20 @@ function NewExplorationPage() {
               </span>
             </div>
           </form>
+          {generation.status === 'changed' && (
+            <p role="status" className="mt-3 text-sm text-warning">
+              网址或目标已更改，请重新生成并下载请求。已下载的文件不会更新。
+            </p>
+          )}
         </CardContent>
       </Card>
 
-      {request && (
+      {ready && (
         <Card>
           <CardHeader>
             <CardTitle className="flex flex-wrap items-center gap-2">
               受限探索请求
-              <Badge variant="outline">{requestFile}</Badge>
+              <Badge variant="outline">{ready.file}</Badge>
             </CardTitle>
             <CardDescription>
               请求只包含目标网址、目标、授权来源与预算上限，不含脚本或额外凭据。
@@ -212,16 +236,16 @@ function NewExplorationPage() {
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" onClick={handleDownload}>
+              <Button type="button" onClick={() => downloadJson(ready.file, ready.request)}>
                 <DownloadIcon />
                 下载探索请求
               </Button>
-              <CopyButton value={requestFile} label="复制文件名" />
+              <CopyButton value={ready.file} label="复制文件名" />
             </div>
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">项目侧执行命令</span>
               <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-                {`node runner/bin/explore.js --request ${requestFile} --api-url ${apiUrl}`}
+                {`node runner/bin/explore.js --request ${ready.file} --api-url ${apiUrl}`}
               </pre>
             </div>
             <details>
@@ -229,24 +253,24 @@ function NewExplorationPage() {
                 查看请求内容
               </summary>
               <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-                {JSON.stringify(request, null, 2)}
+                {JSON.stringify(ready.request, null, 2)}
               </pre>
             </details>
           </CardContent>
         </Card>
       )}
 
-      {request && (
+      {ready && (
         <Card>
           <CardHeader>
             <CardTitle className="flex flex-wrap items-center gap-2">
               执行结果
               {showWaiting && <Badge variant="secondary">等待结果</Badge>}
               {found && <Badge variant="success">已收到探索记录</Badge>}
-              {stoppedWaiting && !found && <Badge variant="outline">已停止等待</Badge>}
+              {ready.stopped && !found && <Badge variant="outline">已停止等待</Badge>}
             </CardTitle>
             <CardDescription>
-              等待执行器把探索记录提交到平台；不会显示虚假进度。
+              生成请求不会启动执行器。请在项目根目录运行上方命令。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
@@ -255,7 +279,7 @@ function NewExplorationPage() {
                 <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
                   <Spinner />
                   <span>
-                    等待执行器提交结果（开始于 {formatMs(startedMs)}）。若执行器未连接，可先下载上方请求稍后运行。
+                    从 {formatMs(ready.startedMs)} 开始等待执行器提交结果。
                   </span>
                 </div>
                 <div>
@@ -263,14 +287,14 @@ function NewExplorationPage() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setStoppedWaiting(true)}
+                    onClick={() => setGeneration({ ...ready, stopped: true })}
                   >
                     停止等待
                   </Button>
                 </div>
               </>
             )}
-            {stoppedWaiting && !found && (
+            {ready.stopped && !found && (
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-sm text-muted-foreground">
                   已停止等待。执行器稍后提交的记录仍会出现在探索列表中。
@@ -279,7 +303,7 @@ function NewExplorationPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => setStoppedWaiting(false)}
+                  onClick={() => setGeneration({ ...ready, stopped: false })}
                 >
                   重新等待结果
                 </Button>
@@ -325,14 +349,14 @@ function NewExplorationPage() {
                 </div>
               </div>
             )}
-            {!found && stoppedWaiting && (
+            {!found && ready.stopped && (
               <EmptyState title="尚未收到匹配的探索记录" compact />
             )}
           </CardContent>
         </Card>
       )}
 
-      {!request && (
+      {generation.status === 'initial' && (
         <Card>
           <CardHeader>
             <CardTitle>还没有可执行的探索请求</CardTitle>
@@ -346,7 +370,7 @@ function NewExplorationPage() {
         </Card>
       )}
 
-      {request && waiting && explorations.isPending && <LoadingState label="查询探索结果…" />}
+      {waiting && explorations.isPending && <LoadingState label="查询探索结果…" />}
     </div>
   )
 }

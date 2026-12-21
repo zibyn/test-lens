@@ -80,9 +80,8 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
   const missingFromSteps = exploration.steps
     .filter((step) => step.missing_reason)
     .map((step) => `步骤 ${step.step}：${step.missing_reason}`)
-  const missingItems = Array.from(
-    new Set([...exploration.missing_evidence, ...missingFromSteps]),
-  )
+  const missingRecords = new Set(exploration.missing_evidence)
+  const missingItems = Array.from(new Set([...missingRecords, ...missingFromSteps]))
 
   return (
     <div className="flex flex-col gap-6">
@@ -146,7 +145,9 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
               {missingItems.length > 0 ? `${missingItems.length} 项` : '无标记'}
             </Badge>
           </CardTitle>
-          <CardDescription>附件不可用或未采集时在此明确保留，不作为已观察事实。</CardDescription>
+          <CardDescription>
+            记录 {missingRecords.size} 项 · 步骤 {missingItems.length - missingRecords.size} 项
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {missingItems.length === 0 ? (

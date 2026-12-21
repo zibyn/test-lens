@@ -32,23 +32,23 @@ from test_lens.shared.errors import ProtocolError
 
 
 async def _seed(client: AsyncClient) -> dict:
-    await create_system(client, "checkout")
-    build = await create_build(client, "checkout", "v1")
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
     await create_environment(client, "sandbox")
-    await save_suite(client, "approval", fixture("approval-suite")["spec"])
+    await save_suite(client, "metadata", fixture("build-suite"))
     return build
 
 
 def _single_trial_payload(build_id: str) -> dict:
     return {
-        "system_id": "checkout",
+        "system_id": "test-lens",
         "build_id": build_id,
         "environment_id": "sandbox",
-        "suite": {"id": "approval", "version": 1},
+        "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {
             "kind": "selected",
-            "pairs": [{"case_id": "approval", "row_id": "low"}],
+            "pairs": [{"case_id": "metadata", "row_id": "system_id"}],
         },
     }
 
@@ -71,6 +71,27 @@ async def _expire_lease(trial_id: str, value: int) -> None:
                 text("UPDATE trials SET lease_until_ms = :until WHERE id = :id"),
                 {"until": value, "id": trial_id},
             )
+
+
+async def test_oversized_build_field_finishes_as_unknown(client: AsyncClient) -> None:
+    await _seed(client)
+    build = await create_build(client, "test-lens", "long-field", "a" * 65_536)
+    payload = _single_trial_payload(build["id"])
+    payload["selection"]["pairs"][0]["row_id"] = "commit"
+    response = await client.post(
+        "/api/v1/runs", json=payload, headers={"Idempotency-Key": "large-commit"}
+    )
+    assert response.status_code == 202
+    run_id = response.json()["id"]
+    await drain_run(run_id)
+    [trial] = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert (trial["state"], trial["verdict"], trial["reason"]) == (
+        "DONE",
+        "UNKNOWN",
+        "PROTOCOL_ERROR",
+    )
+    gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
+    assert gate["decision"] == "INCOMPLETE"
 
 
 async def test_claim_exclusivity_expiry_and_late_commit(client: AsyncClient) -> None:
@@ -172,10 +193,10 @@ async def test_dispatched_expiry_never_reruns_and_undispatched_retries_once(
 async def test_cancel_running_and_ready_trials_e10(client: AsyncClient) -> None:
     build = await _seed(client)
     cancel_body = {
-        "system_id": "checkout",
+        "system_id": "test-lens",
         "build_id": build["id"],
         "environment_id": "sandbox",
-        "suite": {"id": "approval", "version": 1},
+        "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
     }
@@ -297,7 +318,7 @@ def test_stage_child_file_rejects_unsafe_paths_and_redacts(tmp_path: Path) -> No
         run_id="run_x",
         trial_id="tr_x",
         epoch=1,
-        step_id="apply",
+        step_id="read",
     )
     assert trace["name"] == "receipt.json"
     assert b"hunter2" not in body
@@ -312,7 +333,7 @@ def test_stage_child_file_rejects_unsafe_paths_and_redacts(tmp_path: Path) -> No
             run_id="run_x",
             trial_id="tr_x",
             epoch=1,
-            step_id="apply",
+            step_id="read",
         )
     with pytest.raises(ProtocolError):
         _stage_child_file(
@@ -321,7 +342,7 @@ def test_stage_child_file_rejects_unsafe_paths_and_redacts(tmp_path: Path) -> No
             run_id="run_x",
             trial_id="tr_x",
             epoch=1,
-            step_id="apply",
+            step_id="read",
         )
     with pytest.raises(ProtocolError):
         _stage_child_file(
@@ -330,7 +351,7 @@ def test_stage_child_file_rejects_unsafe_paths_and_redacts(tmp_path: Path) -> No
             run_id="run_x",
             trial_id="tr_x",
             epoch=1,
-            step_id="apply",
+            step_id="read",
         )
     link = files_dir / "link.json"
     link.symlink_to(files_dir / "receipt.json")
@@ -341,5 +362,5 @@ def test_stage_child_file_rejects_unsafe_paths_and_redacts(tmp_path: Path) -> No
             run_id="run_x",
             trial_id="tr_x",
             epoch=1,
-            step_id="apply",
+            step_id="read",
         )

@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from test_lens.evaluation.results import Verdict
+from test_lens.reporting.gate import GateConclusion
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, StrictModel
 from test_lens.suites.schemas import Row
@@ -132,8 +133,20 @@ class Run(StrictModel):
     ended_ms: int | None
 
 
+class RunOutcome(StrictModel):
+    decision: GateConclusion
+    passed: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    unknown: int = Field(ge=0)
+
+
+class RunListItem(Run):
+    outcome: RunOutcome | None
+    mismatches: list[str]
+
+
 class RunList(StrictModel):
-    items: list[Run]
+    items: list[RunListItem]
     total: int = Field(ge=0)
 
 

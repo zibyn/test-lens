@@ -1,4 +1,4 @@
-.PHONY: help install infra migrate dev-api dev-worker dev-web test lint typecheck openapi self-test verify-browser verify-decision up down logs
+.PHONY: help install infra migrate dev-api dev-worker dev-web test test-ux lint typecheck openapi self-test verify-browser verify-decision up down logs
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -25,6 +25,9 @@ dev-web: ## 本地启动前端（http://localhost:5173）
 
 test: ## 后端测试（需要 infra 已启动）
 	cd backend && uv run pytest
+
+test-ux: ## 浏览器交互回归
+	node --test frontend/tests/*.test.mjs
 
 lint: ## 前后端 lint 与格式检查
 	cd backend && uv run ruff check . && uv run ruff format --check .

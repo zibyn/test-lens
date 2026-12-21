@@ -34,10 +34,9 @@ async def list_runs(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     suite_id: Annotated[str | None, Query(pattern=ID_PATTERN)] = None,
     state: RunState | None = None,
+    baseline_for: Annotated[str | None, Query(pattern=ID_PATTERN)] = None,
 ) -> RunList:
-    return await service.list_runs(
-        offset, limit, suite_id, state.value if state is not None else None
-    )
+    return await service.list_runs(offset, limit, suite_id, state, baseline_for)
 
 
 @router.get("/runs/{run_id}", response_model=Run)

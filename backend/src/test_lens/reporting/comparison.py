@@ -135,21 +135,21 @@ def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 COMPARISON_DIMENSIONS: tuple[tuple[str, str], ...] = (
-    ("system_id", "被测系统(system_id)"),
-    ("suite_id", "测试集(suite_id)"),
-    ("suite_version", "任务版本(suite_version)"),
-    ("rows", "样本行(rows)"),
-    ("repeats", "重复数(repeats)"),
-    ("source_kind", "入口(source_kind)"),
-    ("operations", "执行入口(operations)"),
-    ("environment_adapter", "运行环境(environment_adapter)"),
-    ("device", "设备(device)"),
-    ("data_seed", "数据种子(data_seed)"),
-    ("execution_policy", "执行策略(execution_policy)"),
-    ("allowed_connections", "执行策略连接白名单(allowed_connections)"),
-    ("evaluator_version", "评测器(evaluator_version)"),
-    ("metric_version", "指标版本(metric_version)"),
-    ("observation_window", "观测窗口(observation_window)"),
+    ("system_id", "被测系统"),
+    ("suite_id", "测试集"),
+    ("suite_version", "任务版本"),
+    ("rows", "样本行"),
+    ("repeats", "重复数"),
+    ("source_kind", "入口"),
+    ("operations", "执行入口"),
+    ("environment_adapter", "运行环境"),
+    ("device", "设备"),
+    ("data_seed", "数据种子"),
+    ("execution_policy", "执行策略"),
+    ("allowed_connections", "执行策略连接白名单"),
+    ("evaluator_version", "评测器"),
+    ("metric_version", "指标版本"),
+    ("observation_window", "观测窗口"),
 )
 
 
@@ -181,7 +181,7 @@ def mismatch_message(mismatches: Sequence[dict[str, Any]]) -> str:
     for mismatch in mismatches:
         baseline = _plain(mismatch["baseline"])
         candidate = _plain(mismatch["candidate"])
-        parts.append(f"{mismatch['label']}：基线 {baseline}，本次 {candidate}")
+        parts.append(f"{mismatch['label']}({mismatch['key']})：基线 {baseline}，本次 {candidate}")
     return "基线与本次运行的执行条件不一致：" + "；".join(parts)
 
 

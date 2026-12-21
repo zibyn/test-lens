@@ -1,11 +1,21 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useBlocker } from '@tanstack/react-router'
 import { PlusIcon, Trash2Icon } from 'lucide-react'
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { ErrorAlert } from '@/components/feedback'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -25,68 +35,31 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
+  FACT_TYPES,
+  newCheck,
+  newDraft,
+  readDraft,
+  saveDraft,
+  type CheckDraft,
+  type DiscoveryDraft,
+  type ExpectedMode,
+  type InputFieldDraft,
+  type RowDraft,
+  type ValueType,
+} from '@/lib/discovery-draft'
+import {
   FACT_ID_PATTERN,
   ID_PATTERN,
-  inferSources,
   newIdempotencyKey,
-  type Evidence,
-  type ExecutionBinding,
   type Exploration,
   type ExplorationReview,
   type FactType,
+  type SourceDraft,
   type SuiteDefinition,
 } from '@/lib/exploration'
+import { formatMs } from '@/lib/format'
 
 type SuiteVersionRef = components['schemas']['SuiteVersionRef']
-
-type ValueType = 'text' | 'int' | 'bool'
-
-interface InputFieldDraft {
-  key: string
-  type: ValueType
-  value: string
-}
-
-interface RowDraft {
-  id: string
-  fields: InputFieldDraft[]
-}
-
-interface SourceFieldDraft {
-  name: string
-  type: FactType
-}
-
-interface SourceDraftItem {
-  name: string
-  fields: SourceFieldDraft[]
-}
-
-type ExpectedMode = 'literal' | 'row'
-
-interface CheckDraft {
-  id: string
-  actual: string
-  op: 'eq' | 'gte' | 'lte'
-  expectedMode: ExpectedMode
-  expectedLiteral: string
-  expectedType: ValueType
-  expectedRowKey: string
-  block: boolean
-}
-
-const FACT_TYPES: FactType[] = ['int', 'str', 'bool', 'number', 'scalar', 'json']
-
-function fieldDefaultsFromEvidence(step: Evidence): InputFieldDraft[] {
-  return Object.entries(step.facts ?? {}).map(([key, value]) => ({
-    key,
-    type: typeof value === 'number' ? 'int' : typeof value === 'boolean' ? 'bool' : 'text',
-    value:
-      typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
-        ? String(value)
-        : JSON.stringify(value),
-  }))
-}
 
 function parseLiteral(type: ValueType, raw: string): { ok: true; value: string | number | boolean } | { ok: false; message: string } {
   if (type === 'text') {
@@ -118,46 +91,20 @@ export function DiscoveryDraftForm({
   exploration,
   review,
   onCancel,
+  onUnsavedChange,
 }: {
   exploration: Exploration
   review: ExplorationReview
   onCancel: () => void
+  onUnsavedChange: (unsaved: boolean) => void
 }) {
   const queryClient = useQueryClient()
-  const trialStep = exploration.steps[0]
-
-  const [suiteId, setSuiteId] = useState(
-    `task-${exploration.id.replace(/[^A-Za-z0-9_-]/g, '').slice(-8)}`,
-  )
-  const [name, setName] = useState(exploration.goal.slice(0, 80))
-  const [goal, setGoal] = useState(exploration.goal)
-  const [caseId, setCaseId] = useState('case-1')
-  const [caseName, setCaseName] = useState('确认的发现')
-  const [binding, setBinding] = useState<ExecutionBinding | ''>('')
-  const [rows, setRows] = useState<RowDraft[]>([
-    {
-      id: 'row-1',
-      fields: trialStep ? fieldDefaultsFromEvidence(trialStep).slice(0, 2) : [],
-    },
-  ])
-  const [sources, setSources] = useState<SourceDraftItem[]>(() =>
-    inferSources(exploration).map((source) => ({
-      name: source.name,
-      fields: source.fields.map((field) => ({ ...field })),
-    })),
-  )
-  const [checks, setChecks] = useState<CheckDraft[]>([
-    {
-      id: 'check-1',
-      actual: '',
-      op: 'eq',
-      expectedMode: 'literal',
-      expectedLiteral: '',
-      expectedType: 'text',
-      expectedRowKey: '',
-      block: true,
-    },
-  ])
+  const storageKey = `test-lens:draft:v1:${exploration.id}:${review.id}`
+  const [snapshot, setSnapshot] = useState(() => readDraft(storageKey, exploration))
+  const { draft, savedAt, error: storageError } = snapshot
+  const { suiteId, name, goal, caseId, caseName, binding, rows, sources, checks } = draft
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [checkingVersion, setCheckingVersion] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [published, setPublished] = useState<{ id: string; version: number } | null>(null)
@@ -166,6 +113,50 @@ export function DiscoveryDraftForm({
     expectedVersion: number
     key: string
   } | null>(null)
+
+  const blocker = useBlocker({
+    disabled: !storageError || published !== null,
+    shouldBlockFn: () => true,
+    withResolver: true,
+  })
+
+  useEffect(() => {
+    if (window.location.hash === '#task-draft') {
+      document.getElementById('task-draft')?.scrollIntoView()
+    }
+  }, [])
+
+  function edit(patch: Partial<DiscoveryDraft>) {
+    const next = saveDraft(storageKey, { ...draft, ...patch })
+    setSnapshot(next)
+    onUnsavedChange(Boolean(next.error))
+  }
+
+  function setRows(update: (rows: RowDraft[]) => RowDraft[]) {
+    edit({ rows: update(rows) })
+  }
+
+  function setSources(update: (sources: SourceDraft[]) => SourceDraft[]) {
+    edit({ sources: update(sources) })
+  }
+
+  function setChecks(update: (checks: CheckDraft[]) => CheckDraft[]) {
+    edit({ checks: update(checks) })
+  }
+
+  function clearDraft() {
+    try {
+      sessionStorage.removeItem(storageKey)
+    } catch {
+      setFormError('无法清除本地草稿，请检查浏览器的存储权限。')
+      return
+    }
+    setSnapshot({ draft: newDraft(exploration), savedAt: null })
+    onUnsavedChange(false)
+    setFieldErrors({})
+    setFormError(null)
+    pendingPublishRef.current = null
+  }
 
   const factOptions = sources.flatMap((source) =>
     source.fields
@@ -205,9 +196,9 @@ export function DiscoveryDraftForm({
         }),
       ),
     onSuccess: async (ref) => {
-      pendingPublishRef.current = null
+      clearDraft()
+      onUnsavedChange(false)
       setPublished(ref)
-      setFormError(null)
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
       await queryClient.invalidateQueries({ queryKey: ['suites', ref.id] })
       await queryClient.invalidateQueries({ queryKey: ['explorations'] })
@@ -242,14 +233,14 @@ export function DiscoveryDraftForm({
     )
   }
 
-  function updateSource(index: number, patch: Partial<SourceDraftItem>) {
+  function updateSource(index: number, patch: Partial<SourceDraft>) {
     setSources((prev) => prev.map((source, i) => (i === index ? { ...source, ...patch } : source)))
   }
 
   function updateSourceField(
     sourceIndex: number,
     fieldIndex: number,
-    patch: Partial<SourceFieldDraft>,
+    patch: Partial<SourceDraft['fields'][number]>,
   ) {
     setSources((prev) =>
       prev.map((source, i) =>
@@ -389,14 +380,14 @@ export function DiscoveryDraftForm({
       })
     })
 
-    if (Object.keys(errors).length > 0) {
+    if (!binding || Object.keys(errors).length > 0) {
       return { spec: null, errors }
     }
     return {
       spec: {
         name: name.trim(),
         goal: goal.trim(),
-        execution_binding: binding as ExecutionBinding,
+        execution_binding: binding,
         cases: [
           {
             id: caseId.trim(),
@@ -432,6 +423,7 @@ export function DiscoveryDraftForm({
     const pending = pendingPublishRef.current
     let submission = pending !== null && pending.fingerprint === fingerprint ? pending : null
     if (submission === null) {
+      setCheckingVersion(true)
       let expectedVersion = 0
       try {
         const listRes = await api.GET('/api/v1/suites/{suite_id}', {
@@ -447,6 +439,8 @@ export function DiscoveryDraftForm({
           setFormError(formatApiError(error))
           return
         }
+      } finally {
+        setCheckingVersion(false)
       }
       submission = { fingerprint, expectedVersion, key: newIdempotencyKey() }
       pendingPublishRef.current = submission
@@ -459,6 +453,8 @@ export function DiscoveryDraftForm({
     })
   }
 
+  const publishing = checkingVersion || publishVersion.isPending
+
   if (published) {
     return (
       <Card>
@@ -469,6 +465,7 @@ export function DiscoveryDraftForm({
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
+          {formError && <ErrorAlert>{formError}</ErrorAlert>}
           <Alert>
             <AlertTitle className="flex flex-wrap items-center gap-2">
               已发布 <span className="font-mono">{published.id}</span>
@@ -499,15 +496,29 @@ export function DiscoveryDraftForm({
   }
 
   return (
-    <Card>
+    <Card id="task-draft" className="scroll-mt-4">
       <CardHeader>
         <CardTitle>任务草稿</CardTitle>
         <CardDescription>
-          确认发现不等于批准发布要求。请明确目标、输入、验收条件、证据要求与受信任执行绑定后，再发布为不可变任务版本。
+          草稿仅在当前标签页自动保存，关闭后清除。确认输入、证据和验收条件后再发布，已发布版本不可修改。
         </CardDescription>
+        {savedAt && (
+          <p className="text-xs text-muted-foreground">草稿已保存 · {formatMs(savedAt)}</p>
+        )}
+        {storageError && (
+          <ErrorAlert
+            action={
+              <Button type="button" variant="outline" size="sm" onClick={() => edit({})}>
+                重试保存
+              </Button>
+            }
+          >
+            {storageError}
+          </ErrorAlert>
+        )}
       </CardHeader>
       <CardContent>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+        <form onSubmit={handleSubmit} inert={publishing} className="flex flex-col gap-6">
           <FieldGroup className="grid gap-4 sm:grid-cols-2">
             <Field data-invalid={fieldErrors.suiteId ? true : undefined}>
               <FieldLabel htmlFor="draft-suiteId">测试集 ID</FieldLabel>
@@ -516,7 +527,7 @@ export function DiscoveryDraftForm({
                 value={suiteId}
                 aria-invalid={fieldErrors.suiteId ? true : undefined}
                 onChange={(event) => {
-                  setSuiteId(event.target.value)
+                  edit({ suiteId: event.target.value })
                   setFieldErrors((prev) => ({ ...prev, suiteId: '' }))
                 }}
               />
@@ -530,7 +541,7 @@ export function DiscoveryDraftForm({
                 value={name}
                 aria-invalid={fieldErrors.name ? true : undefined}
                 onChange={(event) => {
-                  setName(event.target.value)
+                  edit({ name: event.target.value })
                   setFieldErrors((prev) => ({ ...prev, name: '' }))
                 }}
               />
@@ -543,7 +554,7 @@ export function DiscoveryDraftForm({
                 value={goal}
                 aria-invalid={fieldErrors.goal ? true : undefined}
                 onChange={(event) => {
-                  setGoal(event.target.value)
+                  edit({ goal: event.target.value })
                   setFieldErrors((prev) => ({ ...prev, goal: '' }))
                 }}
               />
@@ -556,7 +567,7 @@ export function DiscoveryDraftForm({
                 value={caseId}
                 aria-invalid={fieldErrors.caseId ? true : undefined}
                 onChange={(event) => {
-                  setCaseId(event.target.value)
+                  edit({ caseId: event.target.value })
                   setFieldErrors((prev) => ({ ...prev, caseId: '' }))
                 }}
               />
@@ -569,7 +580,7 @@ export function DiscoveryDraftForm({
                 value={caseName}
                 aria-invalid={fieldErrors.caseName ? true : undefined}
                 onChange={(event) => {
-                  setCaseName(event.target.value)
+                  edit({ caseName: event.target.value })
                   setFieldErrors((prev) => ({ ...prev, caseName: '' }))
                 }}
               />
@@ -584,8 +595,8 @@ export function DiscoveryDraftForm({
               variant="outline"
               value={binding}
               onValueChange={(value) => {
-                if (value) {
-                  setBinding(value as ExecutionBinding)
+                if (value === 'external_sources') {
+                  edit({ binding: value })
                   setFieldErrors((prev) => ({ ...prev, binding: '' }))
                 }
               }}
@@ -655,7 +666,7 @@ export function DiscoveryDraftForm({
                       <Input
                         id={`draft-row-${rowIndex}-key-${fieldIndex}`}
                         value={field.key}
-                        placeholder="例如 amount_cents"
+                        placeholder="例如 build_id"
                         onChange={(event) =>
                           updateRowField(rowIndex, fieldIndex, { key: event.target.value })
                         }
@@ -914,19 +925,7 @@ export function DiscoveryDraftForm({
                 variant="outline"
                 size="sm"
                 onClick={() =>
-                  setChecks((prev) => [
-                    ...prev,
-                    {
-                      id: `check-${prev.length + 1}`,
-                      actual: '',
-                      op: 'eq',
-                      expectedMode: 'literal',
-                      expectedLiteral: '',
-                      expectedType: 'text',
-                      expectedRowKey: '',
-                      block: true,
-                    },
-                  ])
+                  setChecks((prev) => [...prev, newCheck(prev.length)])
                 }
               >
                 <PlusIcon />
@@ -1088,18 +1087,45 @@ export function DiscoveryDraftForm({
 
           {formError && <ErrorAlert>{formError}</ErrorAlert>}
           <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" id="draft-submit" disabled={publishVersion.isPending}>
-              {publishVersion.isPending && <Spinner data-icon="inline-start" />}
-              {publishVersion.isPending ? '发布中…' : '发布任务版本'}
+            <Button type="submit" id="draft-submit" disabled={publishing}>
+              {publishing && <Spinner data-icon="inline-start" />}
+              {publishing ? '发布中…' : '发布任务版本'}
             </Button>
-            <Button type="button" variant="outline" onClick={onCancel}>
-              取消编辑
+            <Button type="button" variant="outline" onClick={onCancel} disabled={!!storageError}>
+              收起草稿
             </Button>
-            <span className="text-xs text-muted-foreground">
-              取消编辑不会创建版本；既有任务可到测试集页直接追加新版本。
-            </span>
+            {(savedAt || storageError) && (
+              <Button type="button" variant="ghost" onClick={() => setDiscardOpen(true)}>
+                放弃修改
+              </Button>
+            )}
           </div>
         </form>
+        <AlertDialog
+          open={discardOpen || blocker.status === 'blocked'}
+          onOpenChange={(open) => {
+            if (open) return
+            setDiscardOpen(false)
+            blocker.reset?.()
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>放弃草稿修改？</AlertDialogTitle>
+              <AlertDialogDescription>
+                {blocker.status === 'blocked'
+                  ? '草稿尚未保存，离开会丢失本次修改。'
+                  : '将清除当前复核的本地草稿并恢复初始内容。此操作不会创建任务版本。'}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>继续编辑</AlertDialogCancel>
+              <AlertDialogAction onClick={blocker.proceed ?? clearDraft}>
+                {blocker.status === 'blocked' ? '放弃并离开' : '确认放弃'}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </CardContent>
     </Card>
   )

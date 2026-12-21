@@ -616,7 +616,7 @@ function ImportRunPage() {
                   clearFieldError('observations')
                 }}
                 placeholder={
-                  '[{"case_id": "approval", "row_id": "low", "rep": 1, "source_id": "s1", "facts": {}}]'
+                  '[{"case_id": "metadata", "row_id": "build", "rep": 1, "source_id": "s1", "facts": {"read": {"text": "dev"}, "inspect": {"present": true, "length": 3}}}]'
                 }
                 className="min-h-48 resize-y font-mono text-xs leading-relaxed"
               />

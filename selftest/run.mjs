@@ -4,7 +4,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { serveFrontend } from "../frontend/tests/serve.mjs";
-import { createIsolatedSession, executeAction, launchChromium, stopSession } from "../runner/lib/browser.js";
+import { captureScreenshot, createIsolatedSession, executeAction, launchChromium, stopSession } from "../runner/lib/browser.js";
 import { sha256Hex } from "../runner/lib/evidence.js";
 import { startIsolatedPlatform } from "../runner/lib/isolated-platform.js";
 import { PlatformClient } from "../runner/lib/platform.js";
@@ -16,7 +16,8 @@ const systemId = "test-lens";
 const suiteId = "test-lens-selftest";
 
 export async function openProject(resources, url) {
-  if (!url) {
+  const isolated = !url;
+  if (isolated) {
     const api = await startIsolatedPlatform({ label: "selftest" });
     resources.defer(async () => {
       const cleanup = await api.stop();
@@ -33,7 +34,7 @@ export async function openProject(resources, url) {
   const { origin } = target;
   const { browser } = await launchChromium();
   resources.defer(() => browser.close());
-  return { origin, platform: new PlatformClient(origin), browser };
+  return { origin, platform: new PlatformClient(origin), browser, isolated };
 }
 
 export async function prepareRegression({ platform, origin }, build) {
@@ -85,46 +86,78 @@ export async function verifyScreenshots(result) {
   if (result.trace_file) assert.equal(result.trace_redacted, false);
 }
 
-async function checkRunPage({ browser, origin }, runId) {
+async function checkRunPage({ browser, origin, isolated }, result) {
+  const { run_id: runId, local_dir: dir, platform_readback: { run, trials } } = result;
+  const partial = run.selection.kind === "selected";
   const policy = defaultPolicy({ allowedOrigins: [origin] });
   const session = await createIsolatedSession(browser, policy);
   try {
     const usage = { steps: 0 };
-    const opened = await executeAction(session, policy, usage, {
-      type: "navigate", url: `${origin}/runs/${runId}`,
-    });
-    assert.ok(opened.ok, opened.detail);
     const { page } = session;
     page.setDefaultTimeout(6000);
+    async function act(action) {
+      const outcome = await executeAction(session, policy, usage, action);
+      assert.ok(outcome.ok, outcome.detail);
+    }
+    await act({ type: "navigate", url: origin + "/runs?view=history" });
+    const link = `a[href="/runs/${runId}"]`;
+    const row = page.locator("tbody tr").filter({ has: page.locator(link) });
+    await row.getByText("通过", { exact: true }).waitFor();
+    assert.ok((await row.innerText()).includes(`${trials.length}/${trials.length} 通过`));
+    await row.getByText(partial ? "选定行（1 行）" : "全量", { exact: true }).waitFor();
+    const reminder = row.getByText("仍需全量回归", { exact: true });
+    if (partial) await reminder.waitFor();
+    else assert.equal(await reminder.count(), 0);
+    if (isolated) await writeFile(path.join(dir, "run-list.png"), await captureScreenshot(page));
+
+    await act({ type: "click", selector: link, href: origin + "/runs/" + runId });
     await page.getByText("本次封存结论（单次报告）").locator("..").getByText("通过").waitFor();
+    assert.equal(new URL(page.url()).pathname, "/runs/" + runId);
+    await page.getByText(partial ? "范围 选定行（1 行）" : "范围 全量", { exact: true }).waitFor();
+    const warning = page.getByText("局部复测通过后仍需全量回归", { exact: true });
+    if (partial) await warning.waitFor();
+    else assert.equal(await warning.count(), 0);
+    if (isolated) await writeFile(path.join(dir, "run-detail.png"), await captureScreenshot(page));
     for (const kind of ["test", "analysis"]) {
       await page.locator(`a[download][href="/api/v1/runs/${runId}/reports/${kind}"]`).waitFor();
     }
-    const detail = await executeAction(session, policy, usage, {
+    await act({
       type: "click", selector: 'tr[aria-expanded]:has(td:text-is("test_lens"))', viewSafe: true,
     });
-    assert.ok(detail.ok, detail.detail);
     await page.getByText("观测证据", { exact: true }).waitFor();
-    await page.getByRole("cell", { name: "builds", exact: true }).waitFor();
+    const buildRow = page.getByRole("cell", { name: "builds", exact: true }).locator("..");
+    await buildRow.getByRole("cell", { name: systemId, exact: true }).waitFor();
+    await buildRow.getByRole("cell", { name: "build", exact: true }).waitFor();
+    if (isolated) {
+      await buildRow.scrollIntoViewIfNeeded();
+      await writeFile(path.join(dir, "run-evidence.png"), await captureScreenshot(page));
+    }
+    console.log(`页面核对通过 · ${partial ? "局部复测，仍需全量回归" : "全量"} · 运行列表 → 详情 → 构建证据`);
   } finally {
     await stopSession(session);
   }
 }
 
-export async function selfTest(project, build, { showLink = false } = {}) {
-  const request = await prepareRegression(project, build);
+async function checkRegression(project, request, showLink) {
   const result = await runRegression(request, project);
   const { local_dir: dir, run_id: runId, platform_readback: readback } = result;
   console.log(`自测记录和截图保存在 ${dir}`);
   await writeFile(path.join(dir, "request.json"), JSON.stringify(request, null, 2) + "\n");
   if (runId) {
-    console.log(`运行 ${runId}，门禁 ${readback?.gate_decision?.decision ?? "未读取"}`);
+    const scope = request.selection.kind === "all" ? "全量" : "选定行，仅限局部";
+    console.log(`运行 ${runId}（${scope}），单次结论 ${readback?.gate_decision?.decision ?? "未读取"}`);
     if (showLink) console.log(`查看运行详情 ${project.origin}/runs/${runId}`);
     const test = await project.platform.getReport(runId, "test");
     const analysis = await project.platform.getReport(runId, "analysis");
     await writeFile(path.join(dir, "test.md"), test);
     await writeFile(path.join(dir, "analysis.md"), analysis);
     assert.ok(test.includes(runId) && analysis.includes(runId), "报告的运行 ID 不符");
+    const partial = request.selection.kind === "selected";
+    const selection = partial ? "selected（选定行）" : "all（全量）";
+    for (const report of [test, analysis]) {
+      assert.ok(report.includes("`" + selection + "`"), "报告中的运行范围不符");
+      assert.equal(report.includes("不能代替全量回归"), partial, "报告的局部提示与范围不符");
+    }
     if (readback?.gate_decision) {
       assert.ok(test.includes("运行状态：`" + readback.run.state + "`"), "测试报告与运行终态不符");
       assert.ok(analysis.includes("本次封存结论：`" + readback.gate_decision.decision + "`"), "分析报告与门禁不符");
@@ -136,20 +169,50 @@ export async function selfTest(project, build, { showLink = false } = {}) {
   assert.equal(result.status, "completed", result.platform_error ?? result.stop_reason);
   assert.equal(result.model_calls, 0);
   assert.equal(readback.run.state, "FINISHED");
-  assert.equal(readback.run.selection.kind, "all");
-  const rows = suite.cases.flatMap((item) => item.rows.map((row) => item.id + "/" + row.id));
+  assert.equal(readback.run.system.id, systemId);
+  assert.equal(readback.run.suite.id, suiteId);
+  assert.equal(readback.run.suite.version, request.approved_task.suite_version);
+  assert.equal(readback.run.build.build, request.approved_task.build);
+  assert.equal(readback.run.build.id, result.import_payload.build_id);
+  assert.deepEqual(readback.run.selection, request.selection);
+  const rows = request.selection.kind === "all"
+    ? suite.cases.flatMap((item) => item.rows.map((row) => item.id + "/" + row.id))
+    : request.selection.pairs.map(({ case_id, row_id }) => case_id + "/" + row_id);
   assert.deepEqual(readback.trials.map((t) => t.case_id + "/" + t.row_id).sort(), rows.sort());
   for (const trial of readback.trials) {
     console.log(`${trial.case_id}/${trial.row_id}  ${trial.verdict}`);
     assert.equal(trial.verdict, "PASS", trial.reason || trial.row_id);
     const rep = result.reps.find((r) => r.case_id === trial.case_id && r.row_id === trial.row_id);
     assert.deepEqual(trial.evidence, rep.evidence);
+    const task = suite.cases.find((item) => item.id === trial.case_id);
+    assert.deepEqual(trial.evidence.map((e) => e.source).sort(), Object.keys(task.sources).sort());
+    assert.ok(trial.evidence.every((e) => !e.missing_reason), "自测证据存在缺口");
+    if (trial.case_id === "catalog") {
+      const build = trial.evidence.find((e) => e.source === "build");
+      assert.equal(build.object, systemId);
+      assert.equal(build.facts.id, readback.run.build.id);
+      assert.equal(build.facts.version, request.approved_task.build);
+    }
     await verifyScreenshots(rep);
   }
   assert.equal(readback.summary.totals.passed, rows.length);
   assert.equal(readback.gate_decision.decision, "CLEAR");
-  await checkRunPage(project, runId);
+  await checkRunPage(project, result);
   return result;
+}
+
+export async function selfTest(project, build, { showLink = false } = {}) {
+  const request = await prepareRegression(project, build);
+  const full = await checkRegression(project, request, showLink);
+  // Only create the additional partial run in a disposable instance.
+  if (project.isolated) {
+    await checkRegression(project, {
+      ...request,
+      selection: { kind: "selected", pairs: [{ case_id: "catalog", row_id: "test_lens" }] },
+    }, false);
+  }
+  console.log("以上仅验证所列功能、界面与证据。真人理解、产品价值和模型探索未测。");
+  return full;
 }
 
 async function main() {

@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 
+_PARTIAL_NOTICE = "本次为局部范围，结论仅适用于所选行，不能代替全量回归。"
 _BACKTICKS = re.compile(r"`+")
 
 
@@ -81,6 +82,7 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
     totals = summary["totals"]
     selection = run["selection"]
     source = run["source"]
+    notice = "" if selection["kind"] == "all" else "。" + _PARTIAL_NOTICE
     lines: list[str] = [
         f"# 测试报告 · {code(summary['run_id'])}",
         "",
@@ -89,7 +91,7 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         f"- 运行 ID：{code(summary['run_id'])}",
         *_plan_lines(run),
         f"- 来源：{code(_source_label(source))}",
-        f"- 选择范围：{code(_selection_label(selection))}",
+        f"- 选择范围：{code(_selection_label(selection))}{notice}",
         f"- 重复数：{code(run['plan']['repeats'])}",
         "- 父运行 ID："
         f"{code(selection['parent_run_id']) if selection.get('parent_run_id') else '无'}",
@@ -225,10 +227,7 @@ def render_analysis(
         lines.append("- 本次封存时未指定基线，仅给出当次事实与结论，不生成版本趋势。")
     not_run: list[str] = []
     if selection_kind != "all":
-        not_run.append(
-            f"本次选择范围为 {code(selection_kind)} 局部范围，测试集其余用例行未运行，"
-            "不能代替全量回归。"
-        )
+        not_run.append(_PARTIAL_NOTICE)
     cancelled_trials = [t for t in trials if t.get("state") == "CANCELLED"]
     if cancelled_trials or run["state"] == "CANCELLED":
         not_run.append(
@@ -273,7 +272,7 @@ def render_analysis(
     elif decision == "FAILED":
         lines.append(f"- 说明：本次仍有 {totals['failed']} 条失败试验（无阻断违规）。")
     else:
-        lines.append("- 说明：本次范围内无阻断、无失败、无未验证项且无退化。")
+        lines.append("- 说明：本次运行清单内的必需检查均已通过。")
     lines.append("")
 
     lines.extend(["## 差异与变化", ""])

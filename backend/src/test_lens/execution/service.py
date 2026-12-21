@@ -16,19 +16,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from test_lens.catalog.models import BuildModel, EnvironmentModel, SystemModel
 from test_lens.config import settings
 from test_lens.evaluation import service as evaluation_service
-from test_lens.evaluation.models import ObservationModel, TrialResultModel
+from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
 from test_lens.evaluation.results import minimal_result
 from test_lens.evaluation.schemas import ImportRunRequest
 from test_lens.execution.adapters import get_adapter
 from test_lens.execution.heartbeat import worker_online
 from test_lens.execution.models import ArtifactModel, AttemptModel, RunModel, TrialModel
 from test_lens.execution.schemas import (
+    TERMINAL_RUN_STATES,
     Artifact,
     Attempt,
     LiveRunRequest,
     Result,
     Run,
     RunList,
+    RunListItem,
+    RunOutcome,
     SelectionAll,
     SelectionFailed,
     SelectionSelected,
@@ -36,6 +39,8 @@ from test_lens.execution.schemas import (
     TrialDetail,
     TrialList,
 )
+from test_lens.reporting.comparison import compare_conditions
+from test_lens.reporting.models import ReportModel
 from test_lens.shared import storage
 from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.clock import now_ms
@@ -198,41 +203,43 @@ async def _run_response(session: AsyncSession, run: RunModel) -> Run:
         ),
         {"run_id": run.id},
     )
+    return Run.model_validate(_run_fields(run, int(settled or 0)))
+
+
+def _run_fields(run: RunModel, settled: int) -> dict[str, Any]:
     plan = run.manifest["plan"]
     environment = plan.get("environment")
-    return Run.model_validate(
-        {
-            "id": run.id,
-            "state": run.state,
-            "system": {"id": plan["system"]["id"], "name": plan["system"]["name"]},
-            "build": {
-                "id": plan["build"]["id"],
-                "build": plan["build"]["build"],
-                "commit": plan["build"].get("commit"),
-            },
-            "environment": (
-                {
-                    "id": environment["id"],
-                    "name": environment["name"],
-                    "adapter": environment["adapter"],
-                }
-                if environment is not None
-                else None
-            ),
-            "suite": {
-                "id": plan["suite"]["id"],
-                "version": plan["suite"]["version"],
-                "name": plan["suite"]["name"],
-            },
-            "selection": run.manifest["selection"],
-            "source": run.manifest["source"],
-            "repeats": run.repeats,
-            "expected": run.expected,
-            "settled": int(settled or 0),
-            "created_ms": run.created_ms,
-            "ended_ms": run.ended_ms,
-        }
-    )
+    return {
+        "id": run.id,
+        "state": run.state,
+        "system": {"id": plan["system"]["id"], "name": plan["system"]["name"]},
+        "build": {
+            "id": plan["build"]["id"],
+            "build": plan["build"]["build"],
+            "commit": plan["build"].get("commit"),
+        },
+        "environment": (
+            {
+                "id": environment["id"],
+                "name": environment["name"],
+                "adapter": environment["adapter"],
+            }
+            if environment is not None
+            else None
+        ),
+        "suite": {
+            "id": plan["suite"]["id"],
+            "version": plan["suite"]["version"],
+            "name": plan["suite"]["name"],
+        },
+        "selection": run.manifest["selection"],
+        "source": run.manifest["source"],
+        "repeats": run.repeats,
+        "expected": run.expected,
+        "settled": settled,
+        "created_ms": run.created_ms,
+        "ended_ms": run.ended_ms,
+    }
 
 
 async def _replay_or_conflict(
@@ -606,76 +613,60 @@ async def list_runs(
     limit: int,
     suite_id: str | None,
     state: str | None,
+    baseline_for: str | None = None,
 ) -> RunList:
     async with async_session_factory() as session:
-        base = select(RunModel)
-        count_base = select(func.count()).select_from(RunModel)
+        filters = []
         if suite_id is not None:
-            base = base.where(RunModel.suite_id == suite_id)
-            count_base = count_base.where(RunModel.suite_id == suite_id)
+            filters.append(RunModel.suite_id == suite_id)
         if state is not None:
-            base = base.where(RunModel.state == state)
-            count_base = count_base.where(RunModel.state == state)
-        total = await session.scalar(count_base)
-        runs = list(
-            (
-                await session.scalars(
-                    base.order_by(RunModel.created_ms.desc(), RunModel.id.asc())
-                    .offset(offset)
-                    .limit(limit)
-                )
-            ).all()
+            filters.append(RunModel.state == state)
+        candidate = None
+        if baseline_for is not None:
+            candidate = await session.get(RunModel, baseline_for)
+            if candidate is None:
+                raise ApiError(404, "NOT_FOUND", "候选运行不存在", "baseline_for")
+            if candidate.state not in TERMINAL_RUN_STATES:
+                raise ApiError(409, "REPORT_PENDING", "候选运行尚未封存", retryable=True)
+            filters.extend((RunModel.state == "FINISHED", RunModel.id != baseline_for))
+        total = await session.scalar(select(func.count()).select_from(RunModel).where(*filters))
+        settled = (
+            select(func.count())
+            .select_from(TrialModel)
+            .where(
+                TrialModel.run_id == RunModel.id,
+                TrialModel.state.in_(("DONE", "CANCELLED")),
+            )
+            .scalar_subquery()
         )
-        settled_by_run: dict[str, int] = {}
-        if runs:
-            rows = await session.execute(
-                select(TrialModel.run_id, func.count())
-                .where(
-                    TrialModel.run_id.in_([r.id for r in runs]),
-                    TrialModel.state.in_(("DONE", "CANCELLED")),
+        rows = await session.execute(
+            select(RunModel, settled, ReportModel.gate_decision, SummaryModel.totals)
+            .outerjoin(ReportModel, ReportModel.run_id == RunModel.id)
+            .outerjoin(SummaryModel, SummaryModel.run_id == RunModel.id)
+            .where(*filters)
+            .order_by(RunModel.created_ms.desc(), RunModel.id.asc())
+            .offset(offset)
+            .limit(limit)
+        )
+        items = []
+        for run, count, gate, totals in rows:
+            outcome = None
+            if gate is not None and totals is not None:
+                outcome = RunOutcome(
+                    decision=gate["decision"],
+                    passed=totals["passed"],
+                    failed=totals["failed"],
+                    unknown=totals["unknown"],
                 )
-                .group_by(TrialModel.run_id)
+            mismatches = []
+            if candidate is not None:
+                mismatches = [
+                    difference["label"]
+                    for difference in compare_conditions(candidate.manifest, run.manifest)
+                ]
+            items.append(
+                RunListItem(**_run_fields(run, count), outcome=outcome, mismatches=mismatches)
             )
-            settled_by_run = {row[0]: int(row[1]) for row in rows}
-        items = [
-            Run.model_validate(
-                {
-                    "id": run.id,
-                    "state": run.state,
-                    "system": {
-                        "id": run.manifest["plan"]["system"]["id"],
-                        "name": run.manifest["plan"]["system"]["name"],
-                    },
-                    "build": {
-                        "id": run.manifest["plan"]["build"]["id"],
-                        "build": run.manifest["plan"]["build"]["build"],
-                        "commit": run.manifest["plan"]["build"].get("commit"),
-                    },
-                    "environment": (
-                        {
-                            "id": run.manifest["plan"]["environment"]["id"],
-                            "name": run.manifest["plan"]["environment"]["name"],
-                            "adapter": run.manifest["plan"]["environment"]["adapter"],
-                        }
-                        if run.manifest["plan"].get("environment") is not None
-                        else None
-                    ),
-                    "suite": {
-                        "id": run.manifest["plan"]["suite"]["id"],
-                        "version": run.manifest["plan"]["suite"]["version"],
-                        "name": run.manifest["plan"]["suite"]["name"],
-                    },
-                    "selection": run.manifest["selection"],
-                    "source": run.manifest["source"],
-                    "repeats": run.repeats,
-                    "expected": run.expected,
-                    "settled": settled_by_run.get(run.id, 0),
-                    "created_ms": run.created_ms,
-                    "ended_ms": run.ended_ms,
-                }
-            )
-            for run in runs
-        ]
     return RunList(items=items, total=int(total or 0))
 
 

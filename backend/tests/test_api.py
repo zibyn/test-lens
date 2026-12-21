@@ -20,40 +20,40 @@ from test_lens.shared.db import engine
 
 
 async def test_catalog_and_suite_validation(client: AsyncClient) -> None:
-    created = await create_system(client, "checkout", "收银台", "结算系统")
-    assert created["id"] == "checkout"
-    assert created["description"] == "结算系统"
+    created = await create_system(client, "test-lens", "见微", "自动测评平台")
+    assert created["id"] == "test-lens"
+    assert created["description"] == "自动测评平台"
 
     duplicate = await client.post(
-        "/api/v1/systems", json={"id": "checkout", "name": "重复", "description": ""}
+        "/api/v1/systems", json={"id": "test-lens", "name": "重复", "description": ""}
     )
     assert duplicate.status_code == 409
     assert duplicate.json()["code"] == "SYSTEM_EXISTS"
 
     patched = await client.patch(
-        "/api/v1/systems/checkout", json={"name": "收银台 v2", "description": "更新"}
+        "/api/v1/systems/test-lens", json={"name": "见微 v2", "description": "更新"}
     )
     assert patched.status_code == 200
-    assert patched.json()["name"] == "收银台 v2"
+    assert patched.json()["name"] == "见微 v2"
     assert patched.json()["description"] == "更新"
 
-    empty_patch = await client.patch("/api/v1/systems/checkout", json={})
+    empty_patch = await client.patch("/api/v1/systems/test-lens", json={})
     assert empty_patch.status_code == 422
-    null_patch = await client.patch("/api/v1/systems/checkout", json={"name": None})
+    null_patch = await client.patch("/api/v1/systems/test-lens", json={"name": None})
     assert null_patch.status_code == 422
 
     systems = (await client.get("/api/v1/systems")).json()
     assert systems["total"] == 1
-    assert systems["items"][0]["name"] == "收银台 v2"
+    assert systems["items"][0]["name"] == "见微 v2"
 
-    build_v1 = await create_build(client, "checkout", "v1", "abc123")
-    assert build_v1["system_id"] == "checkout"
+    build_v1 = await create_build(client, "test-lens", "v1", "abc123")
+    assert build_v1["system_id"] == "test-lens"
     assert build_v1["commit"] == "abc123"
-    await create_build(client, "checkout", "v2")
-    duplicate_build = await client.post("/api/v1/systems/checkout/builds", json={"build": "v2"})
+    await create_build(client, "test-lens", "v2")
+    duplicate_build = await client.post("/api/v1/systems/test-lens/builds", json={"build": "v2"})
     assert duplicate_build.status_code == 409
     assert duplicate_build.json()["code"] == "BUILD_EXISTS"
-    builds = (await client.get("/api/v1/systems/checkout/builds")).json()
+    builds = (await client.get("/api/v1/systems/test-lens/builds")).json()
     assert builds["total"] == 2
     assert {b["build"] for b in builds["items"]} == {"v1", "v2"}
     assert (await client.get("/api/v1/systems/missing/builds")).status_code == 404
@@ -80,20 +80,20 @@ async def test_catalog_and_suite_validation(client: AsyncClient) -> None:
     envs = (await client.get("/api/v1/environments")).json()
     assert envs["total"] == 1
 
-    base = fixture("approval-suite")["spec"]
+    base = fixture("build-suite")
     duplicate_check = copy.deepcopy(base)
-    duplicate_check["cases"][0]["checks"][1]["id"] = "state"
+    duplicate_check["cases"][0]["checks"][1]["id"] = "present"
     res = await client.post(
-        "/api/v1/suites/approval/versions",
+        "/api/v1/suites/metadata/versions",
         json={"expected_version": 0, "spec": duplicate_check},
     )
     assert res.status_code == 422
     assert res.json()["code"] == "VALIDATION_ERROR"
 
     unknown_op = copy.deepcopy(base)
-    unknown_op["cases"][0]["steps"][0]["uses"] = "refund.unknown@1"
+    unknown_op["cases"][0]["steps"][0]["uses"] = "build.unknown@1"
     res = await client.post(
-        "/api/v1/suites/approval/versions",
+        "/api/v1/suites/metadata/versions",
         json={"expected_version": 0, "spec": unknown_op},
     )
     assert res.status_code == 422
@@ -102,7 +102,7 @@ async def test_catalog_and_suite_validation(client: AsyncClient) -> None:
     missing_col = copy.deepcopy(base)
     missing_col["cases"][0]["checks"][0]["expected"] = {"$": "row.missing"}
     res = await client.post(
-        "/api/v1/suites/approval/versions",
+        "/api/v1/suites/metadata/versions",
         json={"expected_version": 0, "spec": missing_col},
     )
     assert res.status_code == 422
@@ -111,25 +111,25 @@ async def test_catalog_and_suite_validation(client: AsyncClient) -> None:
     reserved = copy.deepcopy(base)
     reserved["cases"][0]["checks"][0]["id"] = "sys_state"
     res = await client.post(
-        "/api/v1/suites/approval/versions",
+        "/api/v1/suites/metadata/versions",
         json={"expected_version": 0, "spec": reserved},
     )
     assert res.status_code == 422
 
     score_only = copy.deepcopy(base)
     score_only["cases"][0]["checks"] = [
-        {"id": "clarity", "op": "score", "actual": "facts.audit.count"}
+        {"id": "rating", "op": "score", "actual": "facts.inspect.length"}
     ]
     res = await client.post(
-        "/api/v1/suites/approval/versions",
+        "/api/v1/suites/metadata/versions",
         json={"expected_version": 0, "spec": score_only},
     )
     assert res.status_code == 422
 
-    saved = await save_suite(client, "approval", base)
-    assert saved == {"id": "approval", "version": 1}
+    saved = await save_suite(client, "metadata", base)
+    assert saved == {"id": "metadata", "version": 1}
     replay = await client.post(
-        "/api/v1/suites/approval/versions",
+        "/api/v1/suites/metadata/versions",
         json={"expected_version": 0, "spec": base},
     )
     assert replay.status_code == 409
@@ -137,24 +137,24 @@ async def test_catalog_and_suite_validation(client: AsyncClient) -> None:
     assert replay.json()["field"] == "expected_version"
 
     edited = copy.deepcopy(base)
-    edited["name"] = "审批门槛 v2"
-    edited["cases"][0]["name"] = "审批门槛 v2"
-    saved_v2 = await save_suite(client, "approval", edited, expected_version=1)
-    assert saved_v2 == {"id": "approval", "version": 2}
+    edited["name"] = "构建登记信息 v2"
+    edited["cases"][0]["name"] = "构建登记信息 v2"
+    saved_v2 = await save_suite(client, "metadata", edited, expected_version=1)
+    assert saved_v2 == {"id": "metadata", "version": 2}
 
     listed = (await client.get("/api/v1/suites")).json()
     assert listed["total"] == 1
     assert listed["items"][0]["latest_version"] == 2
-    assert listed["items"][0]["name"] == "审批门槛 v2"
+    assert listed["items"][0]["name"] == "构建登记信息 v2"
 
-    detail = (await client.get("/api/v1/suites/approval")).json()
+    detail = (await client.get("/api/v1/suites/metadata")).json()
     assert [v["version"] for v in detail["versions"]] == [2, 1]
     assert detail["versions"][1]["case_count"] == 1
 
-    v1 = (await client.get("/api/v1/suites/approval/versions/1")).json()
+    v1 = (await client.get("/api/v1/suites/metadata/versions/1")).json()
     assert "when" not in v1["spec"]["cases"][0]["steps"][0]
-    assert v1["spec"]["name"] == "审批门槛"
-    assert (await client.get("/api/v1/suites/approval/versions/9")).status_code == 404
+    assert v1["spec"]["name"] == "构建登记信息"
+    assert (await client.get("/api/v1/suites/metadata/versions/9")).status_code == 404
     assert (await client.get("/api/v1/suites/missing")).status_code == 404
 
 
@@ -187,20 +187,20 @@ async def test_strict_json_boundary_and_body_limit(client: AsyncClient, monkeypa
 
 
 async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -> None:
-    await create_system(client, "checkout")
-    await create_build(client, "checkout", "v1")
-    build_v2 = await create_build(client, "checkout", "v2")
+    await create_system(client, "test-lens")
+    await create_build(client, "test-lens", "v1")
+    build_v2 = await create_build(client, "test-lens", "v2")
     await create_environment(client, "sandbox")
-    await save_suite(client, "approval", fixture("approval-suite")["spec"])
+    await save_suite(client, "metadata", fixture("build-suite"))
     payload = {
-        "system_id": "checkout",
+        "system_id": "test-lens",
         "build_id": build_v2["id"],
         "environment_id": "sandbox",
-        "suite": {"id": "approval", "version": 1},
+        "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
     }
-    key = "approval-v2-ci-008"
+    key = "metadata-v2-ci-008"
 
     missing_header = await client.post("/api/v1/runs", json=payload)
     assert missing_header.status_code == 422
@@ -214,10 +214,10 @@ async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -
     assert run["expected"] == 3
     assert run["settled"] == 0
     assert run["ended_ms"] is None
-    assert run["system"] == {"id": "checkout", "name": "checkout"}
+    assert run["system"] == {"id": "test-lens", "name": "test-lens"}
     assert run["build"] == {"id": build_v2["id"], "build": "v2", "commit": None}
     assert run["environment"] == {"id": "sandbox", "name": "Sandbox", "adapter": "sandbox"}
-    assert run["suite"] == {"id": "approval", "version": 1, "name": "审批门槛"}
+    assert run["suite"] == {"id": "metadata", "version": 1, "name": "构建登记信息"}
     assert run["selection"] == {"kind": "all"}
     assert run["source"] == {"kind": "live"}
 
@@ -228,7 +228,7 @@ async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -
     conflict_payload = dict(
         payload,
         repeats=1,
-        selection={"kind": "selected", "pairs": [{"case_id": "approval", "row_id": "low"}]},
+        selection={"kind": "selected", "pairs": [{"case_id": "metadata", "row_id": "system_id"}]},
     )
     conflict = await client.post(
         "/api/v1/runs",
@@ -249,9 +249,9 @@ async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -
     trials = (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()
     assert trials["total"] == 3
     assert [(t["row_id"], t["rep"]) for t in trials["items"]] == [
-        ("edge", 1),
-        ("high", 1),
-        ("low", 1),
+        ("build", 1),
+        ("commit", 1),
+        ("system_id", 1),
     ]
     assert all(t["state"] == "READY" and t["verdict"] is None for t in trials["items"])
 
@@ -274,18 +274,18 @@ async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -
 
 
 async def test_selection_reference_and_validation_errors(client: AsyncClient) -> None:
-    await create_system(client, "checkout")
+    await create_system(client, "test-lens")
     await create_system(client, "other")
-    build_v1 = await create_build(client, "checkout", "v1")
+    build_v1 = await create_build(client, "test-lens", "v1")
     other_build = await create_build(client, "other", "v1")
     await create_environment(client, "sandbox")
-    await save_suite(client, "approval", fixture("approval-suite")["spec"])
+    await save_suite(client, "metadata", fixture("build-suite"))
 
     base = {
-        "system_id": "checkout",
+        "system_id": "test-lens",
         "build_id": build_v1["id"],
         "environment_id": "sandbox",
-        "suite": {"id": "approval", "version": 1},
+        "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
     }
@@ -297,8 +297,8 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
     dup["selection"] = {
         "kind": "selected",
         "pairs": [
-            {"case_id": "approval", "row_id": "low"},
-            {"case_id": "approval", "row_id": "low"},
+            {"case_id": "metadata", "row_id": "system_id"},
+            {"case_id": "metadata", "row_id": "system_id"},
         ],
     }
     res = await submit(dup, "select-dup-0001")
@@ -307,7 +307,7 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
     bad_ref = copy.deepcopy(base)
     bad_ref["selection"] = {
         "kind": "selected",
-        "pairs": [{"case_id": "approval", "row_id": "nope"}],
+        "pairs": [{"case_id": "metadata", "row_id": "nope"}],
     }
     res = await submit(bad_ref, "select-bad-0001")
     assert res.status_code == 422
@@ -321,7 +321,7 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
     all_with_pairs = copy.deepcopy(base)
     all_with_pairs["selection"] = {
         "kind": "all",
-        "pairs": [{"case_id": "approval", "row_id": "low"}],
+        "pairs": [{"case_id": "metadata", "row_id": "system_id"}],
     }
     res = await submit(all_with_pairs, "select-all-001")
     assert res.status_code == 422
@@ -361,7 +361,7 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
     assert res.json()["field"] == "environment_id"
 
     missing_suite = copy.deepcopy(base)
-    missing_suite["suite"] = {"id": "approval", "version": 99}
+    missing_suite["suite"] = {"id": "metadata", "version": 99}
     res = await submit(missing_suite, "missing-suite1")
     assert res.status_code == 422
     assert res.json()["field"] == "suite"
@@ -375,16 +375,16 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
     assert bad_id.json()["code"] == "VALIDATION_ERROR"
 
     import_base: dict[str, Any] = {
-        "system_id": "checkout",
+        "system_id": "test-lens",
         "build_id": build_v1["id"],
-        "suite": {"id": "approval", "version": 1},
+        "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
         "source_label": "ci-import-1",
         "observations": [
             {
-                "case_id": "approval",
-                "row_id": "low",
+                "case_id": "metadata",
+                "row_id": "system_id",
                 "rep": 1,
                 "source_id": "s1",
                 "facts": {},
@@ -422,7 +422,7 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
 
     dup_source = copy.deepcopy(import_base)
     second = copy.deepcopy(import_base["observations"][0])
-    second["row_id"] = "edge"
+    second["row_id"] = "commit"
     second["source_id"] = "s1"
     dup_source["observations"].append(second)
     res = await client.post(
@@ -432,41 +432,15 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
 
 
 async def test_trial_limit_exceeded(client: AsyncClient) -> None:
-    await create_system(client, "checkout")
-    build = await create_build(client, "checkout", "v1")
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
     await create_environment(client, "sandbox")
-    rows = [{"id": f"r{i}", "values": {"cents": 1}} for i in range(101)]
-    spec = {
-        "name": "many",
-        "cases": [
-            {
-                "id": "many",
-                "name": "many",
-                "rows": rows,
-                "steps": [
-                    {
-                        "id": "apply",
-                        "uses": "refund.submit@1",
-                        "role": "staff",
-                        "args": {"cents": {"$": "row.cents"}},
-                        "timeout_ms": 1000,
-                    }
-                ],
-                "checks": [
-                    {
-                        "id": "count",
-                        "actual": "facts.apply.order_id",
-                        "op": "eq",
-                        "expected": "ord-1",
-                        "block": True,
-                    }
-                ],
-            }
-        ],
-    }
+    spec = fixture("build-suite")
+    case = spec["cases"][0]
+    case["rows"] = [{**case["rows"][0], "id": f"r{i}"} for i in range(101)]
     await save_suite(client, "many", spec)
     body = {
-        "system_id": "checkout",
+        "system_id": "test-lens",
         "build_id": build["id"],
         "environment_id": "sandbox",
         "suite": {"id": "many", "version": 1},
@@ -479,16 +453,16 @@ async def test_trial_limit_exceeded(client: AsyncClient) -> None:
 
 
 async def test_worker_offline_and_storage_low(client: AsyncClient, monkeypatch) -> None:
-    await create_system(client, "checkout")
-    await create_build(client, "checkout", "v1")
-    build_v2 = await create_build(client, "checkout", "v2")
+    await create_system(client, "test-lens")
+    await create_build(client, "test-lens", "v1")
+    build_v2 = await create_build(client, "test-lens", "v2")
     await create_environment(client, "sandbox")
-    await save_suite(client, "approval", fixture("approval-suite")["spec"])
+    await save_suite(client, "metadata", fixture("build-suite"))
     body = {
-        "system_id": "checkout",
+        "system_id": "test-lens",
         "build_id": build_v2["id"],
         "environment_id": "sandbox",
-        "suite": {"id": "approval", "version": 1},
+        "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
     }
@@ -534,9 +508,9 @@ async def test_worker_offline_and_storage_low(client: AsyncClient, monkeypatch) 
 
 
 async def test_immutable_catalog_and_version_rows(client: AsyncClient) -> None:
-    await create_system(client, "checkout")
-    build = await create_build(client, "checkout", "v1")
-    await save_suite(client, "approval", fixture("approval-suite")["spec"])
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
+    await save_suite(client, "metadata", fixture("build-suite"))
 
     import pytest
     from sqlalchemy.exc import DBAPIError
@@ -552,8 +526,8 @@ async def test_immutable_catalog_and_version_rows(client: AsyncClient) -> None:
     with pytest.raises(DBAPIError):
         async with engine.begin() as conn:
             await conn.execute(
-                text("UPDATE suite_versions SET name = 'changed' WHERE suite_id = 'approval'")
+                text("UPDATE suite_versions SET name = 'changed' WHERE suite_id = 'metadata'")
             )
     with pytest.raises(DBAPIError):
         async with engine.begin() as conn:
-            await conn.execute(text("UPDATE systems SET created_ms = 1 WHERE id = 'checkout'"))
+            await conn.execute(text("UPDATE systems SET created_ms = 1 WHERE id = 'test-lens'"))

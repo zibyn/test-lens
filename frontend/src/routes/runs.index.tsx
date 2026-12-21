@@ -3,12 +3,10 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { useRegressionExport } from '@/components/regression-request'
-import { RunLink } from '@/components/run-link'
-import { StatusBadge } from '@/components/status-badge'
+import { RunTable } from '@/components/run-table'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -23,14 +21,6 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/c
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
@@ -39,16 +29,20 @@ import {
   activePollInterval,
   isActive,
   runStateMeta,
-  selectionLabel,
-  sourceLabel,
-  type Run,
   type RunSelection,
   type RunState,
 } from '@/lib/run-status'
 import { useSuiteVersion } from '@/lib/use-suite-version'
 
 type LiveRunRequest = components['schemas']['LiveRunRequest']
-type RunSearch = { suiteId?: string; suiteVersion?: number; invalidSuite?: boolean }
+type RunSearch = {
+  suiteId?: string
+  suiteVersion?: number
+  invalidSuite?: boolean
+  state?: RunState
+  page?: number
+  view?: 'history'
+}
 
 type SelectionKind = RunSelection['kind']
 type RunField =
@@ -82,8 +76,12 @@ const FIELD_IDS: Record<RunField, string> = {
 }
 
 export const Route = createFileRoute('/runs/')({
-  validateSearch: ({ suiteId, suiteVersion }): RunSearch => {
-    if (suiteId === undefined && suiteVersion === undefined) return {}
+  validateSearch: ({ suiteId, suiteVersion, state, page, view }): RunSearch => {
+    const list: RunSearch = {}
+    if (view === 'history') list.view = view
+    if (typeof state === 'string' && Object.hasOwn(runStateMeta, state)) list.state = state as RunState
+    if (typeof page === 'number' && Number.isSafeInteger(page) && page > 1) list.page = page
+    if (suiteId === undefined && suiteVersion === undefined) return list
     if (
       typeof suiteId === 'string' &&
       ID_PATTERN.test(suiteId) &&
@@ -91,11 +89,11 @@ export const Route = createFileRoute('/runs/')({
       Number.isSafeInteger(suiteVersion) &&
       suiteVersion > 0
     ) {
-      return { suiteId, suiteVersion }
+      return { ...list, suiteId, suiteVersion }
     }
-    return { invalidSuite: true }
+    return { ...list, invalidSuite: true }
   },
-  remountDeps: ({ search }) => search,
+  remountDeps: ({ search }) => [search.suiteId, search.suiteVersion, search.invalidSuite],
   component: RunsPage,
 })
 
@@ -146,8 +144,18 @@ function RunsPage() {
   const [parentRunId, setParentRunId] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RunField, string>>>({})
   const [formError, setFormError] = useState<string | null>(null)
-  const [offset, setOffset] = useState(0)
-  const [stateFilter, setStateFilter] = useState<RunState | ''>('')
+  const stateFilter = search.state ?? ''
+  const page = search.page ?? 1
+  const offset = (page - 1) * RUNS_PAGE_SIZE
+
+  function showRuns(state: RunState | '', nextPage = 1) {
+    void navigate({
+      to: '/runs',
+      search: { ...search, state: state || undefined, page: nextPage > 1 ? nextPage : undefined },
+      replace: true,
+      resetScroll: false,
+    })
+  }
   const pendingKeyRef = useRef<{ body: string; key: string } | null>(null)
 
   const systems = useQuery({
@@ -423,13 +431,23 @@ function RunsPage() {
         title="运行"
         description="创建实时运行或导出浏览器回归请求，查看执行进度、试验明细与封存结果。"
         actions={
-          <Button variant="outline" asChild>
-            <Link to="/runs/import">导入评测</Link>
-          </Button>
+          <>
+            <Button variant="outline" asChild>
+              <Link
+                to="/runs"
+                search={{ ...search, view: search.view === 'history' ? undefined : 'history' }}
+              >
+                {search.view === 'history' ? '新建运行' : '查看运行列表'}
+              </Link>
+            </Button>
+            <Button variant="outline" asChild>
+              <Link to="/runs/import">导入评测</Link>
+            </Button>
+          </>
         }
       />
 
-      <Card>
+      <Card className={search.view === 'history' ? 'hidden' : undefined}>
         <CardHeader>
           <CardTitle>
             {!selectedSpec || mixed ? '新建运行' : external ? '浏览器回归' : '新建实时运行'}
@@ -796,10 +814,7 @@ function RunsPage() {
               size="sm"
               aria-label="按状态筛选"
               value={stateFilter}
-              onChange={(event) => {
-                setStateFilter(event.target.value as RunState | '')
-                setOffset(0)
-              }}
+              onChange={(event) => showRuns(event.target.value as RunState | '')}
             >
               <NativeSelectOption value="">全部状态</NativeSelectOption>
               {(Object.entries(runStateMeta) as Array<[RunState, (typeof runStateMeta)[RunState]]>).map(
@@ -834,67 +849,13 @@ function RunsPage() {
             <EmptyState
               title={stateFilter ? '没有符合条件的运行' : '还没有评测运行'}
               description={
-                stateFilter ? '调整状态筛选或新建一次运行。' : '使用上方表单创建运行或导出回归请求。'
+                stateFilter ? '调整状态筛选或新建一次运行。' : '新建一次运行或导出回归请求。'
               }
             />
           )}
           {runs.data && runItems.length > 0 && (
             <>
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>运行</TableHead>
-                      <TableHead>被测系统 / 构建</TableHead>
-                      <TableHead>测试集</TableHead>
-                      <TableHead>来源 / 范围</TableHead>
-                      <TableHead>状态</TableHead>
-                      <TableHead>进度</TableHead>
-                      <TableHead>创建时间</TableHead>
-                      <TableHead>父运行</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {runItems.map((run: Run) => (
-                      <TableRow key={run.id}>
-                        <TableCell>
-                          <div className="flex items-center gap-1">
-                            <RunLink runId={run.id} short className="font-medium" />
-                            <CopyButton value={run.id} label="复制运行 ID" />
-                          </div>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">
-                          <div>{run.system.id}</div>
-                          <div className="text-muted-foreground">{run.build.build}</div>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">
-                          {run.suite.id} v{run.suite.version}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-xs">
-                          <div>{sourceLabel(run.source)}</div>
-                          <div className="text-muted-foreground">{selectionLabel(run.selection)}</div>
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge meta={runStateMeta} code={run.state} />
-                        </TableCell>
-                        <TableCell className="tabular-nums">
-                          {run.settled} / {run.expected}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                          {formatMs(run.created_ms)}
-                        </TableCell>
-                        <TableCell>
-                          {run.selection.kind === 'failed' ? (
-                            <RunLink runId={run.selection.parent_run_id} short />
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+              <RunTable runs={runItems} />
 
               {runsTotal > RUNS_PAGE_SIZE && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm">
@@ -908,7 +869,7 @@ function RunsPage() {
                       variant="outline"
                       size="sm"
                       disabled={offset === 0}
-                      onClick={() => setOffset(Math.max(0, offset - RUNS_PAGE_SIZE))}
+                      onClick={() => showRuns(stateFilter, page - 1)}
                     >
                       上一页
                     </Button>
@@ -917,7 +878,7 @@ function RunsPage() {
                       variant="outline"
                       size="sm"
                       disabled={offset + RUNS_PAGE_SIZE >= runsTotal}
-                      onClick={() => setOffset(offset + RUNS_PAGE_SIZE)}
+                      onClick={() => showRuns(stateFilter, page + 1)}
                     >
                       下一页
                     </Button>

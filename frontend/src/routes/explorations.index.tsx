@@ -157,6 +157,7 @@ function ExplorationsPage() {
                           <Link
                             to="/explorations/$explorationId"
                             params={{ explorationId: item.id }}
+                            hash={item.latest_review?.decision === 'CONFIRMED' ? 'task-draft' : undefined}
                           >
                             {item.latest_review?.decision === 'CONFIRMED' ? '查看草稿' : '复核'}
                           </Link>
