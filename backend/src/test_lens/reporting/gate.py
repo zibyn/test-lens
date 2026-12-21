@@ -33,7 +33,6 @@ class GateInputs:
 
 
 def incomplete_trial_count(items: Sequence[dict[str, Any]]) -> int:
-    """A failed trial can have unknown checks, and a missing record has no checks."""
     return sum(
         item["verdict"] == "UNKNOWN"
         or any(check["status"] == "UNKNOWN" for check in item["result"]["checks"])
