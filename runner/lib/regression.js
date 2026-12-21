@@ -189,6 +189,21 @@ function actionSummary(action, label) {
   return clip(action.type, 160);
 }
 
+function regressionSelection(suiteVersion, task) {
+  const selectedPairs = [{ case_id: task.caseId, row_id: task.rowId }];
+  const cases = suiteVersion?.data?.spec?.cases;
+  const suiteKeys = [];
+  if (Array.isArray(cases)) {
+    for (const item of cases) {
+      if (!item || typeof item !== "object" || !Array.isArray(item.rows)) continue;
+      for (const row of item.rows) suiteKeys.push(`${item.id}/${row?.id}`);
+    }
+  }
+  const selected = new Set(selectedPairs.map((pair) => `${pair.case_id}/${pair.row_id}`));
+  const coversAll = suiteKeys.length > 0 && suiteKeys.every((key) => selected.has(key));
+  return coversAll ? { kind: "all" } : { kind: "selected", pairs: selectedPairs };
+}
+
 async function runRep({
   rep,
   runId,
@@ -475,7 +490,7 @@ async function runRep({
   if (platform) {
     try {
       const task = validated.task;
-      await platform.getSuiteVersion(task.suiteId, task.suiteVersion);
+      const suiteVersion = await platform.getSuiteVersion(task.suiteId, task.suiteVersion);
       let buildId = task.buildId;
       if (!buildId) {
         const builds = await platform.listBuilds(task.systemId);
@@ -495,10 +510,7 @@ async function runRep({
         build_id: buildId,
         suite: { id: task.suiteId, version: task.suiteVersion },
         repeats: task.repeats,
-        selection: {
-          kind: "selected",
-          pairs: [{ case_id: task.caseId, row_id: task.rowId }],
-        },
+        selection: regressionSelection(suiteVersion, task),
         source_label: validated.sourceLabel || `browser-regression-${runId}`,
         observations: [observation],
       };

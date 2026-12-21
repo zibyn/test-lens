@@ -17,6 +17,7 @@ from test_lens.suites.models import SuiteModel, SuiteVersionModel
 from test_lens.suites.schemas import (
     ExecutionBinding,
     SaveSuiteVersion,
+    SuiteDefinition,
     SuiteDetail,
     SuiteList,
     SuiteListItem,
@@ -72,8 +73,13 @@ async def _validate_discovery_source(
         raise ApiError(
             422, "VALIDATION_ERROR", "从发现发布时必须选择受信任执行绑定", "spec.execution_binding"
         )
-    binding = payload.spec.execution_binding
-    for case in payload.spec.cases:
+
+
+def _validate_execution_binding(spec: SuiteDefinition) -> None:
+    binding = spec.execution_binding
+    if binding is None:
+        return
+    for case in spec.cases:
         has_steps = len(case.steps) > 0
         has_sources = len(case.sources) > 0
         if binding is ExecutionBinding.EXTERNAL_SOURCES and (has_steps or not has_sources):
@@ -124,6 +130,7 @@ async def save_suite_version(
         validate_suite(spec)
     except CompileError as exc:
         raise _translate_compile_error(exc) from exc
+    _validate_execution_binding(payload.spec)
     created = now_ms()
     try:
         async with async_session_factory() as session:

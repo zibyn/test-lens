@@ -7,6 +7,21 @@ function clip(text, max = 300) {
   return redactText(String(text ?? ""), max);
 }
 
+function selectionForSuite(suiteVersion, caseId, rowId) {
+  const selectedPairs = [{ case_id: caseId, row_id: rowId }];
+  const cases = suiteVersion?.data?.spec?.cases;
+  const suiteKeys = [];
+  if (Array.isArray(cases)) {
+    for (const item of cases) {
+      if (!item || typeof item !== "object" || !Array.isArray(item.rows)) continue;
+      for (const row of item.rows) suiteKeys.push(`${item.id}/${row?.id}`);
+    }
+  }
+  const selected = new Set([`${caseId}/${rowId}`]);
+  const coversAll = suiteKeys.length > 0 && suiteKeys.every((key) => selected.has(key));
+  return coversAll ? { kind: "all" } : { kind: "selected", pairs: selectedPairs };
+}
+
 export async function runBuildCheck(request, options = {}) {
   const env = options.env || process.env;
   const platform =
@@ -62,7 +77,7 @@ export async function runBuildCheck(request, options = {}) {
   };
 
   try {
-    await timed("check_task_version", () =>
+    const suiteVersion = await timed("check_task_version", () =>
       platform.getSuiteVersion(request.suite_id, request.suite_version),
     );
 
@@ -94,10 +109,7 @@ export async function runBuildCheck(request, options = {}) {
       build_id: result.build_id,
       suite: { id: request.suite_id, version: request.suite_version },
       repeats: 1,
-      selection: {
-        kind: "selected",
-        pairs: [{ case_id: request.case_id, row_id: request.row_id }],
-      },
+      selection: selectionForSuite(suiteVersion, request.case_id, request.row_id),
       source_label: request.source_label || "second-project-build-check",
       observations: [
         {

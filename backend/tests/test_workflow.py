@@ -656,6 +656,32 @@ async def test_suite_version_spec_round_trip(client: AsyncClient) -> None:
     assert stored_v2["spec"] == spec_with_binding
 
 
+async def test_manual_version_rejects_mismatched_execution_binding(client: AsyncClient) -> None:
+    external = {**_external_refund_spec(), "execution_binding": "external_sources"}
+    steps = {**fixture("approval-suite")["spec"], "execution_binding": "steps"}
+
+    for suite_id, spec in (
+        ("manual-mismatch-external", {**steps, "execution_binding": "external_sources"}),
+        ("manual-mismatch-steps", {**external, "execution_binding": "steps"}),
+    ):
+        res = await client.post(
+            f"/api/v1/suites/{suite_id}/versions",
+            json={"expected_version": 0, "spec": spec},
+        )
+        assert res.status_code == 422, res.text
+        assert res.json()["code"] == "VALIDATION_ERROR"
+        assert res.json()["field"] == "spec.execution_binding"
+
+    assert (await save_suite(client, "manual-good-external", external)) == {
+        "id": "manual-good-external",
+        "version": 1,
+    }
+    assert (await save_suite(client, "manual-good-steps", steps)) == {
+        "id": "manual-good-steps",
+        "version": 1,
+    }
+
+
 async def test_external_task_evidence(client: AsyncClient) -> None:
     await create_system(client, "checkout")
     build = await create_build(client, "checkout", "v1")
@@ -949,6 +975,56 @@ async def test_external_task_rejects_invalid_source(client: AsyncClient) -> None
     assert good.json()["state"] == "FINISHED"
 
 
+async def test_observation_evidence_is_bounded(client: AsyncClient) -> None:
+    await create_system(client, "bounded-evidence")
+    build = await create_build(client, "bounded-evidence", "v1")
+    spec = {
+        "name": "证据上限",
+        "cases": [
+            {
+                "id": "bounded",
+                "name": "证据上限",
+                "rows": [{"id": "ok", "values": {"object": "ord-1"}}],
+                "sources": {f"source{i}": {"count": "int"} for i in range(1, 102)},
+                "checks": [
+                    {
+                        "id": "first_source",
+                        "actual": "facts.source1.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "bounded-evidence", spec)
+    evidence = [_evidence(f"source{i}", i, "ord-1", 0) for i in range(1, 102)]
+    res = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "bounded-evidence",
+            "build_id": build["id"],
+            "suite": {"id": "bounded-evidence", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "bounded-evidence",
+            "observations": [
+                {
+                    "case_id": "bounded",
+                    "row_id": "ok",
+                    "rep": 1,
+                    "source_id": "obs-bounded",
+                    "evidence": evidence,
+                }
+            ],
+        },
+        headers={"Idempotency-Key": "bounded-evidence-01"},
+    )
+    assert res.status_code == 422, res.text
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+
 async def _seed_repeat_suite(client: AsyncClient) -> dict[str, Any]:
     await create_system(client, "repeat-system")
     build = await create_build(client, "repeat-system", "v2")
@@ -1075,7 +1151,7 @@ async def test_repeat_change_within_unstable(client: AsyncClient) -> None:
             "after_counts": {"planned": 5, "passed": 1, "failed": 4, "unknown": 0},
         }
     ]
-    assert body["comparison_decision"]["decision"] in ("BLOCKED", "REGRESSION")
+    assert body["comparison_decision"]["decision"] == "BLOCKED"
     assert body["sealed_decision"]["run_id"] == candidate["id"]
     evidence = body["comparison"]["rule_evidence"]
     assert len(evidence) == 5
@@ -1091,6 +1167,63 @@ async def test_repeat_change_within_unstable(client: AsyncClient) -> None:
         assert entry["trial_id"].startswith("tr_")
         assert entry["sources"] == ["audit"]
         assert entry["source_id"]
+
+
+async def test_missing_trial_record_has_rule_evidence(client: AsyncClient) -> None:
+    build = await _seed_repeat_suite(client)
+    baseline = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="baseline", order_prefix="tmp-order-base"),
+        label="baseline",
+        key="missing-record-baseline-01",
+    )
+    candidate = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="candidate", order_prefix="tmp-order-cand")[:4],
+        label="candidate",
+        key="missing-record-candidate-01",
+    )
+    compared = await client.post(
+        f"/api/v1/runs/{candidate['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    body = compared.json()
+    assert body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert body["comparison"]["changes"] == [
+        {
+            "case_id": "repeat",
+            "row_id": "row",
+            "before": "STABLE",
+            "after": "INCOMPLETE",
+            "before_counts": {"planned": 5, "passed": 5, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 5, "passed": 4, "failed": 0, "unknown": 1},
+        }
+    ]
+    missing = [
+        entry
+        for entry in body["comparison"]["rule_evidence"]
+        if entry["side"] == "candidate" and entry["rep"] == 5
+    ]
+    assert len(missing) == 1
+    entry = missing[0]
+    assert entry["check_id"] == "trial_record"
+    assert entry["status"] == "UNKNOWN"
+    assert entry["reason"] == "MISSING_RECORD"
+    assert entry["verdict"] == "UNKNOWN"
+    assert entry["case_id"] == "repeat"
+    assert entry["row_id"] == "row"
+    assert entry["trial_id"].startswith("tr_")
+    assert entry["blocking"] is False
+    assert entry["first_unknown"] is True
+    assert entry["first_failure"] is False
+    assert entry["actual"] is None
+    assert entry["expected"] is None
+    assert entry["source_id"] is None
+    assert entry["sources"] == []
+    assert entry["artifact_ids"] == []
 
 
 async def test_evidence_comparability(client: AsyncClient) -> None:

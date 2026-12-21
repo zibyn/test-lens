@@ -488,27 +488,13 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
             ),
         )
         report = await session.get(ReportModel, run_id)
-        if report is not None:
-            sealed = GateDecision(
-                run_id=run_id,
-                policy_version=report.gate_decision["policy_version"],
-                decision=report.gate_decision["decision"],
-            )
-        else:
-            sealed_decision = decide(
-                "v1",
-                GateInputs(
-                    blocked=int(totals.get("blocked", 0)),
-                    failed=int(totals.get("failed", 0)),
-                    unknown=int(totals.get("unknown", 0)),
-                    cancelled=run.state == "CANCELLED",
-                ),
-            )
-            sealed = GateDecision(
-                run_id=run_id,
-                policy_version="v1",
-                decision=sealed_decision,
-            )
+        if report is None:
+            raise ApiError(409, "REPORT_PENDING", "当前运行尚未封存", retryable=True)
+        sealed = GateDecision(
+            run_id=run_id,
+            policy_version=report.gate_decision["policy_version"],
+            decision=report.gate_decision["decision"],
+        )
         existing = await session.get(ComparisonModel, (run_id, basis.id))
         if existing is None:
             created = now_ms()

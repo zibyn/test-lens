@@ -17,7 +17,7 @@ class Observation(StrictModel):
     rep: int = Field(ge=1, le=10)
     source_id: str | None = Field(default=None, min_length=1)
     facts: dict[str, Any] = Field(default_factory=dict)
-    evidence: list[Evidence] | None = None
+    evidence: list[Evidence] | None = Field(default=None, max_length=100)
 
     @model_validator(mode="after")
     def _source_shape(self) -> Observation:

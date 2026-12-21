@@ -237,4 +237,26 @@ def build_rule_evidence(
                         "artifact_ids": list(item.get("artifact_ids") or []),
                     }
                 )
+            if item["verdict"] == "UNKNOWN" and not seen_unknown:
+                evidence.append(
+                    {
+                        "side": side,
+                        "case_id": item["case_id"],
+                        "row_id": item["row_id"],
+                        "rep": item["rep"],
+                        "trial_id": item.get("trial_id") or item.get("id") or "",
+                        "verdict": item["verdict"],
+                        "check_id": "trial_record",
+                        "status": "UNKNOWN",
+                        "reason": item.get("reason"),
+                        "blocking": False,
+                        "first_failure": False,
+                        "first_unknown": True,
+                        "actual": None,
+                        "expected": None,
+                        "source_id": result.get("source_id"),
+                        "sources": list(item.get("sources") or []),
+                        "artifact_ids": list(item.get("artifact_ids") or []),
+                    }
+                )
     return evidence

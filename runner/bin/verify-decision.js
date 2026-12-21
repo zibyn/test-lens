@@ -3,12 +3,19 @@
 // exit statuses 0/1/2, sealed vs comparison conclusions, partial reruns,
 // incompatible conditions, exploration rejection and evidence locations.
 import { spawnSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { startDemoStack } from "../../examples/demo-site/server.js";
+import { runBuildCheck } from "../../examples/second-project/build-check.js";
+import { launchChromium } from "../lib/browser.js";
 import { startIsolatedPlatform } from "../lib/isolated-platform.js";
+import { runRegression } from "../lib/regression.js";
 
 const RUNNER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT_DIR = path.resolve(RUNNER_DIR, "..");
 const COMPARE_BIN = path.join(RUNNER_DIR, "bin", "compare.js");
 const checks = [];
 
@@ -36,6 +43,18 @@ async function checkAsync(name, fn) {
     checks.push({ name, status: "failed", detail: error.message });
     console.log(`[失败] ${name}：${error.message}`);
   }
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = address && typeof address === "object" ? address.port : null;
+      server.close(() => (port ? resolve(port) : reject(new Error("无法分配端口"))));
+    });
+  });
 }
 
 function runCompare(args) {
@@ -323,6 +342,109 @@ async function main() {
       assert(version.status === 2, `任务版本不兼容应返回 2，实际 ${version.status}`);
       assert(version.json && version.json.error.message.includes("任务版本"), "任务版本不兼容未解释原因");
       return "重复数与任务版本不兼容均解释原因";
+    });
+
+    await checkAsync("实际执行器运行全量范围可放行（02→03）", async () => {
+      const demoPort = await freePort();
+      const trackerPort = await freePort();
+      const stack = await startDemoStack({ port: demoPort, trackerPort });
+      let browser = null;
+      try {
+        browser = (await launchChromium({ env: process.env })).browser;
+        const demoUrl = `http://127.0.0.1:${demoPort}`;
+        await platform.createSystem({
+          id: "browser-demo",
+          name: "浏览器演示站点",
+          description: "回归与对比验收",
+        });
+        for (const name of ["v1", "v2"]) {
+          const created = await platform.createBuild("browser-demo", { build: name });
+          assert(created.status === 201, `创建构建 ${name} 失败: ${created.status}`);
+        }
+        const suiteSpec = JSON.parse(
+          await readFile(path.join(ROOT_DIR, "examples/refund-task-suite.json"), "utf8"),
+        );
+        const saved = await platform.saveSuiteVersion("refund-browser", suiteSpec, 0);
+        assert(saved.status === 201, `保存浏览器回归测试集失败: ${saved.status}`);
+        const template = JSON.parse(
+          await readFile(path.join(ROOT_DIR, "examples/refund-regression.json"), "utf8"),
+        );
+        const regressionRequest = {
+          ...template,
+          api_url: baseUrl,
+          target: {
+            ...template.target,
+            url: `${demoUrl}/orders`,
+            authorized_origins: [demoUrl],
+            audit_origin: demoUrl,
+            reset_url: `${demoUrl}/__admin/reset`,
+            cleanup_url: `${demoUrl}/__admin/cleanup`,
+          },
+        };
+        const runWithBuild = async (build) => {
+          const result = await runRegression(
+            {
+              ...regressionRequest,
+              approved_task: { ...template.approved_task, build },
+            },
+            { platform, browser, env: process.env },
+          );
+          assert(
+            result.status === "completed",
+            `回归执行异常（${build}）: ${result.status} ${result.platform_error || ""}`,
+          );
+          assert(
+            result.platform_readback?.run?.selection?.kind === "all",
+            `回归运行未按全量范围导入: ${JSON.stringify(result.platform_readback?.run?.selection)}`,
+          );
+          return result;
+        };
+        const baselineRun = await runWithBuild("v1");
+        const candidateRun = await runWithBuild("v2");
+        const result = runCompare([
+          "--run",
+          candidateRun.run_id,
+          "--baseline",
+          baselineRun.run_id,
+          "--api-url",
+          baseUrl,
+        ]);
+        assert(
+          result.status === 0,
+          `全量干净运行应退出 0，实际 ${result.status}: ${result.stdout} ${result.stderr}`,
+        );
+        assert(result.json?.sealed_decision === "CLEAR", "候选封存结论应为 CLEAR");
+        assert(result.json?.comparison_decision === "CLEAR", "对比结论应为 CLEAR");
+        await platform.createSystem({
+          id: "second-project",
+          name: "第二授权项目",
+          description: "构建登记与回查",
+        });
+        const buildSuite = JSON.parse(
+          await readFile(path.join(ROOT_DIR, "examples/build-check-suite.json"), "utf8"),
+        );
+        const savedBuildSuite = await platform.saveSuiteVersion("build-check", buildSuite, 0);
+        assert(savedBuildSuite.status === 201, `保存第二项目测试集失败: ${savedBuildSuite.status}`);
+        const secondRequest = JSON.parse(
+          await readFile(path.join(ROOT_DIR, "examples/second-project/request.json"), "utf8"),
+        );
+        const buildCheck = await runBuildCheck(
+          { ...secondRequest, api_url: baseUrl },
+          { platform, env: process.env },
+        );
+        assert(
+          buildCheck.status === "completed",
+          `第二项目构建检查异常: ${buildCheck.status} ${buildCheck.platform_error || ""}`,
+        );
+        assert(
+          buildCheck.platform_readback?.run?.selection?.kind === "all",
+          `第二项目运行未按全量范围导入: ${JSON.stringify(buildCheck.platform_readback?.run?.selection)}`,
+        );
+        return `基线 ${baselineRun.run_id.slice(0, 8)} / 候选 ${candidateRun.run_id.slice(0, 8)} 全量 CLEAR；第二项目 ${buildCheck.run_id.slice(0, 8)}`;
+      } finally {
+        if (browser) await browser.close().catch(() => {});
+        await stack.close().catch(() => {});
+      }
     });
 
     await checkAsync("探索记录不能作为发布依据", async () => {

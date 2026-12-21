@@ -2837,7 +2837,8 @@
                 "items": {
                   "$ref": "#/components/schemas/Evidence"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 100
               },
               {
                 "type": "null"
