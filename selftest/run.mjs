@@ -11,6 +11,8 @@ import { PlatformClient } from "../runner/lib/platform.js";
 import { defaultPolicy } from "../runner/lib/policy.js";
 import { runRegression } from "../runner/lib/regression.js";
 import suite from "./suite.json" with { type: "json" };
+import { collectDetailTargets, collectListTargets, observeReports } from "./ui-probe.mjs";
+import { writeUiReview } from "../runner/analysis/lib/ui-review.js";
 import { verifySelftest } from "./verification.mjs";
 
 const systemId = "test-lens";
@@ -87,19 +89,34 @@ export async function verifyScreenshots(result) {
   if (result.trace_file) assert.equal(result.trace_redacted, false);
 }
 
-async function checkRunPage({ browser, origin, isolated }, result) {
+async function checkRunPage({ browser, origin, isolated }, result, { testReport = null, analysisReport = null } = {}) {
   const { run_id: runId, local_dir: dir, platform_readback: { run, trials } } = result;
   const partial = run.selection.kind === "selected";
+  const scope = partial ? "selected" : "all";
   const policy = defaultPolicy({ allowedOrigins: [origin] });
   const outcome = {
     run_id: runId,
     local_run_id: result.local_run_id,
-    scope: partial ? "selected" : "all",
+    scope,
     status: "PASS",
     failure: null,
     viewport: null,
     browser_version: result.executor?.browser_version ?? null,
     files: [],
+  };
+  const observations = {
+    version: 1,
+    kind: "selftest-ui-observations",
+    run_id: runId,
+    local_run_id: result.local_run_id,
+    scope,
+    viewport: null,
+    browser_version: outcome.browser_version ?? (browser ? `chromium ${browser.version()}` : null),
+    captured_ms: null,
+    targets: {},
+    reports: observeReports({ test: testReport, analysis: analysisReport }, { runId, scope }),
+    errors: [],
+    error: null,
   };
   let step = "session";
   let session = null;
@@ -108,6 +125,12 @@ async function checkRunPage({ browser, origin, isolated }, result) {
     const usage = { steps: 0 };
     const { page } = session;
     outcome.viewport = page.viewportSize();
+    observations.viewport = outcome.viewport;
+    observations.browser_version ??= `chromium ${browser.version()}`;
+    const captureFile = async (name) => {
+      await writeFile(path.join(dir, name), await captureScreenshot(page));
+      outcome.files.push(name);
+    };
     page.setDefaultTimeout(6000);
     async function act(action) {
       const done = await executeAction(session, policy, usage, action);
@@ -126,9 +149,18 @@ async function checkRunPage({ browser, origin, isolated }, result) {
     else assert.equal(await reminder.count(), 0);
     if (isolated) {
       step = "list-screenshot";
-      await writeFile(path.join(dir, "run-list.png"), await captureScreenshot(page));
-      outcome.files.push("run-list.png");
+      await captureFile("run-list.png");
     }
+    step = "list-observations";
+    Object.assign(
+      observations.targets,
+      await collectListTargets(page, {
+        runId,
+        viewport: outcome.viewport,
+        screenshotFile: isolated ? "run-list.png" : null,
+        captureScreenshotFile: isolated ? captureFile : null,
+      }),
+    );
 
     step = "detail-conclusion";
     await act({ type: "click", selector: link, href: origin + "/runs/" + runId });
@@ -142,13 +174,22 @@ async function checkRunPage({ browser, origin, isolated }, result) {
     else assert.equal(await warning.count(), 0);
     if (isolated) {
       step = "detail-screenshot";
-      await writeFile(path.join(dir, "run-detail.png"), await captureScreenshot(page));
-      outcome.files.push("run-detail.png");
+      await captureFile("run-detail.png");
     }
     step = "report-links";
     for (const kind of ["test", "analysis"]) {
       await page.locator(`a[download][href="/api/v1/runs/${runId}/reports/${kind}"]`).waitFor();
     }
+    step = "detail-observations";
+    Object.assign(
+      observations.targets,
+      await collectDetailTargets(page, {
+        runId,
+        viewport: outcome.viewport,
+        screenshotFile: isolated ? "run-detail.png" : null,
+        captureScreenshotFile: isolated ? captureFile : null,
+      }),
+    );
     step = "evidence-expand";
     await act({
       type: "click", selector: 'tr[aria-expanded]:has(td:text-is("test_lens"))', viewSafe: true,
@@ -168,8 +209,15 @@ async function checkRunPage({ browser, origin, isolated }, result) {
   } catch (error) {
     outcome.status = "FAIL";
     outcome.failure = { step, message: error.message || String(error) };
+    observations.errors.push(`${step}: ${error.message || String(error)}`);
   } finally {
     if (session) await stopSession(session);
+    observations.captured_ms = Date.now();
+    await writeFile(
+      path.join(dir, "ui-observations.json"),
+      `${JSON.stringify(observations, null, 2)}\n`,
+      "utf8",
+    );
   }
   return outcome;
 }
@@ -179,12 +227,14 @@ async function checkRegression(project, request, showLink) {
   const { local_dir: dir, run_id: runId, platform_readback: readback } = result;
   console.log(`自测记录和截图保存在 ${dir}`);
   await writeFile(path.join(dir, "request.json"), JSON.stringify(request, null, 2) + "\n");
+  let test = null;
+  let analysis = null;
   if (runId) {
     const scope = request.selection.kind === "all" ? "全量" : "选定行，仅限局部";
     console.log(`运行 ${runId}（${scope}），单次结论 ${readback?.gate_decision?.decision ?? "未读取"}`);
     if (showLink) console.log(`查看运行详情 ${project.origin}/runs/${runId}`);
-    const test = await project.platform.getReport(runId, "test");
-    const analysis = await project.platform.getReport(runId, "analysis");
+    test = await project.platform.getReport(runId, "test");
+    analysis = await project.platform.getReport(runId, "analysis");
     await writeFile(path.join(dir, "test.md"), test);
     await writeFile(path.join(dir, "analysis.md"), analysis);
     assert.ok(test.includes(runId) && analysis.includes(runId), "报告的运行 ID 不符");
@@ -233,7 +283,7 @@ async function checkRegression(project, request, showLink) {
   }
   assert.equal(readback.summary.totals.passed, rows.length);
   assert.equal(readback.gate_decision.decision, "CLEAR");
-  const pageCheck = await checkRunPage(project, result);
+  const pageCheck = await checkRunPage(project, result, { testReport: test, analysisReport: analysis });
   return { result, pageCheck };
 }
 
@@ -295,6 +345,13 @@ function verificationFailure(verification) {
   return new Error(`核对清单未通过：${reasons.join("，") || "未知原因"}`);
 }
 
+function printUiReviews(reviews) {
+  for (const { review, dir } of reviews) {
+    console.log(review.summary_zh);
+    console.log(`界面核对文件 ${path.join(dir, "ui-review.json")}`);
+  }
+}
+
 export async function selfTest(project, build, { showLink = false } = {}) {
   const request = await prepareRegression(project, build);
   const results = [];
@@ -319,6 +376,7 @@ export async function selfTest(project, build, { showLink = false } = {}) {
     failure = error;
   }
   let verification = null;
+  const uiReviews = [];
   if (results.length > 0) {
     verification = await verifySelftest({
       runDirs: results.map((result) => result.local_dir),
@@ -326,9 +384,30 @@ export async function selfTest(project, build, { showLink = false } = {}) {
       outputDir: results[0].local_dir,
     });
     printVerification(verification, results[0].local_dir);
+    for (const result of results) {
+      const dir = result.local_dir;
+      const observations = JSON.parse(
+        await readFile(path.join(dir, "ui-observations.json"), "utf8"),
+      );
+      const review = await writeUiReview({
+        verification,
+        observations,
+        outputPath: path.join(dir, "ui-review.json"),
+      });
+      uiReviews.push({ review, dir });
+    }
+    printUiReviews(uiReviews);
   }
   if (failure) throw failure;
   if (verification.status !== "PASS") throw verificationFailure(verification);
+  const uiFailures = uiReviews.filter(({ review }) => review.dimensions.ui.status !== "PASS");
+  if (uiFailures.length) {
+    throw new Error(
+      `界面判定未通过：${uiFailures
+        .map(({ review }) => `${review.run_id} ${review.dimensions.ui.status}`)
+        .join("，")}`,
+    );
+  }
   console.log("以上仅验证所列功能、界面与证据。真人理解、产品价值和模型探索未测。");
   return results[0];
 }
