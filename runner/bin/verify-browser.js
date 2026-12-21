@@ -2,6 +2,7 @@
 // Unified browser acceptance entrypoint: policy tests, isolated real browser
 // boundaries, deterministic scripted regression, model exploration,
 // cleanup checks and a second isolated project task.
+import { deepEqual, rejects } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -128,14 +129,64 @@ async function ensureDemoFixture(platform) {
   const suiteSpec = JSON.parse(
     await readFile(path.join(ROOT, "examples/refund-task-suite.json"), "utf8"),
   );
-  const suite = await platform.getSuiteVersion("refund-browser", 1);
+  await ensureSuite(platform, "refund-browser", suiteSpec);
+}
+
+async function ensureSuite(platform, id, suiteSpec) {
+  const suite = await platform.getSuiteVersion(id, 1);
   if (suite.status === 404) {
-    await platform.saveSuiteVersion("refund-browser", suiteSpec, 0);
+    await platform.saveSuiteVersion(id, suiteSpec, 0);
   } else {
     assert(
       stableStringify(suite.data.spec) === stableStringify(suiteSpec),
-      "已存在的 refund-browser@1 定义与示例不一致",
+      `已存在的 ${id}@1 定义与示例不一致`,
     );
+  }
+}
+
+async function verifyRefundRows(request, platform, browser, demo) {
+  const { spec } = (await platform.getSuiteVersion("refund-browser", 1)).data;
+  const [first] = spec.cases[0].rows;
+  first.values.amount_cents = 120000;
+  spec.cases[0].rows.push({ id: "fraction", values: { ...first.values, amount_cents: 100001 } });
+  await ensureSuite(platform, "refund-browser-rows", spec);
+
+  const events = [];
+  const recordRefund = (req, res) => {
+    if (req.url === "/refunds" && req.method === "POST") {
+      res.once("finish", () => {
+        events.push(...demo.snapshotState().events.filter((e) => e.type === "refund_requested"));
+      });
+    }
+  };
+  demo.server.on("request", recordRefund);
+  const task = { ...request.approved_task, suite_id: "refund-browser-rows", repeats: 2 };
+  try {
+    const result = await runRegression({ ...request, approved_task: task }, { platform, browser });
+    const { run, trials } = result.platform_readback;
+    assert(events[0]?.amount_cents === 120000, `应申请 120000 分，实际 ${events[0]?.amount_cents} 分`);
+    deepEqual(run.selection, { kind: "all" });
+    deepEqual(trials.map((t) => `${t.row_id}#${t.rep}`).sort(), [
+      "fraction#1", "fraction#2", "threshold#1", "threshold#2",
+    ]);
+    assert(events.length === 4 && new Set(events.map((e) => e.dataset_id)).size === 4, "各次执行的数据集未隔离");
+    for (const trial of trials) {
+      const event = events.find((e) => e.order_id === trial.evidence[0]?.object);
+      const amount = trial.row_id === "fraction" ? 100001 : 120000;
+      assert(event?.amount_cents === amount && trial.verdict === "PASS", `${trial.row_id} 退款金额或判定不符`);
+    }
+    assert(result.status === "completed", `多行回归异常: ${result.status}`);
+  } finally {
+    demo.server.off("request", recordRefund);
+  }
+  await demoReset("preflight");
+  for (const invalid of [
+    { approved_task: { ...task, build: "missing-build" } },
+    { approved_task: { ...task, suite_version: 99999 } },
+    { selection: { kind: "selected", pairs: [{ case_id: "refund", row_id: "missing" }] } },
+  ]) {
+    await rejects(runRegression({ ...request, ...invalid }, { platform, browser }));
+    assert((await demoState()).dataset_id === "preflight", "无效请求重置了测试数据");
   }
 }
 
@@ -705,6 +756,15 @@ async function main() {
     }
   }
 
+  if (browser && platform) {
+    try {
+      await verifyRefundRows(regressionRequest, platform, browser, stack.demo);
+      addCheck("多行回归", "passed", "每行独立重复两次，退款事件金额与任务输入一致，无效请求未重置数据");
+    } catch (error) {
+      addCheck("多行回归", "failed", clip(error.message));
+    }
+  }
+
   // 6. Cleanup failure must be reported separately, never disguised as success.
   if (!browser || !platform) {
     addCheck(
@@ -720,7 +780,13 @@ async function main() {
         signal: AbortSignal.timeout(5000),
       });
       assert(fail.ok, "无法注入清理失败");
-      const result = await runRegression(regressionRequest, {
+      const pair = { case_id: "refund", row_id: "threshold" };
+      const legacy = {
+        ...regressionRequest,
+        selection: undefined,
+        approved_task: { ...regressionRequest.approved_task, ...pair },
+      };
+      const result = await runRegression(legacy, {
         platform,
         browser,
         env: { ...env, TEST_LENS_MODEL_COMMAND: "/nonexistent-test-lens-model" },
@@ -746,6 +812,7 @@ async function main() {
       assert(cleanup.ok, "测试收尾清理失败");
       const state = await demoState();
       assert(state.orders_count === 0, "收尾清理后数据仍存在");
+      deepEqual(result.platform_readback.run.selection, { kind: "selected", pairs: [pair] });
       addCheck(
         "清理失败单独报告",
         "passed",

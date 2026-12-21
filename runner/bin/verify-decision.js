@@ -427,6 +427,19 @@ async function main() {
         );
         assert(result.json?.sealed_decision === "CLEAR", "候选封存结论应为 CLEAR");
         assert(result.json?.comparison_decision === "CLEAR", "对比结论应为 CLEAR");
+        const retest = await runRegression(
+          {
+            ...regressionRequest,
+            selection: { kind: "selected", pairs: [{ case_id: "refund", row_id: "threshold" }] },
+          },
+          { platform, browser },
+        );
+        assert(retest.status === "completed", "单行复测应执行成功");
+        const retestDecision = runCompare([
+          "--run", retest.run_id, "--baseline", baselineRun.run_id, "--api-url", baseUrl,
+        ]);
+        assert(retestDecision.status === 2, `单行复测不可全量放行，实际退出码 ${retestDecision.status}`);
+        assert(retestDecision.json?.comparison_decision === "INCOMPLETE", "复测必须保留局部范围");
         await platform.createSystem({
           id: "second-project",
           name: "第二授权项目",
@@ -440,6 +453,12 @@ async function main() {
         const secondRequest = JSON.parse(
           await readFile(path.join(ROOT_DIR, "examples/second-project/request.json"), "utf8"),
         );
+        const invalidBuild = await runBuildCheck(
+          { ...secondRequest, build: "wrong-build" },
+          { platform },
+        );
+        assert(invalidBuild.status === "error", "构建名与任务输入不一致时应拒绝执行");
+        assert((await platform.listBuilds("second-project")).total === 0, "无效请求不能登记构建");
         const buildCheck = await runBuildCheck(
           { ...secondRequest, api_url: baseUrl },
           { platform, env: process.env },
