@@ -150,6 +150,7 @@ async function verifyRefundRows(request, platform, browser, demo) {
   first.values.amount_cents = "120000";
   await ensureSuite(platform, "refund-invalid-amount", spec);
   first.values.amount_cents = 120000;
+  delete spec.cases[0].sources.ui;
   spec.cases[0].rows.push({ id: "fraction", values: { ...first.values, amount_cents: 100001 } });
   await ensureSuite(platform, "refund-browser-rows", spec);
 
@@ -174,6 +175,7 @@ async function verifyRefundRows(request, platform, browser, demo) {
     ]);
     assert(events.length === 4 && new Set(events.map((e) => e.dataset_id)).size === 4, "各次执行的数据集未隔离");
     for (const trial of trials) {
+      deepEqual(trial.evidence.map((entry) => entry.source), ["before", "after"]);
       const event = events.find((e) => e.order_id === trial.evidence[0]?.object);
       const amount = trial.row_id === "fraction" ? 100001 : 120000;
       assert(event?.amount_cents === amount, `应申请 ${amount} 分，实际 ${event?.amount_cents} 分`);
@@ -219,6 +221,23 @@ async function verifyInterruptedRefund(request, platform, browser) {
   assert(trial.result.facts.before.issued_count === 0, "已采集的审批前证据必须保留");
   assert(trial.verdict === "UNKNOWN", `脚本中断时不能判通过，实际 ${trial.verdict}`);
   assert(result.platform_readback.gate_decision.decision === "INCOMPLETE", "脚本中断应标记为未完成");
+}
+
+async function verifyDirectRefund(request, platform, browser) {
+  const { spec } = (await platform.getSuiteVersion("refund-browser", 1)).data;
+  const task = spec.cases[0];
+  const [row] = task.rows;
+  row.values.amount_cents = 99999;
+  row.values.before_issued = 1;
+  task.checks = task.checks.filter((check) => check.id !== "before_not_approved");
+  await ensureSuite(platform, "refund-direct", spec);
+  const direct = await runRegression({
+    ...request,
+    approved_task: { ...request.approved_task, suite_id: "refund-direct" },
+    policy: { ...request.policy, authorized_grants: ["fill_refund", "submit_refund"] },
+  }, { platform, browser });
+  assert(direct.status === "completed", `小额退款不应进入审批: ${direct.reps[0].error?.message}`);
+  assert(direct.platform_readback.gate_decision.decision === "CLEAR", "小额退款应直接发款一次");
 }
 
 async function verifyAttachmentIndex(baseDir, relativeIndex, evidence, { requireScreenshots = false } = {}) {
@@ -788,6 +807,12 @@ async function main() {
   }
 
   if (browser && platform) {
+    try {
+      await verifyDirectRefund(regressionRequest, platform, browser);
+      addCheck("小额退款", "passed", "999.99 元直接发款，未执行审批动作");
+    } catch (error) {
+      addCheck("小额退款", "failed", clip(error.message));
+    }
     try {
       await verifyInterruptedRefund(regressionRequest, platform, browser);
       addCheck("脚本中断", "passed", "保留已通过的检查和审批前证据，整体未完成");
