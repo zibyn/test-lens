@@ -640,6 +640,22 @@ def _evidence(source: str, step: int, object_id: str, count: int, **extra: Any) 
     }
 
 
+async def test_suite_version_spec_round_trip(client: AsyncClient) -> None:
+    spec = _external_refund_spec()
+    await save_suite(client, "refund", spec)
+    stored = (await client.get("/api/v1/suites/refund/versions/1")).json()
+    assert stored["spec"] == spec
+
+    spec_with_binding = {
+        **spec,
+        "goal": "确认退款审批前不得发款",
+        "execution_binding": "external_sources",
+    }
+    await save_suite(client, "refund", spec_with_binding, expected_version=1)
+    stored_v2 = (await client.get("/api/v1/suites/refund/versions/2")).json()
+    assert stored_v2["spec"] == spec_with_binding
+
+
 async def test_external_task_evidence(client: AsyncClient) -> None:
     await create_system(client, "checkout")
     build = await create_build(client, "checkout", "v1")

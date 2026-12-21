@@ -84,8 +84,15 @@ class VersionSource(StrictModel):
 
 class SuiteDefinition(StrictModel):
     name: str = Field(min_length=1)
-    goal: str | None = Field(default=None, min_length=1, max_length=4000)
-    execution_binding: ExecutionBinding | None = None
+    goal: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4000,
+        exclude_if=lambda value: value is None,
+    )
+    execution_binding: ExecutionBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     cases: list[Case] = Field(min_length=1, max_length=1000)
 
 
