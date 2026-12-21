@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Import anonymous decision answers and write a local decision-review.json.
-import { readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { parseAnswerFile, reviewDecisions } from "./decisions.mjs";
@@ -51,6 +52,43 @@ async function readJson(file, label) {
   } catch {
     throw new Error(`${label}不是合法 JSON: ${file}`);
   }
+}
+
+const SEALED_RUN_BASENAMES = new Set([
+  "result.json",
+  "request.json",
+  "test.md",
+  "analysis.md",
+  "verification.json",
+  "ui-observations.json",
+  "ui-review.json",
+  "run-list.png",
+  "run-detail.png",
+  "run-evidence.png",
+]);
+
+function validateOutputPath(outputPath, inputPaths) {
+  const resolved = path.resolve(outputPath);
+  for (const input of inputPaths) {
+    if (input && resolved === path.resolve(input)) {
+      throw new Error(`输出路径不能覆盖输入文件: ${resolved}`);
+    }
+  }
+  const basename = path.basename(resolved);
+  if (
+    SEALED_RUN_BASENAMES.has(basename) ||
+    basename.toLowerCase().endsWith(".png")
+  ) {
+    throw new Error(`输出路径不能写入封存运行文件名或图片: ${resolved}`);
+  }
+  const parent = path.dirname(resolved);
+  const isRunDir =
+    existsSync(path.join(parent, "verification.json")) ||
+    existsSync(path.join(parent, "result.json"));
+  if (isRunDir && basename !== "decision-review.json") {
+    throw new Error(`运行目录内只允许输出 decision-review.json: ${parent}`);
+  }
+  return resolved;
 }
 
 function metricText(metric) {
@@ -108,8 +146,13 @@ async function main() {
     }
     answers = parseAnswerFile(text);
   }
+  const outputPath = validateOutputPath(args.output, [
+    args.verification,
+    args.policy,
+    args.answers,
+  ]);
   const review = reviewDecisions({ verification, policy, answers });
-  const outputPath = path.resolve(args.output);
+  await mkdir(path.dirname(outputPath), { recursive: true });
   await writeFile(outputPath, `${JSON.stringify(review, null, 2)}\n`, "utf8");
   printSummary(review, outputPath);
 }
