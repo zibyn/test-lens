@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
 from test_lens.shared.errors import CompileError
+from test_lens.suites.registry import value_matches
 
 MISSING = object()
 METRIC_VERSION = "v1"
@@ -125,18 +126,30 @@ def evaluate(
     )
 
 
-def trial_groups(items: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
+def row_summaries(items: Iterable[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Aggregate each case row while keeping the existing stability semantics."""
     groups: dict[tuple[str, str], list[str]] = defaultdict(list)
     for trial in items:
         groups[(trial["case_id"], trial["row_id"])].append(trial["verdict"])
-    return {
-        key: (
+    summaries: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, verdicts in groups.items():
+        stability = (
             "INCOMPLETE"
             if "UNKNOWN" in verdicts
             else ("UNSTABLE" if "FAIL" in verdicts else "STABLE")
         )
-        for key, verdicts in groups.items()
-    }
+        summaries[key] = {
+            "stability": stability,
+            "planned": len(verdicts),
+            "passed": sum(verdict == "PASS" for verdict in verdicts),
+            "failed": sum(verdict == "FAIL" for verdict in verdicts),
+            "unknown": sum(verdict == "UNKNOWN" for verdict in verdicts),
+        }
+    return summaries
+
+
+def trial_groups(items: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    return {key: summary["stability"] for key, summary in row_summaries(items).items()}
 
 
 def counts(items: Sequence[dict[str, Any]]) -> dict[str, int]:
@@ -198,8 +211,14 @@ def summarize(
 def normalize_observations(
     observations: Sequence[dict[str, Any]],
     planned_keys: set[tuple[str, str, int]],
+    cases: Mapping[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Validate observations against the planned trials; reject duplicate keys or sources."""
+    """Validate observations against the planned trials; reject duplicate keys or sources.
+
+    Legacy observations carry one ``source_id`` and a nested facts map keyed by
+    step.  External evidence observations carry a list of per-source evidence
+    summaries; their facts are grouped by declared source before evaluation.
+    """
     seen_keys: set[tuple[str, str, int]] = set()
     seen_sources: set[str] = set()
     normalized: list[dict[str, Any]] = []
@@ -217,21 +236,121 @@ def normalize_observations(
                 f"观测键不在本次试验范围内: {key[0]}/{key[1]}/{key[2]}",
                 f"observations[{index}]",
             )
-        if obs["source_id"] in seen_sources:
+        seen_keys.add(key)
+
+        evidence = obs.get("evidence")
+        if evidence is None:
+            source_id = obs.get("source_id")
+            if source_id is None:
+                raise CompileError(
+                    "VALIDATION_ERROR",
+                    "观测必须提供 source_id 或 evidence",
+                    f"observations[{index}].source_id",
+                )
+            if source_id in seen_sources:
+                raise CompileError(
+                    "VALIDATION_ERROR",
+                    f"重复的来源 ID: {source_id}",
+                    f"observations[{index}].source_id",
+                )
+            seen_sources.add(source_id)
+            normalized.append(
+                {
+                    "case_id": obs["case_id"],
+                    "row_id": obs["row_id"],
+                    "rep": obs["rep"],
+                    "source_id": source_id,
+                    "facts": obs["facts"],
+                    "evidence": None,
+                }
+            )
+            continue
+
+        case = cases.get(obs["case_id"]) if cases is not None else None
+        declared_sources = (case or {}).get("sources") or {}
+        if not declared_sources:
             raise CompileError(
                 "VALIDATION_ERROR",
-                f"重复的来源 ID: {obs['source_id']}",
-                f"observations[{index}].source_id",
+                "步骤型用例不接受多来源证据列表",
+                f"observations[{index}].evidence",
             )
-        seen_keys.add(key)
-        seen_sources.add(obs["source_id"])
+        expected_object: str | None = None
+        if case is not None:
+            row = next((r for r in case["rows"] if r["id"] == obs["row_id"]), None)
+            if row is not None and type(row["values"].get("object")) is str:
+                expected_object = row["values"]["object"]
+
+        seen_evidence_sources: set[str] = set()
+        evidence_objects: set[str] = set()
+        grouped: dict[str, dict[str, Any]] = {}
+        for ev_index, ev in enumerate(evidence):
+            efield = f"observations[{index}].evidence[{ev_index}]"
+            source = ev["source"]
+            if source in seen_evidence_sources:
+                raise CompileError(
+                    "VALIDATION_ERROR",
+                    f"重复的来源键: {source}",
+                    f"{efield}.source",
+                )
+            seen_evidence_sources.add(source)
+            declared = declared_sources.get(source)
+            if declared is None:
+                raise CompileError(
+                    "INVALID_REFERENCE",
+                    f"未声明的来源: {source}",
+                    f"{efield}.source",
+                )
+            facts = ev.get("facts") or {}
+            for field_name in facts:
+                if field_name not in declared:
+                    raise CompileError(
+                        "INVALID_REFERENCE",
+                        f"未声明的事实字段: {source}.{field_name}",
+                        f"{efield}.facts.{field_name}",
+                    )
+            for field_name, value in facts.items():
+                if not value_matches(declared[field_name], value):
+                    raise CompileError(
+                        "VALIDATION_ERROR",
+                        f"事实字段 {source}.{field_name} 类型应为 {declared[field_name]}",
+                        f"{efield}.facts.{field_name}",
+                    )
+            object_id = ev.get("object")
+            if object_id is not None:
+                evidence_objects.add(object_id)
+                if expected_object is not None and object_id != expected_object:
+                    raise CompileError(
+                        "VALIDATION_ERROR",
+                        "证据对象与用例行不符",
+                        f"{efield}.object",
+                    )
+            grouped[source] = dict(facts)
+        if len(evidence_objects) > 1:
+            raise CompileError(
+                "VALIDATION_ERROR",
+                "同一观测内的证据对象不一致",
+                f"observations[{index}].evidence",
+            )
+
+        source_id = obs.get("source_id")
+        if source_id is None:
+            source_id = f"evidence:{obs['case_id']}:{obs['row_id']}:{obs['rep']}"
+        else:
+            if source_id in seen_sources:
+                raise CompileError(
+                    "VALIDATION_ERROR",
+                    f"重复的来源 ID: {source_id}",
+                    f"observations[{index}].source_id",
+                )
+            seen_sources.add(source_id)
         normalized.append(
             {
                 "case_id": obs["case_id"],
                 "row_id": obs["row_id"],
                 "rep": obs["rep"],
-                "source_id": obs["source_id"],
-                "facts": obs["facts"],
+                "source_id": source_id,
+                "facts": grouped,
+                "evidence": evidence,
             }
         )
     normalized.sort(key=lambda o: (o["case_id"], o["row_id"], o["rep"]))

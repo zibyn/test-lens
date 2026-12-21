@@ -459,6 +459,24 @@
               "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
               "title": "Suite Id"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
           }
         ],
         "requestBody": {
@@ -630,6 +648,235 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SuiteVersion"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/explorations": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Create Exploration",
+        "operationId": "create_exploration_api_v1_explorations_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveExploration"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Exploration"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "List Explorations",
+        "operationId": "list_explorations_api_v1_explorations_get",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/explorations/{exploration_id}": {
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Get Exploration",
+        "operationId": "get_exploration_api_v1_explorations__exploration_id__get",
+        "parameters": [
+          {
+            "name": "exploration_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Exploration Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Exploration"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/explorations/{exploration_id}/reviews": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Save Exploration Review",
+        "operationId": "save_exploration_review_api_v1_explorations__exploration_id__reviews_post",
+        "parameters": [
+          {
+            "name": "exploration_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Exploration Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveExplorationReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationReview"
                 }
               }
             }
@@ -1575,8 +1822,17 @@
             },
             "type": "array",
             "maxItems": 30,
-            "minItems": 1,
             "title": "Steps"
+          },
+          "sources": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Sources"
           },
           "checks": {
             "items": {
@@ -1610,7 +1866,6 @@
           "id",
           "name",
           "rows",
-          "steps",
           "checks"
         ],
         "title": "Case"
@@ -1692,6 +1947,12 @@
           "comparison": {
             "$ref": "#/components/schemas/Comparison"
           },
+          "sealed_decision": {
+            "$ref": "#/components/schemas/GateDecision"
+          },
+          "comparison_decision": {
+            "$ref": "#/components/schemas/GateDecision"
+          },
           "gate_decision": {
             "$ref": "#/components/schemas/GateDecision"
           }
@@ -1700,6 +1961,8 @@
         "type": "object",
         "required": [
           "comparison",
+          "sealed_decision",
+          "comparison_decision",
           "gate_decision"
         ],
         "title": "CompareResult"
@@ -1727,6 +1990,13 @@
             "type": "array",
             "title": "Changes"
           },
+          "rule_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/RuleEvidence"
+            },
+            "type": "array",
+            "title": "Rule Evidence"
+          },
           "created_ms": {
             "type": "integer",
             "title": "Created Ms"
@@ -1739,6 +2009,7 @@
           "basis_run_id",
           "comparison_sha",
           "changes",
+          "rule_evidence",
           "created_ms"
         ],
         "title": "Comparison"
@@ -1811,6 +2082,12 @@
           },
           "after": {
             "$ref": "#/components/schemas/Stability"
+          },
+          "before_counts": {
+            "$ref": "#/components/schemas/RowCounts"
+          },
+          "after_counts": {
+            "$ref": "#/components/schemas/RowCounts"
           }
         },
         "additionalProperties": false,
@@ -1819,7 +2096,9 @@
           "case_id",
           "row_id",
           "before",
-          "after"
+          "after",
+          "before_counts",
+          "after_counts"
         ],
         "title": "Delta"
       },
@@ -1982,6 +2261,271 @@
         ],
         "title": "Error"
       },
+      "Evidence": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Source"
+          },
+          "step": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Step"
+          },
+          "object": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Object"
+          },
+          "observed_at_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Observed At Ms"
+          },
+          "facts": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Facts"
+          },
+          "attachment_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Ref"
+          },
+          "missing_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "step",
+          "object",
+          "observed_at_ms"
+        ],
+        "title": "Evidence"
+      },
+      "ExecutionBinding": {
+        "type": "string",
+        "enum": [
+          "steps",
+          "external_sources"
+        ],
+        "title": "ExecutionBinding"
+      },
+      "Exploration": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "stop_reason": {
+            "type": "string",
+            "title": "Stop Reason"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "missing_evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Evidence"
+          },
+          "reviews": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationReview"
+            },
+            "type": "array",
+            "title": "Reviews"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "goal",
+          "stop_reason",
+          "sources",
+          "steps",
+          "missing_evidence",
+          "created_ms"
+        ],
+        "title": "Exploration"
+      },
+      "ExplorationList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationListItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ExplorationList"
+      },
+      "ExplorationListItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "stop_reason": {
+            "type": "string",
+            "title": "Stop Reason"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "steps_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Steps Count"
+          },
+          "missing_evidence_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Missing Evidence Count"
+          },
+          "latest_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "goal",
+          "stop_reason",
+          "sources",
+          "steps_count",
+          "missing_evidence_count",
+          "created_ms"
+        ],
+        "title": "ExplorationListItem"
+      },
+      "ExplorationReview": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "exploration_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Exploration Id"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/ReviewDecision"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "exploration_id",
+          "decision",
+          "reason",
+          "created_ms"
+        ],
+        "title": "ExplorationReview"
+      },
       "GateConclusion": {
         "type": "string",
         "enum": [
@@ -2122,6 +2666,33 @@
             "maxItems": 1000,
             "minItems": 1,
             "title": "Observations"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "data_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Seed"
           }
         },
         "additionalProperties": false,
@@ -2184,6 +2755,33 @@
                 "selected": "#/components/schemas/SelectionSelected"
               }
             }
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "data_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Seed"
           }
         },
         "additionalProperties": false,
@@ -2217,14 +2815,36 @@
             "title": "Rep"
           },
           "source_id": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Source Id"
           },
           "facts": {
             "additionalProperties": true,
             "type": "object",
             "title": "Facts"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Evidence"
+                },
+                "type": "array",
+                "maxItems": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
           }
         },
         "additionalProperties": false,
@@ -2232,9 +2852,7 @@
         "required": [
           "case_id",
           "row_id",
-          "rep",
-          "source_id",
-          "facts"
+          "rep"
         ],
         "title": "Observation"
       },
@@ -2278,6 +2896,15 @@
         ],
         "title": "Result"
       },
+      "ReviewDecision": {
+        "type": "string",
+        "enum": [
+          "REJECTED",
+          "NEEDS_EVIDENCE",
+          "CONFIRMED"
+        ],
+        "title": "ReviewDecision"
+      },
       "Row": {
         "properties": {
           "id": {
@@ -2313,6 +2940,164 @@
           "values"
         ],
         "title": "Row"
+      },
+      "RowCounts": {
+        "properties": {
+          "planned": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Planned"
+          },
+          "passed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Passed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unknown"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "planned",
+          "passed",
+          "failed",
+          "unknown"
+        ],
+        "title": "RowCounts"
+      },
+      "RuleEvidence": {
+        "properties": {
+          "side": {
+            "type": "string",
+            "enum": [
+              "baseline",
+              "candidate"
+            ],
+            "title": "Side"
+          },
+          "case_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Case Id"
+          },
+          "row_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Row Id"
+          },
+          "rep": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Rep"
+          },
+          "trial_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Trial Id"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "check_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Check Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "FAIL",
+              "UNKNOWN"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "blocking": {
+            "type": "boolean",
+            "title": "Blocking"
+          },
+          "first_failure": {
+            "type": "boolean",
+            "title": "First Failure"
+          },
+          "first_unknown": {
+            "type": "boolean",
+            "title": "First Unknown"
+          },
+          "actual": {
+            "title": "Actual"
+          },
+          "expected": {
+            "title": "Expected"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "artifact_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+            },
+            "type": "array",
+            "title": "Artifact Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "side",
+          "case_id",
+          "row_id",
+          "rep",
+          "trial_id",
+          "verdict",
+          "check_id",
+          "status",
+          "reason",
+          "blocking",
+          "first_failure",
+          "first_unknown",
+          "actual",
+          "expected",
+          "source_id",
+          "sources",
+          "artifact_ids"
+        ],
+        "title": "RuleEvidence"
       },
       "Run": {
         "properties": {
@@ -2470,6 +3255,74 @@
         ],
         "title": "RunState"
       },
+      "SaveExploration": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "stop_reason": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Stop Reason"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Steps"
+          },
+          "missing_evidence": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Missing Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "goal",
+          "stop_reason"
+        ],
+        "title": "SaveExploration"
+      },
+      "SaveExplorationReview": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/ReviewDecision"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "decision",
+          "reason"
+        ],
+        "title": "SaveExplorationReview"
+      },
       "SaveSuiteVersion": {
         "properties": {
           "expected_version": {
@@ -2479,6 +3332,16 @@
           },
           "spec": {
             "$ref": "#/components/schemas/SuiteDefinition"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -2763,6 +3626,29 @@
             "minLength": 1,
             "title": "Name"
           },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "execution_binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cases": {
             "items": {
               "$ref": "#/components/schemas/Case"
@@ -2941,6 +3827,16 @@
           "spec": {
             "$ref": "#/components/schemas/SuiteDefinition"
           },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_ms": {
             "type": "integer",
             "minimum": 0.0,
@@ -2999,6 +3895,16 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Case Count"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -3276,6 +4182,13 @@
               }
             ]
           },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
           "attempts": {
             "items": {
               "$ref": "#/components/schemas/Attempt"
@@ -3415,6 +4328,27 @@
           "UNKNOWN"
         ],
         "title": "Verdict"
+      },
+      "VersionSource": {
+        "properties": {
+          "exploration_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Exploration Id"
+          },
+          "review_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Review Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "exploration_id",
+          "review_id"
+        ],
+        "title": "VersionSource"
       },
       "When": {
         "properties": {

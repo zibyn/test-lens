@@ -106,8 +106,8 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         )
         + " |",
         "",
-        f"- 达标率：{_percent(totals['passed'], totals['passed'] + totals['failed'])}，"
-        f"未知 {totals['unknown']} 条不计入分母。",
+        f"- 通过占比：{_percent(totals['passed'], totals['planned'])}，"
+        f"以计划数为分母，未知 {totals['unknown']} 条不计为通过。",
         f"- 已判定覆盖：{_percent(totals['passed'] + totals['failed'], totals['planned'])}，"
         "仅代表本次运行清单。",
         "",
@@ -193,6 +193,16 @@ def render_analysis(
     selection_kind = selection.get("kind", "")
     trials = details["trials"]
     delta_changes = changes or []
+    missing_entries: list[tuple[dict[str, Any], list[str]]] = []
+    for trial in trials:
+        result = trial.get("result") or {}
+        missing = [
+            f"{code(c['id'])}（{code(c.get('reason'))}）"
+            for c in result.get("checks", [])
+            if c["status"] == "UNKNOWN"
+        ]
+        if missing or trial.get("verdict") == "UNKNOWN":
+            missing_entries.append((trial, missing))
 
     lines: list[str] = [
         f"# 分析报告 · {code(summary['run_id'])}",
@@ -239,7 +249,14 @@ def render_analysis(
         lines.append(f"  - {item}")
     lines.append("")
 
-    lines.extend(["## 结论", "", f"- 门禁结论：{code(decision)}"])
+    lines.extend(
+        [
+            "## 结论",
+            "",
+            f"- 本次封存结论：{code(decision)}",
+            "- 基线对比结论：未包含在本次封存报告中；版本对比需显式指定基线后单独读取。",
+        ]
+    )
     blocking_trials = [t for t in trials if t.get("result") and t["result"].get("blocked")]
     regression_changes = [
         c for c in delta_changes if c["before"] == "STABLE" and c["after"] == "UNSTABLE"
@@ -313,24 +330,18 @@ def render_analysis(
     lines.append("")
 
     lines.extend(["## 缺证项及影响范围", ""])
-    if unknown_trials:
-        for trial in unknown_trials:
-            result = trial.get("result") or {}
-            reasons = [
-                f"{code(c['id'])}（{code(c.get('reason'))}）"
-                for c in result.get("checks", [])
-                if c["status"] == "UNKNOWN"
-            ]
+    if missing_entries:
+        for trial, missing in missing_entries:
             lines.append(
                 f"- 试验 {code(trial['id'])}：{code(trial['case_id'])} / "
                 f"{code(trial['row_id'])}#{code(trial['rep'])}，"
-                f"原因 {code(trial.get('reason'))}；缺证检查：{('、'.join(reasons)) or '无明细'}"
+                f"原因 {code(trial.get('reason'))}；缺证检查：{('、'.join(missing)) or '无明细'}"
             )
-        affected_rows = sorted({(t["case_id"], t["row_id"]) for t in unknown_trials})
+        affected_rows = sorted({(t["case_id"], t["row_id"]) for t, _ in missing_entries})
         lines.append(
             "- 影响范围："
             + "、".join(f"{code(c)}/{code(r)}" for c, r in affected_rows)
-            + " 这些行在汇总中记为 INCOMPLETE，不能判为通过。"
+            + " 这些行缺少必要证据，不能判为完全通过。"
         )
     else:
         lines.append("- 无")
@@ -388,7 +399,7 @@ def render_analysis(
             + "、".join(f"{code(c['case_id'])}/{code(c['row_id'])}" for c in regression_changes)
             + " 并重新对比。"
         )
-    if unknown_trials:
+    if missing_entries:
         steps.append("恢复缺失的观测来源或补跑未验证项，确保缺证项得到明确结论。")
     if totals["failed"] and decision not in ("BLOCKED", "REGRESSION"):
         steps.append("修复失败检查对应的行为后重新运行。")

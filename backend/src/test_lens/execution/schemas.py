@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from test_lens.evaluation.results import Verdict
+from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, StrictModel
 from test_lens.suites.schemas import Row
 
@@ -88,6 +89,8 @@ class LiveRunRequest(StrictModel):
     suite: SuiteRef
     repeats: int = Field(ge=1, le=10)
     selection: RunSelection
+    device: str | None = Field(default=None, min_length=1, max_length=64)
+    data_seed: int | str | None = None
 
 
 class SystemRef(StrictModel):
@@ -190,5 +193,6 @@ class TrialDetail(StrictModel):
     trial: Trial
     row: Row
     result: Result | None
+    evidence: list[Evidence] = Field(default_factory=list)
     attempts: list[Attempt]
     artifacts: list[Artifact]

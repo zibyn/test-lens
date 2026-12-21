@@ -1,0 +1,11 @@
+{
+  "kind": "exploration",
+  "url": "http://127.0.0.1:4310/orders",
+  "goal": "找到订单的退款入口，并确认金额达到 1,000 元时的审批要求。",
+  "authorized_origins": ["http://127.0.0.1:4310"],
+  "budget": {
+    "max_steps": 8,
+    "max_model_calls": 8,
+    "max_duration_ms": 150000
+  }
+}

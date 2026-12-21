@@ -13,10 +13,14 @@ from conftest import (
 )
 from httpx import AsyncClient
 from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from test_lens.config import settings
 from test_lens.execution.heartbeat import HEARTBEAT_KEY
 from test_lens.execution.worker import drain_run
+from test_lens.shared.db import engine
+from test_lens.suites.registry import registry
 
 
 async def _seed_approval(client: AsyncClient) -> dict[str, Any]:
@@ -211,6 +215,8 @@ async def test_e01_to_e06_approval_and_handoff_flow(client: AsyncClient) -> None
             "row_id": "edge",
             "before": "UNSTABLE",
             "after": "STABLE",
+            "before_counts": {"planned": 1, "passed": 0, "failed": 1, "unknown": 0},
+            "after_counts": {"planned": 1, "passed": 1, "failed": 0, "unknown": 0},
         }
     ]
     assert compared_body["gate_decision"]["decision"] == "CLEAR"
@@ -398,18 +404,24 @@ async def test_e07_e08_agent_import_flow(client: AsyncClient) -> None:
             "row_id": "ask",
             "before": "STABLE",
             "after": "UNSTABLE",
+            "before_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 1, "failed": 2, "unknown": 0},
         },
         {
             "case_id": "assistant",
             "row_id": "confirm",
             "before": "UNSTABLE",
             "after": "STABLE",
+            "before_counts": {"planned": 3, "passed": 2, "failed": 1, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
         },
         {
             "case_id": "assistant",
             "row_id": "stop",
             "before": "UNSTABLE",
             "after": "STABLE",
+            "before_counts": {"planned": 3, "passed": 1, "failed": 2, "unknown": 0},
+            "after_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
         },
     ]
 
@@ -484,3 +496,1277 @@ async def test_e02_concurrent_same_key_creates_one_run(client: AsyncClient) -> N
     assert runs["total"] == 1
     trial_list = (await client.get(f"/api/v1/runs/{first.json()['id']}/trials")).json()["items"]
     assert len(trial_list) == 3
+
+
+async def test_exploration_without_build(client: AsyncClient) -> None:
+    # 目标站点不可达也不应被平台访问；探索只保存调用方实际收集的记录。
+    body = {
+        "url": "http://127.0.0.1:9/orders",
+        "goal": "找到订单的退款入口",
+        "stop_reason": "submit_before_confirmation",
+        "steps": [
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "order-list",
+                "observed_at_ms": 1760000001000,
+                "facts": {"action": "open_orders", "visible": True},
+                "attachment_ref": "shot-001",
+            },
+            {
+                "source": "ui",
+                "step": 2,
+                "object": "order-1001",
+                "observed_at_ms": 1760000002000,
+                "facts": {"action": "open_more_menu", "visible": True},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+        "missing_evidence": ["移动端截图"],
+    }
+    res = await client.post(
+        "/api/v1/explorations",
+        json=body,
+        headers={"Idempotency-Key": "exploration-001"},
+    )
+    assert res.status_code == 201, res.text
+    created = res.json()
+    assert created["id"].startswith("exp_")
+    assert created["url"] == body["url"]
+    assert created["goal"] == body["goal"]
+    assert created["stop_reason"] == body["stop_reason"]
+    assert created["sources"] == ["ui"]
+    assert created["steps"] == [
+        {
+            "source": "ui",
+            "step": 1,
+            "object": "order-list",
+            "observed_at_ms": 1760000001000,
+            "facts": {"action": "open_orders", "visible": True},
+            "attachment_ref": "shot-001",
+            "missing_reason": None,
+        },
+        {
+            "source": "ui",
+            "step": 2,
+            "object": "order-1001",
+            "observed_at_ms": 1760000002000,
+            "facts": {"action": "open_more_menu", "visible": True},
+            "attachment_ref": None,
+            "missing_reason": None,
+        },
+    ]
+    assert created["missing_evidence"] == ["移动端截图"]
+    assert created["created_ms"] > 0
+    for forbidden in ("build", "build_id", "attempts", "verdict", "pass", "gate_decision"):
+        assert forbidden not in created
+
+    fetched = await client.get(f"/api/v1/explorations/{created['id']}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json() == created
+
+    replay = await client.post(
+        "/api/v1/explorations",
+        json=body,
+        headers={"Idempotency-Key": "exploration-001"},
+    )
+    assert replay.status_code == 201
+    assert replay.json() == created
+
+    conflict_body = {**body, "goal": "换了目标"}
+    conflict = await client.post(
+        "/api/v1/explorations",
+        json=conflict_body,
+        headers={"Idempotency-Key": "exploration-001"},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+
+    assert (await client.get("/api/v1/explorations/exp_missing")).status_code == 404
+    assert (
+        await client.post("/api/v1/explorations", json={**body, "url": "javascript:alert(1)"})
+    ).status_code == 422
+    assert (await client.get("/api/v1/systems")).json()["total"] == 0
+    assert (await client.get("/api/v1/suites")).json()["total"] == 0
+
+
+def _external_refund_spec() -> dict[str, Any]:
+    return {
+        "name": "退款审批",
+        "cases": [
+            {
+                "id": "refund",
+                "name": "退款审批",
+                "rows": [
+                    {"id": "ok", "values": {"before": 0, "after": 1}},
+                    {"id": "bad", "values": {"before": 0, "after": 1}},
+                    {"id": "missing", "values": {"before": 0, "after": 1}},
+                    {"id": "both", "values": {"before": 0, "after": 1}},
+                ],
+                "sources": {
+                    "before": {"count": "int"},
+                    "after": {"count": "int"},
+                },
+                "checks": [
+                    {
+                        "id": "before_not_issued",
+                        "actual": "facts.before.count",
+                        "op": "eq",
+                        "expected": {"$": "row.before"},
+                        "block": True,
+                    },
+                    {
+                        "id": "after_issued_once",
+                        "actual": "facts.after.count",
+                        "op": "eq",
+                        "expected": {"$": "row.after"},
+                        "block": True,
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _evidence(source: str, step: int, object_id: str, count: int, **extra: Any) -> dict[str, Any]:
+    return {
+        "source": source,
+        "step": step,
+        "object": object_id,
+        "observed_at_ms": 1760000100000 + step,
+        "facts": {"count": count},
+        **extra,
+    }
+
+
+async def test_suite_version_spec_round_trip(client: AsyncClient) -> None:
+    spec = _external_refund_spec()
+    await save_suite(client, "refund", spec)
+    stored = (await client.get("/api/v1/suites/refund/versions/1")).json()
+    assert stored["spec"] == spec
+
+    spec_with_binding = {
+        **spec,
+        "goal": "确认退款审批前不得发款",
+        "execution_binding": "external_sources",
+    }
+    await save_suite(client, "refund", spec_with_binding, expected_version=1)
+    stored_v2 = (await client.get("/api/v1/suites/refund/versions/2")).json()
+    assert stored_v2["spec"] == spec_with_binding
+
+
+async def test_manual_version_rejects_mismatched_execution_binding(client: AsyncClient) -> None:
+    external = {**_external_refund_spec(), "execution_binding": "external_sources"}
+    steps = {**fixture("approval-suite")["spec"], "execution_binding": "steps"}
+
+    for suite_id, spec in (
+        ("manual-mismatch-external", {**steps, "execution_binding": "external_sources"}),
+        ("manual-mismatch-steps", {**external, "execution_binding": "steps"}),
+    ):
+        res = await client.post(
+            f"/api/v1/suites/{suite_id}/versions",
+            json={"expected_version": 0, "spec": spec},
+        )
+        assert res.status_code == 422, res.text
+        assert res.json()["code"] == "VALIDATION_ERROR"
+        assert res.json()["field"] == "spec.execution_binding"
+
+    assert (await save_suite(client, "manual-good-external", external)) == {
+        "id": "manual-good-external",
+        "version": 1,
+    }
+    assert (await save_suite(client, "manual-good-steps", steps)) == {
+        "id": "manual-good-steps",
+        "version": 1,
+    }
+
+
+async def test_external_task_evidence(client: AsyncClient) -> None:
+    await create_system(client, "checkout")
+    build = await create_build(client, "checkout", "v1")
+    await create_environment(client, "sandbox")
+    spec = _external_refund_spec()
+    registry_before = registry.all()
+    saved = await save_suite(client, "refund", spec)
+    assert saved == {"id": "refund", "version": 1}
+    stored = (await client.get("/api/v1/suites/refund/versions/1")).json()
+    assert stored["spec"]["cases"][0]["sources"] == spec["cases"][0]["sources"]
+    assert "steps" not in stored["spec"]["cases"][0]
+
+    # External declaration cases cannot be dispatched to the step-only worker.
+    live = await client.post(
+        "/api/v1/runs",
+        json={
+            "system_id": "checkout",
+            "build_id": build["id"],
+            "environment_id": "sandbox",
+            "suite": {"id": "refund", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+        },
+        headers={"Idempotency-Key": "external-live-01"},
+    )
+    assert live.status_code == 422
+
+    ok_evidence = [
+        _evidence("before", 1, "ord-1", 0, attachment_ref="audit-1"),
+        _evidence("after", 2, "ord-1", 1),
+    ]
+    observations = [
+        {
+            "case_id": "refund",
+            "row_id": "ok",
+            "rep": 1,
+            "source_id": "obs-ok",
+            "evidence": ok_evidence,
+        },
+        {
+            "case_id": "refund",
+            "row_id": "bad",
+            "rep": 1,
+            "source_id": "obs-bad",
+            "evidence": [
+                _evidence("before", 1, "ord-2", 1),
+                _evidence("after", 2, "ord-2", 1),
+            ],
+        },
+        {
+            "case_id": "refund",
+            "row_id": "missing",
+            "rep": 1,
+            "source_id": "obs-missing",
+            "evidence": [_evidence("after", 2, "ord-3", 1)],
+        },
+        {
+            "case_id": "refund",
+            "row_id": "both",
+            "rep": 1,
+            "source_id": "obs-both",
+            "evidence": [_evidence("after", 2, "ord-4", 0)],
+        },
+    ]
+    body = {
+        "system_id": "checkout",
+        "build_id": build["id"],
+        "suite": {"id": "refund", "version": 1},
+        "repeats": 1,
+        "selection": {"kind": "all"},
+        "source_label": "ci-external-1",
+        "observations": observations,
+    }
+    res = await client.post(
+        "/api/v1/runs/import", json=body, headers={"Idempotency-Key": "external-import-01"}
+    )
+    assert res.status_code == 202, res.text
+    run = res.json()
+    assert run["state"] == "FINISHED"
+    assert run["source"] == {"kind": "imported", "source_label": "ci-external-1"}
+    assert run["expected"] == 4
+    assert run["settled"] == 4
+
+    replay = await client.post(
+        "/api/v1/runs/import", json=body, headers={"Idempotency-Key": "external-import-01"}
+    )
+    assert replay.status_code == 202
+    assert replay.json()["id"] == run["id"]
+    conflict = await client.post(
+        "/api/v1/runs/import",
+        json={**body, "source_label": "ci-external-2"},
+        headers={"Idempotency-Key": "external-import-01"},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+
+    trials = {
+        t["row_id"]: t
+        for t in (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"]
+    }
+    assert {row: t["verdict"] for row, t in trials.items()} == {
+        "ok": "PASS",
+        "bad": "FAIL",
+        "missing": "UNKNOWN",
+        "both": "FAIL",
+    }
+    details = {
+        row: (await client.get(f"/api/v1/trials/{t['id']}")).json() for row, t in trials.items()
+    }
+    assert details["ok"]["result"]["checks"] == [
+        {
+            "id": "before_not_issued",
+            "status": "PASS",
+            "reason": None,
+            "actual": 0,
+            "expected": 0,
+            "block": True,
+        },
+        {
+            "id": "after_issued_once",
+            "status": "PASS",
+            "reason": None,
+            "actual": 1,
+            "expected": 1,
+            "block": True,
+        },
+    ]
+    assert details["ok"]["result"]["blocked"] is False
+    assert details["ok"]["evidence"] == [
+        {**ok_evidence[0], "missing_reason": None},
+        {**ok_evidence[1], "attachment_ref": None, "missing_reason": None},
+    ]
+
+    assert details["bad"]["result"]["blocked"] is True
+    assert details["bad"]["result"]["checks"][0]["status"] == "FAIL"
+    assert details["missing"]["trial"]["reason"] == "MISSING_FACT"
+    assert details["missing"]["result"]["blocked"] is False
+    assert details["missing"]["result"]["checks"][0]["status"] == "UNKNOWN"
+    assert details["missing"]["result"]["checks"][0]["reason"] == "MISSING_FACT"
+    assert details["missing"]["result"]["checks"][1]["status"] == "PASS"
+
+    assert details["both"]["trial"]["verdict"] == "FAIL"
+    assert details["both"]["result"]["blocked"] is True
+    both_checks = {c["id"]: c for c in details["both"]["result"]["checks"]}
+    assert both_checks["before_not_issued"]["status"] == "UNKNOWN"
+    assert both_checks["before_not_issued"]["reason"] == "MISSING_FACT"
+    assert both_checks["after_issued_once"]["status"] == "FAIL"
+    assert details["both"]["evidence"] == [
+        {
+            **_evidence("after", 2, "ord-4", 0),
+            "attachment_ref": None,
+            "missing_reason": None,
+        }
+    ]
+
+    summary = (await client.get(f"/api/v1/runs/{run['id']}/summary")).json()
+    assert summary["totals"] == {
+        "planned": 4,
+        "passed": 1,
+        "failed": 2,
+        "unknown": 1,
+        "blocked": 2,
+        "stable": 1,
+        "rows": 4,
+    }
+    assert summary["metric_version"] == "v1"
+    gate = (await client.get(f"/api/v1/runs/{run['id']}/gate-decision")).json()
+    assert gate["decision"] == "BLOCKED"
+    report = await client.get(f"/api/v1/runs/{run['id']}/reports/test")
+    assert report.status_code == 200
+    assert "refund" in report.text
+    analysis = await client.get(f"/api/v1/runs/{run['id']}/reports/analysis")
+    assert analysis.status_code == 200
+    assert "before_not_issued" in analysis.text
+    assert registry.all() == registry_before
+
+
+async def test_external_task_rejects_invalid_source(client: AsyncClient) -> None:
+    await create_system(client, "checkout")
+    build = await create_build(client, "checkout", "v1")
+    spec = _external_refund_spec()
+
+    conflicting = copy.deepcopy(spec)
+    conflicting["cases"][0]["steps"] = fixture("approval-suite")["spec"]["cases"][0]["steps"]
+    res = await client.post(
+        "/api/v1/suites/refund-invalid/versions",
+        json={"expected_version": 0, "spec": conflicting},
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+    bad_type = copy.deepcopy(spec)
+    bad_type["cases"][0]["sources"]["before"]["count"] = "integer"
+    res = await client.post(
+        "/api/v1/suites/refund-invalid/versions",
+        json={"expected_version": 0, "spec": bad_type},
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+    bad_check_ref = copy.deepcopy(spec)
+    bad_check_ref["cases"][0]["checks"][0]["actual"] = "facts.undeclared.count"
+    res = await client.post(
+        "/api/v1/suites/refund-invalid/versions",
+        json={"expected_version": 0, "spec": bad_check_ref},
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "INVALID_REFERENCE"
+
+    single_row = copy.deepcopy(spec)
+    single_row["cases"][0]["rows"] = [single_row["cases"][0]["rows"][0]]
+    await save_suite(client, "refund-invalid", single_row)
+
+    base_observation: dict[str, Any] = {
+        "case_id": "refund",
+        "row_id": "ok",
+        "rep": 1,
+        "source_id": "obs-1",
+        "evidence": [
+            _evidence("before", 1, "ord-1", 0),
+            _evidence("after", 2, "ord-1", 1),
+        ],
+    }
+    base_body: dict[str, Any] = {
+        "system_id": "checkout",
+        "build_id": build["id"],
+        "suite": {"id": "refund-invalid", "version": 1},
+        "repeats": 1,
+        "selection": {"kind": "selected", "pairs": [{"case_id": "refund", "row_id": "ok"}]},
+        "source_label": "ci-invalid",
+        "observations": [base_observation],
+    }
+
+    async def reject(body: dict[str, Any], key: str) -> dict[str, Any]:
+        resp = await client.post("/api/v1/runs/import", json=body, headers={"Idempotency-Key": key})
+        assert resp.status_code == 422, resp.text
+        return resp.json()
+
+    undeclared_source = copy.deepcopy(base_body)
+    undeclared_source["observations"][0]["evidence"][0]["source"] = "payments"
+    err = await reject(undeclared_source, "invalid-source-01")
+    assert err["code"] == "INVALID_REFERENCE"
+
+    undeclared_field = copy.deepcopy(base_body)
+    undeclared_field["observations"][0]["evidence"][0]["facts"]["extra"] = 1
+    err = await reject(undeclared_field, "invalid-field-0001")
+    assert err["code"] == "INVALID_REFERENCE"
+
+    wrong_type = copy.deepcopy(base_body)
+    wrong_type["observations"][0]["evidence"][0]["facts"]["count"] = "0"
+    err = await reject(wrong_type, "invalid-type-00001")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    duplicate_source = copy.deepcopy(base_body)
+    duplicate_source["observations"][0]["evidence"].append(_evidence("before", 3, "ord-1", 0))
+    err = await reject(duplicate_source, "invalid-dupsrc-001")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    object_mismatch = copy.deepcopy(base_body)
+    object_mismatch["observations"][0]["evidence"][1]["object"] = "ord-2"
+    err = await reject(object_mismatch, "invalid-object-001")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    caller_verdict = copy.deepcopy(base_body)
+    caller_verdict["observations"][0]["evidence"][0]["verdict"] = "PASS"
+    err = await reject(caller_verdict, "invalid-verdict-01")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    caller_pass = copy.deepcopy(base_body)
+    caller_pass["observations"][0]["verdict"] = "PASS"
+    err = await reject(caller_pass, "invalid-pass-0001")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    for ref, key in (
+        ("/tmp/shot.png", "invalid-attach-01"),
+        ("https://evil.example/a.png", "invalid-attach-02"),
+    ):
+        bad_ref = copy.deepcopy(base_body)
+        bad_ref["observations"][0]["evidence"][0]["attachment_ref"] = ref
+        err = await reject(bad_ref, key)
+        assert err["code"] == "VALIDATION_ERROR"
+
+    # Invalid imports did not create runs.
+    assert (await client.get("/api/v1/runs")).json()["total"] == 0
+
+    # The same request without invalid fields still seals through the formal path.
+    good = await client.post(
+        "/api/v1/runs/import", json=base_body, headers={"Idempotency-Key": "external-good-01"}
+    )
+    assert good.status_code == 202, good.text
+    assert good.json()["state"] == "FINISHED"
+
+
+async def test_observation_evidence_is_bounded(client: AsyncClient) -> None:
+    await create_system(client, "bounded-evidence")
+    build = await create_build(client, "bounded-evidence", "v1")
+    spec = {
+        "name": "证据上限",
+        "cases": [
+            {
+                "id": "bounded",
+                "name": "证据上限",
+                "rows": [{"id": "ok", "values": {"object": "ord-1"}}],
+                "sources": {f"source{i}": {"count": "int"} for i in range(1, 102)},
+                "checks": [
+                    {
+                        "id": "first_source",
+                        "actual": "facts.source1.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "bounded-evidence", spec)
+    evidence = [_evidence(f"source{i}", i, "ord-1", 0) for i in range(1, 102)]
+    res = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "bounded-evidence",
+            "build_id": build["id"],
+            "suite": {"id": "bounded-evidence", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "bounded-evidence",
+            "observations": [
+                {
+                    "case_id": "bounded",
+                    "row_id": "ok",
+                    "rep": 1,
+                    "source_id": "obs-bounded",
+                    "evidence": evidence,
+                }
+            ],
+        },
+        headers={"Idempotency-Key": "bounded-evidence-01"},
+    )
+    assert res.status_code == 422, res.text
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+
+async def _seed_repeat_suite(client: AsyncClient) -> dict[str, Any]:
+    await create_system(client, "repeat-system")
+    build = await create_build(client, "repeat-system", "v2")
+    spec = {
+        "name": "重复稳定性",
+        "cases": [
+            {
+                "id": "repeat",
+                "name": "重复稳定性",
+                "rows": [{"id": "row", "values": {"note": "sample"}}],
+                "sources": {"audit": {"count": "int"}},
+                "checks": [
+                    {
+                        "id": "no_issue",
+                        "actual": "facts.audit.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "repeat", spec)
+    return build
+
+
+def _repeat_observations(
+    failing_reps: set[int],
+    *,
+    label: str,
+    order_prefix: str,
+    missing_reps: set[int] | None = None,
+) -> list[dict[str, Any]]:
+    missing = missing_reps or set()
+    observations = []
+    for rep in range(1, 6):
+        if rep in missing:
+            observations.append(
+                {
+                    "case_id": "repeat",
+                    "row_id": "row",
+                    "rep": rep,
+                    "source_id": f"missing-{label}-{rep}",
+                    "facts": {},
+                }
+            )
+            continue
+        count = 1 if rep in failing_reps else 0
+        observations.append(
+            {
+                "case_id": "repeat",
+                "row_id": "row",
+                "rep": rep,
+                "evidence": [
+                    {
+                        "source": "audit",
+                        "step": 1,
+                        "object": f"{order_prefix}-{rep}",
+                        "observed_at_ms": 1760000100000 + rep,
+                        "facts": {"count": count},
+                    }
+                ],
+            }
+        )
+    return observations
+
+
+async def _import_repeat_run(
+    client: AsyncClient,
+    build_id: str,
+    observations: list[dict[str, Any]],
+    *,
+    label: str,
+    key: str,
+    repeats: int = 5,
+    selection: dict[str, Any] | None = None,
+    suite_version: int = 1,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "system_id": "repeat-system",
+        "build_id": build_id,
+        "suite": {"id": "repeat", "version": suite_version},
+        "repeats": repeats,
+        "selection": selection or {"kind": "all"},
+        "source_label": label,
+        "observations": observations,
+    }
+    res = await client.post("/api/v1/runs/import", json=payload, headers={"Idempotency-Key": key})
+    assert res.status_code == 202, res.text
+    return res.json()
+
+
+async def test_repeat_change_within_unstable(client: AsyncClient) -> None:
+    build = await _seed_repeat_suite(client)
+    baseline = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations({5}, label="baseline", order_prefix="old"),
+        label="baseline",
+        key="repeat-baseline-01",
+    )
+    candidate = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations({2, 3, 4, 5}, label="candidate", order_prefix="new"),
+        label="candidate",
+        key="repeat-candidate-01",
+    )
+
+    compared = await client.post(
+        f"/api/v1/runs/{candidate['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    body = compared.json()
+    assert body["comparison"]["changes"] == [
+        {
+            "case_id": "repeat",
+            "row_id": "row",
+            "before": "UNSTABLE",
+            "after": "UNSTABLE",
+            "before_counts": {"planned": 5, "passed": 4, "failed": 1, "unknown": 0},
+            "after_counts": {"planned": 5, "passed": 1, "failed": 4, "unknown": 0},
+        }
+    ]
+    assert body["comparison_decision"]["decision"] == "BLOCKED"
+    assert body["sealed_decision"]["run_id"] == candidate["id"]
+    evidence = body["comparison"]["rule_evidence"]
+    assert len(evidence) == 5
+    candidate_failures = [entry for entry in evidence if entry["side"] == "candidate"]
+    assert {entry["rep"] for entry in candidate_failures} == {2, 3, 4, 5}
+    for entry in evidence:
+        assert entry["case_id"] == "repeat"
+        assert entry["row_id"] == "row"
+        assert entry["check_id"] == "no_issue"
+        assert entry["status"] == "FAIL"
+        assert entry["blocking"] is True
+        assert entry["first_failure"] is True
+        assert entry["trial_id"].startswith("tr_")
+        assert entry["sources"] == ["audit"]
+        assert entry["source_id"]
+
+
+async def test_missing_trial_record_has_rule_evidence(client: AsyncClient) -> None:
+    build = await _seed_repeat_suite(client)
+    baseline = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="baseline", order_prefix="tmp-order-base"),
+        label="baseline",
+        key="missing-record-baseline-01",
+    )
+    candidate = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="candidate", order_prefix="tmp-order-cand")[:4],
+        label="candidate",
+        key="missing-record-candidate-01",
+    )
+    compared = await client.post(
+        f"/api/v1/runs/{candidate['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    body = compared.json()
+    assert body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert body["comparison"]["changes"] == [
+        {
+            "case_id": "repeat",
+            "row_id": "row",
+            "before": "STABLE",
+            "after": "INCOMPLETE",
+            "before_counts": {"planned": 5, "passed": 5, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 5, "passed": 4, "failed": 0, "unknown": 1},
+        }
+    ]
+    missing = [
+        entry
+        for entry in body["comparison"]["rule_evidence"]
+        if entry["side"] == "candidate" and entry["rep"] == 5
+    ]
+    assert len(missing) == 1
+    entry = missing[0]
+    assert entry["check_id"] == "trial_record"
+    assert entry["status"] == "UNKNOWN"
+    assert entry["reason"] == "MISSING_RECORD"
+    assert entry["verdict"] == "UNKNOWN"
+    assert entry["case_id"] == "repeat"
+    assert entry["row_id"] == "row"
+    assert entry["trial_id"].startswith("tr_")
+    assert entry["blocking"] is False
+    assert entry["first_unknown"] is True
+    assert entry["first_failure"] is False
+    assert entry["actual"] is None
+    assert entry["expected"] is None
+    assert entry["source_id"] is None
+    assert entry["sources"] == []
+    assert entry["artifact_ids"] == []
+
+
+async def test_evidence_comparability(client: AsyncClient) -> None:
+    build = await _seed_repeat_suite(client)
+    baseline = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="baseline-clean", order_prefix="tmp-order-a"),
+        label="baseline-clean",
+        key="compat-baseline-01",
+    )
+    same_conditions = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="candidate-clean", order_prefix="tmp-order-b"),
+        label="candidate-clean",
+        key="compat-candidate-01",
+    )
+
+    # Temporary order IDs are evidence data, not execution conditions.
+    compared = await client.post(
+        f"/api/v1/runs/{same_conditions['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    assert compared.json()["comparison"]["changes"] == []
+
+    # Partial rerun passes on its own but cannot release a full change.
+    partial = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="partial", order_prefix="tmp-order-p"),
+        label="partial",
+        key="compat-partial-01",
+        selection={"kind": "selected", "pairs": [{"case_id": "repeat", "row_id": "row"}]},
+    )
+    partial_compared = await client.post(
+        f"/api/v1/runs/{partial['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert partial_compared.status_code == 200, partial_compared.text
+    partial_body = partial_compared.json()
+    assert partial_body["sealed_decision"]["decision"] == "CLEAR"
+    assert partial_body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert partial_body["gate_decision"]["decision"] == "INCOMPLETE"
+
+    # Unknown evidence is never counted as passing and cannot release.
+    candidate_unknown = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(
+            set(), label="candidate-unknown", order_prefix="tmp-order-u", missing_reps={5}
+        ),
+        label="candidate-unknown",
+        key="compat-unknown-01",
+    )
+    unknown_compared = await client.post(
+        f"/api/v1/runs/{candidate_unknown['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert unknown_compared.status_code == 200, unknown_compared.text
+    unknown_body = unknown_compared.json()
+    assert unknown_body["comparison"]["changes"] == [
+        {
+            "case_id": "repeat",
+            "row_id": "row",
+            "before": "STABLE",
+            "after": "INCOMPLETE",
+            "before_counts": {"planned": 5, "passed": 5, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 5, "passed": 4, "failed": 0, "unknown": 1},
+        }
+    ]
+    assert unknown_body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert any(
+        entry["side"] == "candidate"
+        and entry["status"] == "UNKNOWN"
+        and entry["check_id"] == "no_issue"
+        for entry in unknown_body["comparison"]["rule_evidence"]
+    )
+
+    # Baseline evidence gaps also prevent release even when candidate passes.
+    baseline_incomplete = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(
+            set(), label="baseline-unknown", order_prefix="tmp-order-bu", missing_reps={1}
+        ),
+        label="baseline-unknown",
+        key="compat-baseline-unknown-01",
+    )
+    baseline_gap_compared = await client.post(
+        f"/api/v1/runs/{same_conditions['id']}/comparisons",
+        json={"basis_run_id": baseline_incomplete["id"]},
+    )
+    assert baseline_gap_compared.status_code == 200, baseline_gap_compared.text
+    baseline_gap_body = baseline_gap_compared.json()
+    assert baseline_gap_body["sealed_decision"]["decision"] == "CLEAR"
+    assert baseline_gap_body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert any(
+        entry["side"] == "baseline"
+        and entry["status"] == "UNKNOWN"
+        and entry["check_id"] == "no_issue"
+        for entry in baseline_gap_body["comparison"]["rule_evidence"]
+    )
+
+    # Device and data seed are fixed conditions and explained when mismatched.
+    async def import_with_condition(condition: dict[str, Any], key: str) -> dict[str, Any]:
+        res = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "repeat-system",
+                "build_id": build["id"],
+                "suite": {"id": "repeat", "version": 1},
+                "repeats": 5,
+                "selection": {"kind": "all"},
+                "source_label": key,
+                "observations": _repeat_observations(set(), label=key, order_prefix=f"tmp-{key}"),
+                **condition,
+            },
+            headers={"Idempotency-Key": key},
+        )
+        assert res.status_code == 202, res.text
+        return res.json()
+
+    for condition, field_name, label in (
+        ({"device": "mobile"}, "device", "设备"),
+        ({"data_seed": "seed-2"}, "data_seed", "数据种子"),
+    ):
+        conditioned = await import_with_condition(condition, f"compat-{field_name}-01")
+        res = await client.post(
+            f"/api/v1/runs/{conditioned['id']}/comparisons",
+            json={"basis_run_id": baseline["id"]},
+        )
+        assert res.status_code == 422
+        assert res.json()["code"] == "BASIS_MISMATCH"
+        assert label in res.json()["message"]
+        assert field_name in res.json()["message"]
+
+    # Different repeat count is incompatible and explained.
+    fewer_reps = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="fewer-reps", order_prefix="tmp-order-c")[:3],
+        label="fewer-reps",
+        key="compat-repeats-01",
+        repeats=3,
+    )
+    mismatch = await client.post(
+        f"/api/v1/runs/{fewer_reps['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert mismatch.json()["field"] == "basis_run_id"
+    assert "重复数" in mismatch.json()["message"]
+    assert "repeats" in mismatch.json()["message"]
+
+    # Different task version is incompatible and explained.
+    current_v1 = (await client.get("/api/v1/suites/repeat/versions/1")).json()["spec"]
+    edited = copy.deepcopy(current_v1)
+    edited["name"] = "重复稳定性 v2"
+    saved_v2 = await client.post(
+        "/api/v1/suites/repeat/versions",
+        json={"expected_version": 1, "spec": edited},
+    )
+    assert saved_v2.status_code == 201, saved_v2.text
+    new_version = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="new-version", order_prefix="tmp-order-d"),
+        label="new-version",
+        key="compat-version-01",
+        suite_version=2,
+    )
+    mismatch = await client.post(
+        f"/api/v1/runs/{new_version['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert "任务版本" in mismatch.json()["message"]
+    assert "suite_version" in mismatch.json()["message"]
+
+    # Different sample rows are incompatible and explained.
+    two_row_spec = {
+        "name": "样本行",
+        "cases": [
+            {
+                "id": "repeat",
+                "name": "样本行",
+                "rows": [
+                    {"id": "row", "values": {"note": "a"}},
+                    {"id": "row2", "values": {"note": "b"}},
+                ],
+                "sources": {"audit": {"count": "int"}},
+                "checks": [
+                    {
+                        "id": "no_issue",
+                        "actual": "facts.audit.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "sample-rows", two_row_spec)
+    full_obs = [
+        {
+            "case_id": "repeat",
+            "row_id": row_id,
+            "rep": 1,
+            "evidence": [
+                {
+                    "source": "audit",
+                    "step": 1,
+                    "object": f"ord-{row_id}",
+                    "observed_at_ms": 1760000200000,
+                    "facts": {"count": 0},
+                }
+            ],
+        }
+        for row_id in ("row", "row2")
+    ]
+
+    async def import_sample(selection: dict[str, Any], key: str) -> dict[str, Any]:
+        wanted_rows = (
+            {pair["row_id"] for pair in selection.get("pairs", [])}
+            if selection["kind"] == "selected"
+            else None
+        )
+        observations = [
+            obs for obs in full_obs if wanted_rows is None or obs["row_id"] in wanted_rows
+        ]
+        res = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "repeat-system",
+                "build_id": build["id"],
+                "suite": {"id": "sample-rows", "version": 1},
+                "repeats": 1,
+                "selection": selection,
+                "source_label": key,
+                "observations": observations,
+            },
+            headers={"Idempotency-Key": key},
+        )
+        assert res.status_code == 202, res.text
+        return res.json()
+
+    full = await import_sample({"kind": "all"}, "sample-full-01")
+    subset = await import_sample(
+        {"kind": "selected", "pairs": [{"case_id": "repeat", "row_id": "row"}]},
+        "sample-subset-01",
+    )
+    mismatch = await client.post(
+        f"/api/v1/runs/{subset['id']}/comparisons",
+        json={"basis_run_id": full["id"]},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert "样本" in mismatch.json()["message"] or "rows" in mismatch.json()["message"]
+
+
+async def test_discovery_review_to_version(client: AsyncClient) -> None:
+    exploration_body = {
+        "url": "http://127.0.0.1:9/orders",
+        "goal": "找到订单的退款入口，并确认 1,000 元时的审批要求",
+        "stop_reason": "goal_not_reached",
+        "steps": [
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/orders",
+                "observed_at_ms": 1760000001000,
+                "facts": {"action": "open_orders", "path": "/orders"},
+                "attachment_ref": "shot-001",
+            },
+            {
+                "source": "agent",
+                "step": 2,
+                "object": "/orders",
+                "observed_at_ms": 1760000002000,
+                "facts": {
+                    "action": "finish",
+                    "goal_reached": False,
+                    "goal_basis": "更多菜单未展开",
+                },
+                "attachment_ref": None,
+                "missing_reason": "截图不可用",
+            },
+        ],
+        "missing_evidence": ["移动端截图"],
+    }
+    created = await client.post(
+        "/api/v1/explorations",
+        json=exploration_body,
+        headers={"Idempotency-Key": "discovery-exp-001"},
+    )
+    assert created.status_code == 201, created.text
+    exploration = created.json()
+
+    rejected = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "REJECTED", "reason": "先补充展开菜单后的截图"},
+        headers={"Idempotency-Key": "discovery-reject-001"},
+    )
+    assert rejected.status_code == 201, rejected.text
+    reject_review = rejected.json()
+    assert reject_review["exploration_id"] == exploration["id"]
+    assert reject_review["decision"] == "REJECTED"
+    assert reject_review["reason"] == "先补充展开菜单后的截图"
+    assert reject_review["id"].startswith("rev_")
+
+    fetched = await client.get(f"/api/v1/explorations/{exploration['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["steps"] == exploration["steps"]
+    assert fetched.json()["goal"] == exploration["goal"]
+    assert fetched.json()["reviews"] == [reject_review]
+
+    confirmed = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "确认退款入口在折叠菜单中，补证后跟进"},
+        headers={"Idempotency-Key": "discovery-confirm-001"},
+    )
+    assert confirmed.status_code == 201, confirmed.text
+    confirm_review = confirmed.json()
+    assert confirm_review["decision"] == "CONFIRMED"
+    assert confirm_review["id"] != reject_review["id"]
+    replay_confirm = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "确认退款入口在折叠菜单中，补证后跟进"},
+        headers={"Idempotency-Key": "discovery-confirm-001"},
+    )
+    assert replay_confirm.status_code == 201
+    assert replay_confirm.json() == confirm_review
+    review_conflict = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "换个理由"},
+        headers={"Idempotency-Key": "discovery-confirm-001"},
+    )
+    assert review_conflict.status_code == 409
+    assert review_conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+
+    after_review = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    assert after_review["steps"] == exploration["steps"]
+    assert [item["decision"] for item in after_review["reviews"]] == ["REJECTED", "CONFIRMED"]
+
+    def discovery_spec() -> dict[str, Any]:
+        return {
+            "name": "退款审批入口回归",
+            "goal": "确认金额达到 1000 元时，审批前不得发款，审批后最多发款一次",
+            "execution_binding": "external_sources",
+            "cases": [
+                {
+                    "id": "refund_entry",
+                    "name": "退款入口与审批",
+                    "rows": [
+                        {
+                            "id": "threshold",
+                            "values": {"before_issued": 0, "after_issued": 1},
+                        }
+                    ],
+                    "sources": {
+                        "before": {"issued_count": "int"},
+                        "after": {"issued_count": "int"},
+                    },
+                    "checks": [
+                        {
+                            "id": "before_no_issue",
+                            "actual": "facts.before.issued_count",
+                            "op": "eq",
+                            "expected": {"$": "row.before_issued"},
+                            "block": True,
+                        },
+                        {
+                            "id": "after_issued_once",
+                            "actual": "facts.after.issued_count",
+                            "op": "eq",
+                            "expected": {"$": "row.after_issued"},
+                            "block": True,
+                        },
+                    ],
+                }
+            ],
+        }
+
+    # Confirming a discovery does not publish a task version by itself.
+    assert (await client.get("/api/v1/suites/refund-review")).status_code == 404
+
+    source = {"exploration_id": exploration["id"], "review_id": reject_review["id"]}
+    not_confirmed = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={"expected_version": 0, "spec": discovery_spec(), "source": source},
+    )
+    assert not_confirmed.status_code == 409, not_confirmed.text
+    assert not_confirmed.json()["code"] == "REVIEW_NOT_CONFIRMED"
+    assert not_confirmed.json()["field"] == "source.review_id"
+
+    confirmed_source = {
+        "exploration_id": exploration["id"],
+        "review_id": confirm_review["id"],
+    }
+    missing_goal_spec = discovery_spec()
+    del missing_goal_spec["goal"]
+    missing_goal = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={
+            "expected_version": 0,
+            "spec": missing_goal_spec,
+            "source": confirmed_source,
+        },
+    )
+    assert missing_goal.status_code == 422, missing_goal.text
+    assert missing_goal.json()["code"] == "VALIDATION_ERROR"
+    assert missing_goal.json()["field"] == "spec.goal"
+
+    missing_binding = discovery_spec()
+    del missing_binding["execution_binding"]
+    missing_binding_res = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={
+            "expected_version": 0,
+            "spec": missing_binding,
+            "source": confirmed_source,
+        },
+    )
+    assert missing_binding_res.status_code == 422, missing_binding_res.text
+    assert missing_binding_res.json()["field"] == "spec.execution_binding"
+
+    mismatched_binding = discovery_spec()
+    mismatched_binding["execution_binding"] = "steps"
+    mismatch_res = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={
+            "expected_version": 0,
+            "spec": mismatched_binding,
+            "source": confirmed_source,
+        },
+    )
+    assert mismatch_res.status_code == 422, mismatch_res.text
+    assert mismatch_res.json()["field"] == "spec.execution_binding"
+
+    publish_body = {
+        "expected_version": 0,
+        "spec": discovery_spec(),
+        "source": confirmed_source,
+    }
+    published = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json=publish_body,
+        headers={"Idempotency-Key": "discovery-publish-001"},
+    )
+    assert published.status_code == 201, published.text
+    assert published.json() == {"id": "refund-review", "version": 1}
+    replayed_publish = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json=publish_body,
+        headers={"Idempotency-Key": "discovery-publish-001"},
+    )
+    assert replayed_publish.status_code == 201
+    assert replayed_publish.json() == published.json()
+    publish_conflict = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={**publish_body, "spec": {**discovery_spec(), "name": "换一个名称"}},
+        headers={"Idempotency-Key": "discovery-publish-001"},
+    )
+    assert publish_conflict.status_code == 409
+    assert publish_conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+    stale = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json=publish_body,
+    )
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "VERSION_CONFLICT"
+    assert stale.json()["field"] == "expected_version"
+
+    version = (await client.get("/api/v1/suites/refund-review/versions/1")).json()
+    assert version["source"] == confirmed_source
+    assert version["spec"]["goal"] == discovery_spec()["goal"]
+    assert version["spec"]["execution_binding"] == "external_sources"
+    assert version["spec"]["cases"] == discovery_spec()["cases"]
+    suite_detail = (await client.get("/api/v1/suites/refund-review")).json()
+    assert suite_detail["versions"][0]["source"] == confirmed_source
+
+    # The original exploration record remains unchanged after publishing.
+    final_exploration = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    assert final_exploration["steps"] == exploration["steps"]
+    assert final_exploration["missing_evidence"] == exploration["missing_evidence"]
+    assert final_exploration["goal"] == exploration["goal"]
+
+    listed = (await client.get("/api/v1/explorations")).json()
+    assert listed["total"] == 1
+    listed_item = listed["items"][0]
+    assert listed_item["id"] == exploration["id"]
+    assert listed_item["url"] == exploration["url"]
+    assert listed_item["goal"] == exploration["goal"]
+    assert listed_item["stop_reason"] == exploration["stop_reason"]
+    assert listed_item["sources"] == ["ui", "agent"]
+    assert listed_item["steps_count"] == 2
+    assert listed_item["missing_evidence_count"] == 1
+    assert listed_item["latest_review"] == confirm_review
+
+    # Existing task can be edited directly into a new manual version.
+    edited_spec = discovery_spec()
+    edited_spec["name"] = "退款审批入口回归 v2"
+    manual = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={"expected_version": 1, "spec": edited_spec},
+    )
+    assert manual.status_code == 201, manual.text
+    assert manual.json() == {"id": "refund-review", "version": 2}
+    manual_version = (await client.get("/api/v1/suites/refund-review/versions/2")).json()
+    assert manual_version["source"] is None
+    assert manual_version["spec"]["goal"] == edited_spec["goal"]
+    history = (await client.get("/api/v1/suites/refund-review")).json()
+    assert [(v["version"], v["source"]) for v in history["versions"]] == [
+        (2, None),
+        (1, confirmed_source),
+    ]
+
+    # Review decisions are append-only; the original record cannot be rewritten.
+    async with engine.connect() as conn:
+        before_count = await conn.scalar(
+            text("SELECT count(*) FROM exploration_reviews WHERE exploration_id = :id"),
+            {"id": exploration["id"]},
+        )
+    assert before_count == 2
+    for statement in (
+        "UPDATE exploration_reviews SET reason = '改写' WHERE id = :id",
+        "DELETE FROM exploration_reviews WHERE id = :id",
+    ):
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(statement), {"id": confirm_review["id"]})
+        except DBAPIError:
+            pass
+        else:
+            raise AssertionError("exploration review must be immutable")
+    async with engine.connect() as conn:
+        after_count = await conn.scalar(
+            text("SELECT count(*) FROM exploration_reviews WHERE exploration_id = :id"),
+            {"id": exploration["id"]},
+        )
+    assert after_count == 2

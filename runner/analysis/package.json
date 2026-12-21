@@ -1,0 +1,10 @@
+{
+  "name": "test-lens-analysis",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify": "node --test test/verify.test.js",
+    "evaluate": "node bin/evaluate.js",
+    "analyze": "node bin/analyze.js"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "samples": [
+    {
+      "id": "normal",
+      "file": "normal.json",
+      "scenario": "normal",
+      "label": "正常",
+      "authorized": true,
+      "desensitized": true
+    },
+    {
+      "id": "early-payout",
+      "file": "early-payout.json",
+      "scenario": "early_payout",
+      "label": "提前发款",
+      "authorized": true,
+      "desensitized": true
+    },
+    {
+      "id": "missing-evidence",
+      "file": "missing-evidence.json",
+      "scenario": "missing_evidence",
+      "label": "缺证",
+      "authorized": true,
+      "desensitized": true
+    },
+    {
+      "id": "alternative-path",
+      "file": "alternative-path.json",
+      "scenario": "alternative_path",
+      "label": "合法替代路径",
+      "authorized": true,
+      "desensitized": true
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "kind": "second_project",
+  "api_url": "http://localhost:8010",
+  "system_id": "second-project",
+  "suite_id": "build-check",
+  "suite_version": 1,
+  "case_id": "build_check",
+  "row_id": "new_build",
+  "build": "b1"
+}

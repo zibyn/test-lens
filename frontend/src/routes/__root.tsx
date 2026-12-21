@@ -27,6 +27,14 @@ function RootLayout() {
               概览
             </Link>
             <Link
+              to="/explorations"
+              className={navBase}
+              activeProps={{ className: navActive }}
+              inactiveProps={{ className: navIdle }}
+            >
+              探索
+            </Link>
+            <Link
               to="/systems"
               className={navBase}
               activeProps={{ className: navActive }}

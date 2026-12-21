@@ -11,11 +11,17 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from test_lens.evaluation import service as evaluation_service
-from test_lens.evaluation.models import SummaryModel, TrialResultModel
+from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
 from test_lens.evaluation.results import summarize
 from test_lens.execution import service as execution_service
 from test_lens.execution.models import ArtifactModel, RunModel, TrialModel
-from test_lens.reporting.comparison import compare_items, regression_count
+from test_lens.reporting.comparison import (
+    build_rule_evidence,
+    compare_conditions,
+    compare_items,
+    mismatch_message,
+    regression_count,
+)
 from test_lens.reporting.gate import GateInputs, decide, validate_policy_version
 from test_lens.reporting.models import ComparisonModel, ReportModel
 from test_lens.reporting.reports import render_analysis, render_test
@@ -347,18 +353,51 @@ async def _items_for_run(session: AsyncSession, run: RunModel) -> list[dict[str,
         ).all()
     )
     results_by_trial = {row.trial_id: row for row in results}
+    observations = list(
+        (
+            await session.scalars(select(ObservationModel).where(ObservationModel.run_id == run.id))
+        ).all()
+    )
+    observations_by_key = {(obs.case_id, obs.row_id, obs.rep): obs for obs in observations}
+    trial_ids = [trial.id for trial in trials]
+    artifacts = list(
+        (
+            await session.scalars(
+                select(ArtifactModel)
+                .where(ArtifactModel.trial_id.in_(trial_ids))
+                .order_by(ArtifactModel.epoch, ArtifactModel.created_ms, ArtifactModel.id)
+            )
+        ).all()
+    )
+    artifacts_by_trial: dict[str, list[str]] = {}
+    for artifact in artifacts:
+        artifacts_by_trial.setdefault(artifact.trial_id, []).append(artifact.id)
     items: list[dict[str, Any]] = []
     for trial in trials:
         result_row = results_by_trial.get(trial.id)
         if result_row is None:
             return None
+        observation = observations_by_key.get((trial.case_id, trial.row_id, trial.rep))
+        sources: list[str] = []
+        if observation is not None:
+            if observation.evidence:
+                sources = list(
+                    dict.fromkeys(str(entry["source"]) for entry in observation.evidence)
+                )
+            else:
+                sources = [observation.source_id]
         items.append(
             {
+                "trial_id": trial.id,
                 "case_id": trial.case_id,
                 "row_id": trial.row_id,
                 "rep": trial.rep,
+                "state": trial.state,
                 "verdict": result_row.verdict,
+                "reason": result_row.reason,
                 "result": _result_of(result_row),
+                "sources": sources,
+                "artifact_ids": artifacts_by_trial.get(trial.id, []),
             }
         )
     return items
@@ -416,11 +455,12 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
         basis_summary = await session.get(SummaryModel, basis.id)
         if basis_summary is None:
             raise ApiError(422, "BASIS_MISMATCH", "基线运行尚无汇总", "basis_run_id")
-        if run.comparison_sha != basis.comparison_sha:
+        mismatches = compare_conditions(run.manifest, basis.manifest)
+        if mismatches:
             raise ApiError(
                 422,
                 "BASIS_MISMATCH",
-                "基线与本次运行的范围或口径不一致",
+                mismatch_message(mismatches),
                 "basis_run_id",
             )
         current_items = await _items_for_run(session, run)
@@ -429,9 +469,11 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
             raise ApiError(422, "BASIS_MISMATCH", "基线试验数据不完整", "basis_run_id")
         try:
             changes = compare_items(current_items, basis_items)
+            rule_evidence = build_rule_evidence(current_items, basis_items)
         except CompileError as exc:
             raise ApiError(422, exc.code, exc.message, exc.field) from exc
         baseline_incomplete = any(item["verdict"] == "UNKNOWN" for item in basis_items)
+        partial_scope = run.selection_kind != "all" or basis.selection_kind != "all"
         totals = current_summary.totals
         decision = decide(
             payload.policy_version,
@@ -441,8 +483,17 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
                 unknown=int(totals.get("unknown", 0)),
                 cancelled=run.state == "CANCELLED",
                 baseline_incomplete=baseline_incomplete,
+                partial_scope=partial_scope,
                 regressions=regression_count(changes),
             ),
+        )
+        report = await session.get(ReportModel, run_id)
+        if report is None:
+            raise ApiError(409, "REPORT_PENDING", "当前运行尚未封存", retryable=True)
+        sealed = GateDecision(
+            run_id=run_id,
+            policy_version=report.gate_decision["policy_version"],
+            decision=report.gate_decision["decision"],
         )
         existing = await session.get(ComparisonModel, (run_id, basis.id))
         if existing is None:
@@ -470,17 +521,21 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
                 raise
             existing = await session.get(ComparisonModel, (run_id, basis.id))
         assert existing is not None
+        comparison_decision = GateDecision(
+            run_id=run_id,
+            policy_version=payload.policy_version,
+            decision=decision,
+        )
         return CompareResult(
             comparison=Comparison(
                 run_id=existing.run_id,
                 basis_run_id=existing.basis_run_id,
                 comparison_sha=existing.comparison_sha,
-                changes=existing.changes,
+                changes=changes,
+                rule_evidence=rule_evidence,
                 created_ms=existing.created_ms,
             ),
-            gate_decision=GateDecision(
-                run_id=run_id,
-                policy_version=payload.policy_version,
-                decision=decision,
-            ),
+            sealed_decision=sealed,
+            comparison_decision=comparison_decision,
+            gate_decision=comparison_decision,
         )
