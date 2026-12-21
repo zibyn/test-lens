@@ -205,6 +205,22 @@ async function verifyRefundRows(request, platform, browser, demo) {
   }
 }
 
+async function verifyInterruptedRefund(request, platform, browser) {
+  const { spec } = (await platform.getSuiteVersion("refund-browser", 1)).data;
+  spec.cases[0].checks = spec.cases[0].checks.filter((check) => check.id === "before_no_issue");
+  await ensureSuite(platform, "refund-before-approval", spec);
+  const result = await runRegression({
+    ...request,
+    approved_task: { ...request.approved_task, suite_id: "refund-before-approval" },
+    policy: { ...request.policy, authorized_grants: ["fill_refund", "submit_refund"] },
+  }, { platform, browser });
+  assert(result.reps[0].error?.code === "GRANT_NOT_AUTHORIZED", "应在审批时停止");
+  const trial = result.platform_readback.trials[0];
+  assert(trial.result.facts.before.issued_count === 0, "已采集的审批前证据必须保留");
+  assert(trial.verdict === "UNKNOWN", `脚本中断时不能判通过，实际 ${trial.verdict}`);
+  assert(result.platform_readback.gate_decision.decision === "INCOMPLETE", "脚本中断应标记为未完成");
+}
+
 async function verifyAttachmentIndex(baseDir, relativeIndex, evidence, { requireScreenshots = false } = {}) {
   const indexPath = path.join(baseDir, relativeIndex);
   const index = JSON.parse(await readFile(indexPath, "utf8"));
@@ -772,6 +788,12 @@ async function main() {
   }
 
   if (browser && platform) {
+    try {
+      await verifyInterruptedRefund(regressionRequest, platform, browser);
+      addCheck("脚本中断", "passed", "保留已通过的检查和审批前证据，整体未完成");
+    } catch (error) {
+      addCheck("脚本中断", "failed", clip(error.message));
+    }
     try {
       await verifyRefundRows(regressionRequest, platform, browser, stack.demo);
       addCheck("多行回归", "passed", "每行独立重复两次，退款事件金额与输入一致，旧版单行请求保留复测范围，无效金额未提交");
