@@ -1,0 +1,271 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, createFileRoute } from '@tanstack/react-router'
+import { useState } from 'react'
+import { api, formatApiError, unwrap } from '@/api/client'
+import type { components } from '@/api/schema'
+import { CopyButton } from '@/components/copy-button'
+import { DiscoveryDraftForm } from '@/components/discovery-draft-form'
+import { ExplorationEvidence } from '@/components/exploration-evidence'
+import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { PageHeader } from '@/components/page-header'
+import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
+import { Spinner } from '@/components/ui/spinner'
+import { Textarea } from '@/components/ui/textarea'
+import {
+  latestReview,
+  reviewDecisionMeta,
+  reviewStatusMeta,
+  type ExplorationReview,
+  type ReviewDecision,
+} from '@/lib/exploration'
+import { formatMs, shortId } from '@/lib/format'
+
+type SaveExplorationReview = components['schemas']['SaveExplorationReview']
+
+export const Route = createFileRoute('/explorations/$explorationId')({
+  component: ExplorationDetailRoute,
+})
+
+function ExplorationDetailRoute() {
+  const { explorationId } = Route.useParams()
+  return <ExplorationDetailPage key={explorationId} explorationId={explorationId} />
+}
+
+function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `review-${crypto.randomUUID()}`
+  }
+  return `review-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+const REVIEW_OPTIONS: Array<{
+  decision: ReviewDecision
+  label: string
+  variant: 'destructive' | 'outline' | 'default'
+}> = [
+  { decision: 'REJECTED', label: '驳回', variant: 'destructive' },
+  { decision: 'NEEDS_EVIDENCE', label: '要求补证', variant: 'outline' },
+  { decision: 'CONFIRMED', label: '确认并生成草稿', variant: 'default' },
+]
+
+function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
+  const queryClient = useQueryClient()
+  const [reason, setReason] = useState('')
+  const [reasonError, setReasonError] = useState<string | null>(null)
+  const [reviewError, setReviewError] = useState<string | null>(null)
+  const [pendingDecision, setPendingDecision] = useState<ReviewDecision | null>(null)
+  const [draftVisible, setDraftVisible] = useState(true)
+
+  const explorationQuery = useQuery({
+    queryKey: ['explorations', explorationId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/explorations/{exploration_id}', {
+          params: { path: { exploration_id: explorationId } },
+        }),
+      ),
+    retry: false,
+  })
+
+  const exploration = explorationQuery.data
+  const reviews = exploration?.reviews ?? []
+  const latest = latestReview(reviews)
+  const confirmed = latest?.decision === 'CONFIRMED' ? latest : null
+
+  const saveReview = useMutation({
+    mutationFn: async ({ body }: { decision: ReviewDecision; body: SaveExplorationReview }) =>
+      unwrap(
+        await api.POST('/api/v1/explorations/{exploration_id}/reviews', {
+          params: {
+            path: { exploration_id: explorationId },
+            header: { 'Idempotency-Key': newIdempotencyKey() },
+          },
+          body,
+        }),
+      ),
+    onMutate: ({ decision }) => {
+      setPendingDecision(decision)
+      setReviewError(null)
+    },
+    onSuccess: async (_review, { decision, body }) => {
+      setReason((current) => (current.trim() === body.reason ? '' : current))
+      setDraftVisible(decision === 'CONFIRMED')
+      await queryClient.invalidateQueries({ queryKey: ['explorations', explorationId] })
+      await queryClient.invalidateQueries({ queryKey: ['explorations'], exact: false })
+    },
+    onError: (error) => {
+      setReviewError(formatApiError(error))
+    },
+    onSettled: () => {
+      setPendingDecision(null)
+    },
+  })
+
+  function submitReview(decision: ReviewDecision) {
+    const trimmed = reason.trim()
+    if (!trimmed) {
+      setReasonError('请填写复核理由后再提交')
+      document.getElementById('review-reason')?.focus()
+      return
+    }
+    setReasonError(null)
+    saveReview.mutate({ decision, body: { decision, reason: trimmed } })
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="探索复核"
+        description={
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs">{explorationId}</span>
+            <CopyButton value={explorationId} label="复制探索 ID" />
+            {latest && (
+              <StatusBadge meta={reviewDecisionMeta} code={latest.decision} />
+            )}
+          </span>
+        }
+        actions={
+          <>
+            <Button variant="outline" asChild>
+              <Link to="/explorations">返回探索记录</Link>
+            </Button>
+            <Button variant="outline" asChild>
+              <Link to="/runs">运行回归</Link>
+            </Button>
+          </>
+        }
+      />
+
+      {explorationQuery.isPending && <LoadingState />}
+      {explorationQuery.isError && (
+        <ErrorAlert
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void explorationQuery.refetch()}
+            >
+              重试
+            </Button>
+          }
+        >
+          加载失败：{formatApiError(explorationQuery.error)}
+        </ErrorAlert>
+      )}
+
+      {exploration && (
+        <>
+          <ExplorationEvidence exploration={exploration} />
+
+          <Card>
+            <CardHeader>
+              <CardTitle>人工复核</CardTitle>
+              <CardDescription>
+                原始探索记录不可改；复核只追加决定与理由。确认发现会生成可编辑草稿，但不等于批准发布要求。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-5">
+              <Field data-invalid={reasonError ? true : undefined}>
+                <FieldLabel htmlFor="review-reason">复核理由（必填）</FieldLabel>
+                <Textarea
+                  id="review-reason"
+                  value={reason}
+                  placeholder="说明为什么驳回、需要补充哪些证据，或确认了哪些事实与待验证假设"
+                  aria-invalid={reasonError ? true : undefined}
+                  onChange={(event) => {
+                    setReason(event.target.value)
+                    setReasonError(null)
+                    setReviewError(null)
+                  }}
+                />
+                <FieldDescription>
+                  复核决定追加在历史中，不会覆盖或删除已有探索内容。
+                </FieldDescription>
+                <FieldError>{reasonError}</FieldError>
+              </Field>
+              {reviewError && <ErrorAlert>保存复核失败：{reviewError}</ErrorAlert>}
+              <div className="flex flex-wrap items-center gap-2">
+                {REVIEW_OPTIONS.map((option) => {
+                  const pending = pendingDecision === option.decision
+                  return (
+                    <Button
+                      key={option.decision}
+                      type="button"
+                      variant={option.variant}
+                      disabled={pendingDecision !== null}
+                      onClick={() => submitReview(option.decision)}
+                    >
+                      {pending && <Spinner data-icon="inline-start" />}
+                      {pending ? '处理中…' : option.label}
+                    </Button>
+                  )
+                })}
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-medium">复核历史</h3>
+                  <Badge variant={reviewStatusMeta(latest).variant}>
+                    当前：{reviewStatusMeta(latest).label}
+                  </Badge>
+                </div>
+                {reviews.length === 0 ? (
+                  <EmptyState title="尚未复核" description="填写理由并选择驳回、补证或确认。" compact />
+                ) : (
+                  <ul className="flex flex-col gap-2">
+                    {[...reviews].reverse().map((review: ExplorationReview) => (
+                      <li key={review.id} className="rounded-lg border p-3">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          <StatusBadge meta={reviewDecisionMeta} code={review.decision} />
+                          <span className="font-mono">{shortId(review.id)}</span>
+                          <span>{formatMs(review.created_ms)}</span>
+                        </div>
+                        <p className="mt-2 whitespace-pre-wrap text-sm">{review.reason}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {confirmed && draftVisible && (
+            <DiscoveryDraftForm
+              key={confirmed.id}
+              exploration={exploration}
+              review={confirmed}
+              onCancel={() => setDraftVisible(false)}
+            />
+          )}
+          {confirmed && !draftVisible && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex flex-wrap items-center gap-2">
+                  任务草稿已折叠
+                  <Badge variant="success">已确认</Badge>
+                </CardTitle>
+                <CardDescription>
+                  取消编辑没有创建版本。可随时继续编辑草稿，或到测试集页为已有任务追加新版本。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                <Button type="button" onClick={() => setDraftVisible(true)}>
+                  继续编辑草稿
+                </Button>
+                <Button variant="outline" asChild>
+                  <Link to="/suites">已有任务追加版本</Link>
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

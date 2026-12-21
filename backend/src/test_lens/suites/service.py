@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from test_lens.exploration.models import ExplorationModel, ExplorationReviewModel
+from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory, is_lock_error, set_lock_timeout
 from test_lens.shared.errors import ApiError, CompileError
 from test_lens.suites.compiler import validate_suite
 from test_lens.suites.models import SuiteModel, SuiteVersionModel
 from test_lens.suites.schemas import (
+    ExecutionBinding,
     SaveSuiteVersion,
     SuiteDetail,
     SuiteList,
@@ -18,6 +23,7 @@ from test_lens.suites.schemas import (
     SuiteVersion,
     SuiteVersionRef,
     SuiteVersionSummary,
+    VersionSource,
 )
 
 
@@ -25,8 +31,95 @@ def _translate_compile_error(exc: CompileError) -> ApiError:
     return ApiError(422, exc.code, exc.message, exc.field)
 
 
-async def save_suite_version(suite_id: str, payload: SaveSuiteVersion) -> SuiteVersionRef:
+def _source_of(row: SuiteVersionModel) -> VersionSource | None:
+    if row.source_exploration_id is None or row.source_review_id is None:
+        return None
+    return VersionSource(
+        exploration_id=row.source_exploration_id,
+        review_id=row.source_review_id,
+    )
+
+
+async def _validate_discovery_source(
+    session, payload: SaveSuiteVersion, spec: dict[str, Any]
+) -> None:
+    source = payload.source
+    if source is None:
+        return
+    exploration = await session.get(ExplorationModel, source.exploration_id)
+    if exploration is None:
+        raise ApiError(422, "INVALID_REFERENCE", "探索记录不存在", "source.exploration_id")
+    review = await session.get(ExplorationReviewModel, source.review_id)
+    if review is None or review.exploration_id != source.exploration_id:
+        raise ApiError(422, "INVALID_REFERENCE", "复核记录不存在", "source.review_id")
+    latest_id = await session.scalar(
+        select(ExplorationReviewModel.id)
+        .where(ExplorationReviewModel.exploration_id == source.exploration_id)
+        .order_by(ExplorationReviewModel.created_ms.desc(), ExplorationReviewModel.id.desc())
+        .limit(1)
+    )
+    if review.decision != "CONFIRMED" or latest_id != review.id:
+        raise ApiError(
+            409,
+            "REVIEW_NOT_CONFIRMED",
+            "只有最新的确认复核才能生成任务版本",
+            "source.review_id",
+        )
+    goal = spec.get("goal")
+    if not isinstance(goal, str) or not goal.strip():
+        raise ApiError(422, "VALIDATION_ERROR", "从发现发布时必须明确任务目标", "spec.goal")
+    if payload.spec.execution_binding is None:
+        raise ApiError(
+            422, "VALIDATION_ERROR", "从发现发布时必须选择受信任执行绑定", "spec.execution_binding"
+        )
+    binding = payload.spec.execution_binding
+    for case in payload.spec.cases:
+        has_steps = len(case.steps) > 0
+        has_sources = len(case.sources) > 0
+        if binding is ExecutionBinding.EXTERNAL_SOURCES and (has_steps or not has_sources):
+            raise ApiError(
+                422,
+                "VALIDATION_ERROR",
+                "用例必须声明外部事实来源以匹配执行绑定",
+                "spec.execution_binding",
+            )
+        if binding is ExecutionBinding.STEPS and not has_steps:
+            raise ApiError(
+                422,
+                "VALIDATION_ERROR",
+                "用例必须声明已注册执行步骤以匹配执行绑定",
+                "spec.execution_binding",
+            )
+
+
+async def _replay_version(session, key: str, request_sha: str) -> SuiteVersionRef | None:
+    row = (
+        await session.execute(select(SuiteVersionModel).where(SuiteVersionModel.request_key == key))
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    if row.request_sha != request_sha:
+        raise ApiError(
+            409,
+            "IDEMPOTENCY_CONFLICT",
+            "幂等键已被不同请求使用",
+            "Idempotency-Key",
+        )
+    return SuiteVersionRef(id=row.suite_id, version=row.version)
+
+
+async def save_suite_version(
+    suite_id: str, payload: SaveSuiteVersion, idempotency_key: str | None = None
+) -> SuiteVersionRef:
     spec = payload.spec.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    request_sha = canonical_sha(
+        {"suite_id": suite_id, **payload.model_dump(mode="json", by_alias=True)}
+    )
+    if idempotency_key is not None:
+        async with async_session_factory() as session:
+            replayed = await _replay_version(session, idempotency_key, request_sha)
+        if replayed is not None:
+            return replayed
     try:
         validate_suite(spec)
     except CompileError as exc:
@@ -40,6 +133,11 @@ async def save_suite_version(suite_id: str, payload: SaveSuiteVersion) -> SuiteV
                     text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                     {"key": f"suite:{suite_id}"},
                 )
+                if idempotency_key is not None:
+                    replayed = await _replay_version(session, idempotency_key, request_sha)
+                    if replayed is not None:
+                        return replayed
+                await _validate_discovery_source(session, payload, spec)
                 current = await session.scalar(
                     text(
                         "SELECT COALESCE(MAX(version), 0) FROM suite_versions WHERE suite_id = :id"
@@ -60,11 +158,22 @@ async def save_suite_version(suite_id: str, payload: SaveSuiteVersion) -> SuiteV
                         version=version,
                         name=spec["name"],
                         spec=spec,
+                        source_exploration_id=(
+                            payload.source.exploration_id if payload.source else None
+                        ),
+                        source_review_id=payload.source.review_id if payload.source else None,
+                        request_key=idempotency_key,
+                        request_sha=request_sha if idempotency_key is not None else None,
                         created_ms=created,
                     )
                 )
                 await session.flush()
     except IntegrityError as exc:
+        if idempotency_key is not None:
+            async with async_session_factory() as session:
+                replayed = await _replay_version(session, idempotency_key, request_sha)
+            if replayed is not None:
+                return replayed
         raise ApiError(409, "VERSION_CONFLICT", "测试集已被更新", "expected_version") from exc
     except DBAPIError as exc:
         if is_lock_error(exc):
@@ -134,6 +243,7 @@ async def get_suite(suite_id: str) -> SuiteDetail:
                 name=row.name,
                 created_ms=row.created_ms,
                 case_count=len(row.spec.get("cases", [])),
+                source=_source_of(row),
             )
             for row in versions
         ],
@@ -149,5 +259,6 @@ async def get_suite_version(suite_id: str, version: int) -> SuiteVersion:
         id=row.suite_id,
         version=row.version,
         spec=row.spec,
+        source=_source_of(row),
         created_ms=row.created_ms,
     )

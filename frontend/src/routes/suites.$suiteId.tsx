@@ -170,6 +170,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
                     <TableHead>版本</TableHead>
                     <TableHead>名称</TableHead>
                     <TableHead>用例数</TableHead>
+                    <TableHead>来源</TableHead>
                     <TableHead>创建时间</TableHead>
                     <TableHead className="text-right">操作</TableHead>
                   </TableRow>
@@ -205,6 +206,24 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
                           </TableCell>
                           <TableCell>{version.name}</TableCell>
                           <TableCell>{version.case_count}</TableCell>
+                          <TableCell className="whitespace-normal text-xs">
+                            {version.source ? (
+                              <span className="flex flex-col gap-0.5">
+                                <Link
+                                  to="/explorations/$explorationId"
+                                  params={{ explorationId: version.source.exploration_id }}
+                                  className="font-mono underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                >
+                                  探索 {version.source.exploration_id}
+                                </Link>
+                                <span className="font-mono text-muted-foreground">
+                                  复核 {version.source.review_id}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">手动编辑</span>
+                            )}
+                          </TableCell>
                           <TableCell className="text-muted-foreground">
                             {formatMs(version.created_ms)}
                           </TableCell>
@@ -225,7 +244,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
                         </TableRow>
                         {isSelected && (
                           <TableRow className="hover:bg-transparent">
-                            <TableCell colSpan={5} className="whitespace-normal bg-muted/30 p-0">
+                            <TableCell colSpan={6} className="whitespace-normal bg-muted/30 p-0">
                               <div className="flex flex-col gap-2 p-4">
                                 <div className="flex items-center justify-between gap-3">
                                   <div className="flex items-baseline gap-2">
@@ -378,11 +397,25 @@ function SuiteVersionForm({
               {saveVersion.isPending && <Spinner data-icon="inline-start" />}
               {saveVersion.isPending ? '提交中…' : '保存新版本'}
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setSpecJson(JSON.stringify(initialSpec, null, 2))
+                setSpecError(null)
+                setFormError(null)
+              }}
+            >
+              撤销编辑
+            </Button>
             {savedVersion !== null && (
               <span className="text-sm text-muted-foreground">
                 已保存 <span className="font-mono">{suiteId} v{savedVersion}</span>
               </span>
             )}
+            <span className="text-xs text-muted-foreground">
+              撤销编辑不会创建版本；保存后才会追加不可变版本。
+            </span>
           </div>
         </form>
         {formError && (

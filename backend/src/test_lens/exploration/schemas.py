@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -29,6 +30,23 @@ class SaveExploration(StrictModel):
         return value
 
 
+class ExplorationListItem(StrictModel):
+    id: IdStr
+    url: str
+    goal: str
+    stop_reason: str
+    sources: list[str]
+    steps_count: int = Field(ge=0)
+    missing_evidence_count: int = Field(ge=0)
+    latest_review: ExplorationReview | None = None
+    created_ms: int = Field(ge=0)
+
+
+class ExplorationList(StrictModel):
+    items: list[ExplorationListItem]
+    total: int = Field(ge=0)
+
+
 class Exploration(StrictModel):
     id: IdStr
     url: str
@@ -37,4 +55,32 @@ class Exploration(StrictModel):
     sources: list[str]
     steps: list[Evidence]
     missing_evidence: list[str]
+    reviews: list[ExplorationReview] = Field(default_factory=list)
+    created_ms: int = Field(ge=0)
+
+
+class ReviewDecision(StrEnum):
+    REJECTED = "REJECTED"
+    NEEDS_EVIDENCE = "NEEDS_EVIDENCE"
+    CONFIRMED = "CONFIRMED"
+
+
+class SaveExplorationReview(StrictModel):
+    decision: ReviewDecision
+    reason: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("复核理由不能为空")
+        return trimmed
+
+
+class ExplorationReview(StrictModel):
+    id: IdStr
+    exploration_id: IdStr
+    decision: ReviewDecision
+    reason: str
     created_ms: int = Field(ge=0)

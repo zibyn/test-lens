@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, StrictInt, model_validator
@@ -71,14 +72,27 @@ class Case(StrictModel):
     checks: list[Check] = Field(min_length=1, max_length=50)
 
 
+class ExecutionBinding(StrEnum):
+    STEPS = "steps"
+    EXTERNAL_SOURCES = "external_sources"
+
+
+class VersionSource(StrictModel):
+    exploration_id: IdStr
+    review_id: IdStr
+
+
 class SuiteDefinition(StrictModel):
     name: str = Field(min_length=1)
+    goal: str | None = Field(default=None, min_length=1, max_length=4000)
+    execution_binding: ExecutionBinding | None = None
     cases: list[Case] = Field(min_length=1, max_length=1000)
 
 
 class SaveSuiteVersion(StrictModel):
     expected_version: int = Field(ge=0)
     spec: SuiteDefinition
+    source: VersionSource | None = None
 
 
 class SuiteVersionRef(StrictModel):
@@ -103,6 +117,7 @@ class SuiteVersionSummary(StrictModel):
     name: str = Field(min_length=1)
     created_ms: int = Field(ge=0)
     case_count: int = Field(ge=0)
+    source: VersionSource | None = None
 
 
 class SuiteDetail(StrictModel):
@@ -117,4 +132,5 @@ class SuiteVersion(StrictModel):
     id: IdStr
     version: int = Field(ge=1)
     spec: SuiteDefinition
+    source: VersionSource | None = None
     created_ms: int = Field(ge=0)

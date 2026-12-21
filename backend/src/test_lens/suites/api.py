@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, status
+from fastapi import APIRouter, Header, Path, Query, status
 
 from test_lens.api.common import ERROR_RESPONSE, StrictAPIRoute
 from test_lens.shared.schemas import ID_PATTERN
@@ -26,8 +26,12 @@ router = APIRouter(route_class=StrictAPIRoute, responses=ERROR_RESPONSE)
 async def save_suite_version(
     suite_id: Annotated[str, Path(pattern=ID_PATTERN)],
     payload: SaveSuiteVersion,
+    idempotency_key: Annotated[
+        str | None,
+        Header(alias="Idempotency-Key", min_length=8, max_length=128),
+    ] = None,
 ) -> SuiteVersionRef:
-    return await service.save_suite_version(suite_id, payload)
+    return await service.save_suite_version(suite_id, payload, idempotency_key)
 
 
 @router.get("/suites", response_model=SuiteList)

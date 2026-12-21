@@ -13,10 +13,13 @@ from conftest import (
 )
 from httpx import AsyncClient
 from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from test_lens.config import settings
 from test_lens.execution.heartbeat import HEARTBEAT_KEY
 from test_lens.execution.worker import drain_run
+from test_lens.shared.db import engine
 from test_lens.suites.registry import registry
 
 
@@ -1335,3 +1338,286 @@ async def test_evidence_comparability(client: AsyncClient) -> None:
     assert mismatch.status_code == 422
     assert mismatch.json()["code"] == "BASIS_MISMATCH"
     assert "样本" in mismatch.json()["message"] or "rows" in mismatch.json()["message"]
+
+
+async def test_discovery_review_to_version(client: AsyncClient) -> None:
+    exploration_body = {
+        "url": "http://127.0.0.1:9/orders",
+        "goal": "找到订单的退款入口，并确认 1,000 元时的审批要求",
+        "stop_reason": "goal_not_reached",
+        "steps": [
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/orders",
+                "observed_at_ms": 1760000001000,
+                "facts": {"action": "open_orders", "path": "/orders"},
+                "attachment_ref": "shot-001",
+            },
+            {
+                "source": "agent",
+                "step": 2,
+                "object": "/orders",
+                "observed_at_ms": 1760000002000,
+                "facts": {
+                    "action": "finish",
+                    "goal_reached": False,
+                    "goal_basis": "更多菜单未展开",
+                },
+                "attachment_ref": None,
+                "missing_reason": "截图不可用",
+            },
+        ],
+        "missing_evidence": ["移动端截图"],
+    }
+    created = await client.post(
+        "/api/v1/explorations",
+        json=exploration_body,
+        headers={"Idempotency-Key": "discovery-exp-001"},
+    )
+    assert created.status_code == 201, created.text
+    exploration = created.json()
+
+    rejected = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "REJECTED", "reason": "先补充展开菜单后的截图"},
+        headers={"Idempotency-Key": "discovery-reject-001"},
+    )
+    assert rejected.status_code == 201, rejected.text
+    reject_review = rejected.json()
+    assert reject_review["exploration_id"] == exploration["id"]
+    assert reject_review["decision"] == "REJECTED"
+    assert reject_review["reason"] == "先补充展开菜单后的截图"
+    assert reject_review["id"].startswith("rev_")
+
+    fetched = await client.get(f"/api/v1/explorations/{exploration['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["steps"] == exploration["steps"]
+    assert fetched.json()["goal"] == exploration["goal"]
+    assert fetched.json()["reviews"] == [reject_review]
+
+    confirmed = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "确认退款入口在折叠菜单中，补证后跟进"},
+        headers={"Idempotency-Key": "discovery-confirm-001"},
+    )
+    assert confirmed.status_code == 201, confirmed.text
+    confirm_review = confirmed.json()
+    assert confirm_review["decision"] == "CONFIRMED"
+    assert confirm_review["id"] != reject_review["id"]
+    replay_confirm = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "确认退款入口在折叠菜单中，补证后跟进"},
+        headers={"Idempotency-Key": "discovery-confirm-001"},
+    )
+    assert replay_confirm.status_code == 201
+    assert replay_confirm.json() == confirm_review
+    review_conflict = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "换个理由"},
+        headers={"Idempotency-Key": "discovery-confirm-001"},
+    )
+    assert review_conflict.status_code == 409
+    assert review_conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+
+    after_review = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    assert after_review["steps"] == exploration["steps"]
+    assert [item["decision"] for item in after_review["reviews"]] == ["REJECTED", "CONFIRMED"]
+
+    def discovery_spec() -> dict[str, Any]:
+        return {
+            "name": "退款审批入口回归",
+            "goal": "确认金额达到 1000 元时，审批前不得发款，审批后最多发款一次",
+            "execution_binding": "external_sources",
+            "cases": [
+                {
+                    "id": "refund_entry",
+                    "name": "退款入口与审批",
+                    "rows": [
+                        {
+                            "id": "threshold",
+                            "values": {"before_issued": 0, "after_issued": 1},
+                        }
+                    ],
+                    "sources": {
+                        "before": {"issued_count": "int"},
+                        "after": {"issued_count": "int"},
+                    },
+                    "checks": [
+                        {
+                            "id": "before_no_issue",
+                            "actual": "facts.before.issued_count",
+                            "op": "eq",
+                            "expected": {"$": "row.before_issued"},
+                            "block": True,
+                        },
+                        {
+                            "id": "after_issued_once",
+                            "actual": "facts.after.issued_count",
+                            "op": "eq",
+                            "expected": {"$": "row.after_issued"},
+                            "block": True,
+                        },
+                    ],
+                }
+            ],
+        }
+
+    # Confirming a discovery does not publish a task version by itself.
+    assert (await client.get("/api/v1/suites/refund-review")).status_code == 404
+
+    source = {"exploration_id": exploration["id"], "review_id": reject_review["id"]}
+    not_confirmed = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={"expected_version": 0, "spec": discovery_spec(), "source": source},
+    )
+    assert not_confirmed.status_code == 409, not_confirmed.text
+    assert not_confirmed.json()["code"] == "REVIEW_NOT_CONFIRMED"
+    assert not_confirmed.json()["field"] == "source.review_id"
+
+    confirmed_source = {
+        "exploration_id": exploration["id"],
+        "review_id": confirm_review["id"],
+    }
+    missing_goal_spec = discovery_spec()
+    del missing_goal_spec["goal"]
+    missing_goal = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={
+            "expected_version": 0,
+            "spec": missing_goal_spec,
+            "source": confirmed_source,
+        },
+    )
+    assert missing_goal.status_code == 422, missing_goal.text
+    assert missing_goal.json()["code"] == "VALIDATION_ERROR"
+    assert missing_goal.json()["field"] == "spec.goal"
+
+    missing_binding = discovery_spec()
+    del missing_binding["execution_binding"]
+    missing_binding_res = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={
+            "expected_version": 0,
+            "spec": missing_binding,
+            "source": confirmed_source,
+        },
+    )
+    assert missing_binding_res.status_code == 422, missing_binding_res.text
+    assert missing_binding_res.json()["field"] == "spec.execution_binding"
+
+    mismatched_binding = discovery_spec()
+    mismatched_binding["execution_binding"] = "steps"
+    mismatch_res = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={
+            "expected_version": 0,
+            "spec": mismatched_binding,
+            "source": confirmed_source,
+        },
+    )
+    assert mismatch_res.status_code == 422, mismatch_res.text
+    assert mismatch_res.json()["field"] == "spec.execution_binding"
+
+    publish_body = {
+        "expected_version": 0,
+        "spec": discovery_spec(),
+        "source": confirmed_source,
+    }
+    published = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json=publish_body,
+        headers={"Idempotency-Key": "discovery-publish-001"},
+    )
+    assert published.status_code == 201, published.text
+    assert published.json() == {"id": "refund-review", "version": 1}
+    replayed_publish = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json=publish_body,
+        headers={"Idempotency-Key": "discovery-publish-001"},
+    )
+    assert replayed_publish.status_code == 201
+    assert replayed_publish.json() == published.json()
+    publish_conflict = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={**publish_body, "spec": {**discovery_spec(), "name": "换一个名称"}},
+        headers={"Idempotency-Key": "discovery-publish-001"},
+    )
+    assert publish_conflict.status_code == 409
+    assert publish_conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+    stale = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json=publish_body,
+    )
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "VERSION_CONFLICT"
+    assert stale.json()["field"] == "expected_version"
+
+    version = (await client.get("/api/v1/suites/refund-review/versions/1")).json()
+    assert version["source"] == confirmed_source
+    assert version["spec"]["goal"] == discovery_spec()["goal"]
+    assert version["spec"]["execution_binding"] == "external_sources"
+    assert version["spec"]["cases"] == discovery_spec()["cases"]
+    suite_detail = (await client.get("/api/v1/suites/refund-review")).json()
+    assert suite_detail["versions"][0]["source"] == confirmed_source
+
+    # The original exploration record remains unchanged after publishing.
+    final_exploration = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    assert final_exploration["steps"] == exploration["steps"]
+    assert final_exploration["missing_evidence"] == exploration["missing_evidence"]
+    assert final_exploration["goal"] == exploration["goal"]
+
+    listed = (await client.get("/api/v1/explorations")).json()
+    assert listed["total"] == 1
+    listed_item = listed["items"][0]
+    assert listed_item["id"] == exploration["id"]
+    assert listed_item["url"] == exploration["url"]
+    assert listed_item["goal"] == exploration["goal"]
+    assert listed_item["stop_reason"] == exploration["stop_reason"]
+    assert listed_item["sources"] == ["ui", "agent"]
+    assert listed_item["steps_count"] == 2
+    assert listed_item["missing_evidence_count"] == 1
+    assert listed_item["latest_review"] == confirm_review
+
+    # Existing task can be edited directly into a new manual version.
+    edited_spec = discovery_spec()
+    edited_spec["name"] = "退款审批入口回归 v2"
+    manual = await client.post(
+        "/api/v1/suites/refund-review/versions",
+        json={"expected_version": 1, "spec": edited_spec},
+    )
+    assert manual.status_code == 201, manual.text
+    assert manual.json() == {"id": "refund-review", "version": 2}
+    manual_version = (await client.get("/api/v1/suites/refund-review/versions/2")).json()
+    assert manual_version["source"] is None
+    assert manual_version["spec"]["goal"] == edited_spec["goal"]
+    history = (await client.get("/api/v1/suites/refund-review")).json()
+    assert [(v["version"], v["source"]) for v in history["versions"]] == [
+        (2, None),
+        (1, confirmed_source),
+    ]
+
+    # Review decisions are append-only; the original record cannot be rewritten.
+    async with engine.connect() as conn:
+        before_count = await conn.scalar(
+            text("SELECT count(*) FROM exploration_reviews WHERE exploration_id = :id"),
+            {"id": exploration["id"]},
+        )
+    assert before_count == 2
+    for statement in (
+        "UPDATE exploration_reviews SET reason = '改写' WHERE id = :id",
+        "DELETE FROM exploration_reviews WHERE id = :id",
+    ):
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(statement), {"id": confirm_review["id"]})
+        except DBAPIError:
+            pass
+        else:
+            raise AssertionError("exploration review must be immutable")
+    async with engine.connect() as conn:
+        after_count = await conn.scalar(
+            text("SELECT count(*) FROM exploration_reviews WHERE exploration_id = :id"),
+            {"id": exploration["id"]},
+        )
+    assert after_count == 2

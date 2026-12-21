@@ -14,8 +14,10 @@ import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
+import { RetestRequest } from '@/components/retest-request'
 import { RunLink } from '@/components/run-link'
 import { StatusBadge } from '@/components/status-badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -61,6 +63,7 @@ import {
   sourceLabel,
   trialStateMeta,
   verdictMeta,
+  type Run,
   type Stability,
   type Verdict,
 } from '@/lib/run-status'
@@ -431,9 +434,9 @@ function RunDetailPage({ runId }: { runId: string }) {
 
           <Card>
             <CardHeader>
-              <CardTitle>结果汇总</CardTitle>
+              <CardTitle>单次报告与封存结果</CardTitle>
               <CardDescription>
-                运行封存后展示发布结论、指标汇总与评分；对比需在基线对比中选择基线。
+                单次报告封存结果与基线对比结论分别标注；指标汇总与评分来自本次运行快照。
               </CardDescription>
               {summaryQuery.data && (
                 <CardAction>
@@ -443,7 +446,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                         href={`/api/v1/runs/${safeRunId}/reports/test`}
                         download={`${runId}-test-report.md`}
                       >
-                        下载测试报告
+                        下载测试报告（单次）
                         <DownloadIcon data-icon="inline-end" />
                       </a>
                     </Button>
@@ -452,7 +455,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                         href={`/api/v1/runs/${safeRunId}/reports/analysis`}
                         download={`${runId}-analysis-report.md`}
                       >
-                        下载分析报告
+                        下载分析报告（单次）
                         <DownloadIcon data-icon="inline-end" />
                       </a>
                     </Button>
@@ -541,7 +544,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                   <ErrorAlert>对比失败：{formatApiError(compareMutation.error)}</ErrorAlert>
                 )}
                 {compareMutation.data && (
-                  <ComparisonView result={compareMutation.data} />
+                  <ComparisonView result={compareMutation.data} run={run} />
                 )}
               </CardContent>
             </Card>
@@ -806,7 +809,7 @@ function RowStateValue({ value }: { value: Stability }) {
 
 function GateBadge({
   gate,
-  label = '本次封存结论',
+  label = '本次封存结论（单次报告）',
 }: {
   gate: GateDecision
   label?: string
@@ -841,8 +844,10 @@ function RowCountSummary({
 
 function ComparisonView({
   result,
+  run,
 }: {
   result: components['schemas']['CompareResult']
+  run: Run
 }) {
   const { comparison, sealed_decision, comparison_decision } = result
   const evidence = comparison.rule_evidence
@@ -853,10 +858,18 @@ function ComparisonView({
           与基线 <RunLink runId={comparison.basis_run_id} /> 对比
         </div>
         <div className="flex flex-wrap items-center gap-4">
-          <GateBadge gate={sealed_decision} label="本次封存结论" />
-          <GateBadge gate={comparison_decision} label="基线对比结论" />
+          <GateBadge gate={sealed_decision} label="本次封存结论（单次报告）" />
+          <GateBadge gate={comparison_decision} label="基线对比结论（对照基线）" />
         </div>
       </div>
+      {run.selection.kind !== 'all' && (
+        <Alert>
+          <AlertTitle>局部复测范围</AlertTitle>
+          <AlertDescription>
+            本次运行只覆盖局部范围；局部复测通过后仍需全量回归，也不能与全量基线直接比较。
+          </AlertDescription>
+        </Alert>
+      )}
       {comparison.changes.length === 0 ? (
         <EmptyState title="无行级计数变化" compact />
       ) : (
@@ -865,6 +878,7 @@ function ComparisonView({
             <TableRow>
               <TableHead>用例</TableHead>
               <TableHead>行</TableHead>
+              <TableHead>通过变化</TableHead>
               <TableHead>基线稳定性</TableHead>
               <TableHead>当前稳定性</TableHead>
               <TableHead>基线计数</TableHead>
@@ -876,6 +890,10 @@ function ComparisonView({
               <TableRow key={`${change.case_id}:${change.row_id}`}>
                 <TableCell className="font-mono text-xs">{change.case_id}</TableCell>
                 <TableCell className="font-mono text-xs">{change.row_id}</TableCell>
+                <TableCell className="whitespace-nowrap font-medium tabular-nums">
+                  {change.before_counts.passed}/{change.before_counts.planned} →{' '}
+                  {change.after_counts.passed}/{change.after_counts.planned}
+                </TableCell>
                 <TableCell>
                   <RowStateValue value={change.before} />
                 </TableCell>
@@ -895,43 +913,64 @@ function ComparisonView({
       )}
       {evidence.length > 0 ? (
         <div className="flex flex-col gap-2">
-          <div className="text-sm font-medium">规则与证据索引</div>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>侧</TableHead>
-                <TableHead>规则</TableHead>
-                <TableHead>样本</TableHead>
-                <TableHead>试验</TableHead>
-                <TableHead>来源</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {evidence.map((entry, index) => (
-                <TableRow
-                  key={`${entry.side}:${entry.trial_id}:${entry.check_id}:${index}`}
-                >
-                  <TableCell className="text-xs">
-                    {entry.side === 'candidate' ? '候选' : '基线'}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {entry.check_id}（{entry.status}）
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {entry.case_id}/{entry.row_id}#{entry.rep}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {shortId(entry.trial_id)}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {entry.source_id || entry.sources.join('、') || '无'}
-                  </TableCell>
+          <div className="text-sm font-medium">规则与证据定位（每次失败与缺证）</div>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>侧</TableHead>
+                  <TableHead>规则与判定</TableHead>
+                  <TableHead>样本</TableHead>
+                  <TableHead>试验</TableHead>
+                  <TableHead>实际 / 预期</TableHead>
+                  <TableHead>定位</TableHead>
+                  <TableHead>来源与附件</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {evidence.map((entry, index) => (
+                  <TableRow
+                    key={`${entry.side}:${entry.trial_id}:${entry.check_id}:${index}`}
+                  >
+                    <TableCell className="text-xs">
+                      {entry.side === 'candidate' ? '候选' : '基线'}
+                    </TableCell>
+                    <TableCell className="whitespace-normal font-mono text-xs">
+                      {entry.check_id}（{entry.status}）
+                      {entry.reason ? (
+                        <span className="block text-muted-foreground">{entry.reason}</span>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {entry.case_id}/{entry.row_id}#{entry.rep}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {shortId(entry.trial_id)}
+                    </TableCell>
+                    <TableCell className="whitespace-normal break-all font-mono text-xs">
+                      实际 {formatValue(entry.actual)}；预期 {formatValue(entry.expected)}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs">
+                      {entry.blocking ? '阻断' : '非阻断'}
+                      {entry.first_failure ? ' · 首次违反' : ''}
+                      {entry.first_unknown ? ' · 首次缺证' : ''}
+                    </TableCell>
+                    <TableCell className="whitespace-normal text-xs">
+                      {entry.source_id || entry.sources.join('、') || '无'}
+                      {entry.artifact_ids.length > 0 && (
+                        <span className="block font-mono text-muted-foreground">
+                          附件 {entry.artifact_ids.join('、')}
+                        </span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </div>
       ) : null}
+      <RetestRequest run={run} result={result} />
     </div>
   )
 }
