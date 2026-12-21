@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "kind": "regression",
+  "approved_task": {
+    "system_id": "browser-demo",
+    "build": "v1",
+    "suite_id": "refund-browser",
+    "suite_version": 1,
+    "case_id": "refund",
+    "row_id": "threshold",
+    "repeats": 1
+  },
+  "target": {
+    "url": "http://127.0.0.1:4310/orders",
+    "authorized_origins": ["http://127.0.0.1:4310"],
+    "audit_origin": "http://127.0.0.1:4310",
+    "reset_url": "http://127.0.0.1:4310/__admin/reset",
+    "cleanup_url": "http://127.0.0.1:4310/__admin/cleanup"
+  },
+  "policy": {
+    "budget": {
+      "max_steps": 30,
+      "max_duration_ms": 120000
+    },
+    "authorized_grants": ["fill_refund", "submit_refund", "approve_refund"]
+  },
+  "script": "examples/refund-regression.js"
+}

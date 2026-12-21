@@ -1,0 +1,61 @@
+{
+  "name": "构建登记回查",
+  "cases": [
+    {
+      "id": "build_check",
+      "name": "构建登记回查",
+      "rows": [
+        {
+          "id": "new_build",
+          "values": {
+            "before_count": 0,
+            "after_count": 1,
+            "exists": true,
+            "build": "b1"
+          }
+        }
+      ],
+      "sources": {
+        "before": {"count": "int", "exists": "bool"},
+        "after": {"count": "int", "exists": "bool", "build": "str"}
+      },
+      "checks": [
+        {
+          "id": "before_not_registered",
+          "actual": "facts.before.exists",
+          "op": "eq",
+          "expected": false,
+          "block": true
+        },
+        {
+          "id": "before_count",
+          "actual": "facts.before.count",
+          "op": "eq",
+          "expected": {"$": "row.before_count"},
+          "block": true
+        },
+        {
+          "id": "after_registered",
+          "actual": "facts.after.exists",
+          "op": "eq",
+          "expected": {"$": "row.exists"},
+          "block": true
+        },
+        {
+          "id": "after_count",
+          "actual": "facts.after.count",
+          "op": "eq",
+          "expected": {"$": "row.after_count"},
+          "block": true
+        },
+        {
+          "id": "after_build",
+          "actual": "facts.after.build",
+          "op": "eq",
+          "expected": {"$": "row.build"},
+          "block": true
+        }
+      ]
+    }
+  ]
+}

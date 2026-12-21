@@ -17,6 +17,7 @@
 - **评测结果**：纯函数判定、评分与汇总（指标版本 `metric_version = "v1"`），`TrialResult` 与 `Observation` 独立存储
 - **对比与报告**：对比基于显式基线计算 `Delta`；默认门禁策略 `v1` 复现原结论规则；运行封存时原子写入结构化汇总、门禁结论与双份 Markdown 报告
 - **前端**：被测系统（含构建历史）、运行环境、测试集（含版本历史）、实时运行创建、独立导入入口、运行详情（汇总、门禁结论、基线对比、试验详情、报告下载）
+- **浏览器执行入口**：项目侧 `runner/` 使用 Playwright 在隔离浏览器中探索授权站点（受限模型、动作授权与预算）、执行已审核项目脚本并回查只读审计事实，再通过 01 的探索/导入接口交付结果；`examples/` 提供可重置退款演示站点与第二项目构建登记示例
 - **健康检查**：`/api/health` 并行探测 PostgreSQL、Redis、RustFS
 
 ## 架构
@@ -100,7 +101,22 @@ make up                   # 构建并启动 backend / worker / frontend 及依�
 | `make lint` | 后端 ruff + 前端 oxlint |
 | `make typecheck` | 后端 ty + 前端 tsc |
 | `make openapi` | 后端导出 `openapi.json` 并刷新前端 `schema.d.ts` |
+| `make verify-browser` | 动作策略测试、真实浏览器边界/隔离、无模型脚本回归、真实模型探索与第二项目隔离验收；缺少环境或模型时明确显示未验证并返回非零退出码 |
 | `make up` / `make down` / `make logs` | 全容器构建启动 / 停止 / 查看日志 |
+
+## 浏览器执行验收
+
+`make install` 会安装 `runner/` 的 Playwright 依赖。先启动 `make infra`，并确保有一个包含 01 接口的本地 API（如 `make dev-api`；验收脚本找不到时会用当前后端代码启动临时隔离 API，不改动已有容器或数据）。
+
+```bash
+make verify-browser
+node runner/bin/explore.js --request examples/explore-refund.json
+node runner/bin/regression.js --request examples/refund-regression.json
+```
+
+- 真实模型探索使用配置好的 `claude` CLI（可用 `TEST_LENS_MODEL_COMMAND` 指定授权模型命令）；未配置授权环境时该项显示“未验证”，其余动作策略、边界与无模型脚本回归仍会实际执行。
+- 演示站点可用 `node examples/demo-site/server.js` 启动在 `http://127.0.0.1:4310`，外部跟踪器在 `4311`；回归与探索结果保存在 `runner/.runs/`，平台只接收有限结构化证据与本地附件引用。
+- 回归请求文件需写明已审核任务（系统、构建、测试集版本、用例行）与项目内脚本，未审批的探索记录不会被当作可执行脚本。
 
 ## API 一览
 
@@ -152,6 +168,8 @@ frontend/
   src/routes/          TanStack Router 文件路由（概览、被测系统、运行环境、测试集、运行、导入评测、运行详情）
   src/api/             openapi-fetch 客户端与生成的 schema.d.ts
   src/components/ui/   shadcn/ui 组件
+runner/                项目侧浏览器执行器（Playwright、动作策略、探索/回归 CLI、验收脚本）
+examples/              可重置退款演示站点（含只读审计接口）、回归脚本与第二项目示例
 docs/architecture.md   架构、选型与实现说明
 docs/domain-design.md  领域设计
 compose.yaml           postgres / redis / rustfs / backend / worker / frontend

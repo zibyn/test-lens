@@ -1,0 +1,147 @@
+// Minimal client for the Test Lens v1 API (ticket 01 contracts).
+const DEFAULT_TIMEOUT_MS = 20_000;
+
+export class PlatformError extends Error {
+  constructor(message, status, code) {
+    super(message);
+    this.name = "PlatformError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class PlatformClient {
+  constructor(baseUrl = "http://localhost:8010") {
+    this.baseUrl = String(baseUrl).replace(/\/+$/, "");
+  }
+
+  async request(method, pathname, { body, headers = {}, expect = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+    const init = {
+      method,
+      headers: { Accept: "application/json", ...headers },
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    if (body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(`${this.baseUrl}${pathname}`, init);
+    } catch (error) {
+      throw new PlatformError(`平台接口不可达 (${method} ${pathname}): ${error.message}`, 0, "NETWORK_ERROR");
+    }
+    const text = await response.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = text;
+      }
+    }
+    const accepted = expect ? expect.includes(response.status) : response.ok;
+    if (!accepted) {
+      const code = data && typeof data === "object" ? data.code : "HTTP_ERROR";
+      const message = data && typeof data === "object" ? data.message : String(data || "").slice(0, 200);
+      throw new PlatformError(
+        `平台请求失败 (${method} ${pathname}) ${response.status} ${code}: ${message}`,
+        response.status,
+        code,
+      );
+    }
+    return { status: response.status, data, text };
+  }
+
+  health() {
+    return this.request("GET", "/api/health", { expect: [200, 503] });
+  }
+
+  listSystems() {
+    return this.request("GET", "/api/v1/systems?limit=100").then((r) => r.data);
+  }
+
+  getSystem(systemId) {
+    return this.request("GET", `/api/v1/systems/${systemId}`, { expect: [200, 404] });
+  }
+
+  createSystem({ id, name, description = "" }) {
+    return this.request("POST", "/api/v1/systems", {
+      body: { id, name, description },
+      expect: [201, 409],
+    });
+  }
+
+  listBuilds(systemId) {
+    return this.request("GET", `/api/v1/systems/${systemId}/builds?limit=100`).then((r) => r.data);
+  }
+
+  createBuild(systemId, { build, commit = null }) {
+    const body = { build };
+    if (commit !== null && commit !== undefined) body.commit = commit;
+    return this.request("POST", `/api/v1/systems/${systemId}/builds`, {
+      body,
+      expect: [201, 409],
+    });
+  }
+
+  getSuite(suiteId) {
+    return this.request("GET", `/api/v1/suites/${suiteId}`, { expect: [200, 404] });
+  }
+
+  getSuiteVersion(suiteId, version) {
+    return this.request("GET", `/api/v1/suites/${suiteId}/versions/${version}`, { expect: [200, 404] });
+  }
+
+  saveSuiteVersion(suiteId, spec, expectedVersion = 0) {
+    return this.request("POST", `/api/v1/suites/${suiteId}/versions`, {
+      body: { expected_version: expectedVersion, spec },
+      expect: [201],
+    });
+  }
+
+  submitExploration(payload, idempotencyKey) {
+    return this.request("POST", "/api/v1/explorations", {
+      body: payload,
+      headers: { "Idempotency-Key": idempotencyKey },
+      expect: [201],
+    }).then((r) => r.data);
+  }
+
+  getExploration(explorationId) {
+    return this.request("GET", `/api/v1/explorations/${explorationId}`).then((r) => r.data);
+  }
+
+  importRun(payload, idempotencyKey) {
+    return this.request("POST", "/api/v1/runs/import", {
+      body: payload,
+      headers: { "Idempotency-Key": idempotencyKey },
+      expect: [202],
+    }).then((r) => r.data);
+  }
+
+  getRun(runId) {
+    return this.request("GET", `/api/v1/runs/${runId}`).then((r) => r.data);
+  }
+
+  listTrials(runId) {
+    return this.request("GET", `/api/v1/runs/${runId}/trials?limit=100`).then((r) => r.data);
+  }
+
+  getTrial(trialId) {
+    return this.request("GET", `/api/v1/trials/${trialId}`).then((r) => r.data);
+  }
+
+  getSummary(runId) {
+    return this.request("GET", `/api/v1/runs/${runId}/summary`).then((r) => r.data);
+  }
+
+  getGateDecision(runId) {
+    return this.request("GET", `/api/v1/runs/${runId}/gate-decision`).then((r) => r.data);
+  }
+
+  async getReport(runId, kind) {
+    const res = await this.request("GET", `/api/v1/runs/${runId}/reports/${kind}`);
+    return res.text;
+  }
+}
