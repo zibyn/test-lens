@@ -336,7 +336,9 @@ async def finalize_run(run_id: str, now_ms_value: int) -> bool:
     return False
 
 
-async def _items_for_run(session: AsyncSession, run: RunModel) -> list[dict[str, Any]] | None:
+async def _items_for_run(
+    session: AsyncSession, run: RunModel, external_cases: set[str]
+) -> list[dict[str, Any]] | None:
     trials = list(
         (
             await session.scalars(
@@ -383,14 +385,18 @@ async def _items_for_run(session: AsyncSession, run: RunModel) -> list[dict[str,
         if result_row is None:
             return None
         observation = observations_by_key.get((trial.case_id, trial.row_id, trial.rep))
+        verdict = result_row.verdict
+        result = _result_of(result_row)
         sources: list[str] = []
-        if observation is not None:
-            if observation.evidence:
-                sources = list(
-                    dict.fromkeys(str(entry["source"]) for entry in observation.evidence)
-                )
-            else:
-                sources = [observation.source_id]
+        if observation is not None and observation.evidence:
+            sources = list(dict.fromkeys(str(entry["source"]) for entry in observation.evidence))
+        elif trial.case_id in external_cases and result_row.facts:
+            gap = {"id": "sys_evidence", "status": "UNKNOWN", "reason": "MISSING_EVIDENCE"}
+            result["checks"] = [*result_row.checks, gap]
+            if verdict == "PASS":
+                verdict = "UNKNOWN"
+        elif observation is not None:
+            sources = [observation.source_id]
         items.append(
             {
                 "trial_id": trial.id,
@@ -398,9 +404,9 @@ async def _items_for_run(session: AsyncSession, run: RunModel) -> list[dict[str,
                 "row_id": trial.row_id,
                 "rep": trial.rep,
                 "state": trial.state,
-                "verdict": result_row.verdict,
+                "verdict": verdict,
                 "reason": result_row.reason,
-                "result": _result_of(result_row),
+                "result": result,
                 "sources": sources,
                 "artifact_ids": artifacts_by_trial.get(trial.id, []),
             }
@@ -468,8 +474,10 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
                 mismatch_message(mismatches),
                 "basis_run_id",
             )
-        current_items = await _items_for_run(session, run)
-        basis_items = await _items_for_run(session, basis)
+        suite = await session.get_one(SuiteVersionModel, (run.suite_id, run.suite_version))
+        external_cases = {case["id"] for case in suite.spec["cases"] if case.get("sources")}
+        current_items = await _items_for_run(session, run, external_cases)
+        basis_items = await _items_for_run(session, basis, external_cases)
         if current_items is None or basis_items is None:
             raise ApiError(422, "BASIS_MISMATCH", "基线试验数据不完整", "basis_run_id")
         try:
