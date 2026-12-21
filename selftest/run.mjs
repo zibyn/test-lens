@@ -11,6 +11,7 @@ import { PlatformClient } from "../runner/lib/platform.js";
 import { defaultPolicy } from "../runner/lib/policy.js";
 import { runRegression } from "../runner/lib/regression.js";
 import suite from "./suite.json" with { type: "json" };
+import { verifySelftest } from "./verification.mjs";
 
 const systemId = "test-lens";
 const suiteId = "test-lens-selftest";
@@ -90,52 +91,87 @@ async function checkRunPage({ browser, origin, isolated }, result) {
   const { run_id: runId, local_dir: dir, platform_readback: { run, trials } } = result;
   const partial = run.selection.kind === "selected";
   const policy = defaultPolicy({ allowedOrigins: [origin] });
-  const session = await createIsolatedSession(browser, policy);
+  const outcome = {
+    run_id: runId,
+    local_run_id: result.local_run_id,
+    scope: partial ? "selected" : "all",
+    status: "PASS",
+    failure: null,
+    viewport: null,
+    browser_version: result.executor?.browser_version ?? null,
+    files: [],
+  };
+  let step = "session";
+  let session = null;
   try {
+    session = await createIsolatedSession(browser, policy);
     const usage = { steps: 0 };
     const { page } = session;
+    outcome.viewport = page.viewportSize();
     page.setDefaultTimeout(6000);
     async function act(action) {
-      const outcome = await executeAction(session, policy, usage, action);
-      assert.ok(outcome.ok, outcome.detail);
+      const done = await executeAction(session, policy, usage, action);
+      assert.ok(done.ok, done.detail);
     }
+    step = "list-row";
     await act({ type: "navigate", url: origin + "/runs?view=history" });
     const link = `a[href="/runs/${runId}"]`;
     const row = page.locator("tbody tr").filter({ has: page.locator(link) });
     await row.getByText("通过", { exact: true }).waitFor();
     assert.ok((await row.innerText()).includes(`${trials.length}/${trials.length} 通过`));
+    step = "list-scope";
     await row.getByText(partial ? "选定行（1 行）" : "全量", { exact: true }).waitFor();
     const reminder = row.getByText("仍需全量回归", { exact: true });
     if (partial) await reminder.waitFor();
     else assert.equal(await reminder.count(), 0);
-    if (isolated) await writeFile(path.join(dir, "run-list.png"), await captureScreenshot(page));
+    if (isolated) {
+      step = "list-screenshot";
+      await writeFile(path.join(dir, "run-list.png"), await captureScreenshot(page));
+      outcome.files.push("run-list.png");
+    }
 
+    step = "detail-conclusion";
     await act({ type: "click", selector: link, href: origin + "/runs/" + runId });
     await page.getByText("本次封存结论（单次报告）").locator("..").getByText("通过").waitFor();
     assert.equal(new URL(page.url()).pathname, "/runs/" + runId);
+    step = "detail-scope";
     await page.getByText(partial ? "范围 选定行（1 行）" : "范围 全量", { exact: true }).waitFor();
+    step = "detail-warning";
     const warning = page.getByText("局部复测通过后仍需全量回归", { exact: true });
     if (partial) await warning.waitFor();
     else assert.equal(await warning.count(), 0);
-    if (isolated) await writeFile(path.join(dir, "run-detail.png"), await captureScreenshot(page));
+    if (isolated) {
+      step = "detail-screenshot";
+      await writeFile(path.join(dir, "run-detail.png"), await captureScreenshot(page));
+      outcome.files.push("run-detail.png");
+    }
+    step = "report-links";
     for (const kind of ["test", "analysis"]) {
       await page.locator(`a[download][href="/api/v1/runs/${runId}/reports/${kind}"]`).waitFor();
     }
+    step = "evidence-expand";
     await act({
       type: "click", selector: 'tr[aria-expanded]:has(td:text-is("test_lens"))', viewSafe: true,
     });
+    step = "evidence-build";
     await page.getByText("观测证据", { exact: true }).waitFor();
     const buildRow = page.getByRole("cell", { name: "builds", exact: true }).locator("..");
     await buildRow.getByRole("cell", { name: systemId, exact: true }).waitFor();
     await buildRow.getByRole("cell", { name: "build", exact: true }).waitFor();
     if (isolated) {
+      step = "evidence-screenshot";
       await buildRow.scrollIntoViewIfNeeded();
       await writeFile(path.join(dir, "run-evidence.png"), await captureScreenshot(page));
+      outcome.files.push("run-evidence.png");
     }
     console.log(`页面核对通过 · ${partial ? "局部复测，仍需全量回归" : "全量"} · 运行列表 → 详情 → 构建证据`);
+  } catch (error) {
+    outcome.status = "FAIL";
+    outcome.failure = { step, message: error.message || String(error) };
   } finally {
-    await stopSession(session);
+    if (session) await stopSession(session);
   }
+  return outcome;
 }
 
 async function checkRegression(project, request, showLink) {
@@ -197,22 +233,104 @@ async function checkRegression(project, request, showLink) {
   }
   assert.equal(readback.summary.totals.passed, rows.length);
   assert.equal(readback.gate_decision.decision, "CLEAR");
-  await checkRunPage(project, result);
-  return result;
+  const pageCheck = await checkRunPage(project, result);
+  return { result, pageCheck };
+}
+
+function pageFailure(pageCheck) {
+  const detail = pageCheck.failure;
+  return new Error(`页面核对失败（${detail?.step ?? "unknown"}）：${detail?.message ?? "未记录失败点"}`);
+}
+
+function printVerification(verification, outputDir) {
+  console.log(`核对清单 ${path.join(outputDir, "verification.json")}`);
+  const pages = verification.page_checks.filter((item) => item.status === "PASS").length;
+  console.log(
+    `覆盖：${verification.coverage.runs} 次运行，${verification.coverage.distinct_input_rows} 个不同输入行，${verification.coverage.trials} 次试验；封存结果 ${verification.sealed.status}；页面核对单列 ${pages}/${verification.page_checks.length}；完整度 ${verification.coverage.complete ? "完整" : "不完整"}`,
+  );
+  for (const run of verification.runs) {
+    const viewport = run.viewport ? `${run.viewport.width}x${run.viewport.height}` : "未记录";
+    const verified = run.trials.filter((trial) => trial.evidence_status === "verified").length;
+    console.log(
+      `  ${run.run_id} · ${run.local_run_id} · ${run.scope === "all" ? "全量" : "局部"} · ${run.system.id}/${run.build.version}/${run.task.suite_id}@${run.task.suite_version} · ${run.browser_version} · 视口 ${viewport} · 证据 ${verified}/${run.trials.length}`,
+    );
+  }
+  const untested = Object.values(verification.dimensions).filter(
+    (item) => item.status === "not_collected",
+  );
+  if (untested.length) {
+    console.log(`未采集（不显示通过）：${untested.map((item) => item.label).join("、")}`);
+  }
+  for (const pageCheck of verification.page_checks) {
+    if (pageCheck.status !== "PASS") {
+      const failure = pageCheck.failure;
+      console.log(
+        `页面核对失败 ${pageCheck.run_id} ${failure?.step ?? "unknown"}：${failure?.message ?? "未记录失败点"}`,
+      );
+    }
+  }
+  if (verification.evidence.missing.length) {
+    console.log(`缺证：${verification.evidence.missing.join("；")}`);
+  }
+}
+
+function verificationFailure(verification) {
+  const reasons = [];
+  if (verification.sealed.status !== "PASS") reasons.push("封存结果不一致或未通过");
+  if (!verification.coverage.complete) reasons.push("输入行覆盖不完整");
+  if (verification.evidence.missing.length) {
+    reasons.push(`缺证：${verification.evidence.missing.join("；")}`);
+  } else if (verification.evidence.status !== "PASS") {
+    reasons.push("本地证据未核对通过");
+  }
+  if (verification.page_checks.some((item) => item.status !== "PASS")) {
+    reasons.push("页面核对未通过");
+  }
+  const checks = verification.runs.flatMap((run) =>
+    run.checks.filter((check) => check.status !== "PASS"),
+  );
+  if (checks.length) {
+    reasons.push(`核对失败：${checks.map((check) => check.id).join("、")}`);
+  }
+  return new Error(`核对清单未通过：${reasons.join("，") || "未知原因"}`);
 }
 
 export async function selfTest(project, build, { showLink = false } = {}) {
   const request = await prepareRegression(project, build);
-  const full = await checkRegression(project, request, showLink);
-  // Only create the additional partial run in a disposable instance.
-  if (project.isolated) {
-    await checkRegression(project, {
-      ...request,
-      selection: { kind: "selected", pairs: [{ case_id: "catalog", row_id: "test_lens" }] },
-    }, false);
+  const results = [];
+  const pageChecks = [];
+  let failure = null;
+  try {
+    const full = await checkRegression(project, request, showLink);
+    results.push(full.result);
+    pageChecks.push(full.pageCheck);
+    if (full.pageCheck.status !== "PASS") throw pageFailure(full.pageCheck);
+    // Only create the additional partial run in a disposable instance.
+    if (project.isolated) {
+      const partial = await checkRegression(project, {
+        ...request,
+        selection: { kind: "selected", pairs: [{ case_id: "catalog", row_id: "test_lens" }] },
+      }, false);
+      results.push(partial.result);
+      pageChecks.push(partial.pageCheck);
+      if (partial.pageCheck.status !== "PASS") throw pageFailure(partial.pageCheck);
+    }
+  } catch (error) {
+    failure = error;
   }
+  let verification = null;
+  if (results.length > 0) {
+    verification = await verifySelftest({
+      runDirs: results.map((result) => result.local_dir),
+      pageChecks,
+      outputDir: results[0].local_dir,
+    });
+    printVerification(verification, results[0].local_dir);
+  }
+  if (failure) throw failure;
+  if (verification.status !== "PASS") throw verificationFailure(verification);
   console.log("以上仅验证所列功能、界面与证据。真人理解、产品价值和模型探索未测。");
-  return full;
+  return results[0];
 }
 
 async function main() {
