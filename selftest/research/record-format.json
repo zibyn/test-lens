@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "kind": "decision-record-format",
+  "answer_file": {
+    "formats": ["JSON 数组", "JSON Lines（每行一个对象）"],
+    "common_fields": [
+      { "name": "participant_id", "type": "string", "required": true, "description": "匿名参与者编号" },
+      { "name": "task_id", "type": "string", "required": true, "description": "与任务单 task.id 一致" },
+      { "name": "task_version", "type": "integer", "required": true, "description": "与任务单 task.version 一致" },
+      { "name": "condition", "type": "enum", "values": ["static_screenshot", "hands_on"], "required": true },
+      { "name": "attempt", "type": "integer", "required": true, "description": "首次独立尝试为 1；重复尝试大于 1 并单列" },
+      { "name": "consent", "type": "boolean", "required": true, "description": "未同意（false 或缺失）不进入统计" },
+      { "name": "status", "type": "enum", "values": ["answered", "no_answer", "technical_interruption", "abandoned", "unable_to_determine"], "required": true }
+    ],
+    "answered_fields": [
+      { "name": "decision", "type": "enum", "values": ["release", "block", "insufficient"], "required": true },
+      { "name": "basis", "type": "array<string>", "required": true, "description": "取自任务单 basis options 的事实编号" },
+      { "name": "basis_note", "type": "string", "required": false },
+      { "name": "next_step", "type": "string", "required": true, "description": "非空" },
+      { "name": "assistance", "type": "string", "required": true, "description": "none 表示独立完成；其他值计为求助并单列" },
+      { "name": "confidence", "type": "integer", "required": true, "minimum": 1, "maximum": 5 }
+    ],
+    "privacy": "导入只保留以上白名单字段；姓名、账号、凭据、录像或其他额外字段不会写入 decision-review.json。",
+    "synthetic": "synthetic: true 或 source: \"synthetic\" 仅用于规则测试；导入时忽略并单独计数，不进入真人统计。",
+    "first_attempt": "按参与者、任务和版本只取首次尝试；attempt > 1 或同一参与者/任务/版本的重复首次记录记为重复尝试。"
+  },
+  "host_policy": {
+    "description": "主持人单独持有的冻结策略，不向参与者展示。",
+    "shape": {
+      "version": 1,
+      "kind": "decision-policy",
+      "policy_id": "string",
+      "task": { "id": "string", "version": "integer", "goal": "string" },
+      "frozen": {
+        "run_id": "string",
+        "baseline_run_id": "string | null",
+        "gate_requirement": {
+          "policy": "string",
+          "expected_decision": "release | block | insufficient",
+          "required_basis": ["string"]
+        }
+      }
+    }
+  },
+  "exclusion_reasons": [
+    { "reason": "no_answer", "label": "无回答" },
+    { "reason": "technical_interruption", "label": "技术中断" },
+    { "reason": "help_seeking", "label": "求助" },
+    { "reason": "repeat_attempt", "label": "重复尝试" },
+    { "reason": "abandoned", "label": "放弃" },
+    { "reason": "unable_to_determine", "label": "无法判断" },
+    { "reason": "no_consent", "label": "未同意" },
+    { "reason": "out_of_task", "label": "非本任务" },
+    { "reason": "incomplete_answer", "label": "作答缺项" },
+    { "reason": "invalid_record", "label": "记录不合法" },
+    { "reason": "missing_target_evidence", "label": "目标运行缺证" }
+  ],
+  "metrics": {
+    "false_release": "分母为有效首次独立尝试中按冻结策略不得放行的任务数，分子为其中判定可发布的次数。",
+    "false_block": "分母为有效首次独立尝试中按冻结策略可放行的任务数，分子为其中拒绝放行的次数。",
+    "decision_correct": "分母为全部有效首次独立尝试，分子为决定与冻结策略一致的次数。",
+    "rationale_sufficient": "分母为全部有效首次独立尝试，分子为决定一致且依据包含全部冻结要点的次数。",
+    "correct_insufficient_rationale": "决定正确但依据不足，计入 outcomes.correct_insufficient_rationale，不混入错误放行或误阻断。"
+  },
+  "output": {
+    "file": "decision-review.json",
+    "review_status": ["reviewed", "unverified", "missing_evidence"],
+    "notes": "无有效真人样本时 review_status 为 unverified，比例字段为 null；冻结运行或基线不在 verification.json 中时为 missing_evidence。"
+  }
+}
