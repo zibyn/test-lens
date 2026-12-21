@@ -48,7 +48,7 @@ export async function resolveExternalRows(platform, { suiteId, suiteVersion }, s
       if (item.steps?.length || !Object.keys(item.sources ?? {}).length) {
         throw new Error(`用例 ${item.id} 未绑定外部事实来源`);
       }
-      rows.push({ caseId: item.id, row });
+      rows.push({ caseId: item.id, row, sources: item.sources });
     }
   }
   if (wanted?.size) throw new Error(`用例行不存在: ${[...wanted].join(", ")}`);

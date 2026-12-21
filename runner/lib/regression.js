@@ -186,6 +186,7 @@ function actionSummary(action, label) {
 async function runRep({
   caseId,
   row,
+  sources,
   rep,
   ordinal,
   runId,
@@ -359,34 +360,20 @@ async function runRep({
           error.stop_reason = outcome.stop_reason;
           throw error;
         }
-        let shotRef = null;
-        let missingReason = null;
-        if (options.screenshotRef) {
-          shotRef = await ctx.screenshot(options.screenshotRef);
-          if (!shotRef) missingReason = "截图不可用";
-        }
-        const object = currentObject || pathOf(page.url());
+        const shotRef = options.screenshotRef ? await ctx.screenshot(options.screenshotRef) : null;
         const summary = actionSummary(action, options.label);
-        if (!uiEvidence) {
-          uiEvidence = addEvidence({
-            source: "ui",
-            object: object.slice(0, 256),
-            facts: { actions: [] },
-            attachmentRef: null,
-            missingReason: null,
-          });
-        }
-        if (uiEvidence.facts.actions.length < 50) {
-          uiEvidence.facts.actions.push(summary);
-        }
-        if (shotRef) {
-          uiEvidence.attachment_ref = shotRef;
-          uiEvidence.missing_reason = null;
-        } else if (missingReason && !uiEvidence.attachment_ref) {
-          uiEvidence.missing_reason = missingReason;
+        if (sources.ui?.actions === "json") {
+          uiEvidence ??= ctx.recordEvidence({ source: "ui", facts: { actions: [] } });
+          if (uiEvidence.facts.actions.length < 50) uiEvidence.facts.actions.push(summary);
+          if (shotRef) {
+            uiEvidence.attachment_ref = shotRef;
+            uiEvidence.missing_reason = null;
+          } else if (options.screenshotRef && !uiEvidence.attachment_ref) {
+            uiEvidence.missing_reason = "截图不可用";
+          }
         }
         steps.push({
-          step: evidence.length,
+          step: steps.length + 1,
           rep,
           action: action.type,
           target: summary,
@@ -545,11 +532,12 @@ export async function runRegression(request, options = {}) {
     result.executor = exec;
 
     const indexes = [];
-    for (const { caseId, row } of rows) {
+    for (const { caseId, row, sources } of rows) {
       for (let rep = 1; rep <= task.repeats; rep += 1) {
         const output = await runRep({
           caseId,
           row,
+          sources,
           rep,
           ordinal: result.reps.length + 1,
           runId,
