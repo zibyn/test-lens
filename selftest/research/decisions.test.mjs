@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { parseAnswerFile, reviewDecisions } from "./decisions.mjs";
+
+const REVIEW_CLI = fileURLToPath(new URL("./review.mjs", import.meta.url));
 
 const verification = {
   version: 1,
@@ -281,6 +288,33 @@ test("无回答、技术中断、求助、重复尝试等单列且不进入有�
   assert.equal(review.responses.length, 8);
 });
 
+test("同一参与者重复提交首次尝试时只保留第一条并排除第二条", () => {
+  const review = reviewDecisions({
+    verification,
+    policy: policyFor(),
+    answers: [
+      answered({ participant_id: "p01", decision: "block" }),
+      answered({ participant_id: "p01", decision: "release" }),
+    ],
+  });
+  const group = review.groups.find((item) => item.condition === "hands_on");
+  assert.equal(group.valid_tasks, 1);
+  assert.equal(group.participants, 1);
+  assert.equal(group.metrics.false_release.numerator, 0);
+  assert.equal(group.metrics.false_release.denominator, 1);
+  assert.deepEqual(group.exclusions, [
+    { reason: "repeat_attempt", label: "重复尝试", count: 1 },
+  ]);
+  assert.equal(review.human_samples, 1);
+  const responses = review.responses.filter(
+    (item) => item.participant_id === "p01",
+  );
+  assert.equal(responses.length, 2);
+  assert.equal(responses[0].outcome, "correct_with_rationale");
+  assert.equal(responses[1].outcome, null);
+  assert.equal(responses[1].exclusion_reason, "repeat_attempt");
+});
+
 test("静态截图与实操分组分别保留分子分母和排除原因", () => {
   const review = reviewDecisions({
     verification,
@@ -429,6 +463,191 @@ test("合成输入与额外个人字段不进入真人统计", () => {
   assert.equal(onlySynthetic.review_status, "unverified");
   assert.equal(onlySynthetic.human_samples, 0);
   assert.equal(onlySynthetic.ignored_synthetic_records, 1);
+});
+
+test("CLI 拒绝把输出写到输入核对清单上", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "decision-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const verificationPath = path.join(dir, "verification.json");
+  const policyPath = path.join(dir, "policy.json");
+  const originalVerification = `${JSON.stringify(verification, null, 2)}\n`;
+  await writeFile(verificationPath, originalVerification);
+  await writeFile(policyPath, JSON.stringify(policyFor()));
+  const result = spawnSync(
+    process.execPath,
+    [
+      REVIEW_CLI,
+      "--verification",
+      verificationPath,
+      "--policy",
+      policyPath,
+      "--output",
+      verificationPath,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /输出/);
+  assert.equal(await readFile(verificationPath, "utf8"), originalVerification);
+});
+
+test("CLI 拒绝输出封存运行文件名和 png 图片", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "decision-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const inputs = path.join(dir, "inputs");
+  await mkdir(inputs);
+  const verificationPath = path.join(inputs, "verification.json");
+  const policyPath = path.join(inputs, "policy.json");
+  await writeFile(verificationPath, JSON.stringify(verification));
+  await writeFile(policyPath, JSON.stringify(policyFor()));
+  const sealedNames = [
+    "result.json",
+    "request.json",
+    "test.md",
+    "analysis.md",
+    "verification.json",
+    "ui-observations.json",
+    "ui-review.json",
+    "run-list.png",
+    "run-detail.png",
+    "run-evidence.png",
+    "extra.png",
+  ];
+  for (const name of sealedNames) {
+    const outputPath = path.join(dir, name);
+    const result = spawnSync(
+      process.execPath,
+      [
+        REVIEW_CLI,
+        "--verification",
+        verificationPath,
+        "--policy",
+        policyPath,
+        "--output",
+        outputPath,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(result.status, 0, `${name} 应被拒绝`);
+    assert.match(result.stderr, /输出/);
+    await assert.rejects(readFile(outputPath), { code: "ENOENT" });
+  }
+});
+
+test("CLI 在已有运行目录内只允许输出 decision-review.json", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "decision-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const inputs = path.join(dir, "inputs");
+  await mkdir(inputs);
+  const verificationPath = path.join(inputs, "verification.json");
+  const policyPath = path.join(inputs, "policy.json");
+  await writeFile(verificationPath, JSON.stringify(verification));
+  await writeFile(policyPath, JSON.stringify(policyFor()));
+  for (const marker of ["verification.json", "result.json"]) {
+    const runDir = path.join(dir, `run-${marker}`);
+    await mkdir(runDir);
+    await writeFile(path.join(runDir, marker), "{}\n");
+    const rejected = spawnSync(
+      process.execPath,
+      [
+        REVIEW_CLI,
+        "--verification",
+        verificationPath,
+        "--policy",
+        policyPath,
+        "--output",
+        path.join(runDir, "other.json"),
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(rejected.status, 0, `含 ${marker} 的运行目录应拒绝其他文件名`);
+    assert.match(rejected.stderr, /输出/);
+    await assert.rejects(readFile(path.join(runDir, "other.json")), {
+      code: "ENOENT",
+    });
+    const allowed = spawnSync(
+      process.execPath,
+      [
+        REVIEW_CLI,
+        "--verification",
+        verificationPath,
+        "--policy",
+        policyPath,
+        "--output",
+        path.join(runDir, "decision-review.json"),
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(allowed.status, 0, allowed.stderr);
+    const written = JSON.parse(
+      await readFile(path.join(runDir, "decision-review.json"), "utf8"),
+    );
+    assert.equal(written.kind, "decision-review");
+  }
+});
+
+test("CLI 按需创建输出父目录", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "decision-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const verificationPath = path.join(dir, "inputs", "verification.json");
+  const policyPath = path.join(dir, "inputs", "policy.json");
+  await mkdir(path.dirname(verificationPath), { recursive: true });
+  await writeFile(verificationPath, JSON.stringify(verification));
+  await writeFile(policyPath, JSON.stringify(policyFor()));
+  const outputPath = path.join(dir, "nested", "deeper", "custom-review.json");
+  const result = spawnSync(
+    process.execPath,
+    [
+      REVIEW_CLI,
+      "--verification",
+      verificationPath,
+      "--policy",
+      policyPath,
+      "--output",
+      outputPath,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const written = JSON.parse(await readFile(outputPath, "utf8"));
+  assert.equal(written.kind, "decision-review");
+});
+
+test("CLI 没有作答时输出未验证且所有比例为 null", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "decision-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const verificationPath = path.join(dir, "verification.json");
+  const policyPath = path.join(dir, "policy.json");
+  const outputPath = path.join(dir, "decision-review.json");
+  await writeFile(verificationPath, JSON.stringify(verification));
+  await writeFile(policyPath, JSON.stringify(policyFor()));
+  const result = spawnSync(
+    process.execPath,
+    [
+      REVIEW_CLI,
+      "--verification",
+      verificationPath,
+      "--policy",
+      policyPath,
+      "--output",
+      outputPath,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const review = JSON.parse(await readFile(outputPath, "utf8"));
+  assert.equal(review.review_status, "unverified");
+  assert.equal(review.human_samples, 0);
+  for (const group of review.groups) {
+    for (const metric of Object.values(group.metrics)) {
+      assert.equal(metric.numerator, 0);
+      assert.equal(metric.denominator, 0);
+      assert.equal(metric.rate, null);
+    }
+  }
+  assert.doesNotMatch(result.stdout, /0%|通过/);
+  assert.doesNotMatch(result.stdout, /已核对/);
+  assert.match(result.stdout, /未验证/);
 });
 
 test("匿名作答导入支持 JSON 数组和逐行 JSONL", () => {

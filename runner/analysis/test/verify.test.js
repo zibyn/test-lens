@@ -608,6 +608,87 @@ test("test_model_timeout_keeps_deterministic_report", async () => {
 });
 
 
+test("界面核对输出包含任务与数据指纹以便脱离核对清单比较", () => {
+  const verification = {
+    version: 1,
+    kind: "selftest-verification",
+    status: "PASS",
+    runs: [
+      {
+        local_run_id: "local-ui-identity",
+        run_id: "run_ui_identity",
+        system: { id: "test-lens", name: "Test Lens" },
+        task: { suite_id: "test-lens-selftest", suite_version: 1 },
+        scope: "selected",
+        selection: {
+          kind: "selected",
+          pairs: [
+            { case_id: "suite", row_id: "published" },
+            { case_id: "catalog", row_id: "test_lens" },
+          ],
+        },
+        state: "FINISHED",
+        gate_decision: "CLEAR",
+        viewport: { width: 1280, height: 720 },
+        trials: [
+          { case_id: "suite", row_id: "published", rep: 1, verdict: "PASS" },
+          {
+            case_id: "catalog",
+            row_id: "test_lens",
+            rep: 1,
+            verdict: "PASS",
+            input_row: "catalog/test_lens",
+          },
+          { case_id: "catalog", row_id: "test_lens", rep: 2, verdict: "PASS" },
+        ],
+      },
+    ],
+  };
+  const observations = {
+    version: 1,
+    kind: "selftest-ui-observations",
+    run_id: "run_ui_identity",
+    local_run_id: "local-ui-identity",
+    scope: "selected",
+    viewport: { width: 1280, height: 720 },
+    targets: {},
+    reports: {},
+    error: null,
+  };
+  const review = buildUiReview({ verification, observations });
+  assert.deepEqual(review.task, {
+    system_id: "test-lens",
+    suite_id: "test-lens-selftest",
+    suite_version: 1,
+  });
+  assert.deepEqual(review.data, {
+    scope: "selected",
+    selection: {
+      kind: "selected",
+      pairs: ["catalog/test_lens", "suite/published"],
+    },
+    input_rows: ["catalog/test_lens", "suite/published"],
+    trials: 3,
+  });
+
+  const bare = {
+    ...verification,
+    runs: [
+      {
+        ...verification.runs[0],
+        system: undefined,
+        task: undefined,
+      },
+    ],
+  };
+  const bareReview = buildUiReview({ verification: bare, observations });
+  assert.deepEqual(bareReview.task, {
+    system_id: null,
+    suite_id: null,
+    suite_version: null,
+  });
+});
+
 test("界面规则区分局部与全量范围，输出不覆盖封存报告", async () => {
   const verification = {
     version: 1,
@@ -673,6 +754,11 @@ test("界面规则区分局部与全量范围，输出不覆盖封存报告", as
   await withTempDir(async (dir) => {
     const sealed = path.join(dir, "analysis.md");
     await writeFile(sealed, "# 封存分析报告\n", "utf8");
+    await writeFile(
+      path.join(dir, "verification.json"),
+      JSON.stringify(verification, null, 2),
+      "utf8",
+    );
     const outputPath = path.join(dir, "ui-review.json");
     const written = await writeUiReview({ verification, observations, outputPath });
     assert.equal(written.kind, "ui-review");
