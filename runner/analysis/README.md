@@ -24,7 +24,7 @@ node runner/analysis/bin/analyze.js --input runner/analysis/samples/normal.json 
 ```
 
 - 默认输出为输入文件同目录的 `<name>.analysis.json`，且拒绝覆盖输入文件。
-- 模型配置沿用 `runner/lib/model.js`：默认调用本机已授权的 `claude` CLI，或通过 `TEST_LENS_MODEL_COMMAND` 指定已授权模型命令；不会打印或写入任何凭据。
+- 模型配置沿用 `runner/lib/model.js`：默认调用本机已授权的 `claude` CLI，或通过 `TEST_LENS_MODEL_COMMAND` 指定已授权模型命令；提示词通过 stdin 传入，避免大摘要超过 Linux 单参数长度上限，不会打印或写入任何凭据。发送给模型的 `allowed_refs` 与证据摘要最多包含前 100 条证据，完整引用校验仍使用内存中的全部索引。
 - 无模型、认证失败、超时、模型输出不合法时，命令仍会退出 0 并写出确定性的本地分析文件：保留原始门禁结论，仅包含规则生成的现象、缺口与复测范围，并明确标记“效果未验证”。
 
 ## 输出
@@ -41,8 +41,9 @@ node runner/analysis/bin/analyze.js --input runner/analysis/samples/normal.json 
 校验规则：
 
 - 已确认现象必须带至少一个有效引用；越界（其他任务/运行）、未知或失效引用不会被展示为已确认事实，并记录在 `citations` / `rejected_claims`。
-- 待验证原因始终作为推测展示，不与已确认事实混在一起。
-- 未提供真人数据（`evidence_scope.real_user_data = false`）时，不生成或推测真人转化率、满意度、留存等结论；可以建议后续采集。
+- 待验证原因始终作为推测展示，不与已确认事实混在一起；探索记录中 `source: "agent"` 的模型主张在确定性分析里也归入待验证原因并标记为推测，带 `missing_reason` 的条目只归入证据缺口。
+- 对比检查中的 `actual` / `expected` 摘要先脱敏并截断（各 500 字符、单条摘要上限 1000 字符），再发送给模型与写入输出。
+- 未提供真人数据（`evidence_scope.real_user_data = false`）时，不生成或推测真人转化率、满意度、留存等结论；含有变化/影响断言的真人指标结论即使同句出现“建议”等词也会被拒绝，可以建议后续采集。
 - 证据内容与模型输出都按数据处理；提示词明确要求忽略页面或报告内容中的指令，模型只读且无工具权限。
 
 ## 验证
@@ -56,7 +57,7 @@ make -C runner/analysis verify
 - `test_reject_unknown_evidence`：未知/虚构引用被拒绝，不得作为已确认现象。
 - `test_missing_model_keeps_decision`：无授权模型时仍输出确定性报告，原始门禁保持不变并标记效果未验证。
 - `test_reject_cross_task_reference`：其他任务/运行的证据引用按 `CROSS_TASK_REFERENCE` 拒绝。
-- 其余覆盖：真人数据结论限制、报告内容按数据处理、推测标识、模型输出不合法与超时回退。
+- 其余覆盖：大写 `GOAL_REACHED` 正常识别、真人数据结论限制（含同句“建议”绕过的回归用例）、报告内容按数据处理、超过 128 KB 提示词经 stdin 传递、对比 `actual`/`expected` 脱敏截断、探索 `agent` 主张与缺证条目的确定性分类、推测标识、模型输出不合法与超时回退。
 
 ## 盲评与复验
 
