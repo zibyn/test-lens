@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
-import { access, cp, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  access,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 
+import suite from "./suite.json" with { type: "json" };
 import { verifySelftest } from "./verification.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -46,9 +60,220 @@ async function findActualSelftestRuns() {
   return { full, partial };
 }
 
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+function makePng(width, height) {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const typeBytes = Buffer.from(type, "ascii");
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])) >>> 0);
+    return Buffer.concat([length, typeBytes, data, checksum]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 0;
+  const raw = Buffer.alloc((width + 1) * height);
+  return Buffer.concat([
+    signature,
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+async function writeSyntheticRun(root, { name, runId, buildId, selection, rows }) {
+  const dir = path.join(root, name);
+  await mkdir(dir, { recursive: true });
+  const screenshot = makePng(1280, 720);
+  const attachment = makePng(16, 16);
+  for (const shot of ["run-list.png", "run-detail.png", "run-evidence.png"]) {
+    await writeFile(path.join(dir, shot), screenshot);
+  }
+  const executor = {
+    name: "playwright",
+    version: "playwright synthetic",
+    browser_version: "chromium 140.0.0.0",
+    display: "synthetic",
+  };
+  const reps = [];
+  const attachments = [];
+  const trials = [];
+  const observedBase = runId.endsWith("full") ? 1000 : 2000;
+  for (const [index, row] of rows.entries()) {
+    const repDir = path.join(dir, `rep-${index + 1}`);
+    await mkdir(path.join(repDir, "attachments"), { recursive: true });
+    await writeFile(path.join(repDir, "attachments/001-system.png"), attachment);
+    const item = {
+      ref: "system",
+      kind: "screenshot",
+      media_type: "image/png",
+      bytes: attachment.length,
+      sha256: sha256(attachment),
+      file: "attachments/001-system.png",
+      redacted: true,
+      created_ms: 1,
+    };
+    const evidence = [
+      {
+        source: "system",
+        step: 1,
+        object: "test-lens",
+        observed_at_ms: observedBase + index,
+        facts: { name: "Test Lens" },
+        attachment_ref: "system",
+        missing_reason: null,
+      },
+    ];
+    const rep = {
+      case_id: row.case_id,
+      row_id: row.row_id,
+      rep: 1,
+      status: "completed",
+      stop_reason: "SCRIPT_COMPLETED",
+      executor,
+      model_calls: 0,
+      error: null,
+      missing_evidence: [],
+      steps: [],
+      evidence,
+      attachments: [item],
+      attachments_index: "attachments/index.json",
+      trace_file: null,
+      trace_redacted: null,
+      local_dir: repDir,
+    };
+    await writeFile(path.join(repDir, "result.json"), `${JSON.stringify(rep, null, 2)}\n`);
+    await writeFile(
+      path.join(repDir, "attachments/index.json"),
+      `${JSON.stringify({ items: [item] }, null, 2)}\n`,
+    );
+    reps.push(rep);
+    attachments.push({
+      ...item,
+      case_id: row.case_id,
+      row_id: row.row_id,
+      rep: 1,
+      index_file: `rep-${index + 1}/attachments/index.json`,
+    });
+    trials.push({
+      id: `tr_${runId}_${index + 1}`,
+      case_id: row.case_id,
+      row_id: row.row_id,
+      rep: 1,
+      state: "DONE",
+      verdict: "PASS",
+      reason: null,
+      evidence,
+    });
+  }
+  const indexes = reps.map((_, index) => `rep-${index + 1}/attachments/index.json`);
+  const result = {
+    kind: "regression",
+    run_id: runId,
+    local_run_id: name,
+    status: "completed",
+    stop_reason: "SCRIPT_COMPLETED",
+    approved_task: {
+      systemId: "test-lens",
+      buildId,
+      buildName: "worktree",
+      suiteId: "test-lens-selftest",
+      suiteVersion: 1,
+      repeats: 1,
+    },
+    selection,
+    executor,
+    model_calls: 0,
+    local_dir: dir,
+    reps,
+    attachments,
+    attachments_index: indexes.length === 1 ? indexes[0] : indexes,
+    platform_readback: {
+      run: {
+        id: runId,
+        state: "FINISHED",
+        system: { id: "test-lens", name: "Test Lens" },
+        build: { id: buildId, build: "worktree", commit: null },
+        suite: { id: "test-lens-selftest", version: 1, name: "Test Lens 自测" },
+        selection,
+      },
+      trials,
+      summary: {
+        totals: { planned: rows.length, passed: rows.length, failed: 0 },
+      },
+      gate_decision: { decision: "CLEAR" },
+    },
+  };
+  await writeFile(path.join(dir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+  await writeFile(
+    path.join(dir, "request.json"),
+    `${JSON.stringify(
+      {
+        script: "selftest/regression.mjs",
+        approved_task: {
+          system_id: "test-lens",
+          build: "worktree",
+          suite_id: "test-lens-selftest",
+          suite_version: 1,
+          repeats: 1,
+        },
+        selection,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await writeFile(path.join(dir, "test.md"), `# test ${runId}\n`);
+  await writeFile(path.join(dir, "analysis.md"), `# analysis ${runId}\n`);
+  return { name, dir, selection: selection.kind, buildId, runId };
+}
+
+async function writeSyntheticPair(root) {
+  const allRows = suite.cases.flatMap((item) =>
+    item.rows.map((row) => ({ case_id: item.id, row_id: row.id })),
+  );
+  const buildId = "bld_synthetic";
+  const full = await writeSyntheticRun(root, {
+    name: "regression-synthetic-full",
+    runId: "run_synthetic_full",
+    buildId,
+    selection: { kind: "all" },
+    rows: allRows,
+  });
+  const partial = await writeSyntheticRun(root, {
+    name: "regression-synthetic-partial",
+    runId: "run_synthetic_partial",
+    buildId,
+    selection: { kind: "selected", pairs: [{ case_id: "catalog", row_id: "test_lens" }] },
+    rows: [{ case_id: "catalog", row_id: "test_lens" }],
+  });
+  return { full, partial };
+}
+
 async function copyActualPairToTemp() {
-  const { full, partial } = await findActualSelftestRuns();
+  let actual = null;
+  try {
+    actual = await findActualSelftestRuns();
+  } catch {
+    // Clean checkout: fall back to a minimal fixture matching the self-test layout.
+  }
   const root = await mkdtemp(path.join(os.tmpdir(), "test-lens-verification-"));
+  if (!actual) {
+    const { full, partial } = await writeSyntheticPair(root);
+    return {
+      fullDir: full.dir,
+      partialDir: partial.dir,
+      full,
+      partial,
+      cleanup: () => rm(root, { recursive: true, force: true }),
+    };
+  }
+  const { full, partial } = actual;
   const fullDir = path.join(root, full.name);
   const partialDir = path.join(root, partial.name);
   await cp(full.dir, fullDir, { recursive: true });
@@ -62,15 +287,23 @@ async function copyActualPairToTemp() {
   };
 }
 
-async function passingPageChecks(runDirs) {
+async function passingPageChecks(runDirs, { metadata = false } = {}) {
   const checks = [];
   for (const dir of runDirs) {
     const result = JSON.parse(await readFile(path.join(dir, "result.json"), "utf8"));
     const files = [];
     for (const name of ["run-list.png", "run-detail.png", "run-evidence.png"]) {
       try {
-        await access(path.join(dir, name));
-        files.push(name);
+        const bytes = await readFile(path.join(dir, name));
+        files.push(
+          metadata
+            ? {
+                name,
+                bytes: bytes.length,
+                sha256: createHash("sha256").update(bytes).digest("hex"),
+              }
+            : name,
+        );
       } catch {
         // Screenshot not captured.
       }
@@ -152,6 +385,34 @@ test("附件摘要不符时报告缺证", async () => {
   }
 });
 
+test("局部运行内的符号链接不能指向另一运行的截图", async () => {
+  const pair = await copyActualPairToTemp();
+  try {
+    const runDirs = [pair.fullDir, pair.partialDir];
+    const target = path.join(pair.partialDir, "rep-1/attachments/001-system.png");
+    const source = path.join(pair.fullDir, "rep-1/attachments/001-system.png");
+    await unlink(target);
+    await symlink(source, target);
+    const verification = await verifySelftest({
+      runDirs,
+      pageChecks: await passingPageChecks(runDirs),
+    });
+    assert.equal(verification.status, "FAIL");
+    assert.equal(verification.evidence.status, "FAIL");
+    const partial = verification.runs.find((run) => run.scope === "selected");
+    const trial = partial.trials.find(
+      (item) => item.case_id === "catalog" && item.row_id === "test_lens",
+    );
+    assert.equal(trial.evidence_status, "missing");
+    const entry = trial.evidence.find((item) => item.attachment_ref === "system");
+    assert.equal(entry.status, "missing");
+    assert.equal(entry.file, null);
+    assert.ok(trial.missing_evidence.some((note) => note.includes("未授权")));
+  } finally {
+    await pair.cleanup();
+  }
+});
+
 test("未授权路径和跨运行引用报告缺证", async () => {
   const pair = await copyActualPairToTemp();
   try {
@@ -213,6 +474,124 @@ test("页面核对失败时保留已采集结果和失败点", async () => {
       step: "detail-warning",
       message: "缺少仍需全量回归提示",
     });
+  } finally {
+    await pair.cleanup();
+  }
+});
+
+test("页面截图删除后页面核对失败并保留已采集结果", async () => {
+  const pair = await copyActualPairToTemp();
+  try {
+    const runDirs = [pair.fullDir, pair.partialDir];
+    const pageChecks = await passingPageChecks(runDirs, { metadata: true });
+    await unlink(path.join(pair.partialDir, "run-list.png"));
+    const verification = await verifySelftest({ runDirs, pageChecks });
+    assert.equal(verification.status, "FAIL");
+    assert.equal(verification.sealed.status, "PASS");
+    assert.equal(verification.evidence.status, "PASS");
+    assert.equal(verification.coverage.trials, 6);
+    const failed = verification.page_checks.find((item) => item.scope === "selected");
+    assert.equal(failed.status, "FAIL");
+    assert.ok(failed.failure?.message.includes("run-list.png"));
+    const passed = verification.page_checks.find((item) => item.scope === "all");
+    assert.equal(passed.status, "PASS");
+  } finally {
+    await pair.cleanup();
+  }
+});
+
+test("页面截图摘要不符时页面核对失败", async () => {
+  const pair = await copyActualPairToTemp();
+  try {
+    const runDirs = [pair.fullDir, pair.partialDir];
+    const pageChecks = await passingPageChecks(runDirs, { metadata: true });
+    const file = path.join(pair.fullDir, "run-detail.png");
+    const bytes = await readFile(file);
+    bytes[bytes.length - 1] ^= 0xff;
+    await writeFile(file, bytes);
+    const verification = await verifySelftest({ runDirs, pageChecks });
+    assert.equal(verification.status, "FAIL");
+    const failed = verification.page_checks.find((item) => item.scope === "all");
+    assert.equal(failed.status, "FAIL");
+    assert.ok(failed.failure?.message.includes("run-detail.png"));
+  } finally {
+    await pair.cleanup();
+  }
+});
+
+test("页面截图不是有效 PNG 时页面核对失败", async () => {
+  const pair = await copyActualPairToTemp();
+  try {
+    const runDirs = [pair.fullDir, pair.partialDir];
+    const pageChecks = await passingPageChecks(runDirs, { metadata: true });
+    const file = path.join(pair.fullDir, "run-list.png");
+    const replacement = Buffer.from("not a png");
+    await writeFile(file, replacement);
+    const entry = pageChecks
+      .find((item) => item.scope === "all")
+      .files.find((item) => item.name === "run-list.png");
+    entry.bytes = replacement.length;
+    entry.sha256 = createHash("sha256").update(replacement).digest("hex");
+    const verification = await verifySelftest({ runDirs, pageChecks });
+    assert.equal(verification.status, "FAIL");
+    const failed = verification.page_checks.find((item) => item.scope === "all");
+    assert.equal(failed.status, "FAIL");
+    assert.ok(failed.failure?.message.includes("run-list.png"));
+  } finally {
+    await pair.cleanup();
+  }
+});
+
+test("封存试验失败时清单标记封存失败并记录失败点", async () => {
+  const pair = await copyActualPairToTemp();
+  try {
+    const runDirs = [pair.fullDir, pair.partialDir];
+    const resultPath = path.join(pair.partialDir, "result.json");
+    const result = JSON.parse(await readFile(resultPath, "utf8"));
+    const trial = result.platform_readback.trials.find(
+      (item) => item.case_id === "catalog" && item.row_id === "test_lens",
+    );
+    trial.verdict = "FAIL";
+    trial.reason = "synthetic failure";
+    result.platform_readback.summary.totals.passed = 0;
+    result.platform_readback.summary.totals.failed = 1;
+    await writeFile(resultPath, `${JSON.stringify(result, null, 2)}\n`);
+    const verification = await verifySelftest({
+      runDirs,
+      pageChecks: await passingPageChecks(runDirs),
+    });
+    assert.equal(verification.status, "FAIL");
+    assert.equal(verification.sealed.status, "FAIL");
+    assert.equal(verification.sealed.failed, 1);
+    const partial = verification.runs.find((run) => run.scope === "selected");
+    assert.equal(partial.trials[0].verdict, "FAIL");
+    const check = partial.checks.find((item) => item.id === "trial_verdicts");
+    assert.equal(check.status, "FAIL");
+    assert.ok(check.detail.includes("catalog/test_lens"));
+    assert.ok(check.detail.includes("FAIL"));
+    const written = JSON.parse(
+      await readFile(path.join(pair.fullDir, "verification.json"), "utf8"),
+    );
+    assert.equal(written.sealed.status, "FAIL");
+  } finally {
+    await pair.cleanup();
+  }
+});
+
+test("页面核对未提供视口时从截图 PNG 推导视口", async () => {
+  const pair = await copyActualPairToTemp();
+  try {
+    const runDirs = [pair.fullDir, pair.partialDir];
+    const pageChecks = await passingPageChecks(runDirs);
+    for (const check of pageChecks) delete check.viewport;
+    const verification = await verifySelftest({ runDirs, pageChecks });
+    assert.equal(verification.status, "PASS");
+    for (const run of verification.runs) {
+      assert.deepEqual(run.viewport, { width: 1280, height: 720 });
+    }
+    for (const check of verification.page_checks) {
+      assert.deepEqual(check.viewport, { width: 1280, height: 720 });
+    }
   } finally {
     await pair.cleanup();
   }

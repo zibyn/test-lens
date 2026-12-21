@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -69,15 +69,39 @@ export async function prepareRegression({ platform, origin }, build) {
   };
 }
 
+async function realPathWithin(baseDir, relative) {
+  if (typeof relative !== "string" || relative.length === 0 || path.isAbsolute(relative)) {
+    return null;
+  }
+  let base;
+  try {
+    base = await realpath(baseDir);
+  } catch {
+    return null;
+  }
+  const resolved = path.resolve(base, relative);
+  if (resolved === base || !resolved.startsWith(base + path.sep)) return null;
+  let real;
+  try {
+    real = await realpath(resolved);
+  } catch {
+    return null;
+  }
+  if (real === base || !real.startsWith(base + path.sep)) return null;
+  return real;
+}
+
 export async function verifyScreenshots(result) {
-  const index = JSON.parse(await readFile(path.join(result.local_dir, result.attachments_index), "utf8"));
+  const indexPath = await realPathWithin(result.local_dir, result.attachments_index);
+  assert.ok(indexPath, `附件索引路径未授权: ${result.attachments_index}`);
+  const index = JSON.parse(await readFile(indexPath, "utf8"));
   const refs = new Set();
   assert.ok(index.items.length > 0 && index.items.length <= 20, "本地截图索引为空或超过限制");
   for (const item of index.items) {
     assert.ok(item.ref && !refs.has(item.ref) && item.redacted && item.kind === "screenshot");
     refs.add(item.ref);
-    const file = path.resolve(result.local_dir, item.file);
-    assert.ok(file.startsWith(path.resolve(result.local_dir) + path.sep));
+    const file = await realPathWithin(result.local_dir, item.file);
+    assert.ok(file, `附件路径未授权: ${item.file}`);
     const bytes = await readFile(file);
     assert.ok(bytes.length > 0 && bytes.length <= 5 * 1024 * 1024);
     assert.equal(bytes.length, item.bytes);
@@ -128,8 +152,9 @@ async function checkRunPage({ browser, origin, isolated }, result, { testReport 
     observations.viewport = outcome.viewport;
     observations.browser_version ??= `chromium ${browser.version()}`;
     const captureFile = async (name) => {
-      await writeFile(path.join(dir, name), await captureScreenshot(page));
-      outcome.files.push(name);
+      const bytes = await captureScreenshot(page);
+      await writeFile(path.join(dir, name), bytes);
+      outcome.files.push({ name, bytes: bytes.length, sha256: sha256Hex(bytes) });
     };
     page.setDefaultTimeout(6000);
     async function act(action) {
@@ -202,8 +227,9 @@ async function checkRunPage({ browser, origin, isolated }, result, { testReport 
     if (isolated) {
       step = "evidence-screenshot";
       await buildRow.scrollIntoViewIfNeeded();
-      await writeFile(path.join(dir, "run-evidence.png"), await captureScreenshot(page));
-      outcome.files.push("run-evidence.png");
+      const bytes = await captureScreenshot(page);
+      await writeFile(path.join(dir, "run-evidence.png"), bytes);
+      outcome.files.push({ name: "run-evidence.png", bytes: bytes.length, sha256: sha256Hex(bytes) });
     }
     console.log(`页面核对通过 · ${partial ? "局部复测，仍需全量回归" : "全量"} · 运行列表 → 详情 → 构建证据`);
   } catch (error) {
@@ -229,62 +255,82 @@ async function checkRegression(project, request, showLink) {
   await writeFile(path.join(dir, "request.json"), JSON.stringify(request, null, 2) + "\n");
   let test = null;
   let analysis = null;
-  if (runId) {
-    const scope = request.selection.kind === "all" ? "全量" : "选定行，仅限局部";
-    console.log(`运行 ${runId}（${scope}），单次结论 ${readback?.gate_decision?.decision ?? "未读取"}`);
-    if (showLink) console.log(`查看运行详情 ${project.origin}/runs/${runId}`);
-    test = await project.platform.getReport(runId, "test");
-    analysis = await project.platform.getReport(runId, "analysis");
-    await writeFile(path.join(dir, "test.md"), test);
-    await writeFile(path.join(dir, "analysis.md"), analysis);
-    assert.ok(test.includes(runId) && analysis.includes(runId), "报告的运行 ID 不符");
-    const partial = request.selection.kind === "selected";
-    const selection = partial ? "selected（选定行）" : "all（全量）";
-    for (const report of [test, analysis]) {
-      assert.ok(report.includes("`" + selection + "`"), "报告中的运行范围不符");
-      assert.equal(report.includes("不能代替全量回归"), partial, "报告的局部提示与范围不符");
+  let failure = null;
+  try {
+    if (runId) {
+      const scope = request.selection.kind === "all" ? "全量" : "选定行，仅限局部";
+      console.log(`运行 ${runId}（${scope}），单次结论 ${readback?.gate_decision?.decision ?? "未读取"}`);
+      if (showLink) console.log(`查看运行详情 ${project.origin}/runs/${runId}`);
+      test = await project.platform.getReport(runId, "test");
+      analysis = await project.platform.getReport(runId, "analysis");
+      await writeFile(path.join(dir, "test.md"), test);
+      await writeFile(path.join(dir, "analysis.md"), analysis);
+      assert.ok(test.includes(runId) && analysis.includes(runId), "报告的运行 ID 不符");
+      const partial = request.selection.kind === "selected";
+      const selection = partial ? "selected（选定行）" : "all（全量）";
+      for (const report of [test, analysis]) {
+        assert.ok(report.includes("`" + selection + "`"), "报告中的运行范围不符");
+        assert.equal(report.includes("不能代替全量回归"), partial, "报告的局部提示与范围不符");
+      }
+      if (readback?.gate_decision) {
+        assert.ok(test.includes("运行状态：`" + readback.run.state + "`"), "测试报告与运行终态不符");
+        assert.ok(analysis.includes("本次封存结论：`" + readback.gate_decision.decision + "`"), "分析报告与门禁不符");
+      }
     }
-    if (readback?.gate_decision) {
-      assert.ok(test.includes("运行状态：`" + readback.run.state + "`"), "测试报告与运行终态不符");
-      assert.ok(analysis.includes("本次封存结论：`" + readback.gate_decision.decision + "`"), "分析报告与门禁不符");
+    for (const rep of result.reps) {
+      if (rep.error) console.error(`${rep.case_id}/${rep.row_id}  ${rep.error.message}`);
     }
-  }
-  for (const rep of result.reps) {
-    if (rep.error) console.error(`${rep.case_id}/${rep.row_id}  ${rep.error.message}`);
-  }
-  assert.equal(result.status, "completed", result.platform_error ?? result.stop_reason);
-  assert.equal(result.model_calls, 0);
-  assert.equal(readback.run.state, "FINISHED");
-  assert.equal(readback.run.system.id, systemId);
-  assert.equal(readback.run.suite.id, suiteId);
-  assert.equal(readback.run.suite.version, request.approved_task.suite_version);
-  assert.equal(readback.run.build.build, request.approved_task.build);
-  assert.equal(readback.run.build.id, result.import_payload.build_id);
-  assert.deepEqual(readback.run.selection, request.selection);
-  const rows = request.selection.kind === "all"
-    ? suite.cases.flatMap((item) => item.rows.map((row) => item.id + "/" + row.id))
-    : request.selection.pairs.map(({ case_id, row_id }) => case_id + "/" + row_id);
-  assert.deepEqual(readback.trials.map((t) => t.case_id + "/" + t.row_id).sort(), rows.sort());
-  for (const trial of readback.trials) {
-    console.log(`${trial.case_id}/${trial.row_id}  ${trial.verdict}`);
-    assert.equal(trial.verdict, "PASS", trial.reason || trial.row_id);
-    const rep = result.reps.find((r) => r.case_id === trial.case_id && r.row_id === trial.row_id);
-    assert.deepEqual(trial.evidence, rep.evidence);
-    const task = suite.cases.find((item) => item.id === trial.case_id);
-    assert.deepEqual(trial.evidence.map((e) => e.source).sort(), Object.keys(task.sources).sort());
-    assert.ok(trial.evidence.every((e) => !e.missing_reason), "自测证据存在缺口");
-    if (trial.case_id === "catalog") {
-      const build = trial.evidence.find((e) => e.source === "build");
-      assert.equal(build.object, systemId);
-      assert.equal(build.facts.id, readback.run.build.id);
-      assert.equal(build.facts.version, request.approved_task.build);
+    assert.equal(result.status, "completed", result.platform_error ?? result.stop_reason);
+    assert.equal(result.model_calls, 0);
+    assert.equal(readback.run.state, "FINISHED");
+    assert.equal(readback.run.system.id, systemId);
+    assert.equal(readback.run.suite.id, suiteId);
+    assert.equal(readback.run.suite.version, request.approved_task.suite_version);
+    assert.equal(readback.run.build.build, request.approved_task.build);
+    assert.equal(readback.run.build.id, result.import_payload.build_id);
+    assert.deepEqual(readback.run.selection, request.selection);
+    const rows = request.selection.kind === "all"
+      ? suite.cases.flatMap((item) => item.rows.map((row) => item.id + "/" + row.id))
+      : request.selection.pairs.map(({ case_id, row_id }) => case_id + "/" + row_id);
+    assert.deepEqual(readback.trials.map((t) => t.case_id + "/" + t.row_id).sort(), rows.sort());
+    for (const trial of readback.trials) {
+      console.log(`${trial.case_id}/${trial.row_id}  ${trial.verdict}`);
+      assert.equal(trial.verdict, "PASS", trial.reason || trial.row_id);
+      const rep = result.reps.find((r) => r.case_id === trial.case_id && r.row_id === trial.row_id);
+      assert.deepEqual(trial.evidence, rep.evidence);
+      const task = suite.cases.find((item) => item.id === trial.case_id);
+      assert.deepEqual(trial.evidence.map((e) => e.source).sort(), Object.keys(task.sources).sort());
+      assert.ok(trial.evidence.every((e) => !e.missing_reason), "自测证据存在缺口");
+      if (trial.case_id === "catalog") {
+        const build = trial.evidence.find((e) => e.source === "build");
+        assert.equal(build.object, systemId);
+        assert.equal(build.facts.id, readback.run.build.id);
+        assert.equal(build.facts.version, request.approved_task.build);
+      }
+      await verifyScreenshots(rep);
     }
-    await verifyScreenshots(rep);
+    assert.equal(readback.summary.totals.passed, rows.length);
+    assert.equal(readback.gate_decision.decision, "CLEAR");
+  } catch (error) {
+    failure = error;
   }
-  assert.equal(readback.summary.totals.passed, rows.length);
-  assert.equal(readback.gate_decision.decision, "CLEAR");
-  const pageCheck = await checkRunPage(project, result, { testReport: test, analysisReport: analysis });
-  return { result, pageCheck };
+  let pageCheck;
+  try {
+    pageCheck = await checkRunPage(project, result, { testReport: test, analysisReport: analysis });
+  } catch (error) {
+    pageCheck = {
+      run_id: runId ?? null,
+      local_run_id: result.local_run_id,
+      scope: request.selection.kind === "all" ? "all" : "selected",
+      status: "FAIL",
+      failure: { step: "page-check", message: error.message || String(error) },
+      viewport: null,
+      browser_version: result.executor?.browser_version ?? null,
+      files: [],
+    };
+    failure ??= error;
+  }
+  return { result, pageCheck, failure };
 }
 
 function pageFailure(pageCheck) {
@@ -361,6 +407,7 @@ export async function selfTest(project, build, { showLink = false } = {}) {
     const full = await checkRegression(project, request, showLink);
     results.push(full.result);
     pageChecks.push(full.pageCheck);
+    if (full.failure) throw full.failure;
     if (full.pageCheck.status !== "PASS") throw pageFailure(full.pageCheck);
     // Only create the additional partial run in a disposable instance.
     if (project.isolated) {
@@ -370,6 +417,7 @@ export async function selfTest(project, build, { showLink = false } = {}) {
       }, false);
       results.push(partial.result);
       pageChecks.push(partial.pageCheck);
+      if (partial.failure) throw partial.failure;
       if (partial.pageCheck.status !== "PASS") throw pageFailure(partial.pageCheck);
     }
   } catch (error) {
