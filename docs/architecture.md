@@ -20,6 +20,8 @@ flowchart LR
     Worker --> PG
     Worker -->|写证据| RustFS
     Browser[浏览器] -->|/api/v1 下载| API
+    Runner[项目侧 Playwright 执行器] -->|操作页面| Web
+    Runner -->|回查事实、导入观测、读取报告| API
 ```
 
 后端按业务上下文垂直组织，每个模块拥有自己的模型、请求模型、用例、路由与纯函数：
@@ -42,6 +44,14 @@ flowchart LR
 3. Taskiq worker 主进程（`--workers 1`）由 `execution.worker.Supervisor` 驱动：每 500ms 按租约领取试验，最多 4 个槽位（browser 池 1 个），live 试验通过独立子进程 JSONL 协议执行并在派发前登记 `dispatched_ms`；每 10s 续租并刷新 Redis 心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。
 4. 试验提交在单事务内写入执行终态、尝试、附件与评测结果；封存事务校验租约/尝试/终态/清单完整性，写入 `Summary`、`Report`（含默认门禁结论）并把运行置为 `FINISHED` 或 `CANCELLED`。
 5. `GET /api/v1/artifacts/{id}` 从 RustFS 读取附件并校验大小与 SHA-256；`/summary`、`/gate-decision` 与 `/reports/{kind}` 只读已封存结果。
+
+### 平台自测
+
+`make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。项目侧执行器通过前端的同源代理访问 API。它登记系统、构建和[测试集版本](../selftest/suite.json)，运行[浏览器脚本](../selftest/regression.mjs)，再调用 `POST /api/v1/runs/import`。平台按测试集规则判定每一行并封存报告。自测核对试验详情中的证据、页面门禁、报告终态与接口结果。此流程无需 Worker 或模型。
+
+浏览器只读步骤无需重置数据。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。旧脚本若使用 `ctx.orderId`，请改读 `ctx.resetData.order_id` 并显式指定观测对象。
+
+平台保存事实和附件引用。浏览器截图、索引和未脱敏的 Playwright 追踪文件留在执行器本地。可按试验的用例、行和重复序号在 `result.json` 中找到对应的 `rep-*/attachments/index.json`，用 `attachment_ref` 匹配索引中的 `ref`。自测结束后释放临时实例，保留本地证据和两份报告。对已有测试实例运行时，按[快速开始](../README.md#快速开始)指定前端地址和构建号，运行记录会保留在该实例中。
 
 ## 3. 技术选型
 
@@ -81,7 +91,7 @@ flowchart LR
 ## 6. 尚未包含
 
 - 鉴权 / 多租户 / RBAC、限流
-- 浏览器 / 模型客户端真实接入与 HTTP 环境适配器实现（当前仅 `sandbox` 适配器；操作契约、适配器注册表与子进程协议已预留扩展点）
+- Worker 内的浏览器、模型和 HTTP 环境适配器。Worker 当前内置 `sandbox`，浏览器回归与模型探索由项目侧执行器负责。
 - 孤立附件定时清理、结构化日志 / 指标 / 链路追踪
 - CI 配置、备份恢复演练
 - WebSocket/SSE 实时进度推送（目前前端轮询）

@@ -23,10 +23,17 @@ export function regressionRequest(form: FormData, task: RegressionTask) {
     return { error: '请填写项目目录内的 .js 或 .mjs 脚本相对路径' }
   }
   const { origin } = target
-  const reset = URL.parse(field('reset'), origin)
-  const cleanup = URL.parse(field('cleanup'), origin)
-  if (!field('reset') || !field('cleanup') || reset?.origin !== origin || cleanup?.origin !== origin) {
-    return { error: '请填写与目标网址同源的重置与清理接口路径' }
+  const grants = field('grants').split(/[,\s，]+/).filter(Boolean)
+  const resetPath = field('reset')
+  const cleanupPath = field('cleanup')
+  let hooks: { reset_url: string; cleanup_url: string } | undefined
+  if (resetPath || cleanupPath || grants.length) {
+    const reset = resetPath && URL.parse(resetPath, origin)
+    const cleanup = cleanupPath && URL.parse(cleanupPath, origin)
+    if (!reset || !cleanup || reset.origin !== origin || cleanup.origin !== origin) {
+      return { error: '请同时填写与目标网址同源的重置和清理路径' }
+    }
+    hooks = { reset_url: reset.href, cleanup_url: cleanup.href }
   }
   return {
     request: {
@@ -44,12 +51,11 @@ export function regressionRequest(form: FormData, task: RegressionTask) {
         url: target.href,
         authorized_origins: [origin],
         audit_origin: origin,
-        reset_url: reset.href,
-        cleanup_url: cleanup.href,
+        ...hooks,
       },
       policy: {
         budget: { max_steps: 30, max_duration_ms: 120_000 },
-        authorized_grants: field('grants').split(/[,\s，]+/).filter(Boolean),
+        authorized_grants: grants,
       },
       script,
     },

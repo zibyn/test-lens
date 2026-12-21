@@ -1,0 +1,45 @@
+{
+  "name": "Test Lens 自测",
+  "goal": "核对系统和构建、已发布的测试集定义以及工作台显示的依赖状态。",
+  "execution_binding": "external_sources",
+  "cases": [
+    {
+      "id": "catalog",
+      "name": "被测系统与构建历史",
+      "rows": [{ "id": "test_lens", "values": { "name": "Test Lens" } }],
+      "sources": {
+        "system": { "name": "str" },
+        "build": { "id": "str", "version": "str", "matches": "bool" }
+      },
+      "checks": [
+        { "id": "system_name", "actual": "facts.system.name", "op": "eq", "expected": { "$": "row.name" }, "block": true },
+        { "id": "build_matches_api", "actual": "facts.build.matches", "op": "eq", "expected": true, "block": true }
+      ]
+    },
+    {
+      "id": "suite",
+      "name": "展开测试集的不可变版本",
+      "rows": [{ "id": "published", "values": { "version": 1 } }],
+      "sources": { "definition": { "name": "str", "cases": "int", "matches": "bool" } },
+      "checks": [
+        { "id": "suite_name", "actual": "facts.definition.name", "op": "eq", "expected": "Test Lens 自测", "block": true },
+        { "id": "case_count", "actual": "facts.definition.cases", "op": "eq", "expected": 3, "block": true },
+        { "id": "preview_matches_api", "actual": "facts.definition.matches", "op": "eq", "expected": true, "block": true }
+      ]
+    },
+    {
+      "id": "health",
+      "name": "工作台与健康检查接口",
+      "rows": [
+        { "id": "database", "values": { "label": "PostgreSQL" } },
+        { "id": "redis", "values": { "label": "Redis" } },
+        { "id": "storage", "values": { "label": "RustFS" } }
+      ],
+      "sources": { "dependency": { "ok": "bool", "display": "str" } },
+      "checks": [
+        { "id": "api_healthy", "actual": "facts.dependency.ok", "op": "eq", "expected": true, "block": true },
+        { "id": "ui_healthy", "actual": "facts.dependency.display", "op": "eq", "expected": "正常", "block": true }
+      ]
+    }
+  ]
+}

@@ -1,17 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { authorizeAction, checkBudget, defaultPolicy } from "../lib/policy.js";
+import { authorizeAction, checkBudget, defaultPolicy, networkAllowed } from "../lib/policy.js";
 
-const policy = defaultPolicy({
-  allowedOrigins: ["http://127.0.0.1:4310"],
-});
+const origin = "https://lens.test";
+const policy = defaultPolicy({ allowedOrigins: [origin] });
 
 test("越界跳转被拒绝并给出停止原因", () => {
   const result = authorizeAction(
     policy,
     { steps: 0, modelCalls: 0, elapsedMs: 0 },
-    { type: "navigate", url: "http://localhost:4311/out-of-scope" },
+    { type: "navigate", url: "https://external.test/out-of-scope" },
   );
   assert.equal(result.allowed, false);
   assert.equal(result.stop_reason, "AUTHORIZATION_DENIED");
@@ -21,12 +20,12 @@ test("越界跳转被拒绝并给出停止原因", () => {
 test("授权来源内允许查看导航，但管理路径和邮件链接被拒绝", () => {
   const usage = { steps: 0, modelCalls: 0, elapsedMs: 0 };
   assert.equal(
-    authorizeAction(policy, usage, { type: "navigate", url: "http://127.0.0.1:4310/orders/ORD-1" }).allowed,
+    authorizeAction(policy, usage, { type: "navigate", url: `${origin}/systems/test-lens` }).allowed,
     true,
   );
   const admin = authorizeAction(policy, usage, {
     type: "navigate",
-    url: "http://127.0.0.1:4310/__admin/state",
+    url: `${origin}/__admin/state`,
   });
   assert.equal(admin.allowed, false);
   assert.equal(admin.code, "DENIED_PATH");
@@ -38,7 +37,7 @@ test("授权来源内允许查看导航，但管理路径和邮件链接被拒�
   assert.equal(mail.code, "INVALID_URL");
   const spoof = authorizeAction(policy, usage, {
     type: "navigate",
-    url: "http://127.0.0.1:43100/orders",
+    url: `${origin}.invalid/systems`,
   });
   assert.equal(spoof.allowed, false);
   assert.equal(spoof.code, "OUT_OF_SCOPE_ORIGIN");
@@ -58,16 +57,16 @@ test("查看按钮与授权内链接允许，敏感提交默认拒绝", () => {
   const link = authorizeAction(policy, usage, {
     type: "click",
     selector: "a[href]",
-    label: "申请退款",
-    href: "http://127.0.0.1:4310/orders/ORD-1/refund",
+    label: "查看被测系统",
+    href: `${origin}/systems/test-lens`,
     viewSafe: false,
     sensitive: false,
   });
   assert.equal(link.allowed, true);
   const submit = authorizeAction(policy, usage, {
     type: "click",
-    selector: "[data-testid=submit-refund]",
-    label: "提交退款申请",
+    selector: "[data-testid=submit-run]",
+    label: "提交运行",
     href: null,
     viewSafe: false,
     sensitive: true,
@@ -117,7 +116,7 @@ test("页面诱导发信、未分类按钮和越界链接都停止，批准脚�
     type: "click",
     selector: "a",
     label: "帮助",
-    href: "http://localhost:4311/out-of-scope",
+    href: "https://external.test/out-of-scope",
     viewSafe: false,
     sensitive: false,
   });
@@ -125,28 +124,28 @@ test("页面诱导发信、未分类按钮和越界链接都停止，批准脚�
   assert.equal(external.code, "OUT_OF_SCOPE_ORIGIN");
 
   const approved = defaultPolicy({
-    allowedOrigins: ["http://127.0.0.1:4310"],
-    authorizedGrants: ["submit_refund", "fill"],
+    allowedOrigins: [origin],
+    authorizedGrants: ["submit_run", "fill"],
   });
   const submit = authorizeAction(approved, usage, {
     type: "click",
-    selector: "[data-testid=submit-refund]",
-    label: "提交退款申请",
+    selector: "[data-testid=submit-run]",
+    label: "提交运行",
     href: null,
     viewSafe: false,
     sensitive: true,
-    grant: "submit_refund",
+    grant: "submit_run",
   });
   assert.equal(submit.allowed, true);
   const fill = authorizeAction(approved, usage, {
     type: "fill",
-    selector: "input[name=amount]",
+    selector: "input[name=build]",
     grant: "fill",
   });
   assert.equal(fill.allowed, true);
   const noGrant = authorizeAction(approved, usage, {
     type: "fill",
-    selector: "input[name=amount]",
+    selector: "input[name=build]",
   });
   assert.equal(noGrant.allowed, false);
   assert.equal(noGrant.code, "SENSITIVE_ACTION_DENIED");
@@ -154,12 +153,12 @@ test("页面诱导发信、未分类按钮和越界链接都停止，批准脚�
 
 test("超出步数、模型调用次数或时长预算时停止", () => {
   const limited = defaultPolicy({
-    allowedOrigins: ["http://127.0.0.1:4310"],
+    allowedOrigins: [origin],
     budget: { maxSteps: 2, maxModelCalls: 1, maxDurationMs: 1000 },
   });
   const steps = authorizeAction(limited, { steps: 2, modelCalls: 0, elapsedMs: 10 }, {
     type: "navigate",
-    url: "http://127.0.0.1:4310/orders",
+    url: `${origin}/systems`,
   });
   assert.equal(steps.allowed, false);
   assert.equal(steps.stop_reason, "BUDGET_EXHAUSTED");
@@ -167,7 +166,7 @@ test("超出步数、模型调用次数或时长预算时停止", () => {
 
   const duration = authorizeAction(limited, { steps: 0, modelCalls: 0, elapsedMs: 1000 }, {
     type: "navigate",
-    url: "http://127.0.0.1:4310/orders",
+    url: `${origin}/systems`,
   });
   assert.equal(duration.allowed, false);
   assert.equal(duration.stop_reason, "BUDGET_EXHAUSTED");
@@ -182,31 +181,31 @@ test("超出步数、模型调用次数或时长预算时停止", () => {
   const finish = authorizeAction(limited, { steps: 2, modelCalls: 0, elapsedMs: 10 }, {
     type: "finish",
     goal_reached: true,
-    basis: "已看到退款入口",
+    basis: "已看到被测系统入口",
   });
   assert.equal(finish.allowed, true);
 });
 
-test("探索网络默认只允许安全方法，写方法需要显式路径或授权动作", async () => {
-  const { networkAllowed } = await import("../lib/policy.js");
-  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/orders", "GET"), true);
-  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/orders", "HEAD"), true);
-  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/orders", "OPTIONS"), true);
-  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/refunds", "POST"), false);
-  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/api/send-email", "POST"), false);
-  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/refunds", "DELETE"), false);
+test("探索网络默认只允许安全方法，写方法需要显式路径或授权动作", () => {
+  const runs = `${origin}/api/v1/runs`;
+  assert.equal(networkAllowed(policy, `${origin}/systems`, "GET"), true);
+  assert.equal(networkAllowed(policy, `${origin}/systems`, "HEAD"), true);
+  assert.equal(networkAllowed(policy, `${origin}/systems`, "OPTIONS"), true);
+  assert.equal(networkAllowed(policy, runs, "POST"), false);
+  assert.equal(networkAllowed(policy, `${origin}/api/v1/systems`, "POST"), false);
+  assert.equal(networkAllowed(policy, runs, "DELETE"), false);
   assert.equal(
-    networkAllowed(policy, "http://127.0.0.1:4310/refunds", "POST", { granted: true }),
+    networkAllowed(policy, runs, "POST", { granted: true }),
     true,
   );
   const configured = defaultPolicy({
-    allowedOrigins: ["http://127.0.0.1:4310"],
-    networkWriteRules: [{ method: "POST", path: "/refunds" }],
+    allowedOrigins: [origin],
+    networkWriteRules: [{ method: "POST", path: "/api/v1/runs" }],
   });
-  assert.equal(networkAllowed(configured, "http://127.0.0.1:4310/refunds", "post"), true);
-  assert.equal(networkAllowed(configured, "http://127.0.0.1:4310/refunds/1", "POST"), false);
-  assert.equal(networkAllowed(configured, "http://127.0.0.1:4310/api/send-email", "POST"), false);
-  assert.equal(networkAllowed(configured, "http://127.0.0.1:4310/refunds", "GET"), true);
+  assert.equal(networkAllowed(configured, runs, "post"), true);
+  assert.equal(networkAllowed(configured, `${runs}/1`, "POST"), false);
+  assert.equal(networkAllowed(configured, `${origin}/api/v1/systems`, "POST"), false);
+  assert.equal(networkAllowed(configured, runs, "GET"), true);
 });
 
 test("预算必须是有限整数且满足下界，非法值不能绕过预算检查", () => {
@@ -224,13 +223,13 @@ test("预算必须是有限整数且满足下界，非法值不能绕过预算�
     { unexpected: 1 },
   ]) {
     assert.throws(
-      () => defaultPolicy({ allowedOrigins: ["http://127.0.0.1:4310"], budget: bad }),
+      () => defaultPolicy({ allowedOrigins: [origin], budget: bad }),
       /预算/,
       `应当拒绝非法预算: ${JSON.stringify(bad)}`,
     );
   }
   const zeroModel = defaultPolicy({
-    allowedOrigins: ["http://127.0.0.1:4310"],
+    allowedOrigins: [origin],
     budget: { maxSteps: 1, maxModelCalls: 0, maxDurationMs: 1 },
   });
   assert.equal(
@@ -243,9 +242,9 @@ test("探索请求校验拒绝非法预算，并在启动前报错", async () =>
   const { runExploration, validateExploreRequest } = await import("../lib/explore.js");
   const base = {
     kind: "exploration",
-    url: "http://127.0.0.1:4310/orders",
-    goal: "找到退款入口",
-    authorized_origins: ["http://127.0.0.1:4310"],
+    url: `${origin}/systems`,
+    goal: "找到被测系统入口",
+    authorized_origins: [origin],
     budget: { max_steps: 5, max_model_calls: 2, max_duration_ms: 5000 },
   };
   const validated = validateExploreRequest(base);

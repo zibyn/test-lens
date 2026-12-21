@@ -23,7 +23,7 @@ function parseArgs(argv) {
 }
 
 const USAGE = `用法:
-  node runner/bin/regression.js --request examples/refund-regression.json [--api-url http://localhost:8010] [--json]`;
+  node runner/bin/regression.js --request <导出的请求文件.json> [--api-url http://localhost:8010] [--json]`;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -52,7 +52,8 @@ async function main() {
       console.log(`试验 ${rep.case_id}/${rep.row_id}#${rep.rep}=${trial?.verdict || "无判定"}，步骤 ${rep.steps.length}`);
       if (rep.error) console.log(`脚本错误: ${rep.error.code} - ${rep.error.message}`);
     }
-    console.log(`清理: ${result.cleanup.ok ? "成功" : "失败"}`);
+    const attempted = result.reps.some((rep) => rep.cleanup.attempted);
+    console.log(`清理: ${attempted ? (result.cleanup.ok ? "成功" : "失败") : "无需清理"}`);
     if (!result.cleanup.ok) {
       for (const failure of result.cleanup.failures) {
         console.log(`清理失败（${failure.case_id}/${failure.row_id}#${failure.rep}）: ${failure.detail}`);

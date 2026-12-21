@@ -158,7 +158,7 @@ function NewExplorationPage() {
                   id="exploration-url"
                   type="url"
                   value={url}
-                  placeholder="例如：http://127.0.0.1:4310/orders"
+                  placeholder={`${apiUrl}/`}
                   aria-invalid={urlError ? true : undefined}
                   autoComplete="off"
                   onChange={(event) => {
@@ -174,7 +174,7 @@ function NewExplorationPage() {
                 <Textarea
                   id="exploration-goal"
                   value={goal}
-                  placeholder="例如：找到订单的退款入口，并确认金额达到 1,000 元时的审批要求"
+                  placeholder="展开工作台健康检查，查看 PostgreSQL、Redis 和 RustFS 的状态"
                   aria-invalid={goalError ? true : undefined}
                   onChange={(event) => {
                     setGoal(event.target.value)

@@ -1,0 +1,23 @@
+{
+  "exit_code": 0,
+  "outcome": "clear",
+  "conclusion": "CLEAR",
+  "run_id": "run_fixture_04",
+  "basis_run_id": "run_fixture_01",
+  "sealed_decision": "CLEAR",
+  "comparison_decision": "CLEAR",
+  "sealed_policy_version": "v1",
+  "comparison_policy_version": "v1",
+  "error": null,
+  "reasons": [],
+  "comparison": {
+    "run_id": "run_fixture_04",
+    "basis_run_id": "run_fixture_01",
+    "comparison_sha": "fixture-004",
+    "changes": [],
+    "rule_evidence": [],
+    "created_ms": 4
+  },
+  "summary_zh": "版本对比摘要 · 候选 run_fixture_04 对照基线 run_fixture_01\n- 本次封存结论：CLEAR（策略 v1）\n- 基线对比结论：CLEAR（策略 v1）\n- 处置结果：可放行（退出码 0）\n\n逐行变化：\n- 无可比差异行\n\n定位说明：每条证据列出规则、样本、试验与来源；当前结论仅陈述已观测事实。",
+  "change_count": 0
+}

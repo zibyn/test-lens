@@ -1,0 +1,7 @@
+{
+  "kind": "exploration",
+  "url": "http://localhost:5173/",
+  "goal": "在工作台展开健康检查，逐项说明 PostgreSQL、Redis 和 RustFS 的状态。",
+  "authorized_origins": ["http://localhost:5173"],
+  "budget": { "max_steps": 8, "max_model_calls": 8, "max_duration_ms": 150000 }
+}

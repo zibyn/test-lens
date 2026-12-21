@@ -1,27 +1,42 @@
-# 独立改进建议分析（`runner/analysis/`）
+# 分析 Test Lens 自测结果
 
-这个目录是项目侧的只读分析入口：读取一次探索记录或一次版本对比的脱敏摘要，调用已配置且授权的模型，生成单独的本地中文分析文件。它不修改 UI、数据库、用例、基线、门禁、已有报告快照或执行器策略，也不会触发写操作或发送 PR 评论。
+`analyze.js` 读取一份探索记录或版本对比结果，生成单独的本地中文分析文件。它只读取结构化摘要和引用，不读取附件原文，也不会改写原始报告、门禁、用例或数据库。
 
-## 输入
+## 使用真实运行记录
 
-支持 02 / 03 已发布的两种格式，按字段自动识别：
+在项目根目录运行命令。请先确认可以把脱敏后的摘要发送给已配置的模型。
 
-- **探索记录**：`runner/` 本地探索结果（含 `evidence`、`missing_evidence`），或 01 接口返回的探索记录（含 `steps` 证据快照）。
-- **版本对比**：`node runner/bin/compare.js --json --output decision.json` 的输出，或比较接口返回的 `comparison` / 门禁结论结构。
+### 分析版本对比
 
-分析只读取有限结构化摘要与引用，不读取附件原文；`allowed_refs` 由当前输入构建：
-
-- 探索：`exploration:<exploration_id>:step:<step>`
-- 版本对比：`comparison:<run_id 或显式基线 ID>:<baseline|candidate>:<trial_id>:<check_id>`，以及逐行变化 `comparison:<run_id>:delta:<case_id>:<row_id>`
-
-## 使用
+选择同一实例中两个已封存、可比较的自测运行。把候选和基线的运行 ID 分别赋给 shell 变量 `candidate` 和 `baseline`。默认 API 地址为 `http://localhost:8010`。
 
 ```bash
-node runner/analysis/bin/analyze.js \
-  --input runner/analysis/samples/early-payout.json \
-  --output /tmp/early-payout.analysis.json
-node runner/analysis/bin/analyze.js --input runner/analysis/samples/normal.json --json
+node runner/bin/compare.js --run "$candidate" --baseline "$baseline" --json --output decision.json
+node runner/analysis/bin/analyze.js --input decision.json
 ```
+
+`compare.js` 发现阻断或证据不足时会返回非零退出码。仍可分析已生成的 `decision.json`，结果保存在 `decision.analysis.json`。也可直接传入包含 `comparison` 和门禁结论的对比接口响应。
+
+### 分析工作台探索
+
+启动本地 API 和开发前端，确认 `http://localhost:5173` 指向已授权的测试实例。以下命令用 [自测探索请求](../../selftest/explore.json) 展开工作台健康检查。
+
+```bash
+node runner/bin/explore.js --request selftest/explore.json --json > exploration.json
+node runner/analysis/bin/analyze.js --input exploration.json
+```
+
+也可传入执行器的探索 `result.json` 或含 `steps` 证据快照的探索接口响应。回归执行器的 `result.json` 需要先通过运行 ID 做版本对比。
+
+## 分析范围
+
+`allowed_refs` 限定本次输入可引用的证据。
+
+- 探索步骤使用 `exploration:<exploration_id>:step:<step>`。
+- 对比检查使用 `comparison:<run_id 或显式基线 ID>:<baseline|candidate>:<trial_id>:<check_id>`。
+- 逐行变化使用 `comparison:<run_id>:delta:<case_id>:<row_id>`。
+
+## 模型与文件配置
 
 - 默认输出为输入文件同目录的 `<name>.analysis.json`，且拒绝覆盖输入文件。
 - 模型配置沿用 `runner/lib/model.js`：默认调用本机已授权的 `claude` CLI，或通过 `TEST_LENS_MODEL_COMMAND` 指定已授权模型命令；提示词通过 stdin 传入，避免大摘要超过 Linux 单参数长度上限，不会打印或写入任何凭据。发送给模型的 `allowed_refs` 与证据摘要最多包含前 100 条证据，完整引用校验仍使用内存中的全部索引。
@@ -52,7 +67,9 @@ node runner/analysis/bin/analyze.js --input runner/analysis/samples/normal.json 
 make -C runner/analysis verify
 ```
 
-使用内置 `node --test`，不需要数据库或真实模型（模型 CLI 用本地假命令替代以检查边界）：
+`samples/` 存放手工构造的离线测试夹具。它们按 [自测定义](../../selftest/suite.json) 和工作台界面编写，覆盖展开健康检查、系统名称变为 `Test Lens Preview`、缺少系统名称证据和两次自测无差异。夹具中的 ID、时间和结论仅供验证分析逻辑，不代表实际运行结果。
+
+`verify` 使用内置 `node --test` 和本地模型替身，无需数据库或真实模型。
 
 - `test_reject_unknown_evidence`：未知/虚构引用被拒绝，不得作为已确认现象。
 - `test_missing_model_keeps_decision`：无授权模型时仍输出确定性报告，原始门禁保持不变并标记效果未验证。
@@ -61,11 +78,11 @@ make -C runner/analysis verify
 
 ## 盲评与复验
 
+`evaluate` 逐个将 `samples/manifest.json` 中标记为 `authorized: true` 且 `desensitized: true` 的夹具摘要发送给已授权模型。输出保存在 `runner/analysis/.runs/evaluate/<时间>-<pid>/`。
+
 ```bash
 make -C runner/analysis evaluate
 ```
-
-读取 `samples/manifest.json` 中 `authorized: true` 且 `desensitized: true` 的样例（正常、提前发款、缺证、合法替代路径），逐个调用已授权模型，并在 `runner/analysis/.runs/evaluate/<时间>-<pid>/` 下记录：
 
 - `blind-review.md`：隐藏场景标签的盲评材料，分别展示“只看原始报告/门禁”和“附加建议后的材料”
 - `review-sheet.json`：供人工填写有证据支持的建议数、误报、遗漏、正确定位耗时与复测结果

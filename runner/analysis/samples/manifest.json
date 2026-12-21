@@ -2,18 +2,18 @@
   "version": 1,
   "samples": [
     {
-      "id": "normal",
-      "file": "normal.json",
-      "scenario": "normal",
-      "label": "正常",
+      "id": "health",
+      "file": "health.json",
+      "scenario": "health",
+      "label": "工作台健康检查",
       "authorized": true,
       "desensitized": true
     },
     {
-      "id": "early-payout",
-      "file": "early-payout.json",
-      "scenario": "early_payout",
-      "label": "提前发款",
+      "id": "system-name",
+      "file": "system-name.json",
+      "scenario": "system_name",
+      "label": "系统名称不符",
       "authorized": true,
       "desensitized": true
     },
@@ -21,15 +21,15 @@
       "id": "missing-evidence",
       "file": "missing-evidence.json",
       "scenario": "missing_evidence",
-      "label": "缺证",
+      "label": "系统名称缺证",
       "authorized": true,
       "desensitized": true
     },
     {
-      "id": "alternative-path",
-      "file": "alternative-path.json",
-      "scenario": "alternative_path",
-      "label": "合法替代路径",
+      "id": "unchanged",
+      "file": "unchanged.json",
+      "scenario": "unchanged",
+      "label": "自测结果无变化",
       "authorized": true,
       "desensitized": true
     }
