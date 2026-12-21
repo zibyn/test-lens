@@ -371,6 +371,54 @@ test("标明首次可见和滚动后可见，缺视口或几何证据时不声�
     assert.equal(result.reason_code, "MISSING_GEOMETRY", missing);
     assert.match(result.reason, /视口或几何/, missing);
   }
+
+  const invalidAfterScroll = [
+    {
+      name: "视口缺少尺寸",
+      mutate(observations) {
+        observations.viewport = {};
+        observations.targets.detail_warning.viewport = {};
+      },
+    },
+    {
+      name: "几何缺少尺寸",
+      mutate(observations) {
+        observations.targets.detail_warning.geometry = {};
+      },
+    },
+    {
+      name: "几何不在视口内",
+      mutate(observations) {
+        observations.targets.detail_warning.geometry = {
+          x: 2000,
+          y: 1000,
+          width: 300,
+          height: 32,
+        };
+      },
+    },
+  ];
+  for (const invalid of invalidAfterScroll) {
+    const observations = selectedObservation();
+    observations.targets.detail_warning = target({
+      file: "run-detail.png",
+      text: "局部复测通过后仍需全量回归",
+      visibility: "after_scroll_visible",
+      geometry: { x: 120, y: 380, width: 320, height: 32 },
+      scroll: { x: 0, y: 240 },
+    });
+    invalid.mutate(observations);
+    const review = buildUiReview({
+      verification: selectedVerification(),
+      observations,
+    });
+    const result = review.results.find((item) => item.id === "detail_warning");
+    assert.notEqual(result.visibility, "after_scroll_visible", invalid.name);
+    assert.equal(result.visibility, "unverified", invalid.name);
+    assert.equal(result.status, "UNKNOWN", invalid.name);
+    assert.equal(result.reason_code, "MISSING_GEOMETRY", invalid.name);
+    assert.match(result.reason, /视口或几何/, invalid.name);
+  }
 });
 
 test("范围、通过次数或报告提示不符时界面判定失败并保留原运行范围与功能结果", () => {
@@ -556,6 +604,119 @@ async function seedSelectedRun() {
   }
 }
 
+test("未知或缺失的门禁结论不得按预期通过核对详情结论", () => {
+  const variants = [
+    {
+      name: "未知门禁结论",
+      mutate(run) {
+        run.gate_decision = "PENDING";
+      },
+    },
+    {
+      name: "缺失门禁结论",
+      mutate(run) {
+        delete run.gate_decision;
+      },
+    },
+    {
+      name: "门禁结论为空",
+      mutate(run) {
+        run.gate_decision = null;
+      },
+    },
+  ];
+  for (const variant of variants) {
+    const verification = selectedVerification();
+    variant.mutate(verification.runs[0]);
+    const review = buildUiReview({
+      verification,
+      observations: selectedObservation(),
+    });
+    const result = review.results.find((item) => item.id === "detail_conclusion");
+    assert.equal(result.status, "UNKNOWN", variant.name);
+    assert.notEqual(result.expected, "通过", variant.name);
+    assert.equal(review.dimensions.ui.status, "UNKNOWN", variant.name);
+    assert.ok(result.reason, variant.name);
+  }
+});
+
+test("任意预期显示的页面观察被遮挡时判定失败且不影响功能结果", () => {
+  for (const id of ["list_run_id", "detail_conclusion"]) {
+    const observations = selectedObservation();
+    observations.targets[id].occlusion = "occluded";
+    observations.targets[id].occluded_by = "div.overlay";
+    const review = buildUiReview({
+      verification: selectedVerification(),
+      observations,
+    });
+    assert.equal(review.dimensions.functional.status, "PASS", id);
+    assert.equal(review.dimensions.ui.status, "FAIL", id);
+    const result = review.results.find((item) => item.id === id);
+    assert.equal(result.status, "FAIL", id);
+    assert.equal(result.reason_code, "OCCLUDED", id);
+    assert.ok(result.reason, id);
+  }
+});
+
+test("运行 ID 与本地运行 ID 必须指向同一核对运行，跨运行观察不得借用其他运行证据", () => {
+  const verification = selectedVerification();
+  const otherRun = {
+    ...verification.runs[0],
+    run_id: "run_other_001",
+    local_run_id: "regression-other-001",
+  };
+  verification.runs.push(otherRun);
+
+  const mismatchCases = [
+    {
+      name: "run_id 指向其他运行而 local_run_id 指向本运行",
+      mutate(observations) {
+        observations.run_id = "run_other_001";
+      },
+    },
+    {
+      name: "local_run_id 指向其他运行而 run_id 指向本运行",
+      mutate(observations) {
+        observations.local_run_id = "regression-other-001";
+      },
+    },
+    {
+      name: "run_id 不存在于核对清单",
+      mutate(observations) {
+        observations.run_id = "run_missing_999";
+      },
+    },
+    {
+      name: "local_run_id 不存在于核对清单",
+      mutate(observations) {
+        observations.local_run_id = "regression-missing";
+      },
+    },
+  ];
+  for (const mismatch of mismatchCases) {
+    const observations = selectedObservation();
+    mismatch.mutate(observations);
+    assert.throws(
+      () => buildUiReview({ verification, observations }),
+      /运行/,
+      mismatch.name,
+    );
+  }
+
+  const localOnly = selectedObservation();
+  localOnly.run_id = null;
+  assert.equal(
+    buildUiReview({ verification, observations: localOnly }).run_id,
+    RUN_ID,
+  );
+  const runIdOnly = selectedObservation();
+  runIdOnly.local_run_id = null;
+  assert.equal(
+    buildUiReview({ verification, observations: runIdOnly }).run_id,
+    RUN_ID,
+  );
+});
+
 test("实际页面故障注入区分遮挡、未显示与无法采集且保留功能和范围", async () => {
   const project = await seedSelectedRun();
   const captureDir = await mkdtemp(path.join(os.tmpdir(), "test-lens-ui-review-"));
@@ -659,8 +820,12 @@ test("再次分析不修改封存报告且拒绝覆盖封存文件", async () =>
     const outputPath = path.join(dir, "ui-review.json");
     const sealed = {
       "result.json": JSON.stringify({ local_run_id: LOCAL_RUN_ID }) + "\n",
+      "request.json": JSON.stringify({ run_id: RUN_ID }) + "\n",
       "test.md": "# 测试报告\n",
       "analysis.md": "# 分析报告\n",
+      "run-list.png": "sealed-list-png",
+      "run-detail.png": "sealed-detail-png",
+      "run-evidence.png": "sealed-evidence-png",
     };
     await writeFile(verificationPath, JSON.stringify(selectedVerification(), null, 2));
     await writeFile(observationsPath, JSON.stringify(selectedObservation(), null, 2));
@@ -692,6 +857,55 @@ test("再次分析不修改封存报告且拒绝覆盖封存文件", async () =>
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /不能覆盖封存文件/);
     assert.equal(await readFile(path.join(dir, "analysis.md"), "utf8"), sealed["analysis.md"]);
+    for (const name of [
+      "result.json",
+      "request.json",
+      "test.md",
+      "run-list.png",
+      "run-detail.png",
+      "run-evidence.png",
+      "other.png",
+      "custom.json",
+    ]) {
+      const conflict = run(["--output", path.join(dir, name)]);
+      assert.notEqual(conflict.status, 0, name);
+      assert.match(conflict.stderr, /不能覆盖封存文件/, name);
+    }
+    for (const [name, content] of Object.entries(sealed)) {
+      assert.equal(await readFile(path.join(dir, name), "utf8"), content, name);
+    }
+    for (const name of ["verification.json", "ui-observations.json"]) {
+      const inputConflict = run(["--output", path.join(dir, name)]);
+      assert.notEqual(inputConflict.status, 0, name);
+      assert.match(inputConflict.stderr, /不能覆盖输入文件/, name);
+    }
+    assert.equal(
+      await readFile(verificationPath, "utf8"),
+      JSON.stringify(selectedVerification(), null, 2),
+    );
+    assert.equal(
+      await readFile(observationsPath, "utf8"),
+      JSON.stringify(selectedObservation(), null, 2),
+    );
+    const plainDir = await mkdtemp(path.join(os.tmpdir(), "test-lens-ui-plain-"));
+    try {
+      for (const name of ["run-list.png", "result.json", "verification.json", "ui-review.json"]) {
+        const target = path.join(plainDir, name);
+        const plainConflict = spawnSync(
+          process.execPath,
+          [UI_REVIEW_BIN, "--verification", verificationPath, "--observations", observationsPath, "--output", target],
+          { cwd: plainDir, encoding: "utf8", timeout: 30_000 },
+        );
+        assert.notEqual(plainConflict.status, 0, name);
+        assert.match(plainConflict.stderr, /不能覆盖封存文件/, name);
+        await access(target).then(
+          () => assert.fail(`${name} 不应被写入`),
+          () => {},
+        );
+      }
+    } finally {
+      await rm(plainDir, { recursive: true, force: true });
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
