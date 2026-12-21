@@ -22,7 +22,12 @@ from test_lens.reporting.comparison import (
     mismatch_message,
     regression_count,
 )
-from test_lens.reporting.gate import GateInputs, decide, validate_policy_version
+from test_lens.reporting.gate import (
+    GateInputs,
+    decide,
+    incomplete_trial_count,
+    validate_policy_version,
+)
 from test_lens.reporting.models import ComparisonModel, ReportModel
 from test_lens.reporting.reports import render_analysis, render_test
 from test_lens.reporting.schemas import (
@@ -188,7 +193,7 @@ async def _build_snapshot(
         GateInputs(
             blocked=totals["blocked"],
             failed=totals["failed"],
-            unknown=totals["unknown"],
+            unknown=incomplete_trial_count(items),
             cancelled=cancelled,
         ),
     )
@@ -472,7 +477,6 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
             rule_evidence = build_rule_evidence(current_items, basis_items)
         except CompileError as exc:
             raise ApiError(422, exc.code, exc.message, exc.field) from exc
-        baseline_incomplete = any(item["verdict"] == "UNKNOWN" for item in basis_items)
         partial_scope = run.selection_kind != "all" or basis.selection_kind != "all"
         totals = current_summary.totals
         decision = decide(
@@ -480,9 +484,9 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
             GateInputs(
                 blocked=int(totals.get("blocked", 0)),
                 failed=int(totals.get("failed", 0)),
-                unknown=int(totals.get("unknown", 0)),
+                unknown=incomplete_trial_count(current_items),
                 cancelled=run.state == "CANCELLED",
-                baseline_incomplete=baseline_incomplete,
+                baseline_incomplete=incomplete_trial_count(basis_items) > 0,
                 partial_scope=partial_scope,
                 regressions=regression_count(changes),
             ),

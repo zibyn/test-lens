@@ -234,12 +234,12 @@ def render_analysis(
         not_run.append(
             f"运行被取消：{len(cancelled_trials)} 条试验未执行或未完成，未执行项仍计入分母。"
         )
-    unknown_trials = [t for t in trials if t.get("verdict") == "UNKNOWN"]
-    if unknown_trials:
+    if missing_entries:
         not_run.append(
             "存在未验证项："
             + "、".join(
-                f"{code(t['case_id'])}/{code(t['row_id'])}#{code(t['rep'])}" for t in unknown_trials
+                f"{code(t['case_id'])}/{code(t['row_id'])}#{code(t['rep'])}"
+                for t, _ in missing_entries
             )
         )
     if not not_run:

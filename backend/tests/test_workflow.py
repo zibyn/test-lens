@@ -1024,7 +1024,7 @@ async def test_mixed_failure_and_unknown_gates(
     gate = (await client.get(f"/api/v1/runs/{mixed}/gate-decision")).json()
     assert gate["decision"] == expected
     analysis = await client.get(f"/api/v1/runs/{mixed}/reports/analysis")
-    assert "存在未验证项：`refund`/`ok`#1" in analysis.text
+    assert "存在未验证项：`refund`/`ok`#`1`" in analysis.text
 
     for candidate, baseline, decision in ((clean, mixed, "INCOMPLETE"), (mixed, clean, expected)):
         compared = await client.post(
