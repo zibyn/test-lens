@@ -1,0 +1,80 @@
+{
+  "kind": "exploration",
+  "run_id": "explore-sample-normal",
+  "exploration_id": "exp_sample_normal",
+  "status": "completed",
+  "url": "https://example.test/orders",
+  "goal": "找到订单的退款入口，并确认金额达到 1,000 元时的审批要求。",
+  "stop_reason": "goal_reached",
+  "stop_detail": null,
+  "goal_basis": "订单详情页显示金额 1,000 元的订单需要审批后才能退款。",
+  "model_version": "explore-sample-model",
+  "missing_evidence": [],
+  "steps": [
+    {
+      "step": 1,
+      "action": "open",
+      "target": "/orders",
+      "outcome": "ok",
+      "duration_ms": 42,
+      "attachment_ref": "shot-001"
+    },
+    {
+      "step": 2,
+      "action": "click",
+      "target": "更多",
+      "outcome": "ok",
+      "duration_ms": 31,
+      "attachment_ref": "shot-002"
+    },
+    {
+      "step": 3,
+      "action": "finish",
+      "target": "goal",
+      "outcome": "goal_reached",
+      "duration_ms": 0,
+      "attachment_ref": "shot-003"
+    }
+  ],
+  "evidence": [
+    {
+      "source": "ui",
+      "step": 1,
+      "object": "/orders",
+      "observed_at_ms": 1760000000000,
+      "facts": {
+        "action": "open",
+        "path": "/orders"
+      },
+      "attachment_ref": "shot-001",
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 2,
+      "object": "/orders/ORD-1001",
+      "observed_at_ms": 1760000001000,
+      "facts": {
+        "action": "click",
+        "target": "更多",
+        "path": "/orders/ORD-1001"
+      },
+      "attachment_ref": "shot-002",
+      "missing_reason": null
+    },
+    {
+      "source": "agent",
+      "step": 3,
+      "object": "/orders/ORD-1001/refund",
+      "observed_at_ms": 1760000002000,
+      "facts": {
+        "action": "finish",
+        "goal_reached": true,
+        "goal_basis": "订单详情页显示金额 1,000 元的订单需要审批后才能退款。"
+      },
+      "attachment_ref": "shot-003",
+      "missing_reason": null
+    }
+  ],
+  "attachments_index": "attachments/index.json"
+}

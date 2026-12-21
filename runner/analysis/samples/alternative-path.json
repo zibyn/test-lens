@@ -1,0 +1,23 @@
+{
+  "exit_code": 0,
+  "outcome": "clear",
+  "conclusion": "CLEAR",
+  "run_id": "run_candidate_assistant_entry",
+  "basis_run_id": "run_baseline_form_entry",
+  "sealed_decision": "CLEAR",
+  "comparison_decision": "CLEAR",
+  "sealed_policy_version": "v1",
+  "comparison_policy_version": "v1",
+  "error": null,
+  "reasons": [],
+  "comparison": {
+    "run_id": "run_candidate_assistant_entry",
+    "basis_run_id": "run_baseline_form_entry",
+    "comparison_sha": "sample-alternative-path-sha",
+    "changes": [],
+    "rule_evidence": [],
+    "created_ms": 1760000030000
+  },
+  "summary_zh": "版本对比摘要 · 候选 run_candidate_assistant_entry 对照基线 run_baseline_form_entry\n- 本次封存结论：CLEAR（策略 v1）\n- 基线对比结论：CLEAR（策略 v1）\n- 无可比差异行",
+  "change_count": 0
+}
