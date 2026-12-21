@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { downloadJson } from '@/lib/download'
-import type { ExplorationListItem } from '@/lib/exploration'
+import { parseHttpUrl, type ExplorationListItem } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
 
 interface ExplorationRequest {
@@ -31,16 +31,7 @@ interface ExplorationRequest {
 
 export const Route = createFileRoute('/explorations/new')({ component: NewExplorationPage })
 
-function parseHttpUrl(value: string): URL | null {
-  try {
-    const parsed = new URL(value.trim())
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-    if (!parsed.host) return null
-    return parsed
-  } catch {
-    return null
-  }
-}
+const EXPLORATION_LIST_LIMIT = 100
 
 function NewExplorationPage() {
   const [url, setUrl] = useState('')
@@ -51,30 +42,48 @@ function NewExplorationPage() {
   const [requestFile, setRequestFile] = useState('')
   const [startedMs, setStartedMs] = useState(0)
   const [stoppedWaiting, setStoppedWaiting] = useState(false)
+  const [baselineIds, setBaselineIds] = useState<ReadonlySet<string> | null>(null)
 
   const waiting = request !== null && !stoppedWaiting
   const explorations = useQuery({
-    queryKey: ['explorations', { limit: 20, source: 'exploration-wait' }],
+    queryKey: ['explorations', { limit: EXPLORATION_LIST_LIMIT, source: 'exploration-wait' }],
     queryFn: async () =>
-      unwrap(await api.GET('/api/v1/explorations', { params: { query: { limit: 20 } } })),
+      unwrap(
+        await api.GET('/api/v1/explorations', {
+          params: { query: { limit: EXPLORATION_LIST_LIMIT } },
+        }),
+      ),
     enabled: request !== null,
     refetchInterval: waiting ? 3_000 : false,
     refetchIntervalInBackground: true,
   })
 
   const found: ExplorationListItem | undefined =
-    request === null
+    request === null || baselineIds === null
       ? undefined
       : (explorations.data?.items ?? []).find(
           (item) =>
-            item.created_ms >= startedMs &&
+            !baselineIds.has(item.id) &&
             item.goal === request.goal &&
-            (item.url === request.url || item.created_ms >= startedMs),
+            item.url === request.url,
         )
   const showWaiting = request !== null && !stoppedWaiting && found === undefined
   const apiUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8010'
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function snapshotExplorationIds(): Promise<Set<string>> {
+    try {
+      const list = await unwrap(
+        await api.GET('/api/v1/explorations', {
+          params: { query: { limit: EXPLORATION_LIST_LIMIT } },
+        }),
+      )
+      return new Set(list.items.map((item) => item.id))
+    } catch {
+      return new Set((explorations.data?.items ?? []).map((item) => item.id))
+    }
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const parsed = parseHttpUrl(url)
     const trimmedGoal = goal.trim()
@@ -107,7 +116,9 @@ function NewExplorationPage() {
         max_duration_ms: 120_000,
       },
     }
+    const nextBaselineIds = await snapshotExplorationIds()
     const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
+    setBaselineIds(nextBaselineIds)
     setRequest(nextRequest)
     setRequestFile(`explore-${stamp}.json`)
     setStartedMs(Date.now())

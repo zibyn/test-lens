@@ -12,6 +12,24 @@ export type ExecutionBinding = components['schemas']['ExecutionBinding']
 export const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 export const FACT_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 
+export function parseHttpUrl(value: string): URL | null {
+  try {
+    const parsed = new URL(value.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    if (!parsed.host) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `idem-${crypto.randomUUID()}`
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
 export const reviewDecisionMeta: Record<ReviewDecision, BadgeMeta> = {
   REJECTED: { label: '已驳回', variant: 'destructive' },
   NEEDS_EVIDENCE: { label: '需补证', variant: 'warning' },
