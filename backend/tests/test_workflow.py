@@ -1291,6 +1291,49 @@ async def test_missing_trial_record_has_rule_evidence(client: AsyncClient) -> No
     assert entry["artifact_ids"] == []
 
 
+async def test_historical_external_facts_cannot_clear_comparison(client: AsyncClient) -> None:
+    build = await _seed_repeat_suite(client)
+    observations = _repeat_observations(set(), label="ci", order_prefix="order")
+    observations[1]["source_id"] = "legacy-audit"
+    old = await _import_repeat_run(client, build["id"], observations, label="ci", key="legacy-ci")
+    clean = await _import_repeat_run(client, build["id"], observations, label="ci", key="clean-ci")
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE observations SET evidence = NULL WHERE run_id = :id AND rep = 2"),
+            {"id": old["id"]},
+        )
+
+    for candidate, baseline, side in ((clean, old, "baseline"), (old, clean, "candidate")):
+        response = await client.post(
+            f"/api/v1/runs/{candidate['id']}/comparisons", json={"basis_run_id": baseline["id"]}
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["sealed_decision"]["decision"] == "CLEAR"
+        assert body["comparison_decision"]["decision"] == "INCOMPLETE"
+        [gap] = body["comparison"]["rule_evidence"]
+        assert (gap["side"], gap["rep"], gap["source_id"]) == (side, 2, "legacy-audit")
+        assert (gap["status"], gap["reason"]) == ("UNKNOWN", "MISSING_EVIDENCE")
+        assert gap["sources"] == []
+        [change] = body["comparison"]["changes"]
+        counts = change["before_counts" if side == "baseline" else "after_counts"]
+        assert counts == {"planned": 5, "passed": 4, "failed": 0, "unknown": 1}
+
+    mixed = _repeat_observations({3}, label="ci", order_prefix="order", missing_reps={4})
+    blocked = await _import_repeat_run(client, build["id"], mixed, label="ci", key="blocked-ci")
+    response = await client.post(
+        f"/api/v1/runs/{blocked['id']}/comparisons", json={"basis_run_id": old["id"]}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["comparison_decision"]["decision"] == "BLOCKED"
+    assert [(e["side"], e["rep"], e["reason"]) for e in body["comparison"]["rule_evidence"]] == [
+        ("baseline", 2, "MISSING_EVIDENCE"),
+        ("candidate", 3, "ASSERTION_FAILED"),
+        ("candidate", 4, "MISSING_FACT"),
+    ]
+
+
 async def test_evidence_comparability(client: AsyncClient) -> None:
     build = await _seed_repeat_suite(client)
     baseline = await _import_repeat_run(
