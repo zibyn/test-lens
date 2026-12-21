@@ -2,8 +2,8 @@
   "exit_code": 2,
   "outcome": "insufficient",
   "conclusion": "INCOMPLETE",
-  "run_id": "run_candidate_missing_evidence",
-  "basis_run_id": "run_baseline_normal",
+  "run_id": "run_fixture_03",
+  "basis_run_id": "run_fixture_01",
   "sealed_decision": "INCOMPLETE",
   "comparison_decision": "INCOMPLETE",
   "sealed_policy_version": "v1",
@@ -11,24 +11,24 @@
   "error": null,
   "reasons": [],
   "comparison": {
-    "run_id": "run_candidate_missing_evidence",
-    "basis_run_id": "run_baseline_normal",
-    "comparison_sha": "sample-missing-evidence-sha",
+    "run_id": "run_fixture_03",
+    "basis_run_id": "run_fixture_01",
+    "comparison_sha": "fixture-003",
     "changes": [
       {
-        "case_id": "refund",
-        "row_id": "threshold",
+        "case_id": "catalog",
+        "row_id": "test_lens",
         "before": "STABLE",
         "after": "INCOMPLETE",
         "before_counts": {
-          "planned": 5,
-          "passed": 5,
+          "planned": 1,
+          "passed": 1,
           "failed": 0,
           "unknown": 0
         },
         "after_counts": {
-          "planned": 5,
-          "passed": 4,
+          "planned": 1,
+          "passed": 0,
           "failed": 0,
           "unknown": 1
         }
@@ -37,26 +37,28 @@
     "rule_evidence": [
       {
         "side": "candidate",
-        "case_id": "refund",
-        "row_id": "threshold",
-        "rep": 2,
-        "trial_id": "trial_candidate_002",
+        "case_id": "catalog",
+        "row_id": "test_lens",
+        "rep": 1,
+        "trial_id": "trial_candidate_003",
         "verdict": "UNKNOWN",
-        "check_id": "before_no_issue",
+        "check_id": "system_name",
         "status": "UNKNOWN",
-        "reason": "MISSING_OBSERVATION",
+        "reason": "MISSING_FACT",
         "blocking": true,
         "first_failure": false,
         "first_unknown": true,
         "actual": null,
-        "expected": 0,
-        "source_id": null,
-        "sources": ["after"],
-        "artifact_ids": ["artifact_candidate_002"]
+        "expected": "Test Lens",
+        "source_id": "obs_candidate_003",
+        "sources": [
+          "build"
+        ],
+        "artifact_ids": []
       }
     ],
-    "created_ms": 1760000020000
+    "created_ms": 3
   },
-  "summary_zh": "版本对比摘要 · 候选 run_candidate_missing_evidence 对照基线 run_baseline_normal\n- 本次封存结论：INCOMPLETE（策略 v1）\n- 基线对比结论：INCOMPLETE（策略 v1）\n- 样本 refund/threshold：基线 5/5（失败 0，未知 0，STABLE）→ 当前 4/5（失败 0，未知 1，INCOMPLETE）",
+  "summary_zh": "版本对比摘要 · 候选 run_fixture_03 对照基线 run_fixture_01\n- 本次封存结论：INCOMPLETE（策略 v1）\n- 基线对比结论：INCOMPLETE（策略 v1）\n- 处置结果：证据或条件不足（退出码 2）\n\n缺证与未知：\n- [候选] 样本 catalog/test_lens 第 1 次；试验 trial_candidate_003；规则 system_name UNKNOWN（未知，首次缺证）；实际 null；预期 Test Lens；原因 MISSING_FACT；来源 obs_candidate_003；证据源 build\n\n逐行变化：\n- 样本 catalog/test_lens：基线 1/1（失败 0，未知 0，STABLE）→ 当前 0/1（失败 0，未知 1，INCOMPLETE）\n\n缺口与范围说明：\n- 候选存在未知试验；未知不得计为通过。\n\n定位说明：每条证据列出规则、样本、试验与来源；当前结论仅陈述已观测事实。",
   "change_count": 1
 }

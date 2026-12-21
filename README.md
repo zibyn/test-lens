@@ -1,216 +1,170 @@
-# 见微 (TestLens) · 智能测试与评测分析平台
+# 见微 · Test Lens
 
-> 见微知著 —— 从一次运行的细节，洞察测试与评测的整体质量。
+**见微是一个以用户任务为中心的持续评测平台。** 它帮助产品、设计和研发团队在每次迭代中判断用户能否完成任务、哪些步骤出现了退化，以及修复是否有效。
 
-见微是一个面向自动测试与评测场景的平台。当前实现按业务上下文组织：被测资产（系统、构建、环境）、测试资产（测试集与不可变版本）、执行（运行、试验、尝试、租约、附件）、评测结果（观测、试验判定、度量汇总）以及对比与报告（基线对比、门禁策略、报告封存）。
+**刚登记的构建，用户能在历史列表里找到吗？** 即使登记接口返回成功，页面也可能漏掉这条记录。见微的自测会打开系统详情页，按构建 ID 查找记录，核对页面上的版本号与接口返回值，并保存截图和检查结果。
 
-领域设计见 [`docs/domain-design.md`](docs/domain-design.md)，技术选型与实现说明见 [`docs/architecture.md`](docs/architecture.md)，协作约定见 [`AGENTS.md`](AGENTS.md)。
+你可以让智能体先探索产品，也可以直接接入已有的测试脚本。团队确认验收条件后，见微把浏览器操作、接口响应和业务记录关联到同一次试验。开发者可以据此定位失败步骤，在修复后用同一标准复测。
 
-## 当前能力
+[快速开始](#快速开始) · [接入自己的项目](#接入自己的项目) · [在-ci-中比较版本](#在-ci-中比较版本) · [本地开发](#本地开发)
 
-- **被测资产**：被测系统（名称可更新）、不可变构建版本（`(system_id, build)` 唯一）、工作区共享运行环境配置（适配器 + 配置）
-- **测试资产**：测试集身份与不可变版本（`expected_version` 乐观并发控制）；保存与编译时校验操作契约、引用、类型与限制；列表只展示最新状态，版本历史在详情中维护
-- **实时运行**：选择被测系统、构建版本、运行环境与测试集版本；选择范围为判别联合 `all` / `selected` / `failed`；失败复跑显式携带 `parent_run_id`
-- **导入评测**：独立入口，提交观测列表与来源标识，不需要环境或 Worker，同步完成判定、汇总与报告封存
-- **Worker 调度**：Taskiq（Redis Streams 仅作唤醒提示）+ 数据库租约轮询、4 个运行槽 / browser 池 1 个、派发前登记、10s 续租、过期回收、取消宽限与封存扫描
-- **执行器**：独立子进程 JSON Lines 协议；环境适配器接收环境配置与构建信息；sandbox 适配器模拟退款/审批目标
-- **评测结果**：纯函数判定、评分与汇总（指标版本 `metric_version = "v1"`），`TrialResult` 与 `Observation` 独立存储
-- **对比与报告**：对比基于显式基线计算 `Delta`；默认门禁策略 `v1` 复现原结论规则；运行封存时原子写入结构化汇总、门禁结论与双份 Markdown 报告
-- **前端**：被测系统（含构建历史）、运行环境、测试集（含版本历史）、实时运行创建、独立导入入口、运行详情（汇总、门禁结论、基线对比、试验详情、报告下载）
-- **浏览器执行入口**　项目侧 `runner/` 使用 Playwright 探索授权站点、执行已审核的项目脚本和回查业务记录。执行器通过探索与导入接口提交结果。`examples/` 提供可重置的退款站点和构建登记示例。
-- **健康检查**：`/api/health` 并行探测 PostgreSQL、Redis、RustFS
+## 从用户目标开始
 
-## 架构
+见微把可观测性和自动化测试结合起来。设计一项评测时，先写下用户要完成的任务、必须遵守的规则，以及能证明结果的记录，再选择执行方式。
 
-```mermaid
-flowchart LR
-    Web["React SPA<br/>Vite + TanStack + shadcn/ui"] -->|/api/v1| API["FastAPI API"]
-    API --> PG[(PostgreSQL 18)]
-    API -->|wake-up hint| Redis[(Redis 8 / Streams)]
-    Worker["Taskiq worker<br/>租约调度 + 子进程执行"] -->|claim / renew / commit| PG
-    Worker -->|read| Redis
-    Worker -->|facts / trace| RustFS[(RustFS S3)]
-    API -->|read artifact| RustFS
-```
+| 你想知道什么 | 见微怎么做 | 你会得到什么 |
+| --- | --- | --- |
+| 用户可能在哪一步遇到困难？ | 给测试智能体一个授权网址和目标，允许它在限定范围内浏览、点击和查找信息 | 实际走过的路径、截图、停止原因和待复核的发现 |
+| 产品真的完成任务了吗？ | 执行已审核的脚本，在关键步骤核对页面、接口与业务记录 | 每项规则的预期值、实际值、证据来源和缺失项 |
+| 新版本有没有退化？ | 固定任务版本和输入，重复执行并与基线逐行比较 | 通过、失败和未知次数的变化，以及受影响的输入行 |
+| 修复有效吗？ | 复测失败行，再运行全量回归 | 问题是否复现，以及是否满足发布条件 |
 
-后端按上下文垂直分层：`catalog`、`suites`、`execution`、`evaluation`、`reporting`，共享基础设施位于 `shared/`。跨上下文通过 ID 引用与只读投影交互，写入由对象所属上下文负责。
+例如，用户可以通过管理页面邀请成员，也可以请产品内的助手代为邀请。两条路径都要检查受邀人是否正确、权限是否符合预期、邀请是否只发了一次。助手的回复能说明它承诺了什么，成员记录和发送日志才能证明实际发生了什么。
 
-## 技术栈
+### 如何理解评测结果
 
-| 层 | 选型 |
-| --- | --- |
-| 后端 | Python 3.14、FastAPI、Pydantic v2、SQLAlchemy 2.1（async）+ asyncpg、Alembic |
-| 队列 / 调度 | Taskiq + taskiq-redis（Redis Streams 唤醒）+ PostgreSQL 租约轮询调度 |
-| 存储 | PostgreSQL 18、Redis 8、RustFS（S3 兼容，boto3 读写附件） |
-| 前端 | Node 24、pnpm、Vite 8、React 19、TypeScript 5.9、TanStack Router + Query、Tailwind CSS v4、shadcn/ui |
-| 契约 | FastAPI 导出 `openapi.json` → openapi-typescript + openapi-fetch |
-| 测试 | pytest + pytest-asyncio + httpx（直连真实 PG / Redis / RustFS，不 mock） |
-| 工具链 | uv、ruff、ty、oxlint、tsc、Docker Compose、make |
+- **事实**来自一次具体执行。页面显示的内容、接口返回的字段、业务事件及其顺序，都需要能追溯到对应的对象和步骤。
+- **判定**来自团队确认的规则。每次试验得到 `PASS`、`FAIL` 或 `UNKNOWN`。脚本中断时保留已采集的证据，尚未核实的部分不能算通过。评分项单独汇总。
+- **建议**可以由模型生成。它可以指出疑似原因、建议改动和复测范围。建议附带证据引用，不会改写发布门禁。
+
+如果智能体为了找一个入口两次返回列表，你可以回看对应的页面和操作。至于多少真人也找不到这个入口，需要通过线上行为数据或用户研究验证。
 
 ## 快速开始
 
-前提：Docker（Compose v2）、Python 3.14、uv、Node 24、pnpm、make。
+### 运行一次无需模型的自测
 
-### 方式一：本地开发（依赖跑在容器里）
-
-```bash
-cp .env.example .env      # 默认端口见下表
-make install              # uv sync + pnpm install
-make infra                # 启动 postgres / redis / rustfs
-make migrate              # alembic upgrade head
-```
-
-然后在三个终端分别运行：
+准备 Docker Compose v2、Make、Python 3.14、uv、Node.js 24、pnpm 和 Chrome。在仓库根目录运行以下命令。首次配置时，如需自定义端口或凭据，可将 [`.env.example`](.env.example) 复制为 `.env`。
 
 ```bash
-make dev-api              # http://localhost:8010  （Swagger: /docs）
-make dev-worker           # Taskiq worker（单 worker 进程 + 监督循环）
-make dev-web              # http://localhost:5173，/api 代理到 8010
+make install
+make infra
+make self-test
 ```
 
-### 方式二：全部用 Docker Compose
+自测会启动临时数据库、API 和前端，用真实浏览器检查见微自身。它核对系统名称和构建历史，展开已发布的测试集版本，再逐项比较工作台与健康接口显示的依赖状态。找不到浏览器时，可用 `TEST_LENS_CHROMIUM_EXECUTABLE` 指定 Chrome 的可执行文件路径。
+
+正常情况下，终端会显示门禁 `CLEAR` 和以下结果。
+
+```text
+catalog/test_lens  PASS
+health/database  PASS
+health/redis  PASS
+health/storage  PASS
+suite/published  PASS
+```
+
+自测结束后会清理临时实例，报告和截图保留在本地。终端会打印 `runner/.runs/regressions/` 下的本次运行目录。打开 `test.md` 查看逐项检查，打开 `analysis.md` 查看门禁依据。
+
+想了解一项任务怎么写，可以对照[自测任务定义](selftest/suite.json)和[浏览器执行脚本](selftest/regression.mjs)。前者定义预期结果，后者负责操作页面和采集事实。
+
+### 在工作台保留运行记录
 
 ```bash
-cp .env.example .env
-make up                   # 构建并启动 backend / worker / frontend 及依赖
+make up
 ```
 
-访问 <http://localhost:5180>（前端，nginx 代理 `/api`），RustFS 控制台在 <http://localhost:9101>。
+打开 [见微工作台](http://localhost:5180)。[API 文档](http://localhost:8010/docs) 和 [健康检查](http://localhost:8010/api/health) 默认使用端口 8010。浏览器执行器在项目侧单独运行。
 
-### 默认端口与配置
+如需在工作台查看自测结果，等待服务健康后执行下面的命令。将 `--build` 设为当前部署的实际构建标识。示例假设本地容器使用当前 Git 提交构建。
 
-| 服务 | 本地 / 宿主机端口 | 说明 |
+```bash
+node selftest/run.mjs --url http://localhost:5180 --build "$(git rev-parse --short HEAD)"
+```
+
+此模式会在指定实例登记自测系统、构建和测试集，并保存评测运行。按终端给出的链接打开详情。需要比较两个版本时，在同一实例分别保存两次可比的运行。
+
+## 接入自己的项目
+
+### 让智能体探索一个目标
+
+在工作台点击 **开始探索**，输入你有权测试的网址和一个可以观察的目标，例如“在工作台找到健康检查，说明三个依赖各自的状态”。下载探索请求后，在项目侧运行页面给出的命令。
+
+也可以直接用命令行探索刚启动的本地工作台。
+
+```bash
+node runner/bin/explore.js \
+  --url http://localhost:5180/ \
+  --authorized-origin http://localhost:5180 \
+  --goal "展开健康检查，逐项说明 PostgreSQL、Redis 和 RustFS 的状态。" \
+  --api-url http://localhost:8010
+```
+
+探索默认使用已配置认证环境的 `claude` 命令，也可通过 `TEST_LENS_MODEL_COMMAND` 指定兼容的模型命令。执行器会限制允许访问的来源、动作、步数、模型调用次数和总时长。模型不可用时会记录停止原因，确定性回归仍可运行。
+
+打开探索记录，沿步骤核对观察结果。你可以驳回发现、要求补证，或选择 **确认并生成草稿**。补充输入行、证据来源和验收条件后，点击 **发布任务版本**。每次发布都会保留原版本，便于按原标准复验。
+
+### 把任务放进回归流程
+
+已有测试脚本的团队可以直接从 **测试集** 创建版本。每个用例定义一组输入行和检查项，再选择执行方式。
+
+| 方式 | 适用场景 | 如何执行 |
 | --- | --- | --- |
-| PostgreSQL | 5433 | 避开常见的 5432 |
-| Redis | 6379 | Stream 唤醒队列与 worker 心跳 |
-| RustFS | 9100 / 9101 | 9100 为 S3 API，9100 控制台在 9101 |
-| API | 8010 | 本地 uvicorn 与 compose backend 共用 |
-| 前端 | 5173（开发）/ 5180（容器） | 开发走 Vite 代理，容器走 nginx 代理 |
+| 浏览器回归 | 项目已有测试环境和可信脚本 | 选择系统、构建、任务版本及范围，点击 **导出回归请求**，在项目侧运行 `runner/bin/regression.js` |
+| 导入评测 | 现有 CI 或智能体评测工具已经采集了结果 | 通过 **导入评测** 或 `POST /api/v1/runs/import` 提交观测，由见微计算判定和报告 |
+| 实时运行 | 用例使用运行环境支持的步骤 | 选择运行环境并点击 **开始运行**，由 Worker 执行。当前内置适配器为 `sandbox` |
 
-配置集中在后端 `config.py` 与根目录 `.env.example`，可按需覆盖；修改 `API_PORT` 时需同步修改 `frontend/vite.config.ts` 的代理目标。
+首次运行浏览器回归时，先在 **被测系统** 中登记系统和构建。在任务发布结果中点击 **运行回归**，页面会选中刚发布的版本。将导出的请求保存到仓库根目录，按页面提示执行。假设文件名为 `regression.json`，可以运行以下命令。
 
-## 常用命令
+```bash
+node runner/bin/regression.js --request regression.json --api-url http://localhost:8010
+```
 
-| 命令 | 作用 |
+项目脚本从 `ctx.row.values` 读取本次输入，用 `ctx.act` 操作页面、`ctx.queryAudit` 查询业务记录、`ctx.recordEvidence` 提交事实。外部用例在 `sources` 中声明字段类型，每条观测用 `evidence` 关联来源、步骤、对象、时间和实际值。步骤型用例沿用 `source_id` 和 `facts`。
+
+只读浏览器回归可留空授权动作、重置路径和清理路径。涉及写操作时，使用可恢复的测试环境，只授予脚本需要的动作，并配置重置和清理接口。执行器在本地运行可信脚本。请限制截图和原始追踪文件的访问范围，并在启用模型前确认允许发送哪些页面内容。
+
+## 在 CI 中比较版本
+
+在运行详情中选择基线，点击 **计算对比**。例如，同一条输入在两个版本中各运行 5 次，基线通过 4 次，候选只通过 1 次。逐行对比会显示这次退化，即使两个版本都曾失败。展开对应试验即可查看失败规则、实际值与证据来源。
+
+在 CI 中，将两次运行的 **运行 ID** 分别赋给环境变量 `BASELINE_RUN_ID` 和 `CANDIDATE_RUN_ID`。保持被测系统、测试集版本、样本范围、重复次数和执行条件一致。
+
+```bash
+node runner/bin/compare.js \
+  --baseline "$BASELINE_RUN_ID" \
+  --run "$CANDIDATE_RUN_ID" \
+  --api-url http://localhost:8010 \
+  --output decision.json
+```
+
+| 退出码 | 结论 | 建议动作 |
+| --- | --- | --- |
+| `0` | 两次运行可比，候选的单次结论和对比结论均为 `CLEAR` | 允许通过这道门禁 |
+| `1` | 存在明确失败、阻断或退化 | 按报告中的规则、样本和证据定位问题 |
+| `2` | 证据不足、范围不完整、条件不可比或命令无法完成判断 | 补齐证据或修正配置后重跑 |
+
+**局部复测通过只说明选中的问题没有复现。** 即使测试集只有一行，`selected` 仍是局部范围。发布前需要显式执行 `all` 全量回归。已证实的关键违规优先阻断，其他缺证项也会保留。
+
+可选的[分析工具](runner/analysis/README.md)可以读取 `decision.json` 或探索记录，生成独立的中文改进建议。模型未配置时会提供基于规则的摘要。CI 应使用比较命令的退出码决定是否放行。
+
+```bash
+node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
+```
+
+## 下一步要验证什么
+
+当前版本支持 Web 探索、脚本回归和外部观测导入。我们希望进一步量化传统软件和智能体系统的 UI、UX 与业务流程，让评测结果能指导下一次迭代。以下是后续方向。
+
+- **跨入口验证。** 分别通过页面和产品内的智能体执行同一任务，核对共同的业务结果，记录对话轮数、工具调用和成本。
+- **关联服务端证据。** 将浏览器步骤与已有 APM 中的请求链路、日志和业务事件关联，帮助开发者追查页面异常发生在哪个服务。
+- **量化使用阻力。** 在相同设备和任务条件下比较回退、重复操作和等待时间，把变化定位到具体页面步骤。
+- **用真人数据验证改进。** 将线上漏斗、会话回放和用户反馈关联到任务，检验修复是否改善真实完成率，再把确认过的失败场景加入回归。
+
+## 本地开发
+
+前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。项目侧的 Playwright 执行器独立运行。
+
+完成 `make install` 和 `make infra` 后，运行 `make migrate`。在三个终端中分别启动 `make dev-api`、`make dev-worker` 和 `make dev-web`，访问 [Vite 开发站点](http://localhost:5173)。本地 API 与容器 API 默认共用 8010 端口，请选择一种启动方式。
+
+| 命令 | 用途 |
 | --- | --- |
-| `make install` | 安装前后端依赖（uv / pnpm） |
-| `make infra` | 仅启动依赖容器（postgres / redis / rustfs） |
-| `make migrate` | 执行数据库迁移 |
-| `make dev-api` / `dev-worker` / `dev-web` | 本地启动 API、worker、前端 |
-| `make test` | 后端集成测试（需 infra 已启动；使用独立 `<db>_test` 库与 Redis DB 15） |
-| `make lint` | 后端 ruff + 前端 oxlint |
-| `make typecheck` | 后端 ty + 前端 tsc |
-| `make openapi` | 后端导出 `openapi.json` 并刷新前端 `schema.d.ts` |
-| `make verify-browser` | 动作策略测试、真实浏览器边界/隔离、无模型脚本回归、真实模型探索与第二项目隔离验收；缺少环境或模型时明确显示未验证并返回非零退出码 |
-| `make verify-decision` | 独立进程验收版本对比与 CI 决策（退出码 0/1/2、局部复测、不可比条件、探索记录拒绝） |
-| `cd frontend && node --test tests/regression.test.mjs` | 用临时 API 和浏览器验证任务发布、首轮请求导出与单行复测 |
-| `make up` / `make down` / `make logs` | 全容器构建启动 / 停止 / 查看日志 |
+| `make test` | 使用真实依赖运行后端测试。测试会清空专用的 `<db>_test` 数据表和 Redis DB 15 |
+| `make lint`、`make typecheck` | 检查前后端代码规范和类型 |
+| `make openapi` | 从后端导出 OpenAPI 并生成前端类型 |
+| `cd frontend && node --test tests/regression.test.mjs` | 验证探索复核、任务发布和复测请求 |
+| `make verify-browser` | 检查浏览器边界、自测、探索与复测。没有模型授权时，真实模型探索标为未验证，命令返回非零状态 |
+| `make verify-decision` | 验证版本比较与 CI 退出码 |
+| `make -C runner/analysis verify` | 检查分析结果的证据引用和模型不可用时的行为 |
+| `make logs`、`make down` | 查看容器日志、停止服务 |
 
-## 浏览器执行验收
-
-先运行 `make install` 和 `make infra`。`make verify-browser` 优先使用配置的 API 或本机 8010 端口的 API，会在其中创建示例任务和运行记录。未指定 API 且本机没有可用服务时，验收脚本会启动临时隔离实例。
-
-如果本地数据库已升级，旧容器启动时提示 `Can't locate revision`，先确认当前代码包含该迁移，再运行 `docker compose up -d --build backend worker frontend`。保留数据库和对象存储卷。
-
-```bash
-make verify-browser
-node runner/bin/explore.js --request examples/explore-refund.json
-node runner/bin/regression.js --request examples/refund-regression.json
-```
-
-版本对比可在项目 CI 本地运行，输出中文摘要与机器可读 JSON，退出码 0 可放行、1 明确失败或阻断、2 证据或条件不足：
-
-```bash
-node runner/bin/compare.js --run <候选运行ID> --baseline <基线运行ID> --api-url http://localhost:8010
-node runner/bin/compare.js --run <候选运行ID> --baseline <基线运行ID> --api-url http://localhost:8010 --json --output decision.json
-```
-
-- 真实模型探索使用配置好的 `claude` CLI（可用 `TEST_LENS_MODEL_COMMAND` 指定授权模型命令）；未配置授权环境时该项显示“未验证”，其余动作策略、边界与无模型脚本回归仍会实际执行。
-- 演示站点可用 `node examples/demo-site/server.js` 启动在 `http://127.0.0.1:4310`，外部跟踪器在 `4311`；回归与探索结果保存在 `runner/.runs/`，平台只接收有限结构化证据与本地附件引用。
-
-### 首次回归与复测
-
-1. 从探索复核发布任务后，点击**运行回归**。核对测试集和版本，选择已登记的系统和构建。外部事实用例显示**导出回归请求**，实时步骤用例显示**开始运行**。
-2. 填写授权测试网址、脚本和测试环境的重置与清理路径。只授予脚本需要的动作。下载请求后在项目目录执行页面给出的命令。
-3. 在运行列表刷新结果。对比版本后，可从失败行导出复测请求。
-
-执行器先向平台核对构建和任务版本，再按行调用脚本。脚本通过 `ctx.caseId`、`ctx.row.id`、`ctx.row.values` 和 `ctx.rep` 读取本次输入。顶层 `selection.kind` 为 `all` 才执行全量回归。`selected` 只执行 `pairs` 指定的行。旧请求中 `approved_task` 下的 `case_id` 和 `row_id` 视为局部范围，即使整个测试集只有一行。
-
-导入外部事实时，每条观测使用 `evidence` 数组。步骤型用例沿用 `source_id` 和 `facts`。执行中断时设置 `execution_failed: true`，保留已经采集的证据。若候选版本有明确阻断项，门禁维持 `BLOCKED`。其余情形下，基线或候选有必需检查未判定时，对比结论为 `INCOMPLETE`。
-
-## API 一览
-
-业务资源接口位于 `/api/v1`，错误统一返回 `{"code","message","field","retryable"}`。
-
-| 方法 | 路径 | 上下文 | 说明 |
-| --- | --- | --- | --- |
-| GET | `/api/health` | 基础服务 | 依赖健康检查；全部正常 200，否则 503 并返回明细 |
-| GET / POST | `/api/v1/systems` | 被测资产 | 列出或创建被测系统 |
-| GET / PATCH | `/api/v1/systems/{system_id}` | 被测资产 | 读取或修改系统展示信息 |
-| GET / POST | `/api/v1/systems/{system_id}/builds` | 被测资产 | 列出或登记不可变构建版本 |
-| GET / POST | `/api/v1/environments` | 被测资产 | 管理运行环境配置 |
-| GET | `/api/v1/suites` | 测试资产 | 列出测试集最新状态 |
-| GET | `/api/v1/suites/{suite_id}` | 测试资产 | 读取测试集与版本历史摘要 |
-| POST | `/api/v1/suites/{suite_id}/versions` | 测试资产 | 追加不可变测试集版本 |
-| GET | `/api/v1/suites/{suite_id}/versions/{version}` | 测试资产 | 读取指定版本定义 |
-| POST | `/api/v1/runs` | 执行 | 创建实时运行（必须携带 `Idempotency-Key`） |
-| POST | `/api/v1/runs/import` | 执行与评测结果 | 创建导入评测运行（同步封存） |
-| GET | `/api/v1/runs` / `/runs/{run_id}` | 执行 | 列出或查询运行进度 |
-| POST | `/api/v1/runs/{run_id}/cancel` | 执行 | 请求取消运行 |
-| GET | `/api/v1/runs/{run_id}/trials` | 执行与评测结果 | 列出试验（可按 `verdict` 过滤） |
-| GET | `/api/v1/trials/{trial_id}` | 执行与评测结果 | 输入行、判定结果、尝试与附件元数据 |
-| GET | `/api/v1/artifacts/{artifact_id}` | 执行 | 下载证据附件（校验大小与 SHA-256） |
-| GET | `/api/v1/runs/{run_id}/summary` | 评测结果 | 读取已封存度量快照 |
-| GET | `/api/v1/runs/{run_id}/gate-decision` | 对比与报告 | 读取封存的门禁结论 |
-| POST | `/api/v1/runs/{run_id}/comparisons` | 对比与报告 | 基于指定基线计算对比与门禁结论 |
-| GET | `/api/v1/runs/{run_id}/reports/{kind}` | 对比与报告 | Markdown 报告（`test` / `analysis`） |
-
-运行状态：`QUEUED` → `RUNNING` → `FINISHED` / `CANCELLED`，取消经过 `CANCELLING`。完整契约见 [`openapi.json`](openapi.json)。
-
-## 目录结构
-
-```
-backend/
-  src/test_lens/
-    main.py            FastAPI 入口、lifespan、异常处理注册
-    config.py          pydantic-settings 配置
-    tasks.py           Taskiq 入口与唤醒提示
-    catalog/           被测资产：System / Build / Environment
-    suites/            测试资产：Suite / SuiteVersion、操作契约与运行编译
-    execution/         执行：Run / Trial / Attempt / Artifact、租约调度、Worker、适配器、子进程
-    evaluation/        评测结果：Observation / TrialResult / Summary、纯函数判定与导入校验
-    reporting/         对比与报告：Comparison / GatePolicy / GateDecision / Report、Markdown 渲染
-    shared/            db、clock、ids、errors、storage、task_broker 等共享基础设施
-    api/               health 与 /api/v1 路由装配
-  migrations/          Alembic 迁移（003 为 v2 上下文表与触发器）
-  tests/               pytest 集成测试 + 契约样例夹具
-frontend/
-  src/routes/          TanStack Router 文件路由（概览、被测系统、运行环境、测试集、运行、导入评测、运行详情）
-  src/api/             openapi-fetch 客户端与生成的 schema.d.ts
-  src/components/ui/   shadcn/ui 组件
-runner/                项目侧浏览器执行器（Playwright、动作策略、探索/回归 CLI、验收脚本）
-examples/              可重置退款演示站点（含只读审计接口）、回归脚本与第二项目示例
-docs/architecture.md   架构、选型与实现说明
-docs/domain-design.md  领域设计
-compose.yaml           postgres / redis / rustfs / backend / worker / frontend
-openapi.json           由后端导出的 API 契约
-```
-
-## 开发约定
-
-- **改动 API**：修改后端后执行 `make openapi`，将 `openapi.json` 与 `frontend/src/api/schema.d.ts` 一并提交；不要手改生成文件。
-- **改动模型**：`cd backend && uv run alembic revision --autogenerate -m "..."`，检查迁移后 `make migrate`。
-- **测试**：测试直连真实依赖并通过 Alembic 升级到 head；运行前先 `make infra`。
-- **分支**：`main` 已开启保护，需通过 PR 合并。
-
-## 路线图
-
-- [x] 领域上下文重构：被测资产、测试资产、执行、评测结果、对比与报告
-- [x] Worker 租约调度、live 子进程执行、同步导入评测
-- [x] 纯函数判定/汇总、默认门禁策略与测试/分析双报告
-- [x] 前端按业务任务组织：被测系统/构建、运行环境、测试集版本、实时运行、独立导入入口
-- [ ] 浏览器 / 模型客户端真实接入、HTTP 环境适配器配置
-- [ ] 孤立附件定时清理、结构化日志、指标与链路追踪
-- [ ] 鉴权与权限、限流
-- [ ] CI 流水线（测试 / 类型检查 / 镜像构建）
-- [ ] SSE / WebSocket 实时进度，替代轮询
+更多资料见 [架构与技术选型](docs/architecture.md)、[领域设计](docs/domain-design.md)、[API 契约](openapi.json) 和 [协作约定](AGENTS.md)。

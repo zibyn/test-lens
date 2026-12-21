@@ -29,8 +29,8 @@ function parseArgs(argv) {
 }
 
 const USAGE = `用法:
-  node runner/bin/explore.js --request examples/explore-refund.json [--api-url http://localhost:8010] [--json]
-  node runner/bin/explore.js --url http://127.0.0.1:4310/orders --goal "目标" --authorized-origin http://127.0.0.1:4310`;
+  node runner/bin/explore.js --request selftest/explore.json [--api-url http://localhost:8010] [--json]
+  node runner/bin/explore.js --url http://localhost:5173/ --goal "展开健康检查" --authorized-origin http://localhost:5173`;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));

@@ -1069,7 +1069,7 @@ function SummaryView({ summary, gate }: { summary: Summary; gate?: GateDecision 
 }
 
 function TrialDetailSections({ detail }: { detail: TrialDetail }) {
-  const { row, result, attempts, artifacts } = detail
+  const { row, result, evidence = [], attempts, artifacts } = detail
 
   return (
     <div className="flex flex-col gap-6">
@@ -1158,6 +1158,37 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
         )}
       </Section>
 
+      {evidence.length > 0 && (
+        <Section title="观测证据">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>步骤</TableHead>
+                <TableHead>来源</TableHead>
+                <TableHead>观测对象</TableHead>
+                <TableHead>采集时间</TableHead>
+                <TableHead>本地附件引用</TableHead>
+                <TableHead>缺证原因</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {evidence.map((entry) => (
+                <TableRow key={entry.source}>
+                  <TableCell>{entry.step}</TableCell>
+                  <TableCell className="font-mono text-xs">{entry.source}</TableCell>
+                  <TableCell className="whitespace-normal break-all">{entry.object}</TableCell>
+                  <TableCell>{formatMs(entry.observed_at_ms)}</TableCell>
+                  <TableCell className="whitespace-normal break-all font-mono text-xs">
+                    {entry.attachment_ref ?? '—'}
+                  </TableCell>
+                  <TableCell className="whitespace-normal">{entry.missing_reason ?? '—'}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Section>
+      )}
+
       <Section title="尝试记录">
         {attempts.length === 0 ? (
           <EmptyState title="暂无尝试" compact />
@@ -1201,7 +1232,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
         )}
       </Section>
 
-      <Section title="附件">
+      <Section title="平台附件">
         {artifacts.length === 0 ? (
           <EmptyState title="无附件" compact />
         ) : (

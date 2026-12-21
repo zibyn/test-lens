@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class BuiltReport:
-    cancelled: bool
+    terminal_state: Literal["CANCELLED", "FINISHED"]
     summary: dict[str, Any]
     gate_decision: dict[str, Any]
     test_md: str
@@ -197,9 +197,10 @@ async def _build_snapshot(
             cancelled=cancelled,
         ),
     )
+    terminal_state = "CANCELLED" if cancelled else "FINISHED"
     run_meta = {
         "id": run.id,
-        "state": "CANCELLING" if cancelled else run.state,
+        "state": terminal_state,
         "plan": run.manifest["plan"],
         "selection": run.manifest["selection"],
         "source": run.manifest["source"],
@@ -208,7 +209,7 @@ async def _build_snapshot(
     }
     details = {"run": run_meta, "trials": trial_details}
     return BuiltReport(
-        cancelled=cancelled,
+        terminal_state=terminal_state,
         summary=summary,
         gate_decision={"policy_version": "v1", "decision": decision.value},
         test_md=render_test(summary, details),
@@ -230,8 +231,7 @@ async def _seal_in_session(
         )
     )
     await session.flush()
-    final_state = "CANCELLED" if built.cancelled else "FINISHED"
-    await execution_service.mark_run_terminal(session, run_id, final_state, now_ms_value)
+    await execution_service.mark_run_terminal(session, run_id, built.terminal_state, now_ms_value)
 
 
 async def seal_import_run(session: AsyncSession, run_id: str, now_ms_value: int) -> None:
@@ -261,7 +261,7 @@ async def _commit_report(run_id: str, built: BuiltReport, now_ms_value: int) -> 
                 if run_row is None or run_row.state in ("FINISHED", "CANCELLED"):
                     return "FALSE"
                 actual_cancelled = run_row.state == "CANCELLING"
-                if actual_cancelled != built.cancelled:
+                if actual_cancelled != (built.terminal_state == "CANCELLED"):
                     return "RETRY"
                 exists = await session.scalar(
                     text("SELECT 1 FROM reports WHERE run_id = :run_id"),

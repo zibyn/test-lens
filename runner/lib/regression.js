@@ -1,5 +1,3 @@
-// Scripted browser regression: trusted local project script, independent
-// test data, read-only audit facts and formal import via ticket 01 API.
 import { accessSync, constants, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -79,10 +77,22 @@ export function validateRegressionRequest(request) {
     throw new Error("target.url 来源不在授权来源内");
   }
   const auditOrigin = httpUrl(target.audit_origin, "target.audit_origin").origin;
-  const resetUrl = httpUrl(target.reset_url, "target.reset_url");
-  const cleanupUrl = httpUrl(target.cleanup_url, "target.cleanup_url");
-  if (!origins.includes(resetUrl.origin) || !origins.includes(cleanupUrl.origin)) {
-    throw new Error("重置与清理入口必须在授权来源内");
+  const policy = request.policy || {};
+  const { authorized_grants: grants = [] } = policy;
+  if (!Array.isArray(grants) || grants.some((grant) => typeof grant !== "string" || !grant.trim())) {
+    throw new Error("policy.authorized_grants 必须是字符串数组");
+  }
+  let hooks;
+  if ("reset_url" in target || "cleanup_url" in target || grants.length) {
+    if (typeof target.reset_url !== "string" || typeof target.cleanup_url !== "string") {
+      throw new Error("仅无授权动作的只读回归可同时省略 target.reset_url 和 target.cleanup_url");
+    }
+    const reset = httpUrl(target.reset_url, "target.reset_url");
+    const cleanup = httpUrl(target.cleanup_url, "target.cleanup_url");
+    if (!origins.includes(reset.origin) || !origins.includes(cleanup.origin)) {
+      throw new Error("重置与清理入口必须在授权来源内");
+    }
+    hooks = { resetUrl: reset.href, cleanupUrl: cleanup.href };
   }
   if (typeof request.script !== "string" || request.script.length === 0) {
     throw new Error("缺少项目脚本 script");
@@ -97,11 +107,6 @@ export function validateRegressionRequest(request) {
     if (!statSync(scriptPath).isFile()) throw new Error("not a file");
   } catch {
     throw new Error("项目脚本不存在或不可读");
-  }
-  const policy = request.policy || {};
-  const grants = Array.isArray(policy.authorized_grants) ? policy.authorized_grants : [];
-  if (grants.some((grant) => typeof grant !== "string" || grant.length === 0)) {
-    throw new Error("policy.authorized_grants 必须是字符串数组");
   }
   const rawBudget = policy.budget || {};
   const budget = {
@@ -131,8 +136,7 @@ export function validateRegressionRequest(request) {
       url: targetUrl.href,
       authorizedOrigins: origins,
       auditOrigin,
-      resetUrl: resetUrl.href,
-      cleanupUrl: cleanupUrl.href,
+      ...hooks,
     },
     policy: defaultPolicy({
       allowedOrigins: origins,
@@ -184,6 +188,7 @@ function actionSummary(action, label) {
 }
 
 async function runRep({
+  build,
   caseId,
   row,
   sources,
@@ -207,7 +212,7 @@ async function runRep({
   const auditQueries = [];
   const usage = { steps: 0, modelCalls: 0, elapsedMs: 0 };
   const repStartedMs = Date.now();
-  const datasetId = makeDatasetId(runId, ordinal);
+  const datasetId = validated.target.resetUrl ? makeDatasetId(runId, ordinal) : null;
   const repResult = {
     case_id: caseId,
     row_id: row.id,
@@ -215,7 +220,6 @@ async function runRep({
     status: "running",
     stop_reason: null,
     dataset_id: datasetId,
-    order_id: null,
     executor,
     model_calls: 0,
     reset: null,
@@ -252,40 +256,36 @@ async function runRep({
   let currentObject = null;
   let uiEvidence = null;
   let session = null;
-  let datasetCreated = false;
   const tracePath = path.join(repDir, "trace.zip");
 
   try {
-    // Independent test data is reset before any scripted browser work.
-    const reset = await postJson(validated.target.resetUrl, { dataset: datasetId });
-    repResult.reset = {
-      status: reset.status,
-      ok: reset.ok,
-      duration_ms: Math.round(reset.durationMs),
-      dataset_id: datasetId,
-    };
-    if (!reset.ok) {
-      throw new Error(`测试数据重置失败: HTTP ${reset.status}`);
-    }
-    datasetCreated = true;
-    if (reset.data && typeof reset.data === "object") {
-      if (typeof reset.data.order_id === "string") repResult.order_id = reset.data.order_id;
-      if (typeof reset.data.order_id === "string") currentObject = reset.data.order_id;
+    let resetData = null;
+    if (datasetId) {
+      const reset = await postJson(validated.target.resetUrl, { dataset: datasetId });
+      repResult.reset = {
+        status: reset.status,
+        ok: reset.ok,
+        duration_ms: Math.round(reset.durationMs),
+        dataset_id: datasetId,
+      };
+      if (!reset.ok) {
+        throw new Error(`测试数据重置失败: HTTP ${reset.status}`);
+      }
+      resetData = reset.data;
     }
 
     session = await createIsolatedSession(browser, policy);
     const page = session.page;
 
     const ctx = {
+      build: structuredClone(build),
       caseId,
       row: structuredClone(row),
       rep,
       runId,
       datasetId,
       target: structuredClone(validated.target),
-      get orderId() {
-        return repResult.order_id;
-      },
+      resetData,
       get currentObject() {
         return currentObject;
       },
@@ -295,8 +295,9 @@ async function runRep({
         }
         currentObject = value;
       },
-      async screenshot(ref) {
+      async screenshot(ref, selector) {
         try {
+          if (selector) await page.locator(selector).first().scrollIntoViewIfNeeded({ timeout: 5_000 });
           const buffer = await captureScreenshot(page);
           await attachments.addBuffer(ref, buffer, { mediaType: "image/png", extension: "png" });
           return ref;
@@ -310,7 +311,7 @@ async function runRep({
         await locator.waitFor({ state: "visible", timeout: 5_000 });
         return ((await locator.textContent({ timeout: 5_000 })) || "").trim();
       },
-      async queryAudit(pathOrUrl) {
+      async queryAudit(pathOrUrl, { accept = [] } = {}) {
         const url = new URL(pathOrUrl, validated.target.auditOrigin);
         if (url.origin !== validated.target.auditOrigin) {
           throw new Error("只读审计查询必须指向配置的审计来源");
@@ -334,7 +335,7 @@ async function runRep({
           status: response.status,
           duration_ms: Math.round(durationMs),
         });
-        if (!response.ok) {
+        if (!response.ok && !accept.includes(response.status)) {
           throw new Error(`审计查询失败: HTTP ${response.status}`);
         }
         return data;
@@ -419,7 +420,7 @@ async function runRep({
     }
   }
 
-  if (datasetCreated) {
+  if (repResult.reset?.ok) {
     try {
       const cleaned = await postJson(validated.target.cleanupUrl, { dataset_id: datasetId });
       const cleanedOk = cleaned.ok && cleaned.data && cleaned.data.ok !== false;
@@ -445,7 +446,7 @@ async function runRep({
       attempted: false,
       ok: true,
       status: 0,
-      detail: "环境未初始化，无需清理",
+      detail: datasetId ? "环境未初始化，无需清理" : "只读回归，无需清理",
     };
   }
 
@@ -535,6 +536,7 @@ export async function runRegression(request, options = {}) {
     for (const { caseId, row, sources } of rows) {
       for (let rep = 1; rep <= task.repeats; rep += 1) {
         const output = await runRep({
+          build,
           caseId,
           row,
           sources,

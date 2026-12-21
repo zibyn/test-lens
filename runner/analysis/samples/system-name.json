@@ -1,0 +1,65 @@
+{
+  "exit_code": 1,
+  "outcome": "failure",
+  "conclusion": "BLOCKED",
+  "run_id": "run_fixture_02",
+  "basis_run_id": "run_fixture_01",
+  "sealed_decision": "BLOCKED",
+  "comparison_decision": "BLOCKED",
+  "sealed_policy_version": "v1",
+  "comparison_policy_version": "v1",
+  "error": null,
+  "reasons": [],
+  "comparison": {
+    "run_id": "run_fixture_02",
+    "basis_run_id": "run_fixture_01",
+    "comparison_sha": "fixture-002",
+    "changes": [
+      {
+        "case_id": "catalog",
+        "row_id": "test_lens",
+        "before": "STABLE",
+        "after": "UNSTABLE",
+        "before_counts": {
+          "planned": 1,
+          "passed": 1,
+          "failed": 0,
+          "unknown": 0
+        },
+        "after_counts": {
+          "planned": 1,
+          "passed": 0,
+          "failed": 1,
+          "unknown": 0
+        }
+      }
+    ],
+    "rule_evidence": [
+      {
+        "side": "candidate",
+        "case_id": "catalog",
+        "row_id": "test_lens",
+        "rep": 1,
+        "trial_id": "trial_candidate_002",
+        "verdict": "FAIL",
+        "check_id": "system_name",
+        "status": "FAIL",
+        "reason": "ASSERTION_FAILED",
+        "blocking": true,
+        "first_failure": true,
+        "first_unknown": false,
+        "actual": "Test Lens Preview",
+        "expected": "Test Lens",
+        "source_id": "obs_candidate_002",
+        "sources": [
+          "system",
+          "build"
+        ],
+        "artifact_ids": []
+      }
+    ],
+    "created_ms": 2
+  },
+  "summary_zh": "版本对比摘要 · 候选 run_fixture_02 对照基线 run_fixture_01\n- 本次封存结论：BLOCKED（策略 v1）\n- 基线对比结论：BLOCKED（策略 v1）\n- 处置结果：明确失败或阻断（退出码 1）\n\n关键阻断与明确失败：\n- [候选] 样本 catalog/test_lens 第 1 次；试验 trial_candidate_002；规则 system_name FAIL（失败，阻断，首次违反）；实际 Test Lens Preview；预期 Test Lens；原因 ASSERTION_FAILED；来源 obs_candidate_002；证据源 system、build\n\n逐行变化：\n- 样本 catalog/test_lens：基线 1/1（失败 0，未知 0，STABLE）→ 当前 0/1（失败 1，未知 0，UNSTABLE）\n\n定位说明：每条证据列出规则、样本、试验与来源；当前结论仅陈述已观测事实。",
+  "change_count": 1
+}

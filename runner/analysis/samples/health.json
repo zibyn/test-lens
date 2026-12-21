@@ -1,0 +1,44 @@
+{
+  "kind": "exploration",
+  "exploration_id": "exp_fixture_health",
+  "status": "completed",
+  "url": "http://localhost:5173/",
+  "goal": "在工作台展开健康检查，逐项说明 PostgreSQL、Redis 和 RustFS 的状态。",
+  "stop_reason": "GOAL_REACHED",
+  "goal_basis": "PostgreSQL、Redis 和 RustFS 均显示正常。",
+  "missing_evidence": [],
+  "evidence": [
+    {
+      "source": "ui",
+      "step": 1,
+      "object": "/",
+      "observed_at_ms": 0,
+      "facts": {
+        "action": "open",
+        "path": "/"
+      }
+    },
+    {
+      "source": "ui",
+      "step": 2,
+      "object": "/",
+      "observed_at_ms": 1,
+      "facts": {
+        "action": "click",
+        "target": "展开健康检查",
+        "path": "/"
+      }
+    },
+    {
+      "source": "agent",
+      "step": 3,
+      "object": "/",
+      "observed_at_ms": 2,
+      "facts": {
+        "action": "finish",
+        "goal_reached": true,
+        "goal_basis": "PostgreSQL、Redis 和 RustFS 均显示正常。"
+      }
+    }
+  ]
+}

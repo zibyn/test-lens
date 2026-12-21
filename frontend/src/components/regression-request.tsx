@@ -31,7 +31,7 @@ export function useRegressionExport(label: string) {
             id="regression-target"
             name="target"
             type="url"
-            placeholder="http://127.0.0.1:4310/orders"
+            placeholder={`${window.location.origin}/systems/test-lens`}
             required
           />
           <FieldDescription>浏览器访问和审计查询均限定在该网址的来源内。</FieldDescription>
@@ -41,27 +41,25 @@ export function useRegressionExport(label: string) {
           <Input
             id="regression-script"
             name="script"
-            placeholder="examples/refund-regression.js"
+            placeholder="selftest/regression.mjs"
             required
           />
           <FieldDescription>填写项目内受信任的 .js 或 .mjs 脚本相对路径。</FieldDescription>
         </Field>
+        <Field className="sm:col-span-2">
+          <FieldLabel htmlFor="regression-grants">授权动作（可选，逗号分隔）</FieldLabel>
+          <Input id="regression-grants" name="grants" />
+          <FieldDescription>
+            只读自测请将本项和下方两项留空。授权动作时，须同时填写与目标网址同源的重置和清理路径。
+          </FieldDescription>
+        </Field>
         <Field>
           <FieldLabel htmlFor="regression-reset">测试数据重置路径</FieldLabel>
-          <Input id="regression-reset" name="reset" defaultValue="/__admin/reset" required />
+          <Input id="regression-reset" name="reset" />
         </Field>
         <Field>
           <FieldLabel htmlFor="regression-cleanup">测试数据清理路径</FieldLabel>
-          <Input id="regression-cleanup" name="cleanup" defaultValue="/__admin/cleanup" required />
-        </Field>
-        <Field className="sm:col-span-2">
-          <FieldLabel htmlFor="regression-grants">授权动作（可选，逗号分隔）</FieldLabel>
-          <Input
-            id="regression-grants"
-            name="grants"
-            placeholder="fill_refund, submit_refund, approve_refund"
-          />
-          <FieldDescription>仅授权脚本需要的动作。留空时不授予额外动作。</FieldDescription>
+          <Input id="regression-cleanup" name="cleanup" />
         </Field>
       </FieldGroup>
       <div>

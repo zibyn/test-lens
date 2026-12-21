@@ -1,9 +1,0 @@
-{
-  "kind": "second_project",
-  "api_url": "http://localhost:8010",
-  "system_id": "second-project",
-  "suite_id": "build-check",
-  "suite_version": 1,
-  "selection": { "kind": "all" },
-  "build": "b1"
-}

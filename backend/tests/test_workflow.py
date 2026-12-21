@@ -142,6 +142,7 @@ async def test_e01_to_e06_approval_and_handoff_flow(client: AsyncClient) -> None
     analysis_report = await client.get(f"/api/v1/runs/{run_b['id']}/reports/analysis")
     assert test_report.status_code == 200
     assert test_report.headers["content-type"].startswith("text/markdown")
+    assert "运行状态：`FINISHED`" in test_report.text
     assert "checkout" in test_report.text and "v2" in test_report.text
     assert edge["id"] in test_report.text
     assert analysis_report.status_code == 200
@@ -853,6 +854,7 @@ async def test_external_task_evidence(client: AsyncClient) -> None:
     assert gate["decision"] == "BLOCKED"
     report = await client.get(f"/api/v1/runs/{run['id']}/reports/test")
     assert report.status_code == 200
+    assert "运行状态：`FINISHED`" in report.text
     assert "refund" in report.text
     analysis = await client.get(f"/api/v1/runs/{run['id']}/reports/analysis")
     assert analysis.status_code == 200
