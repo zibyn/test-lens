@@ -63,7 +63,11 @@ def prepare_import_evaluation(
             result = minimal_result()
         else:
             verdict, reason, result = evaluate(
-                raw_case, row, obs["facts"], source_id=obs["source_id"]
+                raw_case,
+                row,
+                obs["facts"],
+                source_id=obs["source_id"],
+                required_errors=("EXTERNAL_EXECUTION_FAILED",) if obs["execution_failed"] else (),
             )
         results.append(
             ImportedTrialResult(

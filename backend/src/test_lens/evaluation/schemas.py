@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, model_validator
 
 from test_lens.execution.schemas import RunSelection, SuiteRef
 from test_lens.shared.evidence import Evidence
@@ -18,6 +18,7 @@ class Observation(StrictModel):
     source_id: str | None = Field(default=None, min_length=1)
     facts: dict[str, Any] = Field(default_factory=dict)
     evidence: list[Evidence] | None = Field(default=None, max_length=100)
+    execution_failed: StrictBool = Field(default_factory=bool)
 
     @model_validator(mode="after")
     def _source_shape(self) -> Observation:

@@ -17,7 +17,7 @@
 - **评测结果**：纯函数判定、评分与汇总（指标版本 `metric_version = "v1"`），`TrialResult` 与 `Observation` 独立存储
 - **对比与报告**：对比基于显式基线计算 `Delta`；默认门禁策略 `v1` 复现原结论规则；运行封存时原子写入结构化汇总、门禁结论与双份 Markdown 报告
 - **前端**：被测系统（含构建历史）、运行环境、测试集（含版本历史）、实时运行创建、独立导入入口、运行详情（汇总、门禁结论、基线对比、试验详情、报告下载）
-- **浏览器执行入口**：项目侧 `runner/` 使用 Playwright 在隔离浏览器中探索授权站点（受限模型、动作授权与预算）、执行已审核项目脚本并回查只读审计事实，再通过 01 的探索/导入接口交付结果；`examples/` 提供可重置退款演示站点与第二项目构建登记示例
+- **浏览器执行入口**　项目侧 `runner/` 使用 Playwright 探索授权站点、执行已审核的项目脚本和回查业务记录。执行器通过探索与导入接口提交结果。`examples/` 提供可重置的退款站点和构建登记示例。
 - **健康检查**：`/api/health` 并行探测 PostgreSQL、Redis、RustFS
 
 ## 架构
@@ -103,11 +103,14 @@ make up                   # 构建并启动 backend / worker / frontend 及依�
 | `make openapi` | 后端导出 `openapi.json` 并刷新前端 `schema.d.ts` |
 | `make verify-browser` | 动作策略测试、真实浏览器边界/隔离、无模型脚本回归、真实模型探索与第二项目隔离验收；缺少环境或模型时明确显示未验证并返回非零退出码 |
 | `make verify-decision` | 独立进程验收版本对比与 CI 决策（退出码 0/1/2、局部复测、不可比条件、探索记录拒绝） |
+| `cd frontend && node --test tests/regression.test.mjs` | 用临时 API 和浏览器验证任务发布、首轮请求导出与单行复测 |
 | `make up` / `make down` / `make logs` | 全容器构建启动 / 停止 / 查看日志 |
 
 ## 浏览器执行验收
 
-`make install` 会安装 `runner/` 的 Playwright 依赖。先启动 `make infra`，并确保有一个包含 01 接口的本地 API（如 `make dev-api`；验收脚本找不到时会用当前后端代码启动临时隔离 API，不改动已有容器或数据）。
+先运行 `make install` 和 `make infra`。`make verify-browser` 优先使用配置的 API 或本机 8010 端口的 API，会在其中创建示例任务和运行记录。未指定 API 且本机没有可用服务时，验收脚本会启动临时隔离实例。
+
+如果本地数据库已升级，旧容器启动时提示 `Can't locate revision`，先确认当前代码包含该迁移，再运行 `docker compose up -d --build backend worker frontend`。保留数据库和对象存储卷。
 
 ```bash
 make verify-browser
@@ -124,7 +127,16 @@ node runner/bin/compare.js --run <候选运行ID> --baseline <基线运行ID> --
 
 - 真实模型探索使用配置好的 `claude` CLI（可用 `TEST_LENS_MODEL_COMMAND` 指定授权模型命令）；未配置授权环境时该项显示“未验证”，其余动作策略、边界与无模型脚本回归仍会实际执行。
 - 演示站点可用 `node examples/demo-site/server.js` 启动在 `http://127.0.0.1:4310`，外部跟踪器在 `4311`；回归与探索结果保存在 `runner/.runs/`，平台只接收有限结构化证据与本地附件引用。
-- 回归请求文件需写明已审核任务（系统、构建、测试集版本、用例行）与项目内脚本，未审批的探索记录不会被当作可执行脚本。
+
+### 首次回归与复测
+
+1. 从探索复核发布任务后，点击**运行回归**。核对测试集和版本，选择已登记的系统和构建。外部事实用例显示**导出回归请求**，实时步骤用例显示**开始运行**。
+2. 填写授权测试网址、脚本和测试环境的重置与清理路径。只授予脚本需要的动作。下载请求后在项目目录执行页面给出的命令。
+3. 在运行列表刷新结果。对比版本后，可从失败行导出复测请求。
+
+执行器先向平台核对构建和任务版本，再按行调用脚本。脚本通过 `ctx.caseId`、`ctx.row.id`、`ctx.row.values` 和 `ctx.rep` 读取本次输入。顶层 `selection.kind` 为 `all` 才执行全量回归。`selected` 只执行 `pairs` 指定的行。旧请求中 `approved_task` 下的 `case_id` 和 `row_id` 视为局部范围，即使整个测试集只有一行。
+
+导入外部事实时，每条观测使用 `evidence` 数组。步骤型用例沿用 `source_id` 和 `facts`。执行中断时设置 `execution_failed: true`，保留已经采集的证据。若候选版本有明确阻断项，门禁维持 `BLOCKED`。其余情形下，基线或候选有必需检查未判定时，对比结论为 `INCOMPLETE`。
 
 ## API 一览
 

@@ -13,14 +13,10 @@ import {
   launchChromium,
   stopSession,
 } from "./browser.js";
-import {
-  AttachmentStore,
-  normalizeEvidence,
-  redactText,
-  sanitizeUrlForEvidence,
-} from "./evidence.js";
+import { AttachmentStore, normalizeEvidence, redactText } from "./evidence.js";
 import { PlatformClient } from "./platform.js";
 import { defaultPolicy, STOP_REASONS } from "./policy.js";
+import { parseSelection, resolveExternalRows, validId } from "./selection.js";
 
 const RUNNER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const PROJECT_ROOT = path.resolve(RUNNER_ROOT, "..");
@@ -58,21 +54,20 @@ export function validateRegressionRequest(request) {
   }
   const task = request.approved_task;
   if (!task || typeof task !== "object") throw new Error("缺少已审核任务 approved_task");
-  for (const field of ["system_id", "suite_id", "case_id", "row_id"]) {
-    if (typeof task[field] !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(task[field])) {
-      throw new Error(`approved_task.${field} 无效`);
-    }
-  }
-  if (!Number.isInteger(task.suite_version) || task.suite_version < 1) {
-    throw new Error("approved_task.suite_version 必须是正整数");
-  }
-  const repeats = task.repeats ?? 1;
+  if (!validId(task.system_id)) throw new Error("approved_task.system_id 无效");
+  const repeats = task.repeats === undefined ? 1 : task.repeats;
   if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) {
     throw new Error("approved_task.repeats 必须在 1 到 10 之间");
   }
-  if (!task.build_id && !task.build) {
-    throw new Error("approved_task 必须指定 build_id 或 build");
+  const byName = "build" in task && typeof task.build === "string" && task.build.trim();
+  const byId = "build_id" in task && validId(task.build_id);
+  if ((!byName && !byId) || ("build" in task && "build_id" in task)) {
+    throw new Error("approved_task 必须且只能指定有效的 build_id 或 build");
   }
+  if ("selection" in task || "case_id" in request || "row_id" in request) {
+    throw new Error("请用顶层 selection 指定运行范围");
+  }
+  const selection = parseSelection(request.selection, task);
   const target = request.target;
   if (!target || typeof target !== "object") throw new Error("缺少目标 target");
   const targetUrl = httpUrl(target.url, "target.url");
@@ -129,10 +124,9 @@ export function validateRegressionRequest(request) {
       buildName: task.build || null,
       suiteId: task.suite_id,
       suiteVersion: task.suite_version,
-      caseId: task.case_id,
-      rowId: task.row_id,
       repeats,
     },
+    selection,
     target: {
       url: targetUrl.href,
       authorizedOrigins: origins,
@@ -158,8 +152,8 @@ function newRunId() {
   return `regression-${stamp}-${rand}`;
 }
 
-function makeDatasetId(runId, rep) {
-  const raw = `ds-${runId.slice(-12)}-${rep}`;
+function makeDatasetId(runId, ordinal) {
+  const raw = `ds-${runId.slice(-12)}-${ordinal}`;
   return raw.slice(0, 40);
 }
 
@@ -189,32 +183,20 @@ function actionSummary(action, label) {
   return clip(action.type, 160);
 }
 
-function regressionSelection(suiteVersion, task) {
-  const selectedPairs = [{ case_id: task.caseId, row_id: task.rowId }];
-  const cases = suiteVersion?.data?.spec?.cases;
-  const suiteKeys = [];
-  if (Array.isArray(cases)) {
-    for (const item of cases) {
-      if (!item || typeof item !== "object" || !Array.isArray(item.rows)) continue;
-      for (const row of item.rows) suiteKeys.push(`${item.id}/${row?.id}`);
-    }
-  }
-  const selected = new Set(selectedPairs.map((pair) => `${pair.case_id}/${pair.row_id}`));
-  const coversAll = suiteKeys.length > 0 && suiteKeys.every((key) => selected.has(key));
-  return coversAll ? { kind: "all" } : { kind: "selected", pairs: selectedPairs };
-}
-
 async function runRep({
+  caseId,
+  row,
+  sources,
   rep,
+  ordinal,
   runId,
   localDir,
   validated,
-  platform,
   browser,
   scriptModule,
   executor,
 }) {
-  const repDir = path.join(localDir, `rep-${rep}`);
+  const repDir = path.join(localDir, `rep-${ordinal}`);
   await mkdir(repDir, { recursive: true });
   const attachments = new AttachmentStore(repDir);
   await attachments.init();
@@ -223,11 +205,12 @@ async function runRep({
   const missingEvidence = [];
   const steps = [];
   const auditQueries = [];
-  const queue = [];
   const usage = { steps: 0, modelCalls: 0, elapsedMs: 0 };
   const repStartedMs = Date.now();
-  const datasetId = makeDatasetId(runId, rep);
+  const datasetId = makeDatasetId(runId, ordinal);
   const repResult = {
+    case_id: caseId,
+    row_id: row.id,
     rep,
     status: "running",
     stop_reason: null,
@@ -294,10 +277,12 @@ async function runRep({
     const page = session.page;
 
     const ctx = {
+      caseId,
+      row: structuredClone(row),
       rep,
       runId,
       datasetId,
-      target: validated.target,
+      target: structuredClone(validated.target),
       get orderId() {
         return repResult.order_id;
       },
@@ -375,34 +360,20 @@ async function runRep({
           error.stop_reason = outcome.stop_reason;
           throw error;
         }
-        let shotRef = null;
-        let missingReason = null;
-        if (options.screenshotRef) {
-          shotRef = await ctx.screenshot(options.screenshotRef);
-          if (!shotRef) missingReason = "截图不可用";
-        }
-        const object = currentObject || pathOf(page.url());
+        const shotRef = options.screenshotRef ? await ctx.screenshot(options.screenshotRef) : null;
         const summary = actionSummary(action, options.label);
-        if (!uiEvidence) {
-          uiEvidence = addEvidence({
-            source: "ui",
-            object: object.slice(0, 256),
-            facts: { actions: [] },
-            attachmentRef: null,
-            missingReason: null,
-          });
-        }
-        if (uiEvidence.facts.actions.length < 50) {
-          uiEvidence.facts.actions.push(summary);
-        }
-        if (shotRef) {
-          uiEvidence.attachment_ref = shotRef;
-          uiEvidence.missing_reason = null;
-        } else if (missingReason && !uiEvidence.attachment_ref) {
-          uiEvidence.missing_reason = missingReason;
+        if (sources.ui?.actions === "json") {
+          uiEvidence ??= ctx.recordEvidence({ source: "ui", facts: { actions: [] } });
+          if (uiEvidence.facts.actions.length < 50) uiEvidence.facts.actions.push(summary);
+          if (shotRef) {
+            uiEvidence.attachment_ref = shotRef;
+            uiEvidence.missing_reason = null;
+          } else if (options.screenshotRef && !uiEvidence.attachment_ref) {
+            uiEvidence.missing_reason = "截图不可用";
+          }
         }
         steps.push({
-          step: evidence.length,
+          step: steps.length + 1,
           rep,
           action: action.type,
           target: summary,
@@ -484,44 +455,8 @@ async function runRep({
   repResult.attachments = index.items;
   repResult.attachments_index = index.index_file;
 
-  // Evidence can be partial: still submit it so the platform marks missing facts as UNKNOWN.
-  if (platform) {
-    try {
-      const task = validated.task;
-      const suiteVersion = await platform.getSuiteVersion(task.suiteId, task.suiteVersion);
-      let buildId = task.buildId;
-      if (!buildId) {
-        const builds = await platform.listBuilds(task.systemId);
-        const found = builds.items.find((item) => item.build === task.buildName);
-        if (!found) throw new Error(`未找到已审核构建版本: ${task.buildName}`);
-        buildId = found.id;
-      }
-      const observation = {
-        case_id: task.caseId,
-        row_id: task.rowId,
-        rep,
-        source_id: `browser-regression-${runId}-rep-${rep}`,
-        evidence,
-      };
-      const payload = {
-        system_id: task.systemId,
-        build_id: buildId,
-        suite: { id: task.suiteId, version: task.suiteVersion },
-        repeats: task.repeats,
-        selection: regressionSelection(suiteVersion, task),
-        source_label: validated.sourceLabel || `browser-regression-${runId}`,
-        observations: [observation],
-      };
-      repResult.import_payload = payload;
-      await writeFile(path.join(repDir, "result.json"), `${JSON.stringify(repResult, null, 2)}\n`, "utf8");
-      return { repResult, payload, buildId };
-    } catch (error) {
-      repResult.platform_error = clip(error.message, 400);
-      if (repResult.status === "completed") repResult.status = "platform_error";
-    }
-  }
   await writeFile(path.join(repDir, "result.json"), `${JSON.stringify(repResult, null, 2)}\n`, "utf8");
-  return { repResult, payload: null, buildId: null };
+  return repResult;
 }
 
 export async function runRegression(request, options = {}) {
@@ -532,6 +467,17 @@ export async function runRegression(request, options = {}) {
     options.platform === undefined
       ? new PlatformClient(validated.apiUrl || env.TEST_LENS_API_URL || "http://localhost:8010")
       : options.platform;
+  if (!platform) throw new Error("回归执行需要连接平台以读取已审核的构建和任务版本");
+  const { task, selection } = validated;
+  const rows = await resolveExternalRows(platform, task, selection);
+  if (rows.length * task.repeats > 1000) throw new Error("单批试验数不能超过 1000");
+  const builds = await platform.listBuilds(task.systemId);
+  const build = builds.items.find((item) =>
+    item.system_id === task.systemId &&
+    (task.buildId ? item.id === task.buildId : item.build === task.buildName),
+  );
+  if (!build) throw new Error(`未找到已审核构建版本: ${task.buildId || task.buildName}`);
+
   const runId = newRunId();
   const startedMs = Date.now();
   const localDir = path.join(runRoot, "regressions", runId);
@@ -539,11 +485,12 @@ export async function runRegression(request, options = {}) {
 
   const result = {
     kind: "regression",
-    run_id: platform ? null : runId,
+    run_id: null,
     local_run_id: runId,
     status: "running",
     stop_reason: null,
-    approved_task: validated.task,
+    approved_task: { ...task, buildId: build.id },
+    selection,
     target: {
       url: validated.target.url,
       authorized_origins: validated.target.authorizedOrigins,
@@ -584,53 +531,44 @@ export async function runRegression(request, options = {}) {
     const exec = executorInfo(browser);
     result.executor = exec;
 
-    const repOutputs = [];
-    for (let rep = 1; rep <= validated.task.repeats; rep += 1) {
-      const out = await runRep({
-        rep,
-        runId,
-        localDir,
-        validated,
-        platform,
-        browser,
-        scriptModule: runScript,
-        executor: exec,
-      });
-      repOutputs.push(out);
-      result.reps.push(out.repResult);
-      result.steps.push(...out.repResult.steps.map((step) => ({ ...step, rep })));
-      result.evidence.push(...out.repResult.evidence);
-      result.missing_evidence.push(...out.repResult.missing_evidence);
-      result.attachments.push(
-        ...out.repResult.attachments.map((item) => ({
-          ...item,
+    const indexes = [];
+    for (const { caseId, row, sources } of rows) {
+      for (let rep = 1; rep <= task.repeats; rep += 1) {
+        const output = await runRep({
+          caseId,
+          row,
+          sources,
           rep,
-          index_file: `rep-${rep}/${out.repResult.attachments_index}`,
-        })),
-      );
-      if (!out.repResult.cleanup.ok) {
-        result.cleanup.ok = false;
-        result.cleanup.failures.push({
-          rep,
-          detail: out.repResult.cleanup.detail,
+          ordinal: result.reps.length + 1,
+          runId,
+          localDir,
+          validated,
+          browser,
+          scriptModule: runScript,
+          executor: exec,
         });
+        const trial = { case_id: caseId, row_id: row.id, rep };
+        const indexFile = path.relative(localDir, path.join(output.local_dir, output.attachments_index));
+        indexes.push(indexFile);
+        result.reps.push(output);
+        result.steps.push(...output.steps.map((step) => ({ ...step, ...trial })));
+        result.evidence.push(...output.evidence);
+        result.missing_evidence.push(...output.missing_evidence);
+        result.attachments.push(
+          ...output.attachments.map((item) => ({ ...item, ...trial, index_file: indexFile })),
+        );
+        if (!output.cleanup.ok) {
+          result.cleanup.ok = false;
+          result.cleanup.failures.push({ ...trial, detail: output.cleanup.detail });
+        }
       }
     }
-    if (result.reps.length === 1) {
-      result.attachments_index = `rep-1/${result.reps[0].attachments_index}`;
-    } else {
-      result.attachments_index = result.reps.map((r) => `rep-${r.rep}/${r.attachments_index}`);
-    }
+    result.attachments_index = indexes.length === 1 ? indexes[0] : indexes;
 
-    const anyError = result.reps.some((rep) => rep.status === "error");
-    const anyPlatformError = result.reps.find((rep) => rep.platform_error);
-    if (anyError) {
+    const error = result.reps.find((rep) => rep.status === "error");
+    if (error) {
       result.status = "error";
-      result.stop_reason = result.reps.find((rep) => rep.status === "error")?.stop_reason || STOP_REASONS.EXECUTION_ERROR;
-    } else if (anyPlatformError) {
-      result.status = "platform_error";
-      result.platform_error = anyPlatformError.platform_error;
-      result.stop_reason = "PLATFORM_ERROR";
+      result.stop_reason = error.stop_reason || STOP_REASONS.EXECUTION_ERROR;
     } else if (!result.cleanup.ok) {
       result.status = "cleanup_failed";
       result.stop_reason = "CLEANUP_FAILED";
@@ -639,56 +577,59 @@ export async function runRegression(request, options = {}) {
       result.stop_reason = "SCRIPT_COMPLETED";
     }
 
-    if (platform) {
-      const importable = repOutputs.filter((out) => out.payload !== null);
-      if (importable.length > 0) {
-        const first = importable[0].payload;
-        const payload = {
-          ...first,
-          observations: importable.map((out) => out.payload.observations[0]),
-        };
-        try {
-          const key =
-            validated.idempotencyKey ||
-            `browser-regression-${runId}`;
-          const run = await platform.importRun(payload, key);
-          result.run_id = run.id;
-          const readbackRun = await platform.getRun(run.id);
-          const trials = await platform.listTrials(run.id);
-          const trialDetails = [];
-          for (const trial of trials.items) {
-            trialDetails.push(await platform.getTrial(trial.id));
-          }
-          let summary = null;
-          let gateDecision = null;
-          try {
-            summary = await platform.getSummary(run.id);
-            gateDecision = await platform.getGateDecision(run.id);
-          } catch (error) {
-            result.platform_error = clip(error.message, 400);
-          }
-          result.platform_readback = {
-            run: readbackRun,
-            trials: trialDetails.map((detail) => ({
-              id: detail.trial.id,
-              case_id: detail.trial.case_id,
-              row_id: detail.trial.row_id,
-              rep: detail.trial.rep,
-              state: detail.trial.state,
-              verdict: detail.trial.verdict,
-              reason: detail.trial.reason,
-              result: detail.result,
-              evidence: detail.evidence,
-              attempts: detail.attempts.length,
-              artifacts: detail.artifacts.length,
-            })),
-            summary,
-            gate_decision: gateDecision,
-          };
-        } catch (error) {
-          result.platform_error = clip(error.message, 400);
-          if (result.status === "completed") result.status = "platform_error";
-        }
+    const payload = {
+      system_id: task.systemId,
+      build_id: build.id,
+      suite: { id: task.suiteId, version: task.suiteVersion },
+      repeats: task.repeats,
+      selection,
+      source_label: validated.sourceLabel || `browser-regression-${runId}`,
+      observations: result.reps.map(({ case_id, row_id, rep, evidence, status }, index) => ({
+        case_id,
+        row_id,
+        rep,
+        source_id: `browser-regression-${runId}-rep-${index + 1}`,
+        evidence,
+        execution_failed: status !== "completed",
+      })),
+    };
+    result.import_payload = payload;
+    try {
+      const key = validated.idempotencyKey || `browser-regression-${runId}`;
+      const run = await platform.importRun(payload, key);
+      result.run_id = run.id;
+      const readbackRun = await platform.getRun(run.id);
+      const trials = await platform.listTrials(run.id);
+      const trialDetails = [];
+      for (let start = 0; start < trials.items.length; start += 10) {
+        const batch = trials.items.slice(start, start + 10);
+        trialDetails.push(...await Promise.all(batch.map((trial) => platform.getTrial(trial.id))));
+      }
+      result.platform_readback = {
+        run: readbackRun,
+        trials: trialDetails.map((detail) => ({
+          id: detail.trial.id,
+          case_id: detail.trial.case_id,
+          row_id: detail.trial.row_id,
+          rep: detail.trial.rep,
+          state: detail.trial.state,
+          verdict: detail.trial.verdict,
+          reason: detail.trial.reason,
+          result: detail.result,
+          evidence: detail.evidence,
+          attempts: detail.attempts.length,
+          artifacts: detail.artifacts.length,
+        })),
+        summary: null,
+        gate_decision: null,
+      };
+      result.platform_readback.summary = await platform.getSummary(run.id);
+      result.platform_readback.gate_decision = await platform.getGateDecision(run.id);
+    } catch (error) {
+      result.platform_error = clip(error.message, 400);
+      if (result.status === "completed") {
+        result.status = "platform_error";
+        result.stop_reason = "PLATFORM_ERROR";
       }
     }
   } finally {

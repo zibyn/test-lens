@@ -6,10 +6,9 @@
     "build": "v1",
     "suite_id": "refund-browser",
     "suite_version": 1,
-    "case_id": "refund",
-    "row_id": "threshold",
     "repeats": 1
   },
+  "selection": { "kind": "all" },
   "target": {
     "url": "http://127.0.0.1:4310/orders",
     "authorized_origins": ["http://127.0.0.1:4310"],

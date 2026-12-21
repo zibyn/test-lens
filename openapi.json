@@ -2845,6 +2845,10 @@
               }
             ],
             "title": "Evidence"
+          },
+          "execution_failed": {
+            "type": "boolean",
+            "title": "Execution Failed"
           }
         },
         "additionalProperties": false,

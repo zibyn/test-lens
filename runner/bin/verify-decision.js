@@ -313,6 +313,18 @@ async function main() {
       return "未知试验保留为 UNKNOWN";
     });
 
+    await checkAsync("基线同次试验既失败又缺证时，候选全通过仍不可放行", async () => {
+      const observations = fiveObs({}, { 1: { fail: true } });
+      observations[0].evidence.pop();
+      const baseline = await importRun({ build: "v1", label: "incomplete-baseline", observations });
+      const result = runCompare(["--run", fixed.id, "--baseline", baseline.id, "--api-url", baseUrl]);
+      assert(result.status === 2, `基线缺证应返回 2，实际 ${result.status}`);
+      assert(result.json.sealed_decision === "CLEAR", "候选单次封存结论应为 CLEAR");
+      assert(result.json.comparison_decision === "INCOMPLETE", "基线缺证必须阻止放行");
+      assert(result.json.summary_zh.includes("基线存在缺证"), "摘要应指出基线缺证");
+      return "候选 CLEAR，基线存在缺证，对比 INCOMPLETE";
+    });
+
     await checkAsync("混合情形先列关键阻断再列缺证缺口", async () => {
       const result = runCompare(["--run", mixedRun.id, "--baseline", baselineBlocked.id, "--api-url", baseUrl]);
       assert(result.status === 1, `混合阻断应返回 1，实际 ${result.status}`);
@@ -415,6 +427,19 @@ async function main() {
         );
         assert(result.json?.sealed_decision === "CLEAR", "候选封存结论应为 CLEAR");
         assert(result.json?.comparison_decision === "CLEAR", "对比结论应为 CLEAR");
+        const retest = await runRegression(
+          {
+            ...regressionRequest,
+            selection: { kind: "selected", pairs: [{ case_id: "refund", row_id: "threshold" }] },
+          },
+          { platform, browser },
+        );
+        assert(retest.status === "completed", "单行复测应执行成功");
+        const retestDecision = runCompare([
+          "--run", retest.run_id, "--baseline", baselineRun.run_id, "--api-url", baseUrl,
+        ]);
+        assert(retestDecision.status === 2, `单行复测不可全量放行，实际退出码 ${retestDecision.status}`);
+        assert(retestDecision.json?.comparison_decision === "INCOMPLETE", "复测必须保留局部范围");
         await platform.createSystem({
           id: "second-project",
           name: "第二授权项目",
@@ -428,6 +453,12 @@ async function main() {
         const secondRequest = JSON.parse(
           await readFile(path.join(ROOT_DIR, "examples/second-project/request.json"), "utf8"),
         );
+        const invalidBuild = await runBuildCheck(
+          { ...secondRequest, build: "wrong-build" },
+          { platform },
+        );
+        assert(invalidBuild.status === "error", "构建名与任务输入不一致时应拒绝执行");
+        assert((await platform.listBuilds("second-project")).total === 0, "无效请求不能登记构建");
         const buildCheck = await runBuildCheck(
           { ...secondRequest, api_url: baseUrl },
           { platform, env: process.env },

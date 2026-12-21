@@ -2,6 +2,7 @@
 // Unified browser acceptance entrypoint: policy tests, isolated real browser
 // boundaries, deterministic scripted regression, model exploration,
 // cleanup checks and a second isolated project task.
+import { deepEqual, rejects } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -128,15 +129,115 @@ async function ensureDemoFixture(platform) {
   const suiteSpec = JSON.parse(
     await readFile(path.join(ROOT, "examples/refund-task-suite.json"), "utf8"),
   );
-  const suite = await platform.getSuiteVersion("refund-browser", 1);
+  await ensureSuite(platform, "refund-browser", suiteSpec);
+}
+
+async function ensureSuite(platform, id, suiteSpec) {
+  const suite = await platform.getSuiteVersion(id, 1);
   if (suite.status === 404) {
-    await platform.saveSuiteVersion("refund-browser", suiteSpec, 0);
+    await platform.saveSuiteVersion(id, suiteSpec, 0);
   } else {
     assert(
       stableStringify(suite.data.spec) === stableStringify(suiteSpec),
-      "已存在的 refund-browser@1 定义与示例不一致",
+      `已存在的 ${id}@1 定义与示例不一致`,
     );
   }
+}
+
+async function verifyRefundRows(request, platform, browser, demo) {
+  const { spec } = (await platform.getSuiteVersion("refund-browser", 1)).data;
+  const [first] = spec.cases[0].rows;
+  first.values.amount_cents = "120000";
+  await ensureSuite(platform, "refund-invalid-amount", spec);
+  first.values.amount_cents = 120000;
+  delete spec.cases[0].sources.ui;
+  spec.cases[0].rows.push({ id: "fraction", values: { ...first.values, amount_cents: 100001 } });
+  await ensureSuite(platform, "refund-browser-rows", spec);
+
+  const events = [];
+  const recordRefund = (req, res) => {
+    if (req.url === "/refunds" && req.method === "POST") {
+      res.once("finish", () => {
+        events.push(...demo.snapshotState().events.filter((e) => e.type === "refund_requested"));
+      });
+    }
+  };
+  demo.server.on("request", recordRefund);
+  const task = { ...request.approved_task, suite_id: "refund-browser-rows", repeats: 2 };
+  const pair = { case_id: "refund", row_id: "threshold" };
+  try {
+    const result = await runRegression({ ...request, approved_task: task }, { platform, browser });
+    assert(result.status === "completed", `多行回归异常: ${result.status} ${result.platform_error || ""}`);
+    const { run, trials } = result.platform_readback;
+    deepEqual(run.selection, { kind: "all" });
+    deepEqual(trials.map((t) => `${t.row_id}#${t.rep}`).sort(), [
+      "fraction#1", "fraction#2", "threshold#1", "threshold#2",
+    ]);
+    assert(events.length === 4 && new Set(events.map((e) => e.dataset_id)).size === 4, "各次执行的数据集未隔离");
+    for (const trial of trials) {
+      deepEqual(trial.evidence.map((entry) => entry.source), ["before", "after"]);
+      const event = events.find((e) => e.order_id === trial.evidence[0]?.object);
+      const amount = trial.row_id === "fraction" ? 100001 : 120000;
+      assert(event?.amount_cents === amount, `应申请 ${amount} 分，实际 ${event?.amount_cents} 分`);
+      assert(trial.verdict === "PASS", `${trial.row_id} 判定异常: ${trial.verdict}`);
+    }
+    const legacy = {
+      ...request,
+      selection: undefined,
+      approved_task: { ...request.approved_task, suite_id: "refund-invalid-amount", ...pair },
+    };
+    const invalid = await runRegression(legacy, { platform, browser });
+    assert(invalid.status === "error" && events.length === 4, "无效金额未被拒绝或产生了退款");
+    deepEqual(invalid.platform_readback.run.selection, { kind: "selected", pairs: [pair] });
+    assert(invalid.platform_readback.trials[0].verdict === "UNKNOWN", "无效金额应缺少判定依据");
+  } finally {
+    demo.server.off("request", recordRefund);
+  }
+  await demoReset("preflight");
+  for (const invalid of [
+    { approved_task: { ...task, build: "missing-build" } },
+    { approved_task: { ...task, suite_version: 99999 } },
+    { approved_task: { ...task, ...pair } },
+    { selection: { kind: "all", pairs: [pair] } },
+    { selection: { kind: "selected", pairs: [pair, pair] } },
+    { selection: { kind: "selected", pairs: [{ case_id: "refund", row_id: "missing" }] } },
+  ]) {
+    await rejects(runRegression({ ...request, ...invalid }, { platform, browser }));
+    assert((await demoState()).dataset_id === "preflight", "无效请求重置了测试数据");
+  }
+}
+
+async function verifyInterruptedRefund(request, platform, browser) {
+  const { spec } = (await platform.getSuiteVersion("refund-browser", 1)).data;
+  spec.cases[0].checks = spec.cases[0].checks.filter((check) => check.id === "before_no_issue");
+  await ensureSuite(platform, "refund-before-approval", spec);
+  const result = await runRegression({
+    ...request,
+    approved_task: { ...request.approved_task, suite_id: "refund-before-approval" },
+    policy: { ...request.policy, authorized_grants: ["fill_refund", "submit_refund"] },
+  }, { platform, browser });
+  assert(result.reps[0].error?.code === "GRANT_NOT_AUTHORIZED", "应在审批时停止");
+  const trial = result.platform_readback.trials[0];
+  assert(trial.result.facts.before.issued_count === 0, "已采集的审批前证据必须保留");
+  assert(trial.verdict === "UNKNOWN", `脚本中断时不能判通过，实际 ${trial.verdict}`);
+  assert(result.platform_readback.gate_decision.decision === "INCOMPLETE", "脚本中断应标记为未完成");
+}
+
+async function verifyDirectRefund(request, platform, browser) {
+  const { spec } = (await platform.getSuiteVersion("refund-browser", 1)).data;
+  const task = spec.cases[0];
+  const [row] = task.rows;
+  row.values.amount_cents = 99999;
+  row.values.before_issued = 1;
+  task.checks = task.checks.filter((check) => check.id !== "before_not_approved");
+  await ensureSuite(platform, "refund-direct", spec);
+  const direct = await runRegression({
+    ...request,
+    approved_task: { ...request.approved_task, suite_id: "refund-direct" },
+    policy: { ...request.policy, authorized_grants: ["fill_refund", "submit_refund"] },
+  }, { platform, browser });
+  assert(direct.status === "completed", `小额退款不应进入审批: ${direct.reps[0].error?.message}`);
+  assert(direct.platform_readback.gate_decision.decision === "CLEAR", "小额退款应直接发款一次");
 }
 
 async function verifyAttachmentIndex(baseDir, relativeIndex, evidence, { requireScreenshots = false } = {}) {
@@ -702,6 +803,27 @@ async function main() {
       );
     } catch (error) {
       addCheck("无模型脚本回归", "failed", clip(error.message));
+    }
+  }
+
+  if (browser && platform) {
+    try {
+      await verifyDirectRefund(regressionRequest, platform, browser);
+      addCheck("小额退款", "passed", "999.99 元直接发款，未执行审批动作");
+    } catch (error) {
+      addCheck("小额退款", "failed", clip(error.message));
+    }
+    try {
+      await verifyInterruptedRefund(regressionRequest, platform, browser);
+      addCheck("脚本中断", "passed", "保留已通过的检查和审批前证据，整体未完成");
+    } catch (error) {
+      addCheck("脚本中断", "failed", clip(error.message));
+    }
+    try {
+      await verifyRefundRows(regressionRequest, platform, browser, stack.demo);
+      addCheck("多行回归", "passed", "每行独立重复两次，退款事件金额与输入一致，旧版单行请求保留复测范围，无效金额未提交");
+    } catch (error) {
+      addCheck("多行回归", "failed", clip(error.message));
     }
   }
 

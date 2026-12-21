@@ -22,7 +22,12 @@ from test_lens.reporting.comparison import (
     mismatch_message,
     regression_count,
 )
-from test_lens.reporting.gate import GateInputs, decide, validate_policy_version
+from test_lens.reporting.gate import (
+    GateInputs,
+    decide,
+    incomplete_trial_count,
+    validate_policy_version,
+)
 from test_lens.reporting.models import ComparisonModel, ReportModel
 from test_lens.reporting.reports import render_analysis, render_test
 from test_lens.reporting.schemas import (
@@ -188,7 +193,7 @@ async def _build_snapshot(
         GateInputs(
             blocked=totals["blocked"],
             failed=totals["failed"],
-            unknown=totals["unknown"],
+            unknown=incomplete_trial_count(items),
             cancelled=cancelled,
         ),
     )
@@ -331,7 +336,9 @@ async def finalize_run(run_id: str, now_ms_value: int) -> bool:
     return False
 
 
-async def _items_for_run(session: AsyncSession, run: RunModel) -> list[dict[str, Any]] | None:
+async def _items_for_run(
+    session: AsyncSession, run: RunModel, external_cases: set[str]
+) -> list[dict[str, Any]] | None:
     trials = list(
         (
             await session.scalars(
@@ -378,14 +385,18 @@ async def _items_for_run(session: AsyncSession, run: RunModel) -> list[dict[str,
         if result_row is None:
             return None
         observation = observations_by_key.get((trial.case_id, trial.row_id, trial.rep))
+        verdict = result_row.verdict
+        result = _result_of(result_row)
         sources: list[str] = []
-        if observation is not None:
-            if observation.evidence:
-                sources = list(
-                    dict.fromkeys(str(entry["source"]) for entry in observation.evidence)
-                )
-            else:
-                sources = [observation.source_id]
+        if observation is not None and observation.evidence:
+            sources = list(dict.fromkeys(str(entry["source"]) for entry in observation.evidence))
+        elif trial.case_id in external_cases and result_row.facts:
+            gap = {"id": "sys_evidence", "status": "UNKNOWN", "reason": "MISSING_EVIDENCE"}
+            result["checks"] = [*result_row.checks, gap]
+            if verdict == "PASS":
+                verdict = "UNKNOWN"
+        elif observation is not None:
+            sources = [observation.source_id]
         items.append(
             {
                 "trial_id": trial.id,
@@ -393,9 +404,9 @@ async def _items_for_run(session: AsyncSession, run: RunModel) -> list[dict[str,
                 "row_id": trial.row_id,
                 "rep": trial.rep,
                 "state": trial.state,
-                "verdict": result_row.verdict,
+                "verdict": verdict,
                 "reason": result_row.reason,
-                "result": _result_of(result_row),
+                "result": result,
                 "sources": sources,
                 "artifact_ids": artifacts_by_trial.get(trial.id, []),
             }
@@ -463,8 +474,10 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
                 mismatch_message(mismatches),
                 "basis_run_id",
             )
-        current_items = await _items_for_run(session, run)
-        basis_items = await _items_for_run(session, basis)
+        suite = await session.get_one(SuiteVersionModel, (run.suite_id, run.suite_version))
+        external_cases = {case["id"] for case in suite.spec["cases"] if case.get("sources")}
+        current_items = await _items_for_run(session, run, external_cases)
+        basis_items = await _items_for_run(session, basis, external_cases)
         if current_items is None or basis_items is None:
             raise ApiError(422, "BASIS_MISMATCH", "基线试验数据不完整", "basis_run_id")
         try:
@@ -472,7 +485,6 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
             rule_evidence = build_rule_evidence(current_items, basis_items)
         except CompileError as exc:
             raise ApiError(422, exc.code, exc.message, exc.field) from exc
-        baseline_incomplete = any(item["verdict"] == "UNKNOWN" for item in basis_items)
         partial_scope = run.selection_kind != "all" or basis.selection_kind != "all"
         totals = current_summary.totals
         decision = decide(
@@ -480,9 +492,9 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
             GateInputs(
                 blocked=int(totals.get("blocked", 0)),
                 failed=int(totals.get("failed", 0)),
-                unknown=int(totals.get("unknown", 0)),
+                unknown=incomplete_trial_count(current_items),
                 cancelled=run.state == "CANCELLED",
-                baseline_incomplete=baseline_incomplete,
+                baseline_incomplete=incomplete_trial_count(basis_items) > 0,
                 partial_scope=partial_scope,
                 regressions=regression_count(changes),
             ),

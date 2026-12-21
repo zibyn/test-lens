@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from test_lens.shared.errors import CompileError
 
@@ -28,6 +30,14 @@ class GateInputs:
     baseline_incomplete: bool = False
     partial_scope: bool = False
     regressions: int = 0
+
+
+def incomplete_trial_count(items: Sequence[dict[str, Any]]) -> int:
+    return sum(
+        item["verdict"] == "UNKNOWN"
+        or any(check["status"] == "UNKNOWN" for check in item["result"]["checks"])
+        for item in items
+    )
 
 
 def validate_policy_version(policy_version: str) -> None:

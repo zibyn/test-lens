@@ -2,24 +2,10 @@
 // same external-evidence format, without adding platform-specific operations.
 import { normalizeEvidence, redactText } from "../../runner/lib/evidence.js";
 import { PlatformClient } from "../../runner/lib/platform.js";
+import { parseSelection, resolveExternalRows } from "../../runner/lib/selection.js";
 
 function clip(text, max = 300) {
   return redactText(String(text ?? ""), max);
-}
-
-function selectionForSuite(suiteVersion, caseId, rowId) {
-  const selectedPairs = [{ case_id: caseId, row_id: rowId }];
-  const cases = suiteVersion?.data?.spec?.cases;
-  const suiteKeys = [];
-  if (Array.isArray(cases)) {
-    for (const item of cases) {
-      if (!item || typeof item !== "object" || !Array.isArray(item.rows)) continue;
-      for (const row of item.rows) suiteKeys.push(`${item.id}/${row?.id}`);
-    }
-  }
-  const selected = new Set([`${caseId}/${rowId}`]);
-  const coversAll = suiteKeys.length > 0 && suiteKeys.every((key) => selected.has(key));
-  return coversAll ? { kind: "all" } : { kind: "selected", pairs: selectedPairs };
 }
 
 export async function runBuildCheck(request, options = {}) {
@@ -77,9 +63,15 @@ export async function runBuildCheck(request, options = {}) {
   };
 
   try {
-    const suiteVersion = await timed("check_task_version", () =>
-      platform.getSuiteVersion(request.suite_id, request.suite_version),
+    const selection = parseSelection(request.selection, request);
+    const rows = await timed("check_task_version", () =>
+      resolveExternalRows(platform, {
+        suiteId: request.suite_id, suiteVersion: request.suite_version,
+      }, selection),
     );
+    if (rows.length !== 1) throw new Error("构建登记示例只执行一个输入行");
+    const [{ caseId, row }] = rows;
+    if (!buildName || buildName !== row.values.build) throw new Error("构建号与任务输入不一致");
 
     const before = await timed("list_builds_before", () => platform.listBuilds(systemId));
     const beforeExists = before.items.some((item) => item.build === buildName);
@@ -109,12 +101,12 @@ export async function runBuildCheck(request, options = {}) {
       build_id: result.build_id,
       suite: { id: request.suite_id, version: request.suite_version },
       repeats: 1,
-      selection: selectionForSuite(suiteVersion, request.case_id, request.row_id),
+      selection,
       source_label: request.source_label || "second-project-build-check",
       observations: [
         {
-          case_id: request.case_id,
-          row_id: request.row_id,
+          case_id: caseId,
+          row_id: row.id,
           rep: 1,
           source_id: `second-project-${startedMs}`,
           evidence,

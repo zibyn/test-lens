@@ -603,7 +603,8 @@ function ImportRunPage() {
             <Field data-invalid={fieldErrors.observations ? true : undefined}>
               <FieldLabel htmlFor="import-observations">观测数据 JSON 数组（必选）</FieldLabel>
               <FieldDescription>
-                数组元素包含 case_id、row_id、rep、source_id、facts；缺失观测的试验记为 UNKNOWN。
+                每条观测填写 case_id、row_id 和 rep。外部事实用例还需填写 evidence 数组，
+                步骤用例填写 source_id 和 facts。缺少必需证据的检查记为 UNKNOWN。
               </FieldDescription>
               <Textarea
                 id="import-observations"

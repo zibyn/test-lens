@@ -238,8 +238,16 @@ def normalize_observations(
             )
         seen_keys.add(key)
 
+        case = cases.get(obs["case_id"]) if cases is not None else None
+        declared_sources = (case or {}).get("sources") or {}
         evidence = obs.get("evidence")
         if evidence is None:
+            if declared_sources:
+                raise CompileError(
+                    "VALIDATION_ERROR",
+                    "外部来源用例必须提供 evidence 证据列表",
+                    f"observations[{index}].evidence",
+                )
             source_id = obs.get("source_id")
             if source_id is None:
                 raise CompileError(
@@ -262,12 +270,11 @@ def normalize_observations(
                     "source_id": source_id,
                     "facts": obs["facts"],
                     "evidence": None,
+                    "execution_failed": obs.get("execution_failed", False),
                 }
             )
             continue
 
-        case = cases.get(obs["case_id"]) if cases is not None else None
-        declared_sources = (case or {}).get("sources") or {}
         if not declared_sources:
             raise CompileError(
                 "VALIDATION_ERROR",
@@ -351,6 +358,7 @@ def normalize_observations(
                 "source_id": source_id,
                 "facts": grouped,
                 "evidence": evidence,
+                "execution_failed": obs.get("execution_failed", False),
             }
         )
     normalized.sort(key=lambda o: (o["case_id"], o["row_id"], o["rep"]))

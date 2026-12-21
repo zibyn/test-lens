@@ -799,6 +799,8 @@ export interface components {
             };
             /** Evidence */
             evidence?: components["schemas"]["Evidence"][] | null;
+            /** Execution Failed */
+            execution_failed?: boolean;
         };
         /** Result */
         Result: {

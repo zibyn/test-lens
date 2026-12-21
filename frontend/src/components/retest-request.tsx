@@ -1,18 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
-import { DownloadIcon } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { useRegressionExport } from '@/components/regression-request'
 import { RunLink } from '@/components/run-link'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   Table,
@@ -22,18 +20,15 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { downloadJson } from '@/lib/download'
-import { parseHttpUrl } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
+import { isExternal } from '@/lib/regression'
 import { activePollInterval, isActive, runStateMeta, selectionLabel } from '@/lib/run-status'
+import { useSuiteVersion } from '@/lib/use-suite-version'
 
 type Run = components['schemas']['Run']
 type CompareResult = components['schemas']['CompareResult']
 
-interface FailedRow {
-  case_id: string
-  row_id: string
-}
+type FailedRow = components['schemas']['SelectionPair']
 
 export function RetestRequest({
   run,
@@ -42,7 +37,9 @@ export function RetestRequest({
   run: Run
   result: CompareResult
 }) {
-  const failedRows = useMemo<FailedRow[]>(() => {
+  const version = useSuiteVersion(run.suite.id, run.suite.version)
+  const failedRows = useMemo(() => {
+    const externalIds = new Set(version.data?.spec.cases.filter(isExternal).map((item) => item.id))
     const map = new Map<string, FailedRow>()
     for (const entry of result.comparison.rule_evidence) {
       if (entry.side === 'candidate' && entry.status === 'FAIL') {
@@ -62,8 +59,8 @@ export function RetestRequest({
         }
       }
     }
-    return Array.from(map.values())
-  }, [result])
+    return Array.from(map.values()).filter((row) => externalIds.has(row.case_id))
+  }, [result, version.data])
 
   const buildsQuery = useQuery({
     queryKey: ['systems', run.system.id, 'builds'],
@@ -81,7 +78,6 @@ export function RetestRequest({
     : builds.some((item) => item.id === run.build.id)
       ? run.build.id
       : (builds[0]?.id ?? '')
-  const selectedBuild = builds.find((item) => item.id === effectiveBuildId)
 
   const [selectedRowKey, setSelectedRowKey] = useState('')
   const effectiveRowKey = failedRows.some(
@@ -95,12 +91,7 @@ export function RetestRequest({
     (row) => `${row.case_id}/${row.row_id}` === effectiveRowKey,
   )
 
-  const [targetUrl, setTargetUrl] = useState('')
-  const [script, setScript] = useState('')
-  const [grants, setGrants] = useState('')
-  const [targetError, setTargetError] = useState<string | null>(null)
-  const [scriptError, setScriptError] = useState<string | null>(null)
-  const [exported, setExported] = useState<{ file: string; command: string } | null>(null)
+  const regression = useRegressionExport('导出复测请求')
 
   const suiteRuns = useQuery({
     queryKey: ['runs', 'retest-results', run.suite.id],
@@ -117,65 +108,20 @@ export function RetestRequest({
     refetchIntervalInBackground: true,
   })
 
-  const apiUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8010'
-
   function handleExport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const parsed = parseHttpUrl(targetUrl)
-    const nextTargetError =
-      !targetUrl.trim()
-        ? '请填写授权目标网址'
-        : parsed === null
-          ? '目标网址必须是有效的 http 或 https 地址'
-          : null
-    const nextScriptError = script.trim().length === 0 ? '请填写项目内受信任脚本路径' : null
-    setTargetError(nextTargetError)
-    setScriptError(nextScriptError)
-    if (nextTargetError) {
-      document.getElementById('retest-target-url')?.focus()
-      return
-    }
-    if (nextScriptError) {
-      document.getElementById('retest-script')?.focus()
-      return
-    }
-    if (parsed === null || !selectedRow || !selectedBuild) return
-    const origin = parsed.origin
-    const authorizedGrants = grants
-      .split(/[,\s，]+/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-    const request = {
-      version: 1,
-      kind: 'regression',
-      approved_task: {
+    if (!selectedRow || !effectiveBuildId) return
+    regression.exportRequest(
+      event.currentTarget,
+      {
         system_id: run.system.id,
-        build: selectedBuild.build,
-        suite_id: run.suite.id,
-        suite_version: run.suite.version,
-        case_id: selectedRow.case_id,
-        row_id: selectedRow.row_id,
+        build_id: effectiveBuildId,
+        suite: run.suite,
         repeats: run.repeats,
+        selection: { kind: 'selected', pairs: [selectedRow] },
       },
-      target: {
-        url: parsed.href,
-        authorized_origins: [origin],
-        audit_origin: origin,
-        reset_url: `${origin}/__admin/reset`,
-        cleanup_url: `${origin}/__admin/cleanup`,
-      },
-      policy: {
-        budget: { max_steps: 30, max_duration_ms: 120_000 },
-        authorized_grants: authorizedGrants,
-      },
-      script: script.trim(),
-    }
-    const fileName = `retest-${run.id}-${selectedRow.case_id}-${selectedRow.row_id}.json`
-    downloadJson(fileName, request)
-    setExported({
-      file: fileName,
-      command: `node runner/bin/regression.js --request ${fileName} --api-url ${apiUrl}`,
-    })
+      `retest-${run.id}-${selectedRow.case_id}-${selectedRow.row_id}.json`,
+    )
   }
 
   return (
@@ -194,14 +140,18 @@ export function RetestRequest({
           </AlertDescription>
         </Alert>
 
-        {failedRows.length === 0 ? (
+        {version.isPending ? (
+          <LoadingState label="加载任务版本…" />
+        ) : version.isError ? (
+          <ErrorAlert>{formatApiError(version.error)}</ErrorAlert>
+        ) : failedRows.length === 0 ? (
           <EmptyState
-            title="本次对比没有候选失败行"
-            description="没有可复测的失败行；如需复测其他范围，请回到运行页创建新运行。"
+            title="本次对比没有可复测的外部事实失败行"
+            description="步骤用例可在运行页选择失败复跑。"
           />
         ) : (
-          <form onSubmit={handleExport} className="flex flex-col gap-4">
-            <div className="grid gap-4 sm:grid-cols-2">
+          <form onSubmit={handleExport} onChange={regression.clear} className="flex flex-col gap-4">
+            <FieldGroup className="grid gap-4 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="retest-row">复测失败行</FieldLabel>
                 <NativeSelect
@@ -246,73 +196,9 @@ export function RetestRequest({
                 </NativeSelect>
                 <FieldError>{buildsQuery.isError ? formatApiError(buildsQuery.error) : null}</FieldError>
               </Field>
-              <Field data-invalid={targetError ? true : undefined}>
-                <FieldLabel htmlFor="retest-target-url">授权目标网址</FieldLabel>
-                <Input
-                  id="retest-target-url"
-                  type="url"
-                  value={targetUrl}
-                  placeholder="例如：http://127.0.0.1:4310/orders"
-                  aria-invalid={targetError ? true : undefined}
-                  onChange={(event) => {
-                    setTargetUrl(event.target.value)
-                    setTargetError(null)
-                  }}
-                />
-                <FieldDescription>
-                  授权来源、审计来源与重置/清理入口都限定为该网址来源。
-                </FieldDescription>
-                <FieldError>{targetError}</FieldError>
-              </Field>
-              <Field data-invalid={scriptError ? true : undefined}>
-                <FieldLabel htmlFor="retest-script">项目脚本</FieldLabel>
-                <Input
-                  id="retest-script"
-                  value={script}
-                  placeholder="例如：examples/refund-regression.js"
-                  aria-invalid={scriptError ? true : undefined}
-                  onChange={(event) => {
-                    setScript(event.target.value)
-                    setScriptError(null)
-                  }}
-                />
-                <FieldDescription>必须位于项目目录内，由受信任执行器加载。</FieldDescription>
-                <FieldError>{scriptError}</FieldError>
-              </Field>
-              <Field className="sm:col-span-2">
-                <FieldLabel htmlFor="retest-grants">授权动作（可选，逗号分隔）</FieldLabel>
-                <Input
-                  id="retest-grants"
-                  value={grants}
-                  placeholder="例如：fill_refund, submit_refund, approve_refund"
-                  onChange={(event) => setGrants(event.target.value)}
-                />
-                <FieldDescription>仅授权复测脚本需要的动作；不填写则不授予额外动作。</FieldDescription>
-              </Field>
-            </div>
-            <div>
-              <Button type="submit">
-                <DownloadIcon />
-                导出复测请求
-              </Button>
-            </div>
+            </FieldGroup>
+            {effectiveBuildId && regression.fields}
           </form>
-        )}
-
-        {exported && (
-          <div className="flex flex-col gap-2 rounded-lg border p-3">
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <Badge variant="success">已导出</Badge>
-              <span className="font-mono text-xs">{exported.file}</span>
-              <CopyButton value={exported.file} label="复制文件名" />
-            </div>
-            <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-              {exported.command}
-            </pre>
-            <p className="text-xs text-muted-foreground">
-              执行器完成后会把结果导入为新的运行；可在下方刷新查看返回结果。
-            </p>
-          </div>
         )}
 
         <div className="flex flex-col gap-2">
