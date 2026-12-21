@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { buildDesignComparison, writeDesignComparison } from "../lib/design-comparison.js";
 
 const ANALYSIS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COMPARE_BIN = path.join(ANALYSIS_DIR, "bin", "compare-design.js");
@@ -278,6 +281,16 @@ function uiReview({
   viewport = VIEWPORT,
   browserVersion = "chromium 156.0.0.0",
   checkVersion = "ui-review-v1",
+  task = { system_id: "test-lens", suite_id: "test-lens-selftest", suite_version: 1 },
+  data = {
+    scope,
+    selection:
+      scope === "all"
+        ? { kind: "all", pairs: [] }
+        : { kind: "selected", pairs: ["catalog/test_lens"] },
+    input_rows: ["catalog/test_lens"],
+    trials: 1,
+  },
   results,
 } = {}) {
   return {
@@ -289,6 +302,8 @@ function uiReview({
     scope,
     viewport,
     browser_version: browserVersion,
+    task,
+    data,
     read_only: true,
     mutates_state: false,
     dimensions: { functional: { status: "PASS" }, ui: { status: "FAIL" } },
@@ -417,6 +432,7 @@ test("可单独比较 UI 并定位页面与报告变化步骤，退化不自动�
 function decisionGroup({
   condition = "hands_on",
   label = "实操",
+  runId = "run_base_001",
   expectedDecision = "block",
   validTasks = 0,
   participants = 0,
@@ -430,7 +446,7 @@ function decisionGroup({
     label,
     task_id: "run-scope-understanding",
     task_version: 1,
-    run_id: "run_base_001",
+    run_id: runId,
     expected_decision: expectedDecision,
     valid_tasks: validTasks,
     participants,
@@ -461,10 +477,7 @@ function decisionReview({
   rawHumanRecords = 0,
   rawParticipants = 0,
   ignoredSyntheticRecords = 0,
-  groups = [
-    decisionGroup({ condition: "static_screenshot", label: "静态截图" }),
-    decisionGroup({ condition: "hands_on", label: "实操" }),
-  ],
+  groups = null,
   exclusions = [],
   missingEvidence = [],
   notes = [],
@@ -490,7 +503,10 @@ function decisionReview({
     raw_human_records: rawHumanRecords,
     raw_participants: rawParticipants,
     ignored_synthetic_records: ignoredSyntheticRecords,
-    groups,
+    groups: groups ?? [
+      decisionGroup({ condition: "static_screenshot", label: "静态截图", runId }),
+      decisionGroup({ condition: "hands_on", label: "实操", runId }),
+    ],
     exclusions,
     responses: [],
     missing_evidence: missingEvidence,
@@ -540,10 +556,16 @@ test("真人决策维度分别展示错误放行与误阻断的原始计数和�
         rawHumanRecords: 4,
         rawParticipants: 4,
         groups: [
-          decisionGroup({ condition: "static_screenshot", label: "静态截图", validTasks: 0 }),
+          decisionGroup({
+            condition: "static_screenshot",
+            label: "静态截图",
+            runId: "run_cand_002",
+            validTasks: 0,
+          }),
           decisionGroup({
             condition: "hands_on",
             label: "实操",
+            runId: "run_cand_002",
             validTasks: 4,
             participants: 3,
             falseRelease: { numerator: 1, denominator: 4, rate: 0.25 },
@@ -606,6 +628,241 @@ test("真人决策维度分别展示错误放行与误阻断的原始计数和�
     assert.match(report.summary_zh, /1\/2/);
     assert.match(report.summary_zh, /1\/4/);
     assert.equal(ux.evidence_sufficient, true);
+  });
+});
+
+test("真人决策复核目标运行与核对清单不一致时不可比", async () => {
+  await withTempDir(async (dir) => {
+    const baselineVerificationFile = await writeSide(
+      dir,
+      "baseline",
+      verification({ scope: "all" }),
+    );
+    const candidateVerificationFile = await writeSide(
+      dir,
+      "candidate",
+      verification({
+        runId: "run_cand_014",
+        localRunId: "regression-cand-014",
+        build: { id: "bld_new", version: "v2", commit: "commit-2" },
+        scope: "all",
+      }),
+    );
+    const baselineDecisionFile = await writeDecisionSide(
+      dir,
+      "baseline",
+      decisionReview({
+        target: { scope: "all" },
+        humanSamples: 2,
+        rawHumanRecords: 2,
+        rawParticipants: 2,
+      }),
+    );
+    const candidateDecisionFile = await writeDecisionSide(
+      dir,
+      "candidate",
+      decisionReview({
+        runId: "run_other_999",
+        localRunId: "regression-other-999",
+        target: { scope: "all" },
+        humanSamples: 2,
+        rawHumanRecords: 2,
+        rawParticipants: 2,
+      }),
+    );
+    const outputDir = path.join(dir, "comparison");
+    const result = runCompareDesign([
+      "--baseline-verification",
+      baselineVerificationFile,
+      "--candidate-verification",
+      candidateVerificationFile,
+      "--baseline-decision",
+      baselineDecisionFile,
+      "--candidate-decision",
+      candidateDecisionFile,
+      "--output-dir",
+      outputDir,
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(await readFile(path.join(outputDir, "design-comparison.json"), "utf8"));
+    const ux = report.dimensions.ux;
+    assert.equal(ux.comparable, false);
+    assert.equal(ux.status, "incomparable");
+    const runCondition = ux.conditions.find((item) => item.id === "run_id");
+    assert.ok(runCondition, "缺少运行身份条件");
+    assert.equal(runCondition.required, true);
+    assert.equal(runCondition.matched, false);
+    assert.equal(runCondition.candidate.target_run_id, "run_other_999");
+    assert.equal(runCondition.candidate.verification_run_id, "run_cand_014");
+    assert.ok(
+      ux.condition_differences.some((item) => item.code === "RUN_ID_MISMATCH"),
+      JSON.stringify(ux.condition_differences),
+    );
+    assert.equal(ux.attribution.inference_status, "conditions_mismatched");
+    assert.equal(ux.attribution.improvement_inferred, false);
+  });
+});
+
+test("真人决策复核分组运行身份缺失或与目标不一致时不可比", async () => {
+  await withTempDir(async (dir) => {
+    const baselineVerificationFile = await writeSide(
+      dir,
+      "baseline",
+      verification({ scope: "all" }),
+    );
+    const candidateVerificationFile = await writeSide(
+      dir,
+      "candidate",
+      verification({
+        runId: "run_cand_015",
+        localRunId: "regression-cand-015",
+        build: { id: "bld_new", version: "v2", commit: "commit-2" },
+        scope: "all",
+      }),
+    );
+    const baselineDecisionFile = await writeDecisionSide(
+      dir,
+      "baseline",
+      decisionReview({
+        target: { scope: "all" },
+        humanSamples: 2,
+        rawHumanRecords: 2,
+        rawParticipants: 2,
+      }),
+    );
+    const candidateGroups = [
+      decisionGroup({
+        condition: "static_screenshot",
+        label: "静态截图",
+        runId: "run_cand_015",
+      }),
+      decisionGroup({
+        condition: "hands_on",
+        label: "实操",
+        runId: "run_cand_015",
+        validTasks: 2,
+        participants: 2,
+        falseRelease: { numerator: 1, denominator: 2, rate: 0.5 },
+        decisionCorrect: { numerator: 1, denominator: 2, rate: 0.5 },
+      }),
+    ];
+    candidateGroups[1].run_id = null;
+    const candidateDecisionFile = await writeDecisionSide(
+      dir,
+      "candidate",
+      decisionReview({
+        runId: "run_cand_015",
+        localRunId: "regression-cand-015",
+        target: { scope: "all" },
+        humanSamples: 2,
+        rawHumanRecords: 2,
+        rawParticipants: 2,
+        groups: candidateGroups,
+      }),
+    );
+    const outputDir = path.join(dir, "comparison");
+    const result = runCompareDesign([
+      "--baseline-verification",
+      baselineVerificationFile,
+      "--candidate-verification",
+      candidateVerificationFile,
+      "--baseline-decision",
+      baselineDecisionFile,
+      "--candidate-decision",
+      candidateDecisionFile,
+      "--output-dir",
+      outputDir,
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(await readFile(path.join(outputDir, "design-comparison.json"), "utf8"));
+    const ux = report.dimensions.ux;
+    assert.equal(ux.comparable, false);
+    assert.equal(ux.status, "incomparable");
+    const runCondition = ux.conditions.find((item) => item.id === "run_id");
+    assert.equal(runCondition.matched, false);
+    assert.deepEqual(runCondition.candidate.group_run_ids, ["run_cand_015", null]);
+    assert.ok(
+      ux.condition_differences.some((item) => item.code === "RUN_ID_MISMATCH"),
+      JSON.stringify(ux.condition_differences),
+    );
+    assert.equal(ux.attribution.inference_status, "conditions_mismatched");
+    assert.equal(ux.attribution.improvement_inferred, false);
+  });
+});
+
+test("真人决策复核缺少任务身份时不可比", async () => {
+  await withTempDir(async (dir) => {
+    const baselineVerificationFile = await writeSide(
+      dir,
+      "baseline",
+      verification({ scope: "all" }),
+    );
+    const candidateVerificationFile = await writeSide(
+      dir,
+      "candidate",
+      verification({
+        runId: "run_cand_016",
+        localRunId: "regression-cand-016",
+        build: { id: "bld_new", version: "v2", commit: "commit-2" },
+        scope: "all",
+      }),
+    );
+    const withoutTask = (overrides) => {
+      const review = decisionReview(overrides);
+      delete review.task;
+      for (const group of review.groups) {
+        group.task_id = null;
+        group.task_version = null;
+      }
+      return review;
+    };
+    const baselineDecisionFile = await writeDecisionSide(
+      dir,
+      "baseline",
+      withoutTask({
+        target: { scope: "all" },
+        humanSamples: 2,
+        rawHumanRecords: 2,
+        rawParticipants: 2,
+      }),
+    );
+    const candidateDecisionFile = await writeDecisionSide(
+      dir,
+      "candidate",
+      withoutTask({
+        runId: "run_cand_016",
+        localRunId: "regression-cand-016",
+        target: { scope: "all" },
+        humanSamples: 2,
+        rawHumanRecords: 2,
+        rawParticipants: 2,
+      }),
+    );
+    const outputDir = path.join(dir, "comparison");
+    const result = runCompareDesign([
+      "--baseline-verification",
+      baselineVerificationFile,
+      "--candidate-verification",
+      candidateVerificationFile,
+      "--baseline-decision",
+      baselineDecisionFile,
+      "--candidate-decision",
+      candidateDecisionFile,
+      "--output-dir",
+      outputDir,
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(await readFile(path.join(outputDir, "design-comparison.json"), "utf8"));
+    const ux = report.dimensions.ux;
+    assert.equal(ux.comparable, false);
+    assert.equal(ux.status, "incomparable");
+    const taskCondition = ux.conditions.find((item) => item.id === "task");
+    assert.equal(taskCondition.required, true);
+    assert.equal(taskCondition.matched, false);
+    assert.ok(
+      ux.condition_differences.some((item) => item.code === "TASK_MISMATCH"),
+      JSON.stringify(ux.condition_differences),
+    );
   });
 });
 
@@ -750,10 +1007,15 @@ test("评价规则或预期决定变化时并列误阻断原始计数且不归�
         rawHumanRecords: 4,
         rawParticipants: 4,
         groups: [
-          decisionGroup({ condition: "static_screenshot", label: "静态截图" }),
+          decisionGroup({
+            condition: "static_screenshot",
+            label: "静态截图",
+            runId: "run_cand_005",
+          }),
           decisionGroup({
             condition: "hands_on",
             label: "实操",
+            runId: "run_cand_005",
             expectedDecision: "release",
             validTasks: 4,
             participants: 4,
@@ -823,9 +1085,10 @@ test("仅更改构建名时即使界面判定变化也不得宣称设计改善",
       dir,
       "baseline",
       uiReview({
+        scope: "all",
         results: [
-          uiResult("list_scope", { text: "选定行（1 行）" }),
-          uiResult("list_reminder", { status: "FAIL", text: "" }),
+          uiResult("list_scope", { scope: "all", text: "全量" }),
+          uiResult("list_reminder", { scope: "all", status: "FAIL", text: "" }),
         ],
       }),
     );
@@ -835,10 +1098,12 @@ test("仅更改构建名时即使界面判定变化也不得宣称设计改善",
       uiReview({
         runId: "run_cand_006",
         localRunId: "regression-cand-006",
+        scope: "all",
         results: [
-          uiResult("list_scope", { run_id: "run_cand_006", text: "选定行（1 行）" }),
+          uiResult("list_scope", { run_id: "run_cand_006", scope: "all", text: "全量" }),
           uiResult("list_reminder", {
             run_id: "run_cand_006",
+            scope: "all",
             status: "PASS",
             text: "仍需全量回归",
           }),
@@ -971,10 +1236,15 @@ test("合并三维度对比时产品价值单列不参与分母且不改变封�
         rawHumanRecords: 2,
         rawParticipants: 2,
         groups: [
-          decisionGroup({ condition: "static_screenshot", label: "静态截图" }),
+          decisionGroup({
+            condition: "static_screenshot",
+            label: "静态截图",
+            runId: "run_cand_007",
+          }),
           decisionGroup({
             condition: "hands_on",
             label: "实操",
+            runId: "run_cand_007",
             validTasks: 2,
             participants: 2,
             falseRelease: { numerator: 0, denominator: 2, rate: 0 },
@@ -1043,6 +1313,167 @@ test("合并三维度对比时产品价值单列不参与分母且不改变封�
   });
 });
 
+test("仅界面核对缺少任务与数据身份时不可比", async () => {
+  await withTempDir(async (dir) => {
+    const legacyReview = (overrides) => {
+      const review = uiReview(overrides);
+      delete review.task;
+      delete review.data;
+      return review;
+    };
+    const baselineFile = await writeUiSide(
+      dir,
+      "baseline",
+      legacyReview({ results: [uiResult("list_scope", { text: "选定行（1 行）" })] }),
+    );
+    const candidateFile = await writeUiSide(
+      dir,
+      "candidate",
+      legacyReview({
+        runId: "run_cand_012",
+        localRunId: "regression-cand-012",
+        results: [uiResult("list_scope", { run_id: "run_cand_012", text: "选定行（1 行）" })],
+      }),
+    );
+    const outputDir = path.join(dir, "comparison");
+    const result = runCompareDesign([
+      "--baseline-ui",
+      baselineFile,
+      "--candidate-ui",
+      candidateFile,
+      "--output-dir",
+      outputDir,
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(await readFile(path.join(outputDir, "design-comparison.json"), "utf8"));
+    const ui = report.dimensions.ui;
+    assert.equal(ui.comparable, false);
+    assert.equal(ui.status, "incomparable");
+    const codes = ui.condition_differences.map((item) => item.code);
+    assert.ok(codes.includes("TASK_MISMATCH"), JSON.stringify(codes));
+    assert.ok(codes.includes("DATA_MISMATCH"), JSON.stringify(codes));
+    const taskCondition = ui.conditions.find((item) => item.id === "task");
+    const dataCondition = ui.conditions.find((item) => item.id === "data");
+    assert.equal(taskCondition.required, true);
+    assert.equal(taskCondition.matched, false);
+    assert.equal(dataCondition.required, true);
+    assert.equal(dataCondition.matched, false);
+  });
+});
+
+test("仅界面核对任务或数据范围不同时不可比", async () => {
+  await withTempDir(async (dir) => {
+    const baselineFile = await writeUiSide(
+      dir,
+      "baseline",
+      uiReview({ results: [uiResult("list_scope", { text: "选定行（1 行）" })] }),
+    );
+    const candidateFile = await writeUiSide(
+      dir,
+      "candidate",
+      uiReview({
+        runId: "run_cand_013",
+        localRunId: "regression-cand-013",
+        task: { system_id: "test-lens", suite_id: "other-suite", suite_version: 1 },
+        data: {
+          scope: "selected",
+          selection: { kind: "selected", pairs: ["catalog/other_row"] },
+          input_rows: ["catalog/other_row"],
+          trials: 1,
+        },
+        results: [uiResult("list_scope", { run_id: "run_cand_013", text: "选定行（1 行）" })],
+      }),
+    );
+    const outputDir = path.join(dir, "comparison");
+    const result = runCompareDesign([
+      "--baseline-ui",
+      baselineFile,
+      "--candidate-ui",
+      candidateFile,
+      "--output-dir",
+      outputDir,
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(await readFile(path.join(outputDir, "design-comparison.json"), "utf8"));
+    const ui = report.dimensions.ui;
+    assert.equal(ui.comparable, false);
+    const codes = ui.condition_differences.map((item) => item.code);
+    assert.ok(codes.includes("TASK_MISMATCH"), JSON.stringify(codes));
+    assert.ok(codes.includes("DATA_MISMATCH"), JSON.stringify(codes));
+  });
+});
+
+test("界面核对来自其他运行时不与核对清单对应运行可比", async () => {
+  await withTempDir(async (dir) => {
+    const baselineVerificationFile = await writeSide(
+      dir,
+      "baseline",
+      verification({ scope: "all" }),
+    );
+    const candidateVerificationFile = await writeSide(
+      dir,
+      "candidate",
+      verification({
+        runId: "run_cand_011",
+        localRunId: "regression-cand-011",
+        build: { id: "bld_new", version: "v2", commit: "commit-2" },
+        scope: "all",
+      }),
+    );
+    const baselineUiFile = await writeUiSide(
+      dir,
+      "baseline",
+      uiReview({
+        scope: "all",
+        results: [uiResult("list_scope", { scope: "all", text: "全量" })],
+      }),
+    );
+    const candidateUiFile = await writeUiSide(
+      dir,
+      "candidate",
+      uiReview({
+        runId: "run_other_999",
+        localRunId: "regression-other-999",
+        scope: "all",
+        results: [
+          uiResult("list_scope", { run_id: "run_other_999", scope: "all", text: "范围 全量" }),
+        ],
+      }),
+    );
+    const outputDir = path.join(dir, "comparison");
+    const result = runCompareDesign([
+      "--baseline-verification",
+      baselineVerificationFile,
+      "--candidate-verification",
+      candidateVerificationFile,
+      "--baseline-ui",
+      baselineUiFile,
+      "--candidate-ui",
+      candidateUiFile,
+      "--output-dir",
+      outputDir,
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(await readFile(path.join(outputDir, "design-comparison.json"), "utf8"));
+    const ui = report.dimensions.ui;
+    assert.equal(ui.comparable, false);
+    assert.equal(ui.status, "incomparable");
+    const runCondition = ui.conditions.find((item) => item.id === "run_id");
+    assert.ok(runCondition, "缺少运行身份条件");
+    assert.equal(runCondition.required, true);
+    assert.equal(runCondition.matched, false);
+    assert.equal(runCondition.candidate.ui_run_id, "run_other_999");
+    assert.equal(runCondition.candidate.verification_run_id, "run_cand_011");
+    assert.ok(
+      ui.condition_differences.some((item) => item.code === "RUN_ID_MISMATCH"),
+      JSON.stringify(ui.condition_differences),
+    );
+    assert.equal(ui.attribution.inference_status, "conditions_mismatched");
+    assert.equal(ui.attribution.improvement_inferred, false);
+    assert.equal(ui.attributions[0].attributed_to_design, false);
+  });
+});
+
 test("界面视口或规则版本不一致时退化不归因设计", async () => {
   await withTempDir(async (dir) => {
     const baselineFile = await writeUiSide(
@@ -1095,6 +1526,54 @@ test("界面视口或规则版本不一致时退化不归因设计", async () =>
     assert.equal(ui.attribution.inference_status, "conditions_mismatched");
     assert.equal(ui.attribution.improvement_inferred, false);
     assert.match(ui.attribution.reason, /不能把界面差异归因于设计修改/);
+  });
+});
+
+test("输入在比较过程中变化时拒绝写出声称未变的报告", async () => {
+  await withTempDir(async (dir) => {
+    const baselineFile = await writeSide(dir, "baseline", verification());
+    const candidateFile = await writeSide(
+      dir,
+      "candidate",
+      verification({ runId: "run_cand_017", localRunId: "regression-cand-017" }),
+    );
+    const baselineBytes = await readFile(baselineFile);
+    const candidateBytes = await readFile(candidateFile);
+    const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex");
+    const report = await buildDesignComparison({
+      baselineVerification: JSON.parse(baselineBytes.toString("utf8")),
+      candidateVerification: JSON.parse(candidateBytes.toString("utf8")),
+      baselineVerificationFile: baselineFile,
+      candidateVerificationFile: candidateFile,
+    });
+    await writeFile(
+      baselineFile,
+      `${JSON.stringify(verification({ gateDecision: "BLOCKED" }), null, 2)}\n`,
+      "utf8",
+    );
+    const outputDir = path.join(dir, "comparison");
+    await assert.rejects(
+      () =>
+        writeDesignComparison({
+          outputDir,
+          report,
+          inputFiles: [
+            {
+              role: "baseline_verification",
+              file: baselineFile,
+              sha256: sha256(baselineBytes),
+            },
+            {
+              role: "candidate_verification",
+              file: candidateFile,
+              sha256: sha256(candidateBytes),
+            },
+          ],
+        }),
+      /发生变化/,
+    );
+    await assert.rejects(() => readFile(path.join(outputDir, "design-comparison.json")));
+    await assert.rejects(() => readFile(path.join(outputDir, "design-comparison.md")));
   });
 });
 

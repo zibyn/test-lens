@@ -16,6 +16,18 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isPresent(value) {
+  return value !== null && value !== undefined && value !== "";
+}
+
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function sameJson(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
@@ -84,14 +96,13 @@ function buildRelation(baseline, candidate) {
   };
 }
 
-function condition(id, baseline, candidate, explanation = null) {
+function condition(id, baseline, candidate) {
   const matched = JSON.stringify(baseline) === JSON.stringify(candidate);
   return {
     id,
     baseline,
     candidate,
     matched,
-    ...(explanation ? { explanation } : {}),
   };
 }
 
@@ -110,7 +121,7 @@ function buildCondition(baseline, candidate, relation) {
     candidate,
     matched: relation.relation === "different",
     relation: relation.relation,
-    ...(explanation ? { explanation } : {}),
+    explanation,
   };
 }
 
@@ -330,7 +341,7 @@ function inferenceStatusFor(comparable, relation, attributable) {
   return "condition_matched_hypothesis";
 }
 
-function uiResultSnapshot(side, result) {
+function uiResultSnapshot(result) {
   if (!result) return null;
   return {
     run_id: result.run_id ?? null,
@@ -354,6 +365,88 @@ function reportKindOf(result) {
   return result.id === "report_analysis" ? "analysis" : "test";
 }
 
+function verificationTaskIdentity(run) {
+  return {
+    system_id: run?.system?.id ?? null,
+    suite_id: run?.task?.suite_id ?? null,
+    suite_version: run?.task?.suite_version ?? null,
+  };
+}
+
+function uiTaskIdentity(ui) {
+  const task = isObject(ui?.task) ? ui.task : {};
+  const identity = {
+    system_id: task.system_id ?? null,
+    suite_id: task.suite_id ?? null,
+    suite_version: task.suite_version ?? null,
+  };
+  return {
+    identity,
+    complete:
+      nonEmptyString(identity.system_id) &&
+      nonEmptyString(identity.suite_id) &&
+      identity.suite_version !== null &&
+      identity.suite_version !== "",
+  };
+}
+
+function uiDataIdentity(ui) {
+  const data = isObject(ui?.data) ? ui.data : null;
+  if (!data) return { identity: null, complete: false };
+  const selection = isObject(data.selection) ? data.selection : null;
+  const identity = {
+    scope: data.scope ?? null,
+    selection: selection
+      ? {
+          kind: selection.kind ?? null,
+          pairs: Array.isArray(selection.pairs) ? [...selection.pairs].sort() : null,
+        }
+      : null,
+    input_rows: Array.isArray(data.input_rows) ? [...data.input_rows].sort() : null,
+    trials: data.trials ?? null,
+  };
+  return {
+    identity,
+    complete:
+      nonEmptyString(identity.scope) &&
+      isObject(identity.selection) &&
+      nonEmptyString(identity.selection.kind) &&
+      Array.isArray(identity.selection.pairs) &&
+      Array.isArray(identity.input_rows) &&
+      typeof identity.trials === "number" &&
+      Number.isFinite(identity.trials),
+  };
+}
+
+function decisionTaskIdentity(review) {
+  const task = isObject(review?.task) ? review.task : {};
+  const groups = Array.isArray(review?.groups) ? review.groups : [];
+  const groupTasks = groups.map((group) => ({
+    condition: group.condition ?? null,
+    task_id: group.task_id ?? null,
+    task_version: group.task_version ?? null,
+  }));
+  const identity = {
+    id: task.id ?? null,
+    version: task.version ?? null,
+    groups: groupTasks,
+  };
+  const complete =
+    nonEmptyString(identity.id) &&
+    identity.version !== null &&
+    identity.version !== "" &&
+    groupTasks.length > 0 &&
+    groupTasks.every(
+      (group) =>
+        nonEmptyString(group.task_id) &&
+        group.task_version !== null &&
+        group.task_version !== "" &&
+        group.task_id === identity.id &&
+        group.task_version === identity.version,
+    );
+  return { identity, complete };
+}
+
 function compareUi({ baselineVerification, candidateVerification, baselineUi, candidateUi, relation, baselineRun, candidateRun }) {
   if (!baselineUi || !candidateUi) {
     return notConnected("ui", "界面", [
@@ -361,91 +454,115 @@ function compareUi({ baselineVerification, candidateVerification, baselineUi, ca
     ]);
   }
   const differences = [];
-  const ruleVersionBaseline = baselineUi.check_version ?? null;
-  const ruleVersionCandidate = candidateUi.check_version ?? null;
   const conditions = [];
-  const requiredIds = new Set(["rule_version", "data", "viewport", "browser"]);
-  const addCondition = (id, baseline, candidate, explanation = null, verified = true, required = requiredIds.has(id)) => {
-    const matched = JSON.stringify(baseline) === JSON.stringify(candidate);
-    conditions.push({
-      id,
-      baseline,
-      candidate,
-      matched,
-      verified,
-      required,
-      ...(explanation ? { explanation } : {}),
-    });
+  const requiredIds = new Set(["run_id", "task", "data", "rule_version", "viewport", "browser"]);
+  const addCondition = (id, baseline, candidate, matched) => {
+    const required = requiredIds.has(id);
+    conditions.push({ id, baseline, candidate, matched, required });
     if (required && !matched) {
       differences.push({
         code: `${id.toUpperCase()}_MISMATCH`,
-        message: `界面维度的${id}条件不一致，差异不可归因于设计修改。`,
+        message: `界面维度的${id}条件不一致或缺少可核对身份，差异不可归因于设计修改。`,
         baseline,
         candidate,
       });
     }
   };
-  addCondition("rule_version", ruleVersionBaseline, ruleVersionCandidate);
-  const uiDataCondition = (ui, run, verification) => ({
-    scope: ui.scope ?? null,
-    run_scope: verification ? dataFingerprint(run).scope : null,
-    selection: verification ? dataFingerprint(run).selection : null,
-    input_rows: verification ? dataFingerprint(run).input_rows : null,
-    trials: verification ? dataFingerprint(run).trials : null,
-  });
+  const uiRunIdentity = (ui, run) => {
+    const uiRunId = ui?.run_id ?? null;
+    const verificationRunId = run?.run_id ?? null;
+    const matched =
+      nonEmptyString(uiRunId) &&
+      (run
+        ? nonEmptyString(verificationRunId) && uiRunId === verificationRunId
+        : true);
+    return {
+      ui_run_id: uiRunId,
+      verification_run_id: verificationRunId,
+      matched,
+    };
+  };
+  const baselineRunIdentity = uiRunIdentity(baselineUi, baselineRun);
+  const candidateRunIdentity = uiRunIdentity(candidateUi, candidateRun);
+  addCondition(
+    "run_id",
+    {
+      ui_run_id: baselineRunIdentity.ui_run_id,
+      verification_run_id: baselineRunIdentity.verification_run_id,
+    },
+    {
+      ui_run_id: candidateRunIdentity.ui_run_id,
+      verification_run_id: candidateRunIdentity.verification_run_id,
+    },
+    baselineRunIdentity.matched && candidateRunIdentity.matched,
+  );
+  addCondition(
+    "rule_version",
+    baselineUi.check_version ?? null,
+    candidateUi.check_version ?? null,
+    isPresent(baselineUi.check_version) &&
+      isPresent(candidateUi.check_version) &&
+      baselineUi.check_version === candidateUi.check_version,
+  );
+  const baselineUiTask = uiTaskIdentity(baselineUi);
+  const candidateUiTask = uiTaskIdentity(candidateUi);
+  const baselineRunTask = baselineRun ? verificationTaskIdentity(baselineRun) : null;
+  const candidateRunTask = candidateRun ? verificationTaskIdentity(candidateRun) : null;
+  addCondition(
+    "task",
+    { ui: baselineUiTask.identity, verification: baselineRunTask },
+    { ui: candidateUiTask.identity, verification: candidateRunTask },
+    baselineUiTask.complete &&
+      candidateUiTask.complete &&
+      sameJson(baselineUiTask.identity, candidateUiTask.identity) &&
+      (!baselineRun || sameJson(baselineUiTask.identity, baselineRunTask)) &&
+      (!candidateRun || sameJson(candidateUiTask.identity, candidateRunTask)),
+  );
+  const baselineUiData = uiDataIdentity(baselineUi);
+  const candidateUiData = uiDataIdentity(candidateUi);
+  const baselineRunData = baselineRun ? dataFingerprint(baselineRun) : null;
+  const candidateRunData = candidateRun ? dataFingerprint(candidateRun) : null;
   addCondition(
     "data",
-    uiDataCondition(baselineUi, baselineRun, baselineVerification),
-    uiDataCondition(candidateUi, candidateRun, candidateVerification),
+    { ui: baselineUiData.identity, verification: baselineRunData },
+    { ui: candidateUiData.identity, verification: candidateRunData },
+    baselineUiData.complete &&
+      candidateUiData.complete &&
+      sameJson(baselineUiData.identity, candidateUiData.identity) &&
+      (!baselineRun || sameJson(baselineUiData.identity, baselineRunData)) &&
+      (!candidateRun || sameJson(candidateUiData.identity, candidateRunData)),
   );
-  addCondition("viewport", baselineUi.viewport ?? null, candidateUi.viewport ?? null);
-  addCondition("browser", baselineUi.browser_version ?? null, candidateUi.browser_version ?? null);
+  addCondition(
+    "viewport",
+    baselineUi.viewport ?? null,
+    candidateUi.viewport ?? null,
+    isPresent(baselineUi.viewport) &&
+      isPresent(candidateUi.viewport) &&
+      sameJson(baselineUi.viewport, candidateUi.viewport),
+  );
+  addCondition(
+    "browser",
+    baselineUi.browser_version ?? null,
+    candidateUi.browser_version ?? null,
+    isPresent(baselineUi.browser_version) &&
+      isPresent(candidateUi.browser_version) &&
+      baselineUi.browser_version === candidateUi.browser_version,
+  );
   if (baselineVerification && candidateVerification) {
-    addCondition(
-      "task",
-      {
-        system_id: baselineRun.system?.id ?? null,
-        suite_id: baselineRun.task?.suite_id ?? null,
-        suite_version: baselineRun.task?.suite_version ?? null,
-      },
-      {
-        system_id: candidateRun.system?.id ?? null,
-        suite_id: candidateRun.task?.suite_id ?? null,
-        suite_version: candidateRun.task?.suite_version ?? null,
-      },
-    );
     addCondition(
       "actual_build",
       buildInfo(baselineRun),
       buildInfo(candidateRun),
-      null,
-      true,
-      false,
+      sameJson(buildInfo(baselineRun), buildInfo(candidateRun)),
     );
   } else {
-    conditions.push({
-      id: "task",
-      baseline: null,
-      candidate: null,
-      matched: null,
-      verified: false,
-      required: false,
-      explanation: "缺少两次 verification.json，无法核对任务、系统与版本。",
-    });
     conditions.push({
       id: "actual_build",
       baseline: null,
       candidate: null,
       matched: null,
-      verified: false,
       required: false,
       explanation: "缺少两次 verification.json，无法核对端点对应的实际构建。",
-    });
-    differences.push({
-      code: "TASK_UNVERIFIED",
-      message: "缺少两次 verification.json，无法核对任务、系统与版本。",
-      baseline: null,
-      candidate: null,
     });
   }
   for (const item of buildDifferences(
@@ -467,8 +584,8 @@ function compareUi({ baselineVerification, candidateVerification, baselineUi, ca
   for (const id of ids) {
     const before = beforeById.get(id) ?? null;
     const after = afterById.get(id) ?? null;
-    const beforeSnap = uiResultSnapshot("baseline", before);
-    const afterSnap = uiResultSnapshot("candidate", after);
+    const beforeSnap = uiResultSnapshot(before);
+    const afterSnap = uiResultSnapshot(after);
     const changedFields = [];
     if (!beforeSnap || !afterSnap) {
       changedFields.push("presence");
@@ -646,63 +763,106 @@ function compareUx({
   const baselineSnap = decisionSideSnapshot(baselineDecision);
   const candidateSnap = decisionSideSnapshot(candidateDecision);
   const differences = [];
-  const requiredIds = new Set(["task", "rule_version", "data", "gate_requirement", "user_experience"]);
+  const requiredIds = new Set([
+    "run_id",
+    "task",
+    "rule_version",
+    "data",
+    "gate_requirement",
+    "user_experience",
+  ]);
   const conditions = [];
-  const addCondition = (id, baseline, candidate, explanation = null) => {
-    const matched = JSON.stringify(baseline) === JSON.stringify(candidate);
-    conditions.push({
-      id,
-      baseline,
-      candidate,
-      matched,
-      required: requiredIds.has(id),
-      ...(explanation ? { explanation } : {}),
-    });
-    if (requiredIds.has(id) && !matched) {
+  const addCondition = (id, baseline, candidate, matched) => {
+    const required = requiredIds.has(id);
+    conditions.push({ id, baseline, candidate, matched, required });
+    if (required && !matched) {
       differences.push({
         code: `${id.toUpperCase()}_MISMATCH`,
-        message: `用户体验维度的${id}条件不一致，差异不可归因于设计修改。`,
+        message: `用户体验维度的${id}条件不一致或缺少可核对身份，差异不可归因于设计修改。`,
         baseline,
         candidate,
       });
     }
   };
-  addCondition("task", baselineSnap.task, candidateSnap.task);
+  const decisionRunIdentity = (review, run) => {
+    const targetRunId = review.target?.run_id ?? null;
+    const verificationRunId = run?.run_id ?? null;
+    const groupRunIds = (review.groups ?? []).map((group) => group.run_id ?? null);
+    const snapshot = {
+      target_run_id: targetRunId,
+      group_run_ids: groupRunIds,
+      verification_run_id: verificationRunId,
+    };
+    const groupsMatch =
+      groupRunIds.length > 0 &&
+      groupRunIds.every((runId) => nonEmptyString(runId) && runId === targetRunId);
+    const matched =
+      nonEmptyString(targetRunId) &&
+      groupsMatch &&
+      (run
+        ? nonEmptyString(verificationRunId) && targetRunId === verificationRunId
+        : true);
+    return { snapshot, matched };
+  };
+  const baselineRunIdentity = decisionRunIdentity(baselineDecision, baselineRun);
+  const candidateRunIdentity = decisionRunIdentity(candidateDecision, candidateRun);
+  addCondition(
+    "run_id",
+    baselineRunIdentity.snapshot,
+    candidateRunIdentity.snapshot,
+    baselineRunIdentity.matched && candidateRunIdentity.matched,
+  );
+  const baselineTask = decisionTaskIdentity(baselineDecision);
+  const candidateTask = decisionTaskIdentity(candidateDecision);
+  addCondition(
+    "task",
+    baselineTask.identity,
+    candidateTask.identity,
+    baselineTask.complete &&
+      candidateTask.complete &&
+      sameJson(baselineTask.identity, candidateTask.identity),
+  );
+  const ruleVersionOf = (review) => ({
+    policy_id: review.policy_id ?? null,
+    version: review.version ?? null,
+  });
+  const baselineRuleVersion = ruleVersionOf(baselineDecision);
+  const candidateRuleVersion = ruleVersionOf(candidateDecision);
   addCondition(
     "rule_version",
-    { policy_id: baselineDecision.policy_id ?? null, version: baselineDecision.version ?? null },
-    { policy_id: candidateDecision.policy_id ?? null, version: candidateDecision.version ?? null },
+    baselineRuleVersion,
+    candidateRuleVersion,
+    sameJson(baselineRuleVersion, candidateRuleVersion),
   );
   const groupConditions = (review) =>
     (review.groups ?? []).map((group) => ({
       condition: group.condition ?? null,
       label: group.label ?? null,
     }));
-  addCondition(
-    "data",
-    {
-      scope: baselineDecision.target?.scope ?? null,
-      target_matched: baselineDecision.target?.matched ?? null,
-      conditions: groupConditions(baselineDecision),
-    },
-    {
-      scope: candidateDecision.target?.scope ?? null,
-      target_matched: candidateDecision.target?.matched ?? null,
-      conditions: groupConditions(candidateDecision),
-    },
-  );
-  addCondition(
-    "gate_requirement",
-    (baselineDecision.groups ?? []).map((group) => ({
+  const dataIdentityOf = (review) => ({
+    scope: review.target?.scope ?? null,
+    target_matched: review.target?.matched ?? null,
+    conditions: groupConditions(review),
+  });
+  const baselineData = dataIdentityOf(baselineDecision);
+  const candidateData = dataIdentityOf(candidateDecision);
+  addCondition("data", baselineData, candidateData, sameJson(baselineData, candidateData));
+  const gateRequirementOf = (review) =>
+    (review.groups ?? []).map((group) => ({
       condition: group.condition ?? null,
       expected_decision: group.expected_decision ?? null,
-    })),
-    (candidateDecision.groups ?? []).map((group) => ({
-      condition: group.condition ?? null,
-      expected_decision: group.expected_decision ?? null,
-    })),
+    }));
+  const baselineGate = gateRequirementOf(baselineDecision);
+  const candidateGate = gateRequirementOf(candidateDecision);
+  addCondition("gate_requirement", baselineGate, candidateGate, sameJson(baselineGate, candidateGate));
+  const baselineExperience = groupConditions(baselineDecision);
+  const candidateExperience = groupConditions(candidateDecision);
+  addCondition(
+    "user_experience",
+    baselineExperience,
+    candidateExperience,
+    sameJson(baselineExperience, candidateExperience),
   );
-  addCondition("user_experience", groupConditions(baselineDecision), groupConditions(candidateDecision));
   if (baselineVerification && candidateVerification) {
     for (const item of buildDifferences(
       buildInfo(baselineRun),
@@ -1145,27 +1305,24 @@ export async function writeDesignComparison({ outputDir, report, inputFiles = []
     throw new Error("缺少输出目录");
   }
   const resolved = path.resolve(outputDir);
-  await mkdir(resolved, { recursive: true });
-  for (const input of inputFiles) {
-    const filePath = path.resolve(input.file);
-    report.inputs.push({
-      role: input.role,
-      file: filePath,
-      sha256: input.sha256,
-      unchanged: true,
-    });
+  const records = inputFiles.map((input) => ({
+    role: input.role,
+    file: path.resolve(input.file),
+    sha256: input.sha256,
+    unchanged: true,
+  }));
+  report.inputs.push(...records);
+  for (const record of records) {
+    const after = sha256(await readFile(record.file));
+    if (after !== record.sha256) {
+      record.unchanged = false;
+      throw new Error(`输入文件在比较过程中发生变化: ${record.file}`);
+    }
   }
+  await mkdir(resolved, { recursive: true });
   const jsonPath = path.join(resolved, "design-comparison.json");
   const markdownPath = path.join(resolved, "design-comparison.md");
   await writeFile(jsonPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
   await writeFile(markdownPath, `${report.summary_zh}\n`, "utf8");
-  for (const input of inputFiles) {
-    const after = sha256(await readFile(input.file));
-    const record = report.inputs.find((item) => item.file === path.resolve(input.file));
-    if (after !== input.sha256) {
-      record.unchanged = false;
-      throw new Error(`输入文件在比较过程中发生变化: ${input.file}`);
-    }
-  }
   return report;
 }
