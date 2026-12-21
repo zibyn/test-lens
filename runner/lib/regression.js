@@ -596,12 +596,13 @@ export async function runRegression(request, options = {}) {
       repeats: task.repeats,
       selection,
       source_label: validated.sourceLabel || `browser-regression-${runId}`,
-      observations: result.reps.map(({ case_id, row_id, rep, evidence }, index) => ({
+      observations: result.reps.map(({ case_id, row_id, rep, evidence, status }, index) => ({
         case_id,
         row_id,
         rep,
         source_id: `browser-regression-${runId}-rep-${index + 1}`,
         evidence,
+        execution_failed: status !== "completed",
       })),
     };
     result.import_payload = payload;

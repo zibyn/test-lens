@@ -270,6 +270,7 @@ def normalize_observations(
                     "source_id": source_id,
                     "facts": obs["facts"],
                     "evidence": None,
+                    "execution_failed": obs.get("execution_failed", False),
                 }
             )
             continue
@@ -357,6 +358,7 @@ def normalize_observations(
                 "source_id": source_id,
                 "facts": grouped,
                 "evidence": evidence,
+                "execution_failed": obs.get("execution_failed", False),
             }
         )
     normalized.sort(key=lambda o: (o["case_id"], o["row_id"], o["rep"]))
