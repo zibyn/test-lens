@@ -475,7 +475,7 @@ export function DiscoveryDraftForm({
               <Badge variant="success">v{published.version}</Badge>
             </AlertTitle>
             <AlertDescription>
-              发布只创建任务版本，不会自动运行或批准发布门禁。请到运行页选择该任务版本启动回归。
+              发布不会自动运行或批准发布门禁。请为此版本选择被测系统和构建，导出回归请求后在项目内执行。
             </AlertDescription>
           </Alert>
           <div className="flex flex-wrap gap-2">
@@ -485,7 +485,12 @@ export function DiscoveryDraftForm({
               </Link>
             </Button>
             <Button variant="outline" asChild>
-              <Link to="/runs">运行回归</Link>
+              <Link
+                to="/runs"
+                search={{ suiteId: published.id, suiteVersion: published.version }}
+              >
+                运行回归
+              </Link>
             </Button>
           </div>
         </CardContent>
