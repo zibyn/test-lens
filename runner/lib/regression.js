@@ -230,6 +230,7 @@ async function runRep({
     attachments: [],
     attachments_index: "attachments/index.json",
     trace_file: null,
+    trace_redacted: null,
     cleanup: null,
     local_dir: repDir,
   };
@@ -423,14 +424,11 @@ async function runRep({
     if (session) {
       await stopSession(session, tracePath);
       try {
-        await attachments.addFile("trace", tracePath, {
-          mediaType: "application/zip",
-          extension: "zip",
-          kind: "trace",
-        });
+        statSync(tracePath);
         repResult.trace_file = "trace.zip";
+        repResult.trace_redacted = false;
       } catch {
-        addMissing("Playwright trace 未写入本地附件索引");
+        addMissing("Playwright trace 未写入本地调试文件");
       }
     }
   }

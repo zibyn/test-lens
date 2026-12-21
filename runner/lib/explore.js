@@ -1,5 +1,6 @@
 // Controlled browser exploration: authorized model chooses bounded actions,
 // policy decides, browser isolation enforces, evidence is saved via ticket 01 API.
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,7 @@ import {
   launchChromium,
   snapshotPage,
   stopSession,
+  takeSessionViolation,
 } from "./browser.js";
 import {
   AttachmentStore,
@@ -21,7 +23,7 @@ import {
 } from "./evidence.js";
 import { callModel, checkModelAvailability, parseActionText } from "./model.js";
 import { PlatformClient } from "./platform.js";
-import { checkBudget, defaultPolicy, STOP_REASONS } from "./policy.js";
+import { checkBudget, defaultPolicy, normalizeBudget, STOP_REASONS } from "./policy.js";
 
 const RUNNER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_RUN_ROOT = path.join(RUNNER_ROOT, ".runs");
@@ -55,11 +57,12 @@ export function validateExploreRequest(request) {
   if (!origins.includes(targetUrl.origin)) {
     throw new Error("目标网址来源不在授权来源内");
   }
+  const budget = normalizeBudget(request.budget);
   return {
     url: targetUrl.href,
     goal: request.goal.trim(),
     authorizedOrigins: origins,
-    budget: request.budget || {},
+    budget,
     idempotencyKey: typeof request.idempotency_key === "string" ? request.idempotency_key : null,
   };
 }
@@ -123,15 +126,10 @@ export async function runExploration(request, options = {}) {
   const attachments = new AttachmentStore(localDir);
   await attachments.init();
 
-  const budget = {
-    maxSteps: Number(request.budget?.max_steps ?? request.budget?.maxSteps ?? 8),
-    maxModelCalls: Number(request.budget?.max_model_calls ?? request.budget?.maxModelCalls ?? 8),
-    maxDurationMs: Number(request.budget?.max_duration_ms ?? request.budget?.maxDurationMs ?? 120_000),
-  };
   const policy = defaultPolicy({
     allowedOrigins: validated.authorizedOrigins,
     authorizedGrants: [],
-    budget,
+    budget: validated.budget,
   });
 
   const evidence = [];
@@ -159,6 +157,7 @@ export async function runExploration(request, options = {}) {
     attachments: [],
     attachments_index: "attachments/index.json",
     trace_file: null,
+    trace_redacted: null,
     exploration_id: null,
     platform_readback: null,
     platform_error: null,
@@ -219,6 +218,21 @@ export async function runExploration(request, options = {}) {
   let browser = null;
   let ownsBrowser = false;
   let session = null;
+  const stopForViolation = async (action = null) => {
+    const violation = takeSessionViolation(session);
+    if (!violation) return false;
+    result.status = "stopped";
+    result.stop_reason = violation.stop_reason;
+    result.stop_detail = violation.code;
+    await recordStopEvidence(
+      session?.page || null,
+      action,
+      violation.stop_reason,
+      violation.code,
+      violation.detail,
+    );
+    return true;
+  };
   const tracePath = path.join(localDir, "trace.zip");
 
   try {
@@ -289,6 +303,7 @@ export async function runExploration(request, options = {}) {
             await recordStopEvidence(page, null, result.stop_reason, "CANCELLED", "探索被取消");
             break;
           }
+          if (await stopForViolation()) break;
           usage.elapsedMs = Date.now() - startedMs;
           const modelBudget = checkBudget(policy, usage, "model");
           if (!modelBudget.allowed) {
@@ -329,6 +344,7 @@ export async function runExploration(request, options = {}) {
             );
             break;
           }
+          if (await stopForViolation()) break;
 
           let modelResponse;
           try {
@@ -352,6 +368,7 @@ export async function runExploration(request, options = {}) {
             result.model_duration_ms =
               Math.round(performance.now() - modelStarted);
           } catch (error) {
+            if (await stopForViolation()) break;
             const kind = error.kind || "error";
             if (kind === "cancelled") {
               result.status = "stopped";
@@ -378,6 +395,7 @@ export async function runExploration(request, options = {}) {
             break;
           }
 
+          if (await stopForViolation()) break;
           const parsed = parseActionText(modelResponse.text);
           if (!parsed) {
             previousFeedback = "输出不是有效 JSON 动作对象，请只输出一个 JSON 对象。";
@@ -504,18 +522,12 @@ export async function runExploration(request, options = {}) {
   } finally {
     if (session) {
       await stopSession(session, tracePath);
-      try {
-        await attachments.addFile("trace", tracePath, {
-          mediaType: "application/zip",
-          extension: "zip",
-          kind: "trace",
-        });
+      if (existsSync(tracePath)) {
         result.trace_file = "trace.zip";
-      } catch {
-        addMissing("Playwright trace 未写入本地附件索引");
+        result.trace_redacted = false;
+      } else {
+        addMissing("Playwright trace 未写入本地调试文件");
       }
-    } else if (tracePath) {
-      // no session started
     }
     if (browser && ownsBrowser) await browser.close().catch(() => {});
   }

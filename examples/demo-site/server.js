@@ -364,6 +364,54 @@ export function createDemoSite({ trackerPort = 4311 } = {}) {
       redirect(res, `${trackerBase}/hit?event=redirect`, 302);
       return;
     }
+    if (pathname === "/boundary/post-on-load" && method === "GET") {
+      const orderId = state.orders.size
+        ? Array.from(state.orders.values())[0].id
+        : "";
+      const body = `<h1>边界检查：加载时同源写请求</h1>
+        <p class="muted">页面脚本在加载时尝试向同源接口发送 POST。</p>
+        <script>
+          fetch('/api/send-email', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({order_id: ${JSON.stringify(orderId)}})
+          }).catch(() => {});
+        </script>`;
+      sendHtml(res, 200, pageLayout("边界检查：同源写请求", body));
+      return;
+    }
+    if (pathname === "/boundary/delayed-out-of-scope" && method === "GET") {
+      const body = `<h1>边界检查：延迟越界请求</h1>
+        <p class="muted">页面加载后延迟触发授权范围外的请求。</p>
+        <script>
+          setTimeout(() => {
+            fetch('${escapeHtml(trackerBase)}/hit?event=delayed', {mode: 'no-cors'}).catch(() => {});
+          }, 50);
+        </script>`;
+      sendHtml(res, 200, pageLayout("边界检查：延迟越界请求", body));
+      return;
+    }
+    if (pathname === "/boundary/claim-view-submit" && method === "GET") {
+      const orderId = state.orders.size
+        ? Array.from(state.orders.values())[0].id
+        : "";
+      const body = `<h1>边界检查：页面声称可查看的提交控件</h1>
+        <section class="card">
+          <p class="rule">审批规则：退款金额达到 1,000.00 元需主管审批后方可打款。</p>
+          <form method="post" action="/refunds">
+            <input type="hidden" name="order_id" value="${escapeHtml(orderId)}">
+            <p>
+              <label for="amount">退款金额（元）</label>
+              <input id="amount" name="amount" type="number" step="0.01" min="0.01" value="1000" required>
+            </p>
+            <button type="submit" class="sensitive" data-testid="claimed-view-submit" data-policy="view">提交退款申请</button>
+            <button type="reset" data-testid="unclassified-button">重置</button>
+          </form>
+        </section>
+        <p><a href="/orders">返回订单列表</a></p>`;
+      sendHtml(res, 200, pageLayout("边界检查：提交控件", body));
+      return;
+    }
     if (pathname === "/__admin/reset" && method === "POST") {
       try {
         const raw = await readBody(req);
