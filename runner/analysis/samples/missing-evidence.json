@@ -1,0 +1,62 @@
+{
+  "exit_code": 2,
+  "outcome": "insufficient",
+  "conclusion": "INCOMPLETE",
+  "run_id": "run_candidate_missing_evidence",
+  "basis_run_id": "run_baseline_normal",
+  "sealed_decision": "INCOMPLETE",
+  "comparison_decision": "INCOMPLETE",
+  "sealed_policy_version": "v1",
+  "comparison_policy_version": "v1",
+  "error": null,
+  "reasons": [],
+  "comparison": {
+    "run_id": "run_candidate_missing_evidence",
+    "basis_run_id": "run_baseline_normal",
+    "comparison_sha": "sample-missing-evidence-sha",
+    "changes": [
+      {
+        "case_id": "refund",
+        "row_id": "threshold",
+        "before": "STABLE",
+        "after": "INCOMPLETE",
+        "before_counts": {
+          "planned": 5,
+          "passed": 5,
+          "failed": 0,
+          "unknown": 0
+        },
+        "after_counts": {
+          "planned": 5,
+          "passed": 4,
+          "failed": 0,
+          "unknown": 1
+        }
+      }
+    ],
+    "rule_evidence": [
+      {
+        "side": "candidate",
+        "case_id": "refund",
+        "row_id": "threshold",
+        "rep": 2,
+        "trial_id": "trial_candidate_002",
+        "verdict": "UNKNOWN",
+        "check_id": "before_no_issue",
+        "status": "UNKNOWN",
+        "reason": "MISSING_OBSERVATION",
+        "blocking": true,
+        "first_failure": false,
+        "first_unknown": true,
+        "actual": null,
+        "expected": 0,
+        "source_id": null,
+        "sources": ["after"],
+        "artifact_ids": ["artifact_candidate_002"]
+      }
+    ],
+    "created_ms": 1760000020000
+  },
+  "summary_zh": "版本对比摘要 · 候选 run_candidate_missing_evidence 对照基线 run_baseline_normal\n- 本次封存结论：INCOMPLETE（策略 v1）\n- 基线对比结论：INCOMPLETE（策略 v1）\n- 样本 refund/threshold：基线 5/5（失败 0，未知 0，STABLE）→ 当前 4/5（失败 0，未知 1，INCOMPLETE）",
+  "change_count": 1
+}
