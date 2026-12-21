@@ -193,6 +193,7 @@ export function createDemoSite({ trackerPort = 4311 } = {}) {
     return {
       order_id: order.id,
       dataset_id: state.datasetId,
+      refund_amount_cents: order.refund_amount_cents,
       refund_state: order.refund_state,
       approved: order.approved,
       issued_count: order.issued_count,

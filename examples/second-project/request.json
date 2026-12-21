@@ -4,7 +4,6 @@
   "system_id": "second-project",
   "suite_id": "build-check",
   "suite_version": 1,
-  "case_id": "build_check",
-  "row_id": "new_build",
+  "selection": { "kind": "all" },
   "build": "b1"
 }

@@ -72,8 +72,18 @@ export class PlatformClient {
     });
   }
 
+  async listPages(pathname) {
+    const { data } = await this.request("GET", `${pathname}?limit=100`);
+    while (data.items.length < data.total) {
+      const page = await this.request("GET", `${pathname}?limit=100&offset=${data.items.length}`);
+      if (!page.data.items.length) throw new Error(`平台分页结果不完整: ${pathname}`);
+      data.items.push(...page.data.items);
+    }
+    return data;
+  }
+
   listBuilds(systemId) {
-    return this.request("GET", `/api/v1/systems/${systemId}/builds?limit=100`).then((r) => r.data);
+    return this.listPages(`/api/v1/systems/${systemId}/builds`);
   }
 
   createBuild(systemId, { build, commit = null }) {
@@ -125,7 +135,7 @@ export class PlatformClient {
   }
 
   listTrials(runId) {
-    return this.request("GET", `/api/v1/runs/${runId}/trials?limit=100`).then((r) => r.data);
+    return this.listPages(`/api/v1/runs/${runId}/trials`);
   }
 
   getTrial(trialId) {

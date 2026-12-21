@@ -147,6 +147,8 @@ async function ensureSuite(platform, id, suiteSpec) {
 async function verifyRefundRows(request, platform, browser, demo) {
   const { spec } = (await platform.getSuiteVersion("refund-browser", 1)).data;
   const [first] = spec.cases[0].rows;
+  first.values.amount_cents = "120000";
+  await ensureSuite(platform, "refund-invalid-amount", spec);
   first.values.amount_cents = 120000;
   spec.cases[0].rows.push({ id: "fraction", values: { ...first.values, amount_cents: 100001 } });
   await ensureSuite(platform, "refund-browser-rows", spec);
@@ -161,10 +163,11 @@ async function verifyRefundRows(request, platform, browser, demo) {
   };
   demo.server.on("request", recordRefund);
   const task = { ...request.approved_task, suite_id: "refund-browser-rows", repeats: 2 };
+  const pair = { case_id: "refund", row_id: "threshold" };
   try {
     const result = await runRegression({ ...request, approved_task: task }, { platform, browser });
+    assert(result.status === "completed", `多行回归异常: ${result.status} ${result.platform_error || ""}`);
     const { run, trials } = result.platform_readback;
-    assert(events[0]?.amount_cents === 120000, `应申请 120000 分，实际 ${events[0]?.amount_cents} 分`);
     deepEqual(run.selection, { kind: "all" });
     deepEqual(trials.map((t) => `${t.row_id}#${t.rep}`).sort(), [
       "fraction#1", "fraction#2", "threshold#1", "threshold#2",
@@ -173,9 +176,18 @@ async function verifyRefundRows(request, platform, browser, demo) {
     for (const trial of trials) {
       const event = events.find((e) => e.order_id === trial.evidence[0]?.object);
       const amount = trial.row_id === "fraction" ? 100001 : 120000;
-      assert(event?.amount_cents === amount && trial.verdict === "PASS", `${trial.row_id} 退款金额或判定不符`);
+      assert(event?.amount_cents === amount, `应申请 ${amount} 分，实际 ${event?.amount_cents} 分`);
+      assert(trial.verdict === "PASS", `${trial.row_id} 判定异常: ${trial.verdict}`);
     }
-    assert(result.status === "completed", `多行回归异常: ${result.status}`);
+    const legacy = {
+      ...request,
+      selection: undefined,
+      approved_task: { ...request.approved_task, suite_id: "refund-invalid-amount", ...pair },
+    };
+    const invalid = await runRegression(legacy, { platform, browser });
+    assert(invalid.status === "error" && events.length === 4, "无效金额未被拒绝或产生了退款");
+    deepEqual(invalid.platform_readback.run.selection, { kind: "selected", pairs: [pair] });
+    assert(invalid.platform_readback.trials[0].verdict === "UNKNOWN", "无效金额应缺少判定依据");
   } finally {
     demo.server.off("request", recordRefund);
   }
@@ -183,6 +195,9 @@ async function verifyRefundRows(request, platform, browser, demo) {
   for (const invalid of [
     { approved_task: { ...task, build: "missing-build" } },
     { approved_task: { ...task, suite_version: 99999 } },
+    { approved_task: { ...task, ...pair } },
+    { selection: { kind: "all", pairs: [pair] } },
+    { selection: { kind: "selected", pairs: [pair, pair] } },
     { selection: { kind: "selected", pairs: [{ case_id: "refund", row_id: "missing" }] } },
   ]) {
     await rejects(runRegression({ ...request, ...invalid }, { platform, browser }));
@@ -759,7 +774,7 @@ async function main() {
   if (browser && platform) {
     try {
       await verifyRefundRows(regressionRequest, platform, browser, stack.demo);
-      addCheck("多行回归", "passed", "每行独立重复两次，退款事件金额与任务输入一致，无效请求未重置数据");
+      addCheck("多行回归", "passed", "每行独立重复两次，退款事件金额与输入一致，旧版单行请求保留复测范围，无效金额未提交");
     } catch (error) {
       addCheck("多行回归", "failed", clip(error.message));
     }
@@ -780,13 +795,7 @@ async function main() {
         signal: AbortSignal.timeout(5000),
       });
       assert(fail.ok, "无法注入清理失败");
-      const pair = { case_id: "refund", row_id: "threshold" };
-      const legacy = {
-        ...regressionRequest,
-        selection: undefined,
-        approved_task: { ...regressionRequest.approved_task, ...pair },
-      };
-      const result = await runRegression(legacy, {
+      const result = await runRegression(regressionRequest, {
         platform,
         browser,
         env: { ...env, TEST_LENS_MODEL_COMMAND: "/nonexistent-test-lens-model" },
@@ -812,7 +821,6 @@ async function main() {
       assert(cleanup.ok, "测试收尾清理失败");
       const state = await demoState();
       assert(state.orders_count === 0, "收尾清理后数据仍存在");
-      deepEqual(result.platform_readback.run.selection, { kind: "selected", pairs: [pair] });
       addCheck(
         "清理失败单独报告",
         "passed",

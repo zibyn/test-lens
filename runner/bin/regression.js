@@ -46,16 +46,16 @@ async function main() {
     console.log(`模型调用: ${result.model_calls}`);
     console.log(`门禁结论: ${gate}`);
     for (const rep of result.reps) {
-      const verdicts = (result.platform_readback?.trials || [])
-        .filter((trial) => trial.rep === rep.rep)
-        .map((trial) => `${trial.case_id}/${trial.row_id}#${trial.rep}=${trial.verdict}`);
-      console.log(`试验 ${rep.rep}: ${verdicts.join("，") || "无判定"}，步骤 ${rep.steps.length}`);
+      const trial = result.platform_readback?.trials.find((item) =>
+        item.case_id === rep.case_id && item.row_id === rep.row_id && item.rep === rep.rep,
+      );
+      console.log(`试验 ${rep.case_id}/${rep.row_id}#${rep.rep}=${trial?.verdict || "无判定"}，步骤 ${rep.steps.length}`);
       if (rep.error) console.log(`脚本错误: ${rep.error.code} - ${rep.error.message}`);
     }
     console.log(`清理: ${result.cleanup.ok ? "成功" : "失败"}`);
     if (!result.cleanup.ok) {
       for (const failure of result.cleanup.failures) {
-        console.log(`清理失败（单独报告，rep ${failure.rep}）: ${failure.detail}`);
+        console.log(`清理失败（${failure.case_id}/${failure.row_id}#${failure.rep}）: ${failure.detail}`);
       }
     }
     if (result.platform_error) console.log(`平台错误: ${result.platform_error}`);

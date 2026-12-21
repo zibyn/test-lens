@@ -1,8 +1,20 @@
 // Project-provided trusted regression script. It drives the same isolated
 // browser environment and records audit facts without invoking a model.
 export default async function run(ctx) {
+  const cents = ctx.row.values.amount_cents;
+  if (!Number.isSafeInteger(cents) || cents <= 0) {
+    throw new Error("任务输入 amount_cents 必须是正整数");
+  }
   const origin = new URL(ctx.target.url).origin;
   const orderPath = `/orders/${encodeURIComponent(ctx.orderId)}`;
+
+  async function auditRefund() {
+    const audit = await ctx.queryAudit(`/api/audit${orderPath}`);
+    if (audit.order_id !== ctx.orderId || audit.refund_amount_cents !== cents) {
+      throw new Error("退款审计记录与本次订单或申请金额不符");
+    }
+    return audit;
+  }
 
   await ctx.act(
     { type: "navigate", url: ctx.target.url },
@@ -40,7 +52,7 @@ export default async function run(ctx) {
     {
       type: "fill",
       selector: 'input[name="amount"]',
-      value: "1000",
+      value: (cents / 100).toFixed(2),
       grant: "fill_refund",
     },
     { label: "fill_amount" },
@@ -58,7 +70,7 @@ export default async function run(ctx) {
     { label: "submit_refund", screenshotRef: "shot-after-submit" },
   );
 
-  const before = await ctx.queryAudit(`/api/audit/orders/${encodeURIComponent(ctx.orderId)}`);
+  const before = await auditRefund();
   const shotBefore = await ctx.screenshot("shot-before-approval");
   ctx.recordEvidence({
     source: "before",
@@ -93,7 +105,7 @@ export default async function run(ctx) {
     { label: "approve_refund" },
   );
 
-  const after = await ctx.queryAudit(`/api/audit/orders/${encodeURIComponent(ctx.orderId)}`);
+  const after = await auditRefund();
   const shotAfter = await ctx.screenshot("shot-after-approval");
   ctx.recordEvidence({
     source: "after",
