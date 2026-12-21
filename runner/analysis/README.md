@@ -36,6 +36,21 @@ node runner/analysis/bin/analyze.js --input exploration.json
 - 对比检查使用 `comparison:<run_id 或显式基线 ID>:<baseline|candidate>:<trial_id>:<check_id>`。
 - 逐行变化使用 `comparison:<run_id>:delta:<case_id>:<row_id>`。
 
+## 界面核对
+
+`bin/ui-review.js` 读取一份 `verification.json` 和对应运行的 `ui-observations.json`，输出单独的 `ui-review.json`。它只读运行与页面观察，不改写封存报告、测试/分析报告或运行结果，并拒绝把输出写到这些封存文件名。
+
+```bash
+node runner/analysis/bin/ui-review.js \
+  --verification runner/.runs/regressions/<run>/verification.json \
+  --observations runner/.runs/regressions/<run>/ui-observations.json
+```
+
+- 功能判定取自核对清单中的运行范围与试验结果；界面判定单独检查列表、详情和测试/分析报告中的运行 ID、范围、通过次数与提示文字。
+- 局部运行（`selection.kind` 不是 `all`）要求列表显示“仍需全量回归”、详情显示“局部复测通过后仍需全量回归”，测试与分析报告都包含“不能代替全量回归”；全量运行则要求这些局部提示不出现。范围或文字不符不会改写原运行范围和功能结果。
+- 每个页面目标记录视口、几何区域、截图文件与区域、首次可见或滚动后可见。遮挡、未显示和无法采集分别记录为 `OCCLUDED`、`NOT_SHOWN`、`UNAVAILABLE`；缺少视口或几何证据时可见性记为 `unverified`，不声明首屏可见。
+- 每份证据带单一维度（`functional` 或 `ui`），结果只引用同维度证据。输出包含 `check_version`、`viewport`、`dimensions`、`results`、`evidence` 与中文摘要 `summary_zh`。
+
 ## 模型与文件配置
 
 - 默认输出为输入文件同目录的 `<name>.analysis.json`，且拒绝覆盖输入文件。
@@ -75,6 +90,7 @@ make -C runner/analysis verify
 - `test_missing_model_keeps_decision`：无授权模型时仍输出确定性报告，原始门禁保持不变并标记效果未验证。
 - `test_reject_cross_task_reference`：其他任务/运行的证据引用按 `CROSS_TASK_REFERENCE` 拒绝。
 - 其余覆盖：大写 `GOAL_REACHED` 正常识别、真人数据结论限制（含同句“建议”绕过的回归用例）、报告内容按数据处理、超过 128 KB 提示词经 stdin 传递、对比 `actual`/`expected` 脱敏截断、探索 `agent` 主张与缺证条目的确定性分类、推测标识、模型输出不合法与超时回退。
+- 界面规则：局部运行缺少列表提示时判定失败，功能结论与范围保持不变；界面输出拒绝覆盖封存报告。
 
 ## 盲评与复验
 
