@@ -161,6 +161,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/explorations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Exploration */
+        post: operations["create_exploration_api_v1_explorations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/explorations/{exploration_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Exploration */
+        get: operations["get_exploration_api_v1_explorations__exploration_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs": {
         parameters: {
             query?: never;
@@ -434,7 +468,13 @@ export interface components {
             /** Rows */
             rows: components["schemas"]["Row"][];
             /** Steps */
-            steps: components["schemas"]["Step"][];
+            steps?: components["schemas"]["Step"][];
+            /** Sources */
+            sources?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
             /** Checks */
             checks: (components["schemas"]["ValueCheck"] | components["schemas"]["ScoreCheck"])[];
         };
@@ -565,6 +605,44 @@ export interface components {
             /** Retryable */
             retryable: boolean;
         };
+        /** Evidence */
+        Evidence: {
+            /** Source */
+            source: string;
+            /** Step */
+            step: number;
+            /** Object */
+            object: string;
+            /** Observed At Ms */
+            observed_at_ms: number;
+            /** Facts */
+            facts?: {
+                [key: string]: unknown;
+            };
+            /** Attachment Ref */
+            attachment_ref?: string | null;
+            /** Missing Reason */
+            missing_reason?: string | null;
+        };
+        /** Exploration */
+        Exploration: {
+            /** Id */
+            id: string;
+            /** Url */
+            url: string;
+            /** Goal */
+            goal: string;
+            /** Stop Reason */
+            stop_reason: string;
+            /** Sources */
+            sources: string[];
+            /** Steps */
+            steps: components["schemas"]["Evidence"][];
+            /** Missing Evidence */
+            missing_evidence: string[];
+            /** Created Ms */
+            created_ms: number;
+        };
         /**
          * GateConclusion
          * @enum {string}
@@ -636,11 +714,13 @@ export interface components {
             /** Rep */
             rep: number;
             /** Source Id */
-            source_id: string;
+            source_id?: string | null;
             /** Facts */
-            facts: {
+            facts?: {
                 [key: string]: unknown;
             };
+            /** Evidence */
+            evidence?: components["schemas"]["Evidence"][] | null;
         };
         /** Result */
         Result: {
@@ -700,6 +780,19 @@ export interface components {
          * @enum {string}
          */
         RunState: "QUEUED" | "RUNNING" | "CANCELLING" | "FINISHED" | "CANCELLED";
+        /** SaveExploration */
+        SaveExploration: {
+            /** Url */
+            url: string;
+            /** Goal */
+            goal: string;
+            /** Stop Reason */
+            stop_reason: string;
+            /** Steps */
+            steps?: components["schemas"]["Evidence"][];
+            /** Missing Evidence */
+            missing_evidence?: string[];
+        };
         /** SaveSuiteVersion */
         SaveSuiteVersion: {
             /** Expected Version */
@@ -972,6 +1065,8 @@ export interface components {
             trial: components["schemas"]["Trial"];
             row: components["schemas"]["Row"];
             result: components["schemas"]["Result"] | null;
+            /** Evidence */
+            evidence?: components["schemas"]["Evidence"][];
             /** Attempts */
             attempts: components["schemas"]["Attempt"][];
             /** Artifacts */
@@ -1442,6 +1537,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuiteVersion"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_exploration_api_v1_explorations_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveExploration"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Exploration"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_exploration_api_v1_explorations__exploration_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                exploration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Exploration"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

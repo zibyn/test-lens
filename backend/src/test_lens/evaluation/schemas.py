@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from test_lens.execution.schemas import RunSelection, SuiteRef
+from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, StrictModel
 
 
@@ -14,8 +15,18 @@ class Observation(StrictModel):
     case_id: IdStr
     row_id: IdStr
     rep: int = Field(ge=1, le=10)
-    source_id: str = Field(min_length=1)
-    facts: dict[str, Any]
+    source_id: str | None = Field(default=None, min_length=1)
+    facts: dict[str, Any] = Field(default_factory=dict)
+    evidence: list[Evidence] | None = None
+
+    @model_validator(mode="after")
+    def _source_shape(self) -> Observation:
+        if self.evidence is None:
+            if self.source_id is None:
+                raise ValueError("观测必须提供 source_id 或 evidence")
+        elif self.facts:
+            raise ValueError("evidence 与 facts 不能同时提供")
+        return self
 
 
 class ImportRunRequest(StrictModel):

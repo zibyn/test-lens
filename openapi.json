@@ -647,6 +647,110 @@
         }
       }
     },
+    "/api/v1/explorations": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Create Exploration",
+        "operationId": "create_exploration_api_v1_explorations_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveExploration"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Exploration"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/explorations/{exploration_id}": {
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Get Exploration",
+        "operationId": "get_exploration_api_v1_explorations__exploration_id__get",
+        "parameters": [
+          {
+            "name": "exploration_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Exploration Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Exploration"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs": {
       "post": {
         "tags": [
@@ -1575,8 +1679,17 @@
             },
             "type": "array",
             "maxItems": 30,
-            "minItems": 1,
             "title": "Steps"
+          },
+          "sources": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Sources"
           },
           "checks": {
             "items": {
@@ -1610,7 +1723,6 @@
           "id",
           "name",
           "rows",
-          "steps",
           "checks"
         ],
         "title": "Case"
@@ -1982,6 +2094,131 @@
         ],
         "title": "Error"
       },
+      "Evidence": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Source"
+          },
+          "step": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Step"
+          },
+          "object": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Object"
+          },
+          "observed_at_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Observed At Ms"
+          },
+          "facts": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Facts"
+          },
+          "attachment_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Ref"
+          },
+          "missing_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "step",
+          "object",
+          "observed_at_ms"
+        ],
+        "title": "Evidence"
+      },
+      "Exploration": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "stop_reason": {
+            "type": "string",
+            "title": "Stop Reason"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "missing_evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Evidence"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "goal",
+          "stop_reason",
+          "sources",
+          "steps",
+          "missing_evidence",
+          "created_ms"
+        ],
+        "title": "Exploration"
+      },
       "GateConclusion": {
         "type": "string",
         "enum": [
@@ -2217,14 +2454,35 @@
             "title": "Rep"
           },
           "source_id": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Source Id"
           },
           "facts": {
             "additionalProperties": true,
             "type": "object",
             "title": "Facts"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Evidence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
           }
         },
         "additionalProperties": false,
@@ -2232,9 +2490,7 @@
         "required": [
           "case_id",
           "row_id",
-          "rep",
-          "source_id",
-          "facts"
+          "rep"
         ],
         "title": "Observation"
       },
@@ -2469,6 +2725,54 @@
           "CANCELLED"
         ],
         "title": "RunState"
+      },
+      "SaveExploration": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "stop_reason": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Stop Reason"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Steps"
+          },
+          "missing_evidence": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Missing Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "goal",
+          "stop_reason"
+        ],
+        "title": "SaveExploration"
       },
       "SaveSuiteVersion": {
         "properties": {
@@ -3275,6 +3579,13 @@
                 "type": "null"
               }
             ]
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Evidence"
           },
           "attempts": {
             "items": {

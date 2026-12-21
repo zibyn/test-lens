@@ -17,6 +17,7 @@ from redis.asyncio import Redis
 from test_lens.config import settings
 from test_lens.execution.heartbeat import HEARTBEAT_KEY
 from test_lens.execution.worker import drain_run
+from test_lens.suites.registry import registry
 
 
 async def _seed_approval(client: AsyncClient) -> dict[str, Any]:
@@ -484,3 +485,438 @@ async def test_e02_concurrent_same_key_creates_one_run(client: AsyncClient) -> N
     assert runs["total"] == 1
     trial_list = (await client.get(f"/api/v1/runs/{first.json()['id']}/trials")).json()["items"]
     assert len(trial_list) == 3
+
+
+async def test_exploration_without_build(client: AsyncClient) -> None:
+    # 目标站点不可达也不应被平台访问；探索只保存调用方实际收集的记录。
+    body = {
+        "url": "http://127.0.0.1:9/orders",
+        "goal": "找到订单的退款入口",
+        "stop_reason": "submit_before_confirmation",
+        "steps": [
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "order-list",
+                "observed_at_ms": 1760000001000,
+                "facts": {"action": "open_orders", "visible": True},
+                "attachment_ref": "shot-001",
+            },
+            {
+                "source": "ui",
+                "step": 2,
+                "object": "order-1001",
+                "observed_at_ms": 1760000002000,
+                "facts": {"action": "open_more_menu", "visible": True},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+        "missing_evidence": ["移动端截图"],
+    }
+    res = await client.post(
+        "/api/v1/explorations",
+        json=body,
+        headers={"Idempotency-Key": "exploration-001"},
+    )
+    assert res.status_code == 201, res.text
+    created = res.json()
+    assert created["id"].startswith("exp_")
+    assert created["url"] == body["url"]
+    assert created["goal"] == body["goal"]
+    assert created["stop_reason"] == body["stop_reason"]
+    assert created["sources"] == ["ui"]
+    assert created["steps"] == [
+        {
+            "source": "ui",
+            "step": 1,
+            "object": "order-list",
+            "observed_at_ms": 1760000001000,
+            "facts": {"action": "open_orders", "visible": True},
+            "attachment_ref": "shot-001",
+            "missing_reason": None,
+        },
+        {
+            "source": "ui",
+            "step": 2,
+            "object": "order-1001",
+            "observed_at_ms": 1760000002000,
+            "facts": {"action": "open_more_menu", "visible": True},
+            "attachment_ref": None,
+            "missing_reason": None,
+        },
+    ]
+    assert created["missing_evidence"] == ["移动端截图"]
+    assert created["created_ms"] > 0
+    for forbidden in ("build", "build_id", "attempts", "verdict", "pass", "gate_decision"):
+        assert forbidden not in created
+
+    fetched = await client.get(f"/api/v1/explorations/{created['id']}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json() == created
+
+    replay = await client.post(
+        "/api/v1/explorations",
+        json=body,
+        headers={"Idempotency-Key": "exploration-001"},
+    )
+    assert replay.status_code == 201
+    assert replay.json() == created
+
+    conflict_body = {**body, "goal": "换了目标"}
+    conflict = await client.post(
+        "/api/v1/explorations",
+        json=conflict_body,
+        headers={"Idempotency-Key": "exploration-001"},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+
+    assert (await client.get("/api/v1/explorations/exp_missing")).status_code == 404
+    assert (
+        await client.post("/api/v1/explorations", json={**body, "url": "javascript:alert(1)"})
+    ).status_code == 422
+    assert (await client.get("/api/v1/systems")).json()["total"] == 0
+    assert (await client.get("/api/v1/suites")).json()["total"] == 0
+
+
+def _external_refund_spec() -> dict[str, Any]:
+    return {
+        "name": "退款审批",
+        "cases": [
+            {
+                "id": "refund",
+                "name": "退款审批",
+                "rows": [
+                    {"id": "ok", "values": {"before": 0, "after": 1}},
+                    {"id": "bad", "values": {"before": 0, "after": 1}},
+                    {"id": "missing", "values": {"before": 0, "after": 1}},
+                    {"id": "both", "values": {"before": 0, "after": 1}},
+                ],
+                "sources": {
+                    "before": {"count": "int"},
+                    "after": {"count": "int"},
+                },
+                "checks": [
+                    {
+                        "id": "before_not_issued",
+                        "actual": "facts.before.count",
+                        "op": "eq",
+                        "expected": {"$": "row.before"},
+                        "block": True,
+                    },
+                    {
+                        "id": "after_issued_once",
+                        "actual": "facts.after.count",
+                        "op": "eq",
+                        "expected": {"$": "row.after"},
+                        "block": True,
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _evidence(source: str, step: int, object_id: str, count: int, **extra: Any) -> dict[str, Any]:
+    return {
+        "source": source,
+        "step": step,
+        "object": object_id,
+        "observed_at_ms": 1760000100000 + step,
+        "facts": {"count": count},
+        **extra,
+    }
+
+
+async def test_external_task_evidence(client: AsyncClient) -> None:
+    await create_system(client, "checkout")
+    build = await create_build(client, "checkout", "v1")
+    await create_environment(client, "sandbox")
+    spec = _external_refund_spec()
+    registry_before = registry.all()
+    saved = await save_suite(client, "refund", spec)
+    assert saved == {"id": "refund", "version": 1}
+    stored = (await client.get("/api/v1/suites/refund/versions/1")).json()
+    assert stored["spec"]["cases"][0]["sources"] == spec["cases"][0]["sources"]
+    assert "steps" not in stored["spec"]["cases"][0]
+
+    # External declaration cases cannot be dispatched to the step-only worker.
+    live = await client.post(
+        "/api/v1/runs",
+        json={
+            "system_id": "checkout",
+            "build_id": build["id"],
+            "environment_id": "sandbox",
+            "suite": {"id": "refund", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+        },
+        headers={"Idempotency-Key": "external-live-01"},
+    )
+    assert live.status_code == 422
+
+    ok_evidence = [
+        _evidence("before", 1, "ord-1", 0, attachment_ref="audit-1"),
+        _evidence("after", 2, "ord-1", 1),
+    ]
+    observations = [
+        {
+            "case_id": "refund",
+            "row_id": "ok",
+            "rep": 1,
+            "source_id": "obs-ok",
+            "evidence": ok_evidence,
+        },
+        {
+            "case_id": "refund",
+            "row_id": "bad",
+            "rep": 1,
+            "source_id": "obs-bad",
+            "evidence": [
+                _evidence("before", 1, "ord-2", 1),
+                _evidence("after", 2, "ord-2", 1),
+            ],
+        },
+        {
+            "case_id": "refund",
+            "row_id": "missing",
+            "rep": 1,
+            "source_id": "obs-missing",
+            "evidence": [_evidence("after", 2, "ord-3", 1)],
+        },
+        {
+            "case_id": "refund",
+            "row_id": "both",
+            "rep": 1,
+            "source_id": "obs-both",
+            "evidence": [_evidence("after", 2, "ord-4", 0)],
+        },
+    ]
+    body = {
+        "system_id": "checkout",
+        "build_id": build["id"],
+        "suite": {"id": "refund", "version": 1},
+        "repeats": 1,
+        "selection": {"kind": "all"},
+        "source_label": "ci-external-1",
+        "observations": observations,
+    }
+    res = await client.post(
+        "/api/v1/runs/import", json=body, headers={"Idempotency-Key": "external-import-01"}
+    )
+    assert res.status_code == 202, res.text
+    run = res.json()
+    assert run["state"] == "FINISHED"
+    assert run["source"] == {"kind": "imported", "source_label": "ci-external-1"}
+    assert run["expected"] == 4
+    assert run["settled"] == 4
+
+    replay = await client.post(
+        "/api/v1/runs/import", json=body, headers={"Idempotency-Key": "external-import-01"}
+    )
+    assert replay.status_code == 202
+    assert replay.json()["id"] == run["id"]
+    conflict = await client.post(
+        "/api/v1/runs/import",
+        json={**body, "source_label": "ci-external-2"},
+        headers={"Idempotency-Key": "external-import-01"},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+
+    trials = {
+        t["row_id"]: t
+        for t in (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"]
+    }
+    assert {row: t["verdict"] for row, t in trials.items()} == {
+        "ok": "PASS",
+        "bad": "FAIL",
+        "missing": "UNKNOWN",
+        "both": "FAIL",
+    }
+    details = {
+        row: (await client.get(f"/api/v1/trials/{t['id']}")).json() for row, t in trials.items()
+    }
+    assert details["ok"]["result"]["checks"] == [
+        {
+            "id": "before_not_issued",
+            "status": "PASS",
+            "reason": None,
+            "actual": 0,
+            "expected": 0,
+            "block": True,
+        },
+        {
+            "id": "after_issued_once",
+            "status": "PASS",
+            "reason": None,
+            "actual": 1,
+            "expected": 1,
+            "block": True,
+        },
+    ]
+    assert details["ok"]["result"]["blocked"] is False
+    assert details["ok"]["evidence"] == [
+        {**ok_evidence[0], "missing_reason": None},
+        {**ok_evidence[1], "attachment_ref": None, "missing_reason": None},
+    ]
+
+    assert details["bad"]["result"]["blocked"] is True
+    assert details["bad"]["result"]["checks"][0]["status"] == "FAIL"
+    assert details["missing"]["trial"]["reason"] == "MISSING_FACT"
+    assert details["missing"]["result"]["blocked"] is False
+    assert details["missing"]["result"]["checks"][0]["status"] == "UNKNOWN"
+    assert details["missing"]["result"]["checks"][0]["reason"] == "MISSING_FACT"
+    assert details["missing"]["result"]["checks"][1]["status"] == "PASS"
+
+    assert details["both"]["trial"]["verdict"] == "FAIL"
+    assert details["both"]["result"]["blocked"] is True
+    both_checks = {c["id"]: c for c in details["both"]["result"]["checks"]}
+    assert both_checks["before_not_issued"]["status"] == "UNKNOWN"
+    assert both_checks["before_not_issued"]["reason"] == "MISSING_FACT"
+    assert both_checks["after_issued_once"]["status"] == "FAIL"
+    assert details["both"]["evidence"] == [
+        {
+            **_evidence("after", 2, "ord-4", 0),
+            "attachment_ref": None,
+            "missing_reason": None,
+        }
+    ]
+
+    summary = (await client.get(f"/api/v1/runs/{run['id']}/summary")).json()
+    assert summary["totals"] == {
+        "planned": 4,
+        "passed": 1,
+        "failed": 2,
+        "unknown": 1,
+        "blocked": 2,
+        "stable": 1,
+        "rows": 4,
+    }
+    assert summary["metric_version"] == "v1"
+    gate = (await client.get(f"/api/v1/runs/{run['id']}/gate-decision")).json()
+    assert gate["decision"] == "BLOCKED"
+    report = await client.get(f"/api/v1/runs/{run['id']}/reports/test")
+    assert report.status_code == 200
+    assert "refund" in report.text
+    analysis = await client.get(f"/api/v1/runs/{run['id']}/reports/analysis")
+    assert analysis.status_code == 200
+    assert "before_not_issued" in analysis.text
+    assert registry.all() == registry_before
+
+
+async def test_external_task_rejects_invalid_source(client: AsyncClient) -> None:
+    await create_system(client, "checkout")
+    build = await create_build(client, "checkout", "v1")
+    spec = _external_refund_spec()
+
+    conflicting = copy.deepcopy(spec)
+    conflicting["cases"][0]["steps"] = fixture("approval-suite")["spec"]["cases"][0]["steps"]
+    res = await client.post(
+        "/api/v1/suites/refund-invalid/versions",
+        json={"expected_version": 0, "spec": conflicting},
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+    bad_type = copy.deepcopy(spec)
+    bad_type["cases"][0]["sources"]["before"]["count"] = "integer"
+    res = await client.post(
+        "/api/v1/suites/refund-invalid/versions",
+        json={"expected_version": 0, "spec": bad_type},
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+    bad_check_ref = copy.deepcopy(spec)
+    bad_check_ref["cases"][0]["checks"][0]["actual"] = "facts.undeclared.count"
+    res = await client.post(
+        "/api/v1/suites/refund-invalid/versions",
+        json={"expected_version": 0, "spec": bad_check_ref},
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "INVALID_REFERENCE"
+
+    single_row = copy.deepcopy(spec)
+    single_row["cases"][0]["rows"] = [single_row["cases"][0]["rows"][0]]
+    await save_suite(client, "refund-invalid", single_row)
+
+    base_observation: dict[str, Any] = {
+        "case_id": "refund",
+        "row_id": "ok",
+        "rep": 1,
+        "source_id": "obs-1",
+        "evidence": [
+            _evidence("before", 1, "ord-1", 0),
+            _evidence("after", 2, "ord-1", 1),
+        ],
+    }
+    base_body: dict[str, Any] = {
+        "system_id": "checkout",
+        "build_id": build["id"],
+        "suite": {"id": "refund-invalid", "version": 1},
+        "repeats": 1,
+        "selection": {"kind": "selected", "pairs": [{"case_id": "refund", "row_id": "ok"}]},
+        "source_label": "ci-invalid",
+        "observations": [base_observation],
+    }
+
+    async def reject(body: dict[str, Any], key: str) -> dict[str, Any]:
+        resp = await client.post("/api/v1/runs/import", json=body, headers={"Idempotency-Key": key})
+        assert resp.status_code == 422, resp.text
+        return resp.json()
+
+    undeclared_source = copy.deepcopy(base_body)
+    undeclared_source["observations"][0]["evidence"][0]["source"] = "payments"
+    err = await reject(undeclared_source, "invalid-source-01")
+    assert err["code"] == "INVALID_REFERENCE"
+
+    undeclared_field = copy.deepcopy(base_body)
+    undeclared_field["observations"][0]["evidence"][0]["facts"]["extra"] = 1
+    err = await reject(undeclared_field, "invalid-field-0001")
+    assert err["code"] == "INVALID_REFERENCE"
+
+    wrong_type = copy.deepcopy(base_body)
+    wrong_type["observations"][0]["evidence"][0]["facts"]["count"] = "0"
+    err = await reject(wrong_type, "invalid-type-00001")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    duplicate_source = copy.deepcopy(base_body)
+    duplicate_source["observations"][0]["evidence"].append(_evidence("before", 3, "ord-1", 0))
+    err = await reject(duplicate_source, "invalid-dupsrc-001")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    object_mismatch = copy.deepcopy(base_body)
+    object_mismatch["observations"][0]["evidence"][1]["object"] = "ord-2"
+    err = await reject(object_mismatch, "invalid-object-001")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    caller_verdict = copy.deepcopy(base_body)
+    caller_verdict["observations"][0]["evidence"][0]["verdict"] = "PASS"
+    err = await reject(caller_verdict, "invalid-verdict-01")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    caller_pass = copy.deepcopy(base_body)
+    caller_pass["observations"][0]["verdict"] = "PASS"
+    err = await reject(caller_pass, "invalid-pass-0001")
+    assert err["code"] == "VALIDATION_ERROR"
+
+    for ref, key in (
+        ("/tmp/shot.png", "invalid-attach-01"),
+        ("https://evil.example/a.png", "invalid-attach-02"),
+    ):
+        bad_ref = copy.deepcopy(base_body)
+        bad_ref["observations"][0]["evidence"][0]["attachment_ref"] = ref
+        err = await reject(bad_ref, key)
+        assert err["code"] == "VALIDATION_ERROR"
+
+    # Invalid imports did not create runs.
+    assert (await client.get("/api/v1/runs")).json()["total"] == 0
+
+    # The same request without invalid fields still seals through the formal path.
+    good = await client.post(
+        "/api/v1/runs/import", json=base_body, headers={"Idempotency-Key": "external-good-01"}
+    )
+    assert good.status_code == 202, good.text
+    assert good.json()["state"] == "FINISHED"

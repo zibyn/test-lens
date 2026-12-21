@@ -6,6 +6,7 @@ service layer loads immutable records and hands them in as plain data.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn
 
@@ -113,6 +114,10 @@ class CompiledRun:
     comparison_sha: str
 
 
+FACT_ID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+FACT_TYPES = frozenset({"int", "str", "bool", "number", "scalar", "json"})
+
+
 @dataclass
 class _CaseMeta:
     rows: dict[str, dict[str, Any]]
@@ -120,6 +125,8 @@ class _CaseMeta:
     step_order: list[dict[str, Any]]
     checks: list[dict[str, Any]]
     pools: set[str] = field(default_factory=set)
+    sources: dict[str, dict[str, str]] = field(default_factory=dict)
+    external: bool = False
 
 
 def _fail(code: str, message: str, field_path: str | None = None) -> NoReturn:
@@ -220,10 +227,41 @@ def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> di
                 _fail("VALIDATION_ERROR", f"重复的行 ID: {row['id']}", f"{cfield}.rows[{ri}].id")
             seen_rows.add(row["id"])
 
-        steps = case["steps"]
+        steps = case.get("steps", [])
+        sources = case.get("sources", {})
+        if steps and sources:
+            _fail(
+                "VALIDATION_ERROR",
+                "用例不能同时声明步骤和外部事实来源",
+                f"{cfield}.sources",
+            )
+        if not steps and not sources:
+            _fail(
+                "VALIDATION_ERROR",
+                "用例至少需要步骤或外部事实来源",
+                f"{cfield}.steps",
+            )
+        external = bool(sources) and not steps
         seen_steps: set[str] = set()
         prior: dict[str, OpSpec] = {}
         pools: set[str] = set()
+        if external:
+            for source_name, fields in sources.items():
+                sfield = f"{cfield}.sources.{source_name}"
+                if FACT_ID_PATTERN.fullmatch(source_name) is None:
+                    _fail("VALIDATION_ERROR", f"无效的来源名: {source_name}", sfield)
+                if not isinstance(fields, dict) or not fields:
+                    _fail("VALIDATION_ERROR", f"来源 {source_name} 至少声明一个字段", sfield)
+                for field_name, field_type in fields.items():
+                    ffield = f"{sfield}.{field_name}"
+                    if FACT_ID_PATTERN.fullmatch(field_name) is None:
+                        _fail("VALIDATION_ERROR", f"无效的字段名: {field_name}", ffield)
+                    if field_type not in FACT_TYPES:
+                        _fail(
+                            "VALIDATION_ERROR",
+                            f"未知的字段类型: {field_type}",
+                            ffield,
+                        )
         for si, step in enumerate(steps):
             sfield = f"{cfield}.steps[{si}]"
             step_id = step["id"]
@@ -322,16 +360,36 @@ def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> di
                     f"事实引用必须为 facts.<step_id>.<field>: {actual}",
                     f"{hfield}.actual",
                 )
-            step_op = all_steps.get(parts[1])
-            if step_op is None:
-                _fail("INVALID_REFERENCE", f"引用了不存在的步骤: {parts[1]}", f"{hfield}.actual")
-            assert step_op is not None
-            if parts[2] not in step_op.outputs:
-                _fail(
-                    "INVALID_REFERENCE",
-                    f"操作 {step_op.uses} 没有输出字段 {parts[2]}",
-                    f"{hfield}.actual",
-                )
+            if external:
+                declared = sources.get(parts[1])
+                if declared is None:
+                    _fail(
+                        "INVALID_REFERENCE",
+                        f"未声明的来源: {parts[1]}",
+                        f"{hfield}.actual",
+                    )
+                assert declared is not None
+                if parts[2] not in declared:
+                    _fail(
+                        "INVALID_REFERENCE",
+                        f"来源 {parts[1]} 没有声明字段 {parts[2]}",
+                        f"{hfield}.actual",
+                    )
+            else:
+                step_op = all_steps.get(parts[1])
+                if step_op is None:
+                    _fail(
+                        "INVALID_REFERENCE",
+                        f"引用了不存在的步骤: {parts[1]}",
+                        f"{hfield}.actual",
+                    )
+                assert step_op is not None
+                if parts[2] not in step_op.outputs:
+                    _fail(
+                        "INVALID_REFERENCE",
+                        f"操作 {step_op.uses} 没有输出字段 {parts[2]}",
+                        f"{hfield}.actual",
+                    )
             if op_name != "score":
                 expected = check["expected"]
                 if _is_var_ref(expected):
@@ -367,6 +425,8 @@ def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> di
             step_order=steps,
             checks=checks,
             pools=pools,
+            sources=sources,
+            external=external,
         )
     return metas
 
@@ -469,6 +529,12 @@ def compile_run(
             planned.append(PlannedTrial(case_id, row_id, rep))
 
     selected_case_ids = sorted({case_id for case_id, _ in selected_pairs})
+    if source.kind == "live" and any(metas[case_id].external for case_id in selected_case_ids):
+        _fail(
+            "VALIDATION_ERROR",
+            "外部事实用例只能通过导入评测运行",
+            "suite",
+        )
     op_versions = sorted(
         {step["uses"] for case_id in selected_case_ids for step in metas[case_id].step_order}
     )

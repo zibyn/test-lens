@@ -62,7 +62,12 @@ class Case(StrictModel):
     id: IdStr
     name: str = Field(min_length=1)
     rows: list[Row] = Field(min_length=1, max_length=1000)
-    steps: list[Step] = Field(min_length=1, max_length=30)
+    steps: list[Step] = Field(
+        default_factory=list, max_length=30, exclude_if=lambda value: not value
+    )
+    sources: dict[str, dict[str, str]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     checks: list[Check] = Field(min_length=1, max_length=50)
 
 

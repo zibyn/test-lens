@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from test_lens.catalog.models import BuildModel, EnvironmentModel, SystemModel
 from test_lens.config import settings
 from test_lens.evaluation import service as evaluation_service
-from test_lens.evaluation.models import TrialResultModel
+from test_lens.evaluation.models import ObservationModel, TrialResultModel
 from test_lens.evaluation.results import minimal_result
 from test_lens.evaluation.schemas import ImportRunRequest
 from test_lens.execution.adapters import get_adapter
@@ -41,6 +41,7 @@ from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory, is_lock_error, set_lock_timeout
 from test_lens.shared.errors import ApiError, CompileError
+from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
 from test_lens.suites.compiler import (
     BuildSnapshot,
@@ -822,6 +823,14 @@ async def get_trial(trial_id: str) -> TrialDetail:
                 )
             ).all()
         )
+        observation_row = await session.get(
+            ObservationModel, (trial.run_id, trial.case_id, trial.row_id, trial.rep)
+        )
+        evidence = (
+            [Evidence.model_validate(item) for item in observation_row.evidence]
+            if observation_row is not None and observation_row.evidence
+            else []
+        )
         result_row = await session.get(TrialResultModel, trial_id)
         result = (
             Result(
@@ -849,6 +858,7 @@ async def get_trial(trial_id: str) -> TrialDetail:
             ),
             row=Row.model_validate(row_data),
             result=result,
+            evidence=evidence,
             attempts=[
                 Attempt.model_validate(
                     {

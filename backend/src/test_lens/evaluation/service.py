@@ -48,9 +48,9 @@ def prepare_import_evaluation(
 ) -> ImportEvaluation:
     """Validate observations and evaluate every planned trial for an imported run."""
     planned_keys = {(trial.case_id, trial.row_id, trial.rep) for trial in planned}
-    normalized = normalize_observations(observations, planned_keys)
-    by_key = {(obs["case_id"], obs["row_id"], obs["rep"]): obs for obs in normalized}
     cases = {case["id"]: case for case in suite_spec["cases"]}
+    normalized = normalize_observations(observations, planned_keys, cases)
+    by_key = {(obs["case_id"], obs["row_id"], obs["rep"]): obs for obs in normalized}
     results: list[ImportedTrialResult] = []
     items: list[dict[str, Any]] = []
     for trial in planned:
@@ -142,6 +142,7 @@ async def store_observations(
                 rep=obs["rep"],
                 source_id=obs["source_id"],
                 facts=obs["facts"],
+                evidence=obs.get("evidence") or None,
             )
         )
     await session.flush()
