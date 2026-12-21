@@ -202,11 +202,15 @@ function normalizeComparisonInput(input) {
       entry.status === "UNKNOWN" && entry.first_unknown ? "首次缺证" : null,
     ].filter(Boolean);
     const label = `${side === "baseline" ? "基线" : "候选"}${flags.length ? `（${flags.join("，")}）` : ""}`;
-    const statement =
+    const actualText = clipText(plain(entry.actual), 500);
+    const expectedText = clipText(plain(entry.expected), 500);
+    const statement = clipText(
       `[${label}] 检查 ${checkId} ${entry.status ?? "UNKNOWN"}：样本 ${entry.case_id ?? "unknown"}/${entry.row_id ?? "unknown"}` +
-      ` 第 ${entry.rep ?? 1} 次，试验 ${trialId}，实际 ${plain(entry.actual)}，预期 ${plain(entry.expected)}` +
-      `${entry.reason ? `，原因 ${clipText(entry.reason, 300)}` : ""}` +
-      `；来源 ID ${entry.source_id || "无"}；证据源 ${listText(entry.sources)}；附件 ${listText(entry.artifact_ids)}`;
+        ` 第 ${entry.rep ?? 1} 次，试验 ${trialId}，实际 ${actualText}，预期 ${expectedText}` +
+        `${entry.reason ? `，原因 ${clipText(entry.reason, 300)}` : ""}` +
+        `；来源 ID ${clipText(entry.source_id || "无", 200)}；证据源 ${clipText(listText(entry.sources), 300)}；附件 ${clipText(listText(entry.artifact_ids), 300)}`,
+      MAX_STATEMENT,
+    );
     entries.push({
       ref,
       kind: "comparison_rule_evidence",
@@ -330,8 +334,8 @@ function buildDeterministicSections(normalized) {
   const index = normalized.index;
   const sections = Object.fromEntries(SECTION_KEYS.map((key) => [key, []]));
   const citations = [];
-  const add = (section, statement, refs = []) => {
-    const entry = { statement, refs, origin: "rule" };
+  const add = (section, statement, refs = [], extra = {}) => {
+    const entry = { statement, refs, origin: "rule", ...extra };
     sections[section].push(entry);
     for (const ref of refs) {
       citations.push({ section, claim: statement, ref, valid: true, reason: null, detail: null });
@@ -341,14 +345,22 @@ function buildDeterministicSections(normalized) {
 
   if (normalized.kind === "exploration") {
     for (const entry of index.entries) {
-      add("confirmed_phenomena", entry.summary, [entry.ref]);
       if (entry.missing_reason) {
         add(
           "evidence_gaps",
           `证据步骤 ${entry.step}（对象 ${entry.object}）存在缺失说明：${entry.missing_reason}`,
           [entry.ref],
         );
+        continue;
       }
+      if (typeof entry.source === "string" && entry.source.toLowerCase() === "agent") {
+        add("unverified_causes", entry.summary, [entry.ref], {
+          speculation: true,
+          label: "推测，待验证",
+        });
+        continue;
+      }
+      add("confirmed_phenomena", entry.summary, [entry.ref]);
     }
     if (index.entries.length === 0) {
       add("evidence_gaps", "探索记录未包含可核验的结构化证据。");
@@ -357,7 +369,9 @@ function buildDeterministicSections(normalized) {
       add("evidence_gaps", `记录标注缺证：${note}`);
     }
     const stopReason = normalized.source.stop_reason;
-    if (stopReason && stopReason !== "goal_reached") {
+    const reachedGoal =
+      typeof stopReason === "string" && stopReason.toLowerCase() === "goal_reached";
+    if (stopReason && !reachedGoal) {
       add(
         "evidence_gaps",
         `探索未达成目标并停止：${stopReason}${normalized.source.stop_detail ? `（${normalized.source.stop_detail}）` : ""}。`,
@@ -373,7 +387,7 @@ function buildDeterministicSections(normalized) {
     } else {
       add("suggested_actions", "补充一次带结构化证据的探索后再生成建议。");
     }
-    if (stopReason === "goal_reached") {
+    if (reachedGoal) {
       add(
         "retest_scope",
         "在相同授权范围、设备与目标下复跑探索，确认已确认现象的稳定性；改变设备、入口或目标时需单独取证。",
@@ -468,10 +482,14 @@ function buildDeterministicSections(normalized) {
 const REAL_USER_METRIC_PATTERN =
   /(真实用户|真人|用户).{0,16}(转化率|转化效果|满意度|留存率|留存)|(转化率|满意度|留存率).{0,16}(真实用户|真人)/;
 const REAL_USER_FRAME_PATTERN =
-  /缺少|缺乏|未提供|没有|无法|不能|不可|待验证|待采集|需要|需|建议|后续|观察|采集|监测|跟踪|验证|复测|确认|核实|不代表|不推断|不得|未评估/;
+  /缺少|缺乏|未提供|没有|无法|不能|不可|待验证|待采集|不代表|不推断|不得|未评估|未采集|未获取|暂无/;
+const REAL_USER_CHANGE_PATTERN =
+  /下降|上升|提升|降低|增加|减少|改变|影响|导致|\d+\s*%|％/;
 
 function isRealUserMetricConclusion(text) {
-  return REAL_USER_METRIC_PATTERN.test(text) && !REAL_USER_FRAME_PATTERN.test(text);
+  if (!REAL_USER_METRIC_PATTERN.test(text)) return false;
+  if (REAL_USER_CHANGE_PATTERN.test(text)) return true;
+  return !REAL_USER_FRAME_PATTERN.test(text);
 }
 
 function scopeSources(index) {
@@ -519,6 +537,7 @@ function buildModelPrompt(normalized) {
     if (typeof value === "string") source[key] = clipText(value, 500);
     else source[key] = value;
   }
+  const includedEvidence = index.entries.slice(0, 100);
   const data = {
     kind: normalized.kind,
     source,
@@ -535,9 +554,9 @@ function buildModelPrompt(normalized) {
           : 0),
       sources: scopeSources(index),
       real_user_data: index.hasRealUserData,
-      allowed_refs: [...index.byRef.keys()],
+      allowed_refs: includedEvidence.map((entry) => entry.ref),
     },
-    evidence: index.entries.slice(0, 100).map((entry) => ({
+    evidence: includedEvidence.map((entry) => ({
       ref: entry.ref,
       summary: entry.summary,
     })),

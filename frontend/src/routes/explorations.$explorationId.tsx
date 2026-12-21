@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
@@ -17,6 +17,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import {
   latestReview,
+  newIdempotencyKey,
   reviewDecisionMeta,
   reviewStatusMeta,
   type ExplorationReview,
@@ -33,13 +34,6 @@ export const Route = createFileRoute('/explorations/$explorationId')({
 function ExplorationDetailRoute() {
   const { explorationId } = Route.useParams()
   return <ExplorationDetailPage key={explorationId} explorationId={explorationId} />
-}
-
-function newIdempotencyKey(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `review-${crypto.randomUUID()}`
-  }
-  return `review-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
 const REVIEW_OPTIONS: Array<{
@@ -59,6 +53,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [pendingDecision, setPendingDecision] = useState<ReviewDecision | null>(null)
   const [draftVisible, setDraftVisible] = useState(true)
+  const pendingReviewRef = useRef<{ payload: string; key: string } | null>(null)
 
   const explorationQuery = useQuery({
     queryKey: ['explorations', explorationId],
@@ -77,23 +72,24 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
   const confirmed = latest?.decision === 'CONFIRMED' ? latest : null
 
   const saveReview = useMutation({
-    mutationFn: async ({ body }: { decision: ReviewDecision; body: SaveExplorationReview }) =>
+    mutationFn: async ({ body, key }: { body: SaveExplorationReview; key: string }) =>
       unwrap(
         await api.POST('/api/v1/explorations/{exploration_id}/reviews', {
           params: {
             path: { exploration_id: explorationId },
-            header: { 'Idempotency-Key': newIdempotencyKey() },
+            header: { 'Idempotency-Key': key },
           },
           body,
         }),
       ),
-    onMutate: ({ decision }) => {
-      setPendingDecision(decision)
+    onMutate: ({ body }) => {
+      setPendingDecision(body.decision)
       setReviewError(null)
     },
-    onSuccess: async (_review, { decision, body }) => {
+    onSuccess: async (_review, { body }) => {
+      pendingReviewRef.current = null
       setReason((current) => (current.trim() === body.reason ? '' : current))
-      setDraftVisible(decision === 'CONFIRMED')
+      setDraftVisible(body.decision === 'CONFIRMED')
       await queryClient.invalidateQueries({ queryKey: ['explorations', explorationId] })
       await queryClient.invalidateQueries({ queryKey: ['explorations'], exact: false })
     },
@@ -113,7 +109,12 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
       return
     }
     setReasonError(null)
-    saveReview.mutate({ decision, body: { decision, reason: trimmed } })
+    const body: SaveExplorationReview = { decision, reason: trimmed }
+    const payload = JSON.stringify(body)
+    if (!pendingReviewRef.current || pendingReviewRef.current.payload !== payload) {
+      pendingReviewRef.current = { payload, key: newIdempotencyKey() }
+    }
+    saveReview.mutate({ body, key: pendingReviewRef.current.key })
   }
 
   return (

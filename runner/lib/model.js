@@ -71,12 +71,18 @@ export function modelVersionFromEnvelope(envelope, env = process.env) {
   return "claude-cli";
 }
 
-function runCli(executable, args, { env, timeoutMs, abortSignal = null }) {
+function runCli(executable, args, { env, timeoutMs, abortSignal = null, stdinText = null }) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, {
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
+    if (stdinText !== null && stdinText !== undefined) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(String(stdinText), "utf8");
+    } else {
+      child.stdin.end();
+    }
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -166,12 +172,12 @@ export async function callModel({
     "--no-session-persistence",
     "--system-prompt",
     systemPrompt,
-    prompt,
   ];
   let { code, signal: exitSignal, stdout, stderr } = await runCli(resolved, args, {
     env,
     timeoutMs,
     abortSignal: signal,
+    stdinText: prompt ?? "",
   });
   if (code !== 0) {
     const kind = classifyFailure(code, stderr);
