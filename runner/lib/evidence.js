@@ -134,6 +134,9 @@ export class AttachmentStore {
   }
 
   async addBuffer(ref, buffer, { mediaType = "image/png", extension = "png", kind = "screenshot" } = {}) {
+    if (kind === "trace") {
+      throw new Error("Playwright trace 含未脱敏输入，不进入受限脱敏附件索引");
+    }
     if (typeof ref !== "string" || !ATTACHMENT_REF_PATTERN.test(ref)) {
       throw new Error("无效的附件引用");
     }

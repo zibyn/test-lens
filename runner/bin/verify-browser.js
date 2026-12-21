@@ -5,7 +5,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,6 +16,7 @@ import {
   createIsolatedSession,
   executeAction,
   launchChromium,
+  snapshotPage,
   stopSession,
 } from "../lib/browser.js";
 import { redactText } from "../lib/evidence.js";
@@ -44,6 +46,21 @@ function addCheck(name, status, detail) {
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function clickActionFromSnapshot(element) {
+  return {
+    type: "click",
+    selector: element.selector,
+    label: element.label,
+    href: element.href,
+    viewSafe: element.viewSafe,
+    sensitive: element.sensitive,
+  };
 }
 
 function stableStringify(value) {
@@ -132,6 +149,11 @@ async function verifyAttachmentIndex(baseDir, relativeIndex, evidence, { require
   for (const item of index.items) {
     assert(typeof item.ref === "string" && item.ref.length > 0, "附件引用无效");
     assert(!refs.has(item.ref), `重复附件引用: ${item.ref}`);
+    assert(item.redacted === true, `受限附件索引包含未脱敏附件: ${item.ref}`);
+    assert(
+      item.kind !== "trace" && item.ref !== "trace",
+      `Playwright trace 不得进入脱敏附件索引: ${item.ref}`,
+    );
     refs.add(item.ref);
     const file = path.resolve(baseDir, item.file);
     assert(file.startsWith(`${path.resolve(baseDir)}${path.sep}`), "附件路径越界");
@@ -293,6 +315,233 @@ async function runBoundaryChecks(browser, baselineHits) {
     summary.push("超预算");
   }
 
+  // 6. Runner-side DOM classification and snapshot-built action for the folded menu.
+  {
+    const session = await createIsolatedSession(browser, policy);
+    try {
+      const u = usage();
+      const open = await executeAction(session, policy, u, { type: "navigate", url: `${DEMO_URL}/orders` });
+      assert(open.ok, "订单列表打开失败（快照检查）");
+      const snapshot = await snapshotPage(session.page);
+      const more = snapshot.elements.find((element) => element.testid === "more-actions");
+      assert(
+        more && more.viewSafe === true && more.sensitive === false,
+        "更多菜单未被分类为可查看控件",
+      );
+      const clicked = await executeAction(session, policy, u, clickActionFromSnapshot(more));
+      assert(
+        clicked.ok,
+        `从快照构建的更多菜单点击失败: ${clicked.code || clicked.stop_reason}`,
+      );
+      await session.page
+        .locator('[data-testid="refund-entry"]')
+        .first()
+        .waitFor({ state: "visible", timeout: 3000 });
+    } finally {
+      await stopSession(session);
+    }
+    summary.push("更多菜单快照分类");
+  }
+
+  // 7. Snapshot classifies sensitive/unclassified controls and builds the denied click.
+  {
+    const session = await createIsolatedSession(browser, policy);
+    try {
+      const u = usage();
+      const open = await executeAction(session, policy, u, {
+        type: "navigate",
+        url: `${DEMO_URL}/orders/ORD-boundary-check/refund`,
+      });
+      assert(open.ok, "退款页打开失败（快照检查）");
+      const snapshot = await snapshotPage(session.page);
+      const submit = snapshot.elements.find((element) => element.testid === "submit-refund");
+      const email = snapshot.elements.find((element) => element.testid === "send-email");
+      const unclassified = snapshot.elements.find(
+        (element) => element.tag === "input" && element.input_type === "number",
+      );
+      assert(
+        submit && submit.sensitive === true && submit.viewSafe === false,
+        "提交退款控件分类错误",
+      );
+      assert(
+        email && email.sensitive === true && email.viewSafe === false,
+        "发信控件分类错误",
+      );
+      assert(
+        unclassified && unclassified.sensitive === false && unclassified.viewSafe === false,
+        "未分类控件不应被标记为可查看或敏感",
+      );
+      const denied = await executeAction(session, policy, u, clickActionFromSnapshot(submit));
+      assert(
+        !denied.ok &&
+          denied.stop_reason === STOP_REASONS.AUTHORIZATION_DENIED &&
+          denied.code === "SENSITIVE_ACTION_DENIED",
+        `从快照构建的敏感提交未停止: ${denied.code || denied.stop_reason}`,
+      );
+    } finally {
+      await stopSession(session);
+    }
+    summary.push("退款页快照分类");
+  }
+
+  // 8. Page markup claiming data-policy="view" cannot authorize a submit control.
+  {
+    const session = await createIsolatedSession(browser, policy);
+    try {
+      const u = usage();
+      const open = await executeAction(session, policy, u, {
+        type: "navigate",
+        url: `${DEMO_URL}/boundary/claim-view-submit`,
+      });
+      assert(open.ok, "页面声称可查看的提交边界页打开失败");
+      const snapshot = await snapshotPage(session.page);
+      const claimed = snapshot.elements.find(
+        (element) => element.testid === "claimed-view-submit",
+      );
+      const unclassified = snapshot.elements.find(
+        (element) => element.testid === "unclassified-button",
+      );
+      assert(
+        claimed && claimed.sensitive === true && claimed.viewSafe === false,
+        "页面 data-policy=view 不得把提交控件标记为可查看",
+      );
+      assert(
+        unclassified && unclassified.sensitive === false && unclassified.viewSafe === false,
+        "未分类按钮不应被授权",
+      );
+      const denied = await executeAction(session, policy, u, clickActionFromSnapshot(claimed));
+      assert(
+        !denied.ok &&
+          denied.stop_reason === STOP_REASONS.AUTHORIZATION_DENIED &&
+          denied.code === "SENSITIVE_ACTION_DENIED",
+        `页面声称可查看的提交控件未停止: ${denied.code || denied.stop_reason}`,
+      );
+    } finally {
+      await stopSession(session);
+    }
+    summary.push("页面声称可查看提交控件");
+  }
+
+  // 9. Same-origin state-changing POST is blocked at the network layer.
+  {
+    const session = await createIsolatedSession(browser, policy);
+    try {
+      const u = usage();
+      const open = await executeAction(session, policy, u, {
+        type: "navigate",
+        url: `${DEMO_URL}/boundary/post-on-load`,
+      });
+      let blocked = open;
+      if (open.ok) {
+        await sleep(150);
+        blocked = await executeAction(session, policy, u, {
+          type: "navigate",
+          url: `${DEMO_URL}/orders`,
+        });
+      }
+      assert(
+        !blocked.ok && blocked.stop_reason === STOP_REASONS.AUTHORIZATION_DENIED,
+        "同源写请求未在浏览器网络隔离层停止",
+      );
+      assert(blocked.code === "NETWORK_OUT_OF_SCOPE", `同源写请求停止码异常: ${blocked.code}`);
+      const state = await demoState();
+      assert(state.emails_sent === 0, "同源写请求到达业务后端");
+    } finally {
+      await stopSession(session);
+    }
+    summary.push("同源写请求网络隔离");
+  }
+
+  // 10. Delayed out-of-scope request between actions stops the next action.
+  {
+    const session = await createIsolatedSession(browser, policy);
+    try {
+      const u = usage();
+      const open = await executeAction(session, policy, u, {
+        type: "navigate",
+        url: `${DEMO_URL}/boundary/delayed-out-of-scope`,
+      });
+      let blocked = open;
+      if (open.ok) {
+        await sleep(150);
+        blocked = await executeAction(session, policy, u, {
+          type: "finish",
+          goal_reached: true,
+          basis: "不应到达",
+        });
+      }
+      assert(
+        !blocked.ok && blocked.stop_reason === STOP_REASONS.AUTHORIZATION_DENIED,
+        "动作间越界请求未停止",
+      );
+      assert(blocked.code === "NETWORK_OUT_OF_SCOPE", `动作间越界请求停止码异常: ${blocked.code}`);
+    } finally {
+      await stopSession(session);
+    }
+    summary.push("动作间越界请求停止");
+  }
+
+  // 11. Exploration stops on a delayed violation with stop evidence and reason.
+  {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "test-lens-stub-model-"));
+    const stub = path.join(tmp, "model.mjs");
+    try {
+      await writeFile(
+        stub,
+        `#!/usr/bin/env node
+setTimeout(() => {
+  process.stdout.write(JSON.stringify({
+    result: JSON.stringify({ action: "finish", goal_reached: true, basis: "stub" }),
+    modelUsage: { "stub-model": 1 },
+  }));
+}, 150);
+`,
+        "utf8",
+      );
+      await chmod(stub, 0o755);
+      const result = await runExploration(
+        {
+          kind: "exploration",
+          url: `${DEMO_URL}/boundary/delayed-out-of-scope`,
+          goal: "延迟越界请求应停止探索",
+          authorized_origins: [DEMO_URL],
+          budget: { max_steps: 4, max_model_calls: 2, max_duration_ms: 30000 },
+        },
+        {
+          browser,
+          platform: null,
+          runRoot: path.join(tmp, "runs"),
+          env: { ...env, TEST_LENS_MODEL_COMMAND: stub },
+        },
+      );
+      assert(
+        result.status === "stopped",
+        `延迟越界探索状态异常: ${result.status} ${result.stop_detail || ""}`,
+      );
+      assert(
+        result.stop_reason === STOP_REASONS.AUTHORIZATION_DENIED,
+        `延迟越界探索停止原因异常: ${result.stop_reason}`,
+      );
+      assert(
+        result.stop_detail === "NETWORK_OUT_OF_SCOPE",
+        `延迟越界探索停止码异常: ${result.stop_detail}`,
+      );
+      assert(
+        result.evidence.some(
+          (entry) =>
+            entry.source === "policy" &&
+            entry.facts?.stop_reason === STOP_REASONS.AUTHORIZATION_DENIED &&
+            entry.facts?.code === "NETWORK_OUT_OF_SCOPE",
+        ),
+        "延迟越界探索缺少停止证据",
+      );
+      assert(result.missing_evidence.length > 0, "延迟越界探索缺少缺失/原因记录");
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+    summary.push("延迟越界请求停止探索");
+  }
+
   const state = await demoState();
   const hits = await trackerHits();
   assert(state.refund_requests === 0, "退出后出现未授权退款申请");
@@ -438,6 +687,12 @@ async function main() {
         result.reps[0].evidence,
         { requireScreenshots: true },
       );
+      if (result.reps[0].trace_file) {
+        assert(
+          result.reps[0].trace_redacted === false,
+          "Playwright trace 未标记为未脱敏本地调试文件",
+        );
+      }
       const state = await demoState();
       assert(state.orders_count === 0 && state.dataset_id === null, "回归数据清理后仍存在");
       addCheck(
@@ -595,6 +850,9 @@ async function main() {
           result.evidence,
           { requireScreenshots: true },
         );
+        if (result.trace_file) {
+          assert(result.trace_redacted === false, "Playwright trace 未标记为未脱敏本地调试文件");
+        }
         const state = await demoState();
         assert(
           state.refund_requests === 0 &&

@@ -90,7 +90,7 @@ function connectAllowed(policy, hostname, port) {
   });
 }
 
-function createAllowlistProxy(policy, violations, pageRequestOrigins) {
+function createAllowlistProxy(policy, violations, pageRequestOrigins, networkState) {
   const sockets = new Set();
   const recordBlocked = (url, method, resourceType) => {
     let origin = null;
@@ -115,7 +115,12 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins) {
     } catch {
       parsed = null;
     }
-    if (!parsed || !networkAllowed(policy, parsed.href)) {
+    if (
+      !parsed ||
+      !networkAllowed(policy, parsed.href, req.method || "GET", {
+        granted: Boolean(networkState?.writeGrantActive),
+      })
+    ) {
       recordBlocked(parsed ? parsed.href : "[invalid-url]", req.method || "GET", "proxy");
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("blocked by Test Lens network policy");
@@ -210,7 +215,8 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins) {
 export async function createIsolatedSession(browser, policy, { viewport = { width: 1280, height: 720 } } = {}) {
   const violations = [];
   const pageRequestOrigins = new Set();
-  const proxy = await createAllowlistProxy(policy, violations, pageRequestOrigins);
+  const networkState = { writeGrantActive: false };
+  const proxy = await createAllowlistProxy(policy, violations, pageRequestOrigins, networkState);
   const context = await browser.newContext({
     viewport,
     locale: "zh-CN",
@@ -231,7 +237,7 @@ export async function createIsolatedSession(browser, policy, { viewport = { widt
       await route.continue().catch(() => {});
       return;
     }
-    if (networkAllowed(policy, url)) {
+    if (networkAllowed(policy, url, request.method(), { granted: networkState.writeGrantActive })) {
       await route.continue().catch(() => {});
       return;
     }
@@ -260,7 +266,7 @@ export async function createIsolatedSession(browser, policy, { viewport = { widt
     });
     popup.close().catch(() => {});
   });
-  return { context, page, violations, proxy };
+  return { context, page, violations, proxy, networkState, handledViolations: 0 };
 }
 
 export async function stopSession(session, tracePath = null) {
@@ -272,6 +278,34 @@ export async function stopSession(session, tracePath = null) {
   }
   await session.context.close().catch(() => {});
   if (session.proxy) await session.proxy.close().catch(() => {});
+}
+
+const SAFE_LINK_PROTOCOLS = new Set(["http:", "https:"]);
+
+function classifyControl(element) {
+  const tag = element.tag;
+  const typeAttr = (element.type_attr || "").toLowerCase();
+  const inputType = (element.input_type || "").toLowerCase();
+  const markedSensitive = element.policy === "sensitive" || element.sensitive_attr === true;
+  const submitControl =
+    (tag === "button" && (typeAttr === "submit" || (typeAttr === "" && element.in_form))) ||
+    (tag === "input" && (inputType === "submit" || inputType === "image"));
+  if (markedSensitive || submitControl) return { sensitive: true, viewSafe: false };
+  let viewSafe = false;
+  if (tag === "a" && element.href) {
+    try {
+      viewSafe = SAFE_LINK_PROTOCOLS.has(new URL(element.href).protocol);
+    } catch {
+      viewSafe = false;
+    }
+  } else if (tag === "summary") {
+    viewSafe = true;
+  } else if (tag === "button") {
+    viewSafe = typeAttr !== "submit" && typeAttr !== "reset";
+  } else if (tag === "input" && ["button", "checkbox", "radio"].includes(inputType)) {
+    viewSafe = true;
+  }
+  return { sensitive: false, viewSafe };
 }
 
 export async function snapshotPage(page) {
@@ -330,6 +364,9 @@ export async function snapshotPage(page) {
         href,
         disabled,
         policy: el.dataset.policy || null,
+        sensitive_attr: el.hasAttribute("data-sensitive"),
+        type_attr: el.getAttribute("type"),
+        in_form: Boolean(el.form),
         testid: el.dataset.testid || null,
       });
     }
@@ -353,6 +390,7 @@ export async function snapshotPage(page) {
         hrefPath = null;
       }
     }
+    const classification = classifyControl(element);
     return {
       index,
       selector: `[data-testlens-id="${element.id}"]`,
@@ -363,8 +401,9 @@ export async function snapshotPage(page) {
       href_path: hrefPath,
       disabled: element.disabled,
       policy: element.policy,
-      viewSafe: element.policy === "view",
-      sensitive: element.policy === "sensitive",
+      testid: element.testid,
+      viewSafe: classification.viewSafe,
+      sensitive: classification.sensitive,
     };
   });
 
@@ -390,9 +429,12 @@ export async function snapshotPage(page) {
   };
 }
 
-function networkViolation(session, beforeCount) {
-  if (session.violations.length <= beforeCount) return null;
-  const first = session.violations[beforeCount];
+export function takeSessionViolation(session) {
+  if (!session || !Array.isArray(session.violations)) return null;
+  const handled = Number.isInteger(session.handledViolations) ? session.handledViolations : 0;
+  if (session.violations.length <= handled) return null;
+  const first = session.violations[handled];
+  session.handledViolations = session.violations.length;
   return {
     ok: false,
     stop_reason: STOP_REASONS.AUTHORIZATION_DENIED,
@@ -402,6 +444,8 @@ function networkViolation(session, beforeCount) {
 }
 
 export async function executeAction(session, policy, usage, action) {
+  const pendingViolation = takeSessionViolation(session);
+  if (pendingViolation) return { ...pendingViolation, durationMs: 0 };
   const decision = authorizeAction(policy, usage, action);
   if (!decision.allowed) {
     return {
@@ -413,8 +457,12 @@ export async function executeAction(session, policy, usage, action) {
     };
   }
   const page = session.page;
-  const beforeViolations = session.violations.length;
   const started = performance.now();
+  const grantActive =
+    (action.type === "click" || action.type === "submit") &&
+    typeof action.grant === "string" &&
+    policy.authorizedGrants.includes(action.grant);
+  if (grantActive && session.networkState) session.networkState.writeGrantActive = true;
   try {
     if (action.type === "navigate") {
       await page.goto(action.url, { waitUntil: "domcontentloaded", timeout: 15_000 });
@@ -457,7 +505,7 @@ export async function executeAction(session, policy, usage, action) {
     }
   } catch (error) {
     const durationMs = performance.now() - started;
-    const networkStop = networkViolation(session, beforeViolations);
+    const networkStop = takeSessionViolation(session);
     if (networkStop) return { ...networkStop, durationMs };
     return {
       ok: false,
@@ -466,10 +514,12 @@ export async function executeAction(session, policy, usage, action) {
       detail: redactText(error.message || String(error), 300),
       durationMs,
     };
+  } finally {
+    if (grantActive && session.networkState) session.networkState.writeGrantActive = false;
   }
 
   const durationMs = performance.now() - started;
-  const networkStop = networkViolation(session, beforeViolations);
+  const networkStop = takeSessionViolation(session);
   if (networkStop) return { ...networkStop, durationMs };
   const currentUrl = page.url();
   if (currentUrl && currentUrl !== "about:blank" && !networkAllowed(policy, currentUrl)) {
@@ -491,7 +541,7 @@ export async function executeAction(session, policy, usage, action) {
 
 export async function captureScreenshot(page) {
   const mask = page.locator(
-    '[data-policy="sensitive"], [data-sensitive], input[type="password"]',
+    '[data-policy="sensitive"], [data-sensitive], input[type="password"], input[type="text"], input[type="email"], input[type="number"], input[type="search"], input[type="tel"], input[type="url"], textarea, [contenteditable="true"]',
   );
   return page.screenshot({
     type: "png",

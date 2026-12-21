@@ -17,6 +17,64 @@ const DEFAULT_BUDGET = Object.freeze({
   maxDurationMs: 120_000,
 });
 
+const SAFE_NETWORK_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function readBudgetField(raw, camel, snake) {
+  if (raw[camel] !== undefined) return raw[camel];
+  if (raw[snake] !== undefined) return raw[snake];
+  return undefined;
+}
+
+const BUDGET_KEYS = new Set([
+  "maxSteps",
+  "max_steps",
+  "maxModelCalls",
+  "max_model_calls",
+  "maxDurationMs",
+  "max_duration_ms",
+]);
+
+export function normalizeBudget(raw, defaults = DEFAULT_BUDGET) {
+  if (raw === undefined || raw === null) return { ...defaults };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("预算配置必须是对象");
+  }
+  for (const key of Object.keys(raw)) {
+    if (!BUDGET_KEYS.has(key)) throw new Error(`预算包含未知字段: ${key}`);
+  }
+  const maxSteps = readBudgetField(raw, "maxSteps", "max_steps") ?? defaults.maxSteps;
+  const maxModelCalls = readBudgetField(raw, "maxModelCalls", "max_model_calls") ?? defaults.maxModelCalls;
+  const maxDurationMs = readBudgetField(raw, "maxDurationMs", "max_duration_ms") ?? defaults.maxDurationMs;
+  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
+    throw new Error("预算 maxSteps 必须是正整数");
+  }
+  if (!Number.isSafeInteger(maxModelCalls) || maxModelCalls < 0) {
+    throw new Error("预算 maxModelCalls 必须是非负整数");
+  }
+  if (!Number.isSafeInteger(maxDurationMs) || maxDurationMs < 1) {
+    throw new Error("预算 maxDurationMs 必须是正整数");
+  }
+  return { maxSteps, maxModelCalls, maxDurationMs };
+}
+
+function normalizeWriteRules(rules) {
+  if (rules === undefined) return [];
+  if (!Array.isArray(rules)) throw new Error("networkWriteRules 必须是数组");
+  return rules.map((rule) => {
+    if (
+      !rule ||
+      typeof rule !== "object" ||
+      typeof rule.method !== "string" ||
+      rule.method.trim() === "" ||
+      typeof rule.path !== "string" ||
+      !rule.path.startsWith("/")
+    ) {
+      throw new Error("networkWriteRules 项必须包含 method 与绝对 path");
+    }
+    return { method: rule.method.toUpperCase(), path: rule.path };
+  });
+}
+
 function denied(code, detail, stopReason = STOP_REASONS.AUTHORIZATION_DENIED) {
   return { allowed: false, stop_reason: stopReason, code, detail };
 }
@@ -30,7 +88,7 @@ function normalizeOrigin(value) {
 }
 
 export function defaultPolicy(overrides = {}) {
-  const budget = { ...DEFAULT_BUDGET, ...(overrides.budget || {}) };
+  const budget = normalizeBudget(overrides.budget);
   return {
     allowedOrigins: Array.from(
       new Set((overrides.allowedOrigins || []).map((origin) => normalizeOrigin(origin))),
@@ -38,6 +96,7 @@ export function defaultPolicy(overrides = {}) {
     authorizedGrants: [...(overrides.authorizedGrants || [])],
     deniedPaths: [...(overrides.deniedPaths || ["/__admin", "/api/"])],
     networkDeniedPaths: [...(overrides.networkDeniedPaths || ["/__admin"])],
+    networkWriteRules: normalizeWriteRules(overrides.networkWriteRules),
     budget,
   };
 }
@@ -72,12 +131,17 @@ function pathDenied(policy, url) {
   return matchesPrefix(url.pathname, policy.deniedPaths || []);
 }
 
-export function networkAllowed(policy, raw) {
+export function networkAllowed(policy, raw, method = "GET", { granted = false } = {}) {
   const url = parseHttpUrl(raw);
   if (!url) return false;
   if (!policy.allowedOrigins.includes(url.origin)) return false;
   if (matchesPrefix(url.pathname, policy.networkDeniedPaths || ["/__admin"])) return false;
-  return true;
+  const normalized = typeof method === "string" && method.trim() !== "" ? method.toUpperCase() : null;
+  if (!normalized) return false;
+  if (SAFE_NETWORK_METHODS.has(normalized)) return true;
+  if (granted === true) return true;
+  const rules = policy.networkWriteRules || [];
+  return rules.some((rule) => rule.method === normalized && rule.path === url.pathname);
 }
 
 export function checkBudget(policy, usage = {}, kind = "action", action = null) {

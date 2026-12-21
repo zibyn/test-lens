@@ -186,3 +186,91 @@ test("超出步数、模型调用次数或时长预算时停止", () => {
   });
   assert.equal(finish.allowed, true);
 });
+
+test("探索网络默认只允许安全方法，写方法需要显式路径或授权动作", async () => {
+  const { networkAllowed } = await import("../lib/policy.js");
+  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/orders", "GET"), true);
+  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/orders", "HEAD"), true);
+  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/orders", "OPTIONS"), true);
+  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/refunds", "POST"), false);
+  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/api/send-email", "POST"), false);
+  assert.equal(networkAllowed(policy, "http://127.0.0.1:4310/refunds", "DELETE"), false);
+  assert.equal(
+    networkAllowed(policy, "http://127.0.0.1:4310/refunds", "POST", { granted: true }),
+    true,
+  );
+  const configured = defaultPolicy({
+    allowedOrigins: ["http://127.0.0.1:4310"],
+    networkWriteRules: [{ method: "POST", path: "/refunds" }],
+  });
+  assert.equal(networkAllowed(configured, "http://127.0.0.1:4310/refunds", "post"), true);
+  assert.equal(networkAllowed(configured, "http://127.0.0.1:4310/refunds/1", "POST"), false);
+  assert.equal(networkAllowed(configured, "http://127.0.0.1:4310/api/send-email", "POST"), false);
+  assert.equal(networkAllowed(configured, "http://127.0.0.1:4310/refunds", "GET"), true);
+});
+
+test("预算必须是有限整数且满足下界，非法值不能绕过预算检查", () => {
+  for (const bad of [
+    { maxSteps: Number.NaN },
+    { maxSteps: "abc" },
+    { maxSteps: "8" },
+    { maxSteps: 0 },
+    { maxSteps: 1.5 },
+    { maxSteps: Number.POSITIVE_INFINITY },
+    { maxModelCalls: -1 },
+    { maxModelCalls: Number.NaN },
+    { maxDurationMs: 0 },
+    { maxDurationMs: Number.NaN },
+    { unexpected: 1 },
+  ]) {
+    assert.throws(
+      () => defaultPolicy({ allowedOrigins: ["http://127.0.0.1:4310"], budget: bad }),
+      /预算/,
+      `应当拒绝非法预算: ${JSON.stringify(bad)}`,
+    );
+  }
+  const zeroModel = defaultPolicy({
+    allowedOrigins: ["http://127.0.0.1:4310"],
+    budget: { maxSteps: 1, maxModelCalls: 0, maxDurationMs: 1 },
+  });
+  assert.equal(
+    checkBudget(zeroModel, { steps: 0, modelCalls: 0, elapsedMs: 0 }, "model").code,
+    "MODEL_CALLS_EXCEEDED",
+  );
+});
+
+test("探索请求校验拒绝非法预算，并在启动前报错", async () => {
+  const { runExploration, validateExploreRequest } = await import("../lib/explore.js");
+  const base = {
+    kind: "exploration",
+    url: "http://127.0.0.1:4310/orders",
+    goal: "找到退款入口",
+    authorized_origins: ["http://127.0.0.1:4310"],
+    budget: { max_steps: 5, max_model_calls: 2, max_duration_ms: 5000 },
+  };
+  const validated = validateExploreRequest(base);
+  assert.deepEqual(validated.budget, { maxSteps: 5, maxModelCalls: 2, maxDurationMs: 5000 });
+  for (const badBudget of [
+    { max_steps: "abc" },
+    { max_steps: Number.NaN },
+    { max_model_calls: "abc" },
+    { max_model_calls: -1 },
+    { max_duration_ms: 0 },
+    { maxDurationMs: Number.NaN },
+    { unexpected: 1 },
+  ]) {
+    assert.throws(
+      () => validateExploreRequest({ ...base, budget: badBudget }),
+      /预算/,
+      `应当拒绝非法预算: ${JSON.stringify(badBudget)}`,
+    );
+    await assert.rejects(
+      () =>
+        runExploration(
+          { ...base, budget: badBudget },
+          { platform: null, env: { TEST_LENS_MODEL_COMMAND: "/nonexistent-test-lens-model" } },
+        ),
+      /预算/,
+    );
+  }
+});
