@@ -1,5 +1,5 @@
 // Local verification manifest for isolated self-test artifacts.
-import { access, readFile, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -11,23 +11,90 @@ const SCREENSHOTS = ["run-list.png", "run-detail.png", "run-evidence.png"];
 
 const toPosix = (value) => value.split(path.sep).join("/");
 
-function resolveWithin(baseDir, relative) {
+async function resolveWithin(baseDir, relative) {
   if (typeof relative !== "string" || relative.length === 0 || path.isAbsolute(relative)) {
     return null;
   }
-  const base = path.resolve(baseDir);
+  let base;
+  try {
+    base = await realpath(baseDir);
+  } catch {
+    return null;
+  }
   const resolved = path.resolve(base, relative);
   if (resolved === base || !resolved.startsWith(base + path.sep)) return null;
-  return resolved;
+  let real;
+  try {
+    real = await realpath(resolved);
+  } catch {
+    return null;
+  }
+  if (real === base || !real.startsWith(base + path.sep)) return null;
+  return real;
 }
 
-async function fileExists(file) {
-  try {
-    await access(file);
-    return true;
-  } catch {
-    return false;
+function isValidPng(bytes) {
+  if (bytes.length < 45) return false;
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (signature.some((value, index) => bytes[index] !== value)) return false;
+  if (bytes.readUInt32BE(8) !== 13 || bytes.toString("ascii", 12, 16) !== "IHDR") return false;
+  if (bytes.readUInt32BE(16) === 0 || bytes.readUInt32BE(20) === 0) return false;
+  return (
+    bytes.readUInt32BE(bytes.length - 12) === 0 &&
+    bytes.toString("ascii", bytes.length - 8, bytes.length - 4) === "IEND"
+  );
+}
+
+function pageFileEntry(raw) {
+  if (typeof raw === "string" && raw.length > 0) {
+    return { name: raw, bytes: null, sha256: null };
   }
+  if (raw && typeof raw === "object") {
+    const name = typeof raw.name === "string" ? raw.name : raw.file;
+    if (typeof name === "string" && name.length > 0) {
+      return {
+        name,
+        bytes: Number.isInteger(raw.bytes) ? raw.bytes : null,
+        sha256: typeof raw.sha256 === "string" ? raw.sha256 : null,
+      };
+    }
+  }
+  return null;
+}
+
+async function validatePageFiles(runDir, files) {
+  const problems = [];
+  for (const raw of files) {
+    const entry = pageFileEntry(raw);
+    if (!entry) {
+      problems.push("页面截图条目无效");
+      continue;
+    }
+    const file = await resolveWithin(runDir, entry.name);
+    if (!file) {
+      problems.push(`页面截图缺失或未授权 ${entry.name}`);
+      continue;
+    }
+    let bytes;
+    try {
+      bytes = await readFile(file);
+    } catch {
+      problems.push(`页面截图不可用: ${entry.name}`);
+      continue;
+    }
+    if (!isValidPng(bytes)) {
+      problems.push(`页面截图不是有效 PNG: ${entry.name}`);
+      continue;
+    }
+    if (entry.bytes !== null && bytes.length !== entry.bytes) {
+      problems.push(`页面截图大小不符: ${entry.name}`);
+      continue;
+    }
+    if (entry.sha256 !== null && sha256Hex(bytes) !== entry.sha256) {
+      problems.push(`页面截图摘要不符: ${entry.name}`);
+    }
+  }
+  return problems;
 }
 
 function definedRows() {
@@ -40,8 +107,10 @@ async function readJson(file) {
 
 async function screenshotViewport(runDir) {
   for (const name of SCREENSHOTS) {
+    const file = await resolveWithin(runDir, name);
+    if (!file) continue;
     try {
-      const bytes = await readFile(path.join(runDir, name));
+      const bytes = await readFile(file);
       if (bytes.length < 24 || bytes.readUInt32BE(0) !== 0x89504e47) continue;
       return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
     } catch {
@@ -66,12 +135,14 @@ function repRelativeDir(result, rep) {
 const repKey = (rep) => `${rep.case_id}/${rep.row_id}#${rep.rep}`;
 
 async function inspectRun(runDir, pageChecks) {
-  const dir = path.resolve(runDir);
+  const dir = await realpath(path.resolve(runDir));
   const checks = [];
   const addCheck = (id, phase, ok, detail = null) => {
     checks.push({ id, phase, status: ok ? "PASS" : "FAIL", detail });
   };
-  const result = await readJson(path.join(dir, "result.json"));
+  const resultPath = await resolveWithin(dir, "result.json");
+  if (!resultPath) throw new Error("result.json 缺失或未授权");
+  const result = await readJson(resultPath);
   const readback = result.platform_readback ?? {};
   const readRun = readback.run ?? {};
   const readTrials = Array.isArray(readback.trials) ? readback.trials : [];
@@ -132,11 +203,12 @@ async function inspectRun(runDir, pageChecks) {
     JSON.stringify(summaryTotals ?? null),
   );
 
-  const requestExists = await fileExists(path.join(dir, "request.json"));
+  const requestPath = await resolveWithin(dir, "request.json");
+  const requestExists = Boolean(requestPath);
   addCheck("request_file", "post_seal", requestExists);
-  if (requestExists) {
+  if (requestPath) {
     try {
-      const request = await readJson(path.join(dir, "request.json"));
+      const request = await readJson(requestPath);
       const requestTask = request.approved_task ?? {};
       addCheck(
         "request_selection",
@@ -157,8 +229,8 @@ async function inspectRun(runDir, pageChecks) {
       addCheck("request_json", "post_seal", false, "request.json 无法解析");
     }
   }
-  const testReportExists = await fileExists(path.join(dir, "test.md"));
-  const analysisReportExists = await fileExists(path.join(dir, "analysis.md"));
+  const testReportExists = Boolean(await resolveWithin(dir, "test.md"));
+  const analysisReportExists = Boolean(await resolveWithin(dir, "analysis.md"));
   addCheck("report_files", "post_seal", testReportExists && analysisReportExists);
 
   const trials = [];
@@ -167,14 +239,16 @@ async function inspectRun(runDir, pageChecks) {
     const trialKey = repKey(rep);
     const trialMissing = [];
     const repRel = repRelativeDir(result, rep);
-    const repDir = resolveWithin(dir, repRel);
+    const repDir = await resolveWithin(dir, repRel);
     if (!repDir) {
       trialMissing.push(`${trialKey} 缺证：试验目录未授权 ${repRel}`);
     }
     let repResultOk = false;
     if (repDir) {
       try {
-        const repResult = await readJson(path.join(repDir, "result.json"));
+        const repResultPath = await resolveWithin(repDir, "result.json");
+        if (!repResultPath) throw new Error("rep result unavailable");
+        const repResult = await readJson(repResultPath);
         repResultOk =
           repResult.case_id === rep.case_id &&
           repResult.row_id === rep.row_id &&
@@ -193,7 +267,7 @@ async function inspectRun(runDir, pageChecks) {
 
     let indexItems = new Map();
     if (repDir) {
-      const indexPath = resolveWithin(repDir, rep.attachments_index);
+      const indexPath = await resolveWithin(repDir, rep.attachments_index);
       if (!indexPath) {
         trialMissing.push(`${trialKey} 缺证：附件索引路径未授权 ${rep.attachments_index}`);
       } else {
@@ -227,7 +301,7 @@ async function inspectRun(runDir, pageChecks) {
         status = "missing";
         reason ??= `附件索引无效: ${entry.attachment_ref}`;
       } else {
-        absolute = resolveWithin(repDir, item.file);
+        absolute = await resolveWithin(repDir, item.file);
         if (!absolute) {
           status = "missing";
           reason ??= `附件路径未授权: ${item.file}`;
@@ -284,12 +358,22 @@ async function inspectRun(runDir, pageChecks) {
     });
   }
   if (repsComplete(result.reps, readTrials)) {
-    addCheck("trial_verdicts", "sealed", readTrials.every((trial) => trial.verdict === "PASS"));
+    const notPassed = readTrials.filter((trial) => trial.verdict !== "PASS");
+    addCheck(
+      "trial_verdicts",
+      "sealed",
+      notPassed.length === 0,
+      notPassed.length
+        ? notPassed
+            .map((trial) => `${trial.case_id}/${trial.row_id}#${trial.rep}:${trial.verdict}`)
+            .join("、")
+        : null,
+    );
   }
 
   const screenshots = [];
   for (const name of SCREENSHOTS) {
-    if (await fileExists(path.join(dir, name))) screenshots.push(name);
+    if (await resolveWithin(dir, name)) screenshots.push(name);
   }
   const files = {
     result: "result.json",
@@ -404,21 +488,32 @@ export async function verifySelftest({ runDirs, pageChecks = [], outputDir = run
     missing,
   };
 
-  const pageCheckItems = runs.map((run) => {
+  const pageCheckItems = [];
+  for (const [index, run] of runs.entries()) {
     const supplied = pageChecks.find(
       (item) => item.run_id === run.run_id || item.local_run_id === run.local_run_id,
     );
-    return {
+    const files = supplied?.files ?? [];
+    let status = supplied?.status ?? "missing";
+    let failure = supplied?.failure ?? null;
+    if (supplied && status === "PASS") {
+      const problems = await validatePageFiles(runDirs[index], files);
+      if (problems.length > 0) {
+        status = "FAIL";
+        failure = { step: "screenshot-evidence", message: problems.join("；") };
+      }
+    }
+    pageCheckItems.push({
       run_id: run.run_id,
       local_run_id: run.local_run_id,
       scope: run.scope,
-      status: supplied?.status ?? "missing",
-      failure: supplied?.failure ?? null,
+      status,
+      failure,
       viewport: run.viewport,
       browser_version: run.browser_version,
-      files: supplied?.files ?? [],
-    };
-  });
+      files,
+    });
+  }
   const pagesPass =
     pageCheckItems.length === runs.length &&
     pageCheckItems.every((item) => item.status === "PASS");
