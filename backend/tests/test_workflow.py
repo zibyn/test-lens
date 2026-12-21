@@ -4,6 +4,7 @@ import hashlib
 import json
 from typing import Any
 
+import pytest
 from conftest import (
     create_build,
     create_environment,
@@ -920,6 +921,14 @@ async def test_external_task_rejects_invalid_source(client: AsyncClient) -> None
         assert resp.status_code == 422, resp.text
         return resp.json()
 
+    legacy = copy.deepcopy(base_body)
+    observation = legacy["observations"][0]
+    del observation["evidence"]
+    observation["facts"] = {"before": {"count": 0, "extra": 1}, "after": {"count": 1}}
+    err = await reject(legacy, "invalid-legacy-01")
+    assert err["code"] == "VALIDATION_ERROR"
+    assert err["field"] == "observations[0].evidence"
+
     undeclared_source = copy.deepcopy(base_body)
     undeclared_source["observations"][0]["evidence"][0]["source"] = "payments"
     err = await reject(undeclared_source, "invalid-source-01")
@@ -973,6 +982,62 @@ async def test_external_task_rejects_invalid_source(client: AsyncClient) -> None
     )
     assert good.status_code == 202, good.text
     assert good.json()["state"] == "FINISHED"
+
+
+@pytest.mark.parametrize(("block", "expected"), [(False, "INCOMPLETE"), (True, "BLOCKED")])
+async def test_mixed_failure_and_unknown_gates(
+    client: AsyncClient, block: bool, expected: str
+) -> None:
+    await create_system(client, "checkout")
+    build = await create_build(client, "checkout", "v1")
+    spec = _external_refund_spec()
+    case = spec["cases"][0]
+    case["rows"] = case["rows"][:1]
+    case["checks"][0]["block"] = block
+    await save_suite(client, "refund", spec)
+
+    async def import_run(label: str, evidence: list[dict[str, Any]]) -> str:
+        response = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "checkout",
+                "build_id": build["id"],
+                "suite": {"id": "refund", "version": 1},
+                "repeats": 1,
+                "selection": {"kind": "all"},
+                "source_label": label,
+                "observations": [
+                    {"case_id": "refund", "row_id": "ok", "rep": 1, "evidence": evidence}
+                ],
+            },
+            headers={"Idempotency-Key": f"refund-{label}"},
+        )
+        assert response.status_code == 202, response.text
+        return response.json()["id"]
+
+    mixed = await import_run("mixed", [_evidence("before", 1, "ord-1", 1)])
+    clean = await import_run(
+        "clean", [_evidence("before", 1, "ord-1", 0), _evidence("after", 2, "ord-1", 1)]
+    )
+    totals = (await client.get(f"/api/v1/runs/{mixed}/summary")).json()["totals"]
+    assert totals["failed"] == 1 and totals["unknown"] == 0
+    gate = (await client.get(f"/api/v1/runs/{mixed}/gate-decision")).json()
+    assert gate["decision"] == expected
+    analysis = await client.get(f"/api/v1/runs/{mixed}/reports/analysis")
+    assert "存在未验证项：`refund`/`ok`#1" in analysis.text
+
+    for candidate, baseline, decision in ((clean, mixed, "INCOMPLETE"), (mixed, clean, expected)):
+        compared = await client.post(
+            f"/api/v1/runs/{candidate}/comparisons", json={"basis_run_id": baseline}
+        )
+        assert compared.status_code == 200, compared.text
+        body = compared.json()
+        assert body["sealed_decision"]["decision"] == ("CLEAR" if candidate == clean else expected)
+        assert {entry["status"] for entry in body["comparison"]["rule_evidence"]} == {
+            "FAIL",
+            "UNKNOWN",
+        }
+        assert body["comparison_decision"]["decision"] == decision
 
 
 async def test_observation_evidence_is_bounded(client: AsyncClient) -> None:
@@ -1069,7 +1134,7 @@ def _repeat_observations(
                     "row_id": "row",
                     "rep": rep,
                     "source_id": f"missing-{label}-{rep}",
-                    "facts": {},
+                    "evidence": [],
                 }
             )
             continue
