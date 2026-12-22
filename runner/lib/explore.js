@@ -11,6 +11,7 @@ import {
   executeAction,
   executorInfo,
   launchChromium,
+  pageSensitivity,
   snapshotPage,
   stopSession,
   takeSessionViolation,
@@ -101,6 +102,25 @@ function pathOf(url) {
 function clip(text, max = 300) {
   const value = redactText(String(text ?? ""), max);
   return value.length > max ? value.slice(0, max) : value;
+}
+
+const HOSTED_ROLES = new Set(["button", "link", "summary", "checkbox", "radio", "tab", "menuitem"]);
+const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+function stableLocator(element) {
+  if (element && typeof element.testid === "string" && TESTID_PATTERN.test(element.testid)) {
+    return { testid: element.testid };
+  }
+  if (
+    element &&
+    typeof element.role === "string" &&
+    HOSTED_ROLES.has(element.role) &&
+    typeof element.label === "string" &&
+    element.label.trim().length > 0
+  ) {
+    return { role: element.role, name: element.label.trim().slice(0, 120) };
+  }
+  return null;
 }
 
 function buildPrompt({ goal, policy, usage, snapshot, previousFeedback }) {
@@ -195,8 +215,14 @@ export async function runExploration(request, options = {}) {
     return entry;
   };
 
+  const LOGIN_MESSAGE = "疑似登录或敏感页面，暂不支持自动处理（待后续登录接管功能开放）";
+
   const captureShot = async (page, ref) => {
     try {
+      const sensitivity = page ? await pageSensitivity(page) : { sensitive: false };
+      if (sensitivity.sensitive) {
+        return { ref: null, missingReason: LOGIN_MESSAGE };
+      }
       const buffer = await captureScreenshot(page);
       await attachments.addBuffer(ref, buffer, { mediaType: "image/png", extension: "png" });
       return { ref, missingReason: null };
@@ -206,9 +232,10 @@ export async function runExploration(request, options = {}) {
     }
   };
 
-  const recordStopEvidence = async (page, action, stopReason, code, detail) => {
+  const recordStopEvidence = async (page, action, stopReason, code, detail, { allowCapture = true } = {}) => {
     let shot = { ref: null, missingReason: null };
-    if (page) shot = await captureShot(page, `shot-stop-${evidence.length + 1}`);
+    if (page && allowCapture) shot = await captureShot(page, `shot-stop-${evidence.length + 1}`);
+    else if (page && !allowCapture) shot = { ref: null, missingReason: LOGIN_MESSAGE };
     const object = (() => {
       try {
         return pathOf(page ? page.url() : validated.url).slice(0, 256);
@@ -290,6 +317,21 @@ export async function runExploration(request, options = {}) {
           initialOutcome.detail,
         );
       } else {
+        const initialSensitivity = await pageSensitivity(page);
+        if (initialSensitivity.sensitive) {
+          result.status = "stopped";
+          result.stop_reason = STOP_REASONS.LOGIN_REQUIRED;
+          result.stop_detail = "SENSITIVE_PAGE";
+          addMissing(LOGIN_MESSAGE);
+          await recordStopEvidence(
+            page,
+            initialAction,
+            result.stop_reason,
+            result.stop_detail,
+            LOGIN_MESSAGE,
+            { allowCapture: false },
+          );
+        } else {
         const shot = await captureShot(page, "shot-001");
         const currentPath = pathOf(page.url());
         addEvidence({
@@ -319,6 +361,22 @@ export async function runExploration(request, options = {}) {
             break;
           }
           if (await stopForViolation()) break;
+          const sensitiveNow = await pageSensitivity(page);
+          if (sensitiveNow.sensitive) {
+            result.status = "stopped";
+            result.stop_reason = STOP_REASONS.LOGIN_REQUIRED;
+            result.stop_detail = "SENSITIVE_PAGE";
+            addMissing(LOGIN_MESSAGE);
+            await recordStopEvidence(
+              page,
+              null,
+              result.stop_reason,
+              result.stop_detail,
+              LOGIN_MESSAGE,
+              { allowCapture: false },
+            );
+            break;
+          }
           usage.elapsedMs = Date.now() - startedMs;
           const modelBudget = checkBudget(policy, usage, "model");
           if (!modelBudget.allowed) {
@@ -398,7 +456,14 @@ export async function runExploration(request, options = {}) {
               kind === "auth" || kind === "unavailable"
                 ? STOP_REASONS.MODEL_UNAVAILABLE
                 : STOP_REASONS.MODEL_ERROR;
-            result.stop_detail = kind;
+            result.stop_detail =
+              kind === "auth"
+                ? "MODEL_AUTH_FAILED"
+                : kind === "unavailable"
+                  ? "MODEL_UNAVAILABLE"
+                  : kind === "timeout"
+                    ? "MODEL_TIMEOUT"
+                    : "MODEL_HTTP_ERROR";
             addMissing(`模型调用未完成: ${clip(error.message, 300)}`);
             await recordStopEvidence(
               page,
@@ -413,9 +478,18 @@ export async function runExploration(request, options = {}) {
           if (await stopForViolation()) break;
           const parsed = parseActionText(modelResponse.text);
           if (!parsed) {
-            previousFeedback = "输出不是有效 JSON 动作对象，请只输出一个 JSON 对象。";
-            addMissing("模型输出无法解析为动作 JSON");
-            continue;
+            result.status = "error";
+            result.stop_reason = STOP_REASONS.MODEL_ERROR;
+            result.stop_detail = "MODEL_INVALID_FORMAT";
+            addMissing("模型输出无法解析为动作 JSON（格式错误）");
+            await recordStopEvidence(
+              page,
+              null,
+              result.stop_reason,
+              result.stop_detail,
+              "模型输出格式错误",
+            );
+            break;
           }
           const actionName = parsed.action || parsed.type;
           let action = null;
@@ -481,6 +555,7 @@ export async function runExploration(request, options = {}) {
               href: element.href,
               viewSafe: element.viewSafe,
               sensitive: element.sensitive,
+              locator: stableLocator(element),
             };
           } else {
             previousFeedback = `未知动作 ${String(actionName)}，只允许 navigate、click、finish。`;
@@ -502,17 +577,37 @@ export async function runExploration(request, options = {}) {
             );
             break;
           }
+          const postActionSensitivity = await pageSensitivity(page);
+          if (postActionSensitivity.sensitive) {
+            result.status = "stopped";
+            result.stop_reason = STOP_REASONS.LOGIN_REQUIRED;
+            result.stop_detail = "SENSITIVE_PAGE";
+            addMissing(LOGIN_MESSAGE);
+            await recordStopEvidence(
+              page,
+              action,
+              result.stop_reason,
+              result.stop_detail,
+              LOGIN_MESSAGE,
+              { allowCapture: false },
+            );
+            break;
+          }
           const currentPath = pathOf(page.url());
           const target = action.type === "navigate" ? pathOf(action.url) : clip(action.label, 120);
           const shot = await captureShot(page, `shot-${evidence.length + 1}`);
+          const actionFacts = {
+            action: action.type,
+            target: clip(target, 200),
+            path: currentPath,
+          };
+          if (action.type === "click" && action.locator) {
+            actionFacts.locator = action.locator;
+          }
           addEvidence({
             source: "ui",
             object: currentPath.slice(0, 256),
-            facts: {
-              action: action.type,
-              target: clip(target, 200),
-              path: currentPath,
-            },
+            facts: actionFacts,
             attachmentRef: shot.ref,
             missingReason: shot.missingReason,
           });
@@ -525,6 +620,7 @@ export async function runExploration(request, options = {}) {
             attachment_ref: shot.ref,
           });
           previousFeedback = `已执行 ${action.type}，当前页面 ${currentPath}`;
+        }
         }
       }
       }

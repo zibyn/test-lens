@@ -63,8 +63,9 @@ async def _clean_state() -> AsyncIterator[None]:
                 "TRUNCATE TABLE sessions, users, finding_retests, findings, reports, "
                 "comparisons, summaries, trial_results, observations, artifacts, "
                 "browser_sessions, attempts, trials, runs, suite_drafts, suite_versions, "
-                "suites, environments, builds, systems, exploration_requests, explorations "
-                "RESTART IDENTITY CASCADE"
+                "suites, environments, builds, systems, exploration_browser_sessions, "
+                "exploration_artifacts, exploration_executions, exploration_requests, "
+                "explorations RESTART IDENTITY CASCADE"
             )
         )
     redis = Redis.from_url(settings.redis_url)

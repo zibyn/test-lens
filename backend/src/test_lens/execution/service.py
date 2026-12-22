@@ -1202,6 +1202,8 @@ class ArtifactContent:
 
 
 async def get_artifact_content(artifact_id: str, principal: Principal) -> ArtifactContent:
+    from test_lens.exploration.models import ExplorationArtifactModel, ExplorationRequestModel
+
     async with async_session_factory() as session:
         artifact = await session.get(ArtifactModel, artifact_id)
         if artifact is not None:
@@ -1209,6 +1211,16 @@ async def get_artifact_content(artifact_id: str, principal: Principal) -> Artifa
             run = await session.get(RunModel, trial.run_id) if trial is not None else None
             if run is None or not visible_to(run.owner_user_id, principal.user_id):
                 artifact = None
+        if artifact is None:
+            exploration_artifact = await session.get(ExplorationArtifactModel, artifact_id)
+            if exploration_artifact is not None:
+                request = await session.get(
+                    ExplorationRequestModel, exploration_artifact.request_id
+                )
+                if request is None or not visible_to(request.owner_user_id, principal.user_id):
+                    exploration_artifact = None
+                else:
+                    artifact = exploration_artifact
     if artifact is None:
         raise ApiError(404, "NOT_FOUND", "附件不存在")
     retention_ms = max(0, settings.evidence_retention_days) * 24 * 60 * 60 * 1000

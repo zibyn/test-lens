@@ -50,7 +50,9 @@ import {
   executeHostedAction,
   launchChromium,
   PLAYWRIGHT_VERSION,
+  snapshotHostedPage,
   stopSession,
+  takeSessionViolation,
 } from "../lib/browser.js";
 import { redactText } from "../lib/evidence.js";
 import { normalizeHostedPolicy, validateHostedAction } from "../lib/policy.js";
@@ -415,6 +417,69 @@ export async function startHostedExecutor({
           code: "ACTION_FAILED",
           detail: sanitize(error?.message || String(error), secrets),
           durationMs: 0,
+        };
+      }
+      if (session.stopping || session.stopped) {
+        sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+        return;
+      }
+      sendJson(res, 200, {
+        session_id: session.id,
+        task_id: session.taskId,
+        epoch: session.epoch,
+        seq: session.seq,
+        deadline_ms: session.deadlineMs,
+        lease_until_ms: session.leaseUntilMs,
+        result,
+      });
+      return;
+    }
+    const observeMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/observe$/);
+    if (req.method === "POST" && observeMatch) {
+      const body = await readJsonBody(req);
+      const session = activeSession;
+      if (!session || session.id !== observeMatch[1] || session.stopped) {
+        sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
+        return;
+      }
+      if (session.taskId !== body.task_id || session.epoch !== body.epoch) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "任务或代次冲突" });
+        return;
+      }
+      if (session.stopping) {
+        sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+        return;
+      }
+      const now = Date.now();
+      if (now >= session.deadlineMs) {
+        await stopActive(session, "deadline");
+        sendJson(res, 410, { code: "SESSION_EXPIRED", message: "会话已到达截止时间" });
+        return;
+      }
+      if (now >= session.leaseUntilMs) {
+        await stopActive(session, "lease_expired");
+        sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
+        return;
+      }
+      session.seq += 1;
+      session.usage.elapsedMs = Date.now() - session.startedMs;
+      let result;
+      try {
+        result = await snapshotHostedPage(session.session.page, session.policy);
+        const violation = takeSessionViolation(session.session);
+        if (violation) {
+          result = {
+            ok: false,
+            code: violation.code,
+            stop_reason: violation.stop_reason,
+            reason: violation.detail,
+          };
+        }
+      } catch (error) {
+        result = {
+          ok: false,
+          code: "SNAPSHOT_FAILED",
+          reason: sanitize(error?.message || String(error), secrets),
         };
       }
       if (session.stopping || session.stopped) {

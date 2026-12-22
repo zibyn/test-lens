@@ -1350,6 +1350,92 @@
         }
       }
     },
+    "/api/v1/exploration-requests/{request_id}/start": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Start Exploration Request",
+        "operationId": "start_exploration_request_api_v1_exploration_requests__request_id__start_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exploration-requests/{request_id}/cancel": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Cancel Exploration Request",
+        "operationId": "cancel_exploration_request_api_v1_exploration_requests__request_id__cancel_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/explorations": {
       "post": {
         "tags": [
@@ -3947,6 +4033,20 @@
             "type": "array",
             "title": "Missing Evidence"
           },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationArtifact"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          },
+          "safe_actions": {
+            "items": {
+              "$ref": "#/components/schemas/SafeAction"
+            },
+            "type": "array",
+            "title": "Safe Actions"
+          },
           "reviews": {
             "items": {
               "$ref": "#/components/schemas/ExplorationReview"
@@ -3973,6 +4073,54 @@
           "created_ms"
         ],
         "title": "Exploration"
+      },
+      "ExplorationArtifact": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "step_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Step Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Epoch"
+          },
+          "media_type": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Media Type"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256"
+          },
+          "bytes": {
+            "type": "integer",
+            "maximum": 10485760.0,
+            "minimum": 0.0,
+            "title": "Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "step_id",
+          "epoch",
+          "media_type",
+          "sha256",
+          "bytes"
+        ],
+        "title": "ExplorationArtifact"
       },
       "ExplorationBudget": {
         "properties": {
@@ -4003,6 +4151,145 @@
           "max_duration_ms"
         ],
         "title": "ExplorationBudget"
+      },
+      "ExplorationExecution": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Request Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ExplorationExecutionState"
+          },
+          "epoch": {
+            "type": "integer",
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Epoch"
+          },
+          "lease_until_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease Until Ms"
+          },
+          "dispatched_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dispatched Ms"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/ExplorationProgress"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "executor_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executor Version"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
+          "stop_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Detail"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "started_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started Ms"
+          },
+          "ended_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "state",
+          "epoch",
+          "lease_until_ms",
+          "dispatched_ms",
+          "progress",
+          "created_ms",
+          "started_ms",
+          "ended_ms"
+        ],
+        "title": "ExplorationExecution"
+      },
+      "ExplorationExecutionState": {
+        "type": "string",
+        "enum": [
+          "QUEUED",
+          "RUNNING",
+          "CANCELLING",
+          "FINISHED",
+          "CANCELLED"
+        ],
+        "title": "ExplorationExecutionState"
       },
       "ExplorationList": {
         "properties": {
@@ -4105,6 +4392,41 @@
         ],
         "title": "ExplorationListItem"
       },
+      "ExplorationProgress": {
+        "properties": {
+          "steps": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Steps"
+          },
+          "model_calls": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Model Calls"
+          },
+          "last_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "steps",
+          "model_calls"
+        ],
+        "title": "ExplorationProgress"
+      },
       "ExplorationRequest": {
         "properties": {
           "id": {
@@ -4142,6 +4464,31 @@
             ],
             "title": "Target Id"
           },
+          "retry_of_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Of Request Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExplorationRequestStatus"
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationExecution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "result": {
             "anyOf": [
               {
@@ -4166,6 +4513,7 @@
           "goal",
           "authorized_origins",
           "budget",
+          "status",
           "created_ms"
         ],
         "title": "ExplorationRequest"
@@ -4228,6 +4576,17 @@
           "created_ms"
         ],
         "title": "ExplorationRequestResult"
+      },
+      "ExplorationRequestStatus": {
+        "type": "string",
+        "enum": [
+          "SAVED",
+          "QUEUED",
+          "RUNNING",
+          "STOPPED",
+          "RESULT"
+        ],
+        "title": "ExplorationRequestStatus"
       },
       "ExplorationReview": {
         "properties": {
@@ -5944,6 +6303,105 @@
         ],
         "title": "RunState"
       },
+      "SafeAction": {
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "open",
+              "click",
+              "read"
+            ],
+            "title": "Action"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SafeLocator"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step",
+          "action"
+        ],
+        "title": "SafeAction"
+      },
+      "SafeLocator": {
+        "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "button",
+                  "link",
+                  "summary",
+                  "checkbox",
+                  "radio",
+                  "tab",
+                  "menuitem"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "testid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Testid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SafeLocator"
+      },
       "SaveExploration": {
         "properties": {
           "url": {
@@ -6043,6 +6501,18 @@
               }
             ],
             "title": "Target Id"
+          },
+          "retry_of_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Of Request Id"
           }
         },
         "additionalProperties": false,

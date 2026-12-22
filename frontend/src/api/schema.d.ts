@@ -286,6 +286,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/exploration-requests/{request_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Exploration Request */
+        post: operations["start_exploration_request_api_v1_exploration_requests__request_id__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exploration-requests/{request_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Exploration Request */
+        post: operations["cancel_exploration_request_api_v1_exploration_requests__request_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/explorations": {
         parameters: {
             query?: never;
@@ -1129,10 +1163,29 @@ export interface components {
             steps: components["schemas"]["Evidence"][];
             /** Missing Evidence */
             missing_evidence: string[];
+            /** Artifacts */
+            artifacts?: components["schemas"]["ExplorationArtifact"][];
+            /** Safe Actions */
+            safe_actions?: components["schemas"]["SafeAction"][];
             /** Reviews */
             reviews?: components["schemas"]["ExplorationReview"][];
             /** Created Ms */
             created_ms: number;
+        };
+        /** ExplorationArtifact */
+        ExplorationArtifact: {
+            /** Id */
+            id: string;
+            /** Step Id */
+            step_id: string;
+            /** Epoch */
+            epoch: number;
+            /** Media Type */
+            media_type: string;
+            /** Sha256 */
+            sha256: string;
+            /** Bytes */
+            bytes: number;
         };
         /** ExplorationBudget */
         ExplorationBudget: {
@@ -1143,6 +1196,38 @@ export interface components {
             /** Max Duration Ms */
             max_duration_ms: number;
         };
+        /** ExplorationExecution */
+        ExplorationExecution: {
+            /** Request Id */
+            request_id: string;
+            state: components["schemas"]["ExplorationExecutionState"];
+            /** Epoch */
+            epoch: number;
+            /** Lease Until Ms */
+            lease_until_ms: number | null;
+            /** Dispatched Ms */
+            dispatched_ms: number | null;
+            progress: components["schemas"]["ExplorationProgress"];
+            /** Model Version */
+            model_version?: string | null;
+            /** Executor Version */
+            executor_version?: string | null;
+            /** Stop Reason */
+            stop_reason?: string | null;
+            /** Stop Detail */
+            stop_detail?: string | null;
+            /** Created Ms */
+            created_ms: number;
+            /** Started Ms */
+            started_ms: number | null;
+            /** Ended Ms */
+            ended_ms: number | null;
+        };
+        /**
+         * ExplorationExecutionState
+         * @enum {string}
+         */
+        ExplorationExecutionState: "QUEUED" | "RUNNING" | "CANCELLING" | "FINISHED" | "CANCELLED";
         /** ExplorationList */
         ExplorationList: {
             /** Items */
@@ -1172,6 +1257,15 @@ export interface components {
             /** Created Ms */
             created_ms: number;
         };
+        /** ExplorationProgress */
+        ExplorationProgress: {
+            /** Steps */
+            steps: number;
+            /** Model Calls */
+            model_calls: number;
+            /** Last Action */
+            last_action?: string | null;
+        };
         /** ExplorationRequest */
         ExplorationRequest: {
             /** Id */
@@ -1185,6 +1279,10 @@ export interface components {
             budget: components["schemas"]["ExplorationBudget"];
             /** Target Id */
             target_id?: string | null;
+            /** Retry Of Request Id */
+            retry_of_request_id?: string | null;
+            status: components["schemas"]["ExplorationRequestStatus"];
+            execution?: components["schemas"]["ExplorationExecution"] | null;
             result?: components["schemas"]["ExplorationRequestResult"] | null;
             /** Created Ms */
             created_ms: number;
@@ -1206,6 +1304,11 @@ export interface components {
             /** Created Ms */
             created_ms: number;
         };
+        /**
+         * ExplorationRequestStatus
+         * @enum {string}
+         */
+        ExplorationRequestStatus: "SAVED" | "QUEUED" | "RUNNING" | "STOPPED" | "RESULT";
         /** ExplorationReview */
         ExplorationReview: {
             /** Id */
@@ -1697,6 +1800,28 @@ export interface components {
          * @enum {string}
          */
         RunState: "QUEUED" | "RUNNING" | "CANCELLING" | "FINISHED" | "CANCELLED";
+        /** SafeAction */
+        SafeAction: {
+            /** Step */
+            step: number;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "open" | "click" | "read";
+            /** Path */
+            path?: string | null;
+            locator?: components["schemas"]["SafeLocator"] | null;
+        };
+        /** SafeLocator */
+        SafeLocator: {
+            /** Role */
+            role?: ("button" | "link" | "summary" | "checkbox" | "radio" | "tab" | "menuitem") | null;
+            /** Name */
+            name?: string | null;
+            /** Testid */
+            testid?: string | null;
+        };
         /** SaveExploration */
         SaveExploration: {
             /** Url */
@@ -1723,6 +1848,8 @@ export interface components {
             budget: components["schemas"]["ExplorationBudget"];
             /** Target Id */
             target_id?: string | null;
+            /** Retry Of Request Id */
+            retry_of_request_id?: string | null;
         };
         /** SaveExplorationReview */
         SaveExplorationReview: {
@@ -2932,6 +3059,68 @@ export interface operations {
         };
     };
     get_exploration_request_api_v1_exploration_requests__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    start_exploration_request_api_v1_exploration_requests__request_id__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    cancel_exploration_request_api_v1_exploration_requests__request_id__cancel_post: {
         parameters: {
             query?: never;
             header?: never;

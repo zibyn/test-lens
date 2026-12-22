@@ -9,6 +9,7 @@ export const STOP_REASONS = Object.freeze({
   MODEL_ERROR: "MODEL_ERROR",
   EVIDENCE_SOURCE_UNAVAILABLE: "EVIDENCE_SOURCE_UNAVAILABLE",
   CANCELLED: "CANCELLED",
+  LOGIN_REQUIRED: "LOGIN_REQUIRED",
   EXECUTION_ERROR: "EXECUTION_ERROR",
 });
 
@@ -283,8 +284,8 @@ function normalizeCapturePolicy(raw) {
   };
 }
 
-const HOSTED_ROLES = new Set(["button", "link", "summary", "checkbox", "radio", "tab", "menuitem"]);
-const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+export const HOSTED_ROLES = new Set(["button", "link", "summary", "checkbox", "radio", "tab", "menuitem"]);
+export const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
 function normalizeOriginList(raw, label) {
   if (raw === undefined) return [];
@@ -354,7 +355,7 @@ function hasControlChars(value) {
   return /[\u0000-\u001f\u007f]/.test(value);
 }
 
-function validateHostedTarget(target) {
+export function validateHostedTarget(target) {
   if (!target || typeof target !== "object" || Array.isArray(target)) {
     return { ok: false, detail: "动作目标必须是对象" };
   }

@@ -19,10 +19,13 @@ import {
 } from "./evidence.js";
 import {
   authorizeAction,
+  HOSTED_ROLES,
   networkAllowed,
   originAllowed,
   resolvedAddressAllowed,
   STOP_REASONS,
+  TESTID_PATTERN,
+  validateHostedTarget,
 } from "./policy.js";
 
 const require = createRequire(import.meta.url);
@@ -241,7 +244,12 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
       upstreamRes.pipe(res);
     });
     upstream.on("error", () => {
-      if (!res.headersSent) res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+      if (!res.headersSent) {
+        res.writeHead(502, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "X-Test-Lens-Upstream-Error": "1",
+        });
+      }
       res.end("upstream error");
     });
     req.pipe(upstream);
@@ -514,6 +522,45 @@ function classifyControl(element) {
   return { sensitive: false, viewSafe };
 }
 
+const HOSTED_LOGIN_PATH_PATTERN = /(^|\/)(login|signin|sign-in|auth)(\/|$)/i;
+
+export async function pageSensitivity(page) {
+  let current = "";
+  try {
+    current = page.url();
+  } catch {
+    current = "";
+  }
+  let pathname = "/";
+  try {
+    pathname = current ? new URL(current).pathname || "/" : "/";
+  } catch {
+    pathname = "/";
+  }
+  let hasPassword = false;
+  let uncertain = false;
+  try {
+    hasPassword = await page.evaluate(() => {
+      const visible = (el) => {
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") return false;
+        if (Number(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+      return Array.from(
+        document.querySelectorAll('input[type="password"], input[autocomplete="current-password"]'),
+      ).some(visible);
+    });
+  } catch {
+    uncertain = true;
+  }
+  if (hasPassword || HOSTED_LOGIN_PATH_PATTERN.test(pathname)) {
+    return { sensitive: true, code: "SENSITIVE_PAGE", reason: "疑似登录或敏感页面" };
+  }
+  return { sensitive: false, uncertain };
+}
+
 export async function snapshotPage(page) {
   const raw = await page.evaluate(() => {
     document.querySelectorAll("[data-testlens-id]").forEach((el) => {
@@ -597,10 +644,17 @@ export async function snapshotPage(page) {
       }
     }
     const classification = classifyControl(element);
+    let role = null;
+    if (element.tag === "a" && element.href) role = "link";
+    else if (element.tag === "button") role = "button";
+    else if (element.tag === "summary") role = "summary";
+    else if (element.tag === "input" && element.input_type === "checkbox") role = "checkbox";
+    else if (element.tag === "input" && element.input_type === "radio") role = "radio";
     return {
       index,
       selector: `[data-testlens-id="${element.id}"]`,
       tag: element.tag,
+      role,
       input_type: element.input_type,
       label: element.label,
       href: element.href,
@@ -671,7 +725,13 @@ export async function executeAction(session, policy, usage, action) {
   if (grantActive && session.networkState) session.networkState.writeGrantActive = true;
   try {
     if (action.type === "navigate") {
-      await page.goto(action.url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+      const response = await page.goto(action.url, {
+        waitUntil: "domcontentloaded",
+        timeout: 15_000,
+      });
+      if (response && response.headers()["x-test-lens-upstream-error"] === "1") {
+        throw new Error("目标站点不可达");
+      }
     } else if (action.type === "click" || action.type === "submit") {
       const locator = page.locator(action.selector).first();
       await locator.waitFor({ state: "visible", timeout: 5_000 });
@@ -820,14 +880,10 @@ const HOSTED_MASK_SELECTOR = [
 ].join(", ");
 const LOGIN_PATH_PATTERN = /(^|\/)(login|signin|sign-in|auth)(\/|$)/i;
 
-export async function captureHostedScreenshot(page, policy) {
-  const capture = policy?.capture;
-  if (!capture || typeof capture.region !== "string" || !capture.region) {
-    return missingScreenshot("CAPTURE_NOT_CONFIGURED", "站点未配置可采集区域，未保存截图");
-  }
+export async function hostedPageSensitivity(page, policy) {
   const current = page.url();
   if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
-    return missingScreenshot("PAGE_NOT_ALLOWED", "当前页面不在授权采集范围，未保存截图");
+    return { allowed: false, sensitive: false, pathname: null, uncertain: false };
   }
   let pageState;
   try {
@@ -845,27 +901,183 @@ export async function captureHostedScreenshot(page, policy) {
       const hasConfigured = selectors.some((selector) =>
         Array.from(document.querySelectorAll(selector)).some(visible),
       );
-      return {
-        pathname: location.pathname,
-        hasPassword,
-        hasConfigured,
-      };
-    }, capture.sensitive_page_selectors || []);
+      return { pathname: location.pathname, hasPassword, hasConfigured };
+    }, policy?.capture?.sensitive_page_selectors || []);
   } catch {
-    return missingScreenshot("CAPTURE_FAILED", "无法确认页面安全状态，未保存截图");
+    return { allowed: true, sensitive: false, pathname: null, uncertain: true };
   }
   let pathname = pageState.pathname || "/";
   try {
     pathname = new URL(current).pathname || "/";
   } catch {
+    return { allowed: false, sensitive: false, pathname: null, uncertain: false };
+  }
+  if (pageState.hasPassword || pageState.hasConfigured || LOGIN_PATH_PATTERN.test(pathname)) {
+    return {
+      allowed: true,
+      sensitive: true,
+      pathname,
+      uncertain: false,
+      code: "SENSITIVE_PAGE",
+      reason: "疑似登录或敏感页面，未保存截图",
+    };
+  }
+  return { allowed: true, sensitive: false, pathname, uncertain: false };
+}
+
+export async function snapshotHostedPage(page, policy) {
+  const current = page.url();
+  if (!current || current === "about:blank") {
+    return { ok: false, code: "NOT_OPENED", reason: "页面尚未打开" };
+  }
+  if (!networkAllowed(policy, current, "GET")) {
+    return {
+      ok: false,
+      code: originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      reason: `当前页面不在授权范围: ${sanitizeUrlForEvidence(current)}`,
+    };
+  }
+  const sensitivity = await hostedPageSensitivity(page, policy);
+  if (!sensitivity.allowed) {
+    return { ok: false, code: "PAGE_NOT_ALLOWED", reason: "当前页面不在授权采集范围" };
+  }
+  if (sensitivity.sensitive) {
+    return {
+      ok: true,
+      sensitive: true,
+      code: "SENSITIVE_PAGE",
+      reason: "疑似登录或敏感页面，未采集页面内容",
+    };
+  }
+  let raw;
+  try {
+    raw = await page.evaluate(() => {
+      const selector =
+        'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [data-testid]';
+      const nodes = Array.from(document.querySelectorAll(selector));
+      const elements = [];
+      for (const el of nodes) {
+        if (elements.length >= 80) break;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (style.display === "none" || style.visibility === "hidden") continue;
+        if (el.closest("[hidden]")) continue;
+        const tag = el.tagName.toLowerCase();
+        const inputType =
+          tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : null;
+        let label = el.getAttribute("aria-label") || "";
+        if (!label) {
+          if (tag === "input" && ["submit", "button", "reset"].includes(inputType)) {
+            label = el.value || "";
+          } else if (tag === "input" || tag === "textarea" || tag === "select") {
+            label = el.getAttribute("placeholder") || el.getAttribute("name") || inputType || "";
+          } else {
+            label = (el.innerText || el.textContent || "").trim();
+          }
+        }
+        label = label.replace(/\s+/g, " ").trim().slice(0, 120);
+        let href = null;
+        const rawHref = el.getAttribute("href");
+        if (rawHref) {
+          try {
+            href = new URL(rawHref, location.href).href;
+          } catch {
+            href = rawHref;
+          }
+        }
+        elements.push({
+          tag,
+          role: el.getAttribute("role"),
+          type_attr: el.getAttribute("type"),
+          input_type: inputType,
+          label,
+          href,
+          disabled: Boolean(el.disabled) || el.getAttribute("aria-disabled") === "true",
+          policy: el.dataset.policy || null,
+          sensitive_attr: el.hasAttribute("data-sensitive"),
+          in_form: Boolean(el.form),
+          testid: el.dataset.testid || el.getAttribute("data-testid") || null,
+        });
+      }
+      return {
+        path: location.pathname,
+        title: document.title || "",
+        text: document.body ? document.body.innerText || "" : "",
+        elements,
+      };
+    });
+  } catch {
+    return { ok: false, code: "SNAPSHOT_FAILED", reason: "无法读取页面内容" };
+  }
+  const elements = [];
+  for (const element of raw.elements) {
+    let hrefPath = null;
+    if (element.href) {
+      try {
+        const parsed = new URL(element.href);
+        hrefPath = `${parsed.pathname}${parsed.search ? "?[redacted]" : ""}`;
+      } catch {
+        hrefPath = null;
+      }
+    }
+    let role = element.role && HOSTED_ROLES.has(element.role) ? element.role : null;
+    if (!role) {
+      if (element.tag === "a" && element.href) role = "link";
+      else if (element.tag === "button") role = "button";
+      else if (element.tag === "summary") role = "summary";
+      else if (element.tag === "input" && element.input_type === "checkbox") role = "checkbox";
+      else if (element.tag === "input" && element.input_type === "radio") role = "radio";
+    }
+    let target = null;
+    if (typeof element.testid === "string" && TESTID_PATTERN.test(element.testid)) {
+      target = { testid: element.testid };
+    } else if (role) {
+      const checked = validateHostedTarget({ role, name: element.label });
+      if (checked.ok) target = checked.target;
+    }
+    if (!target) continue;
+    const classification = classifyControl(element);
+    elements.push({
+      index: elements.length,
+      tag: element.tag,
+      type: element.input_type,
+      label: redactText(element.label, 120),
+      href_path: hrefPath,
+      disabled: element.disabled,
+      target,
+      view_safe: classification.viewSafe,
+      sensitive: classification.sensitive,
+    });
+  }
+  return {
+    ok: true,
+    sensitive: false,
+    path: raw.path || "/",
+    title: redactText(raw.title, 200),
+    text: redactText(raw.text, 2400),
+    elements,
+  };
+}
+
+export async function captureHostedScreenshot(page, policy) {
+  const current = page.url();
+  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
     return missingScreenshot("PAGE_NOT_ALLOWED", "当前页面不在授权采集范围，未保存截图");
   }
-  if (
-    pageState.hasPassword ||
-    pageState.hasConfigured ||
-    LOGIN_PATH_PATTERN.test(pathname)
-  ) {
+  const sensitivity = await hostedPageSensitivity(page, policy);
+  if (sensitivity.uncertain) {
+    return missingScreenshot("CAPTURE_FAILED", "无法确认页面安全状态，未保存截图");
+  }
+  if (!sensitivity.allowed) {
+    return missingScreenshot("PAGE_NOT_ALLOWED", "当前页面不在授权采集范围，未保存截图");
+  }
+  if (sensitivity.sensitive) {
     return missingScreenshot("SENSITIVE_PAGE", "疑似登录或敏感页面，未保存截图");
+  }
+  const capture = policy?.capture;
+  if (!capture || typeof capture.region !== "string" || !capture.region) {
+    return missingScreenshot("CAPTURE_NOT_CONFIGURED", "站点未配置可采集区域，未保存截图");
   }
   const locator = page.locator(capture.region).first();
   try {

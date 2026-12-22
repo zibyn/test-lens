@@ -1,4 +1,5 @@
 import { AlertTriangleIcon } from 'lucide-react'
+import { EvidenceMedia } from '@/components/evidence-media'
 import { EmptyState } from '@/components/feedback'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -17,6 +18,7 @@ import {
   stopReasonMeta,
   type Evidence,
   type Exploration,
+  type ExplorationArtifact,
 } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
 
@@ -32,7 +34,13 @@ function formatValue(value: unknown): string {
   }
 }
 
-function AttachmentCell({ step }: { step: Evidence }) {
+function AttachmentCell({
+  step,
+  artifacts,
+}: {
+  step: Evidence
+  artifacts: ExplorationArtifact[]
+}) {
   if (step.missing_reason) {
     return (
       <div className="flex flex-col gap-1">
@@ -44,6 +52,10 @@ function AttachmentCell({ step }: { step: Evidence }) {
     )
   }
   if (step.attachment_ref) {
+    const matched = artifacts.find((item) => item.id === step.attachment_ref)
+    if (matched) {
+      return <EvidenceMedia evidence={step} artifacts={artifacts} />
+    }
     return (
       <div className="flex flex-col gap-1">
         <Badge variant="outline">附件引用 {step.attachment_ref}</Badge>
@@ -71,6 +83,7 @@ function FactsCell({ facts }: { facts: Record<string, unknown> }) {
 }
 
 export function ExplorationEvidence({ exploration }: { exploration: Exploration }) {
+  const artifacts = exploration.artifacts ?? []
   const observations = exploration.steps.filter(
     (step) => step.source !== 'agent' && step.source !== 'policy',
   )
@@ -172,7 +185,7 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
         <CardHeader>
           <CardTitle>观察记录</CardTitle>
           <CardDescription>
-            已执行的具体动作、所在页面与来源。附件仅显示受限引用，不把本地路径当在线链接。
+            已执行的具体动作、所在页面与来源。脱敏截图经受控 API 读取，默认保留 30 天（以部署配置的保留期限为准）；历史本地引用不会拼成链接。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -216,7 +229,7 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
                         <FactsCell facts={step.facts ?? {}} />
                       </TableCell>
                       <TableCell>
-                        <AttachmentCell step={step} />
+                        <AttachmentCell step={step} artifacts={artifacts} />
                       </TableCell>
                     </TableRow>
                   ))}
@@ -293,9 +306,50 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
                     </TableCell>
                     <TableCell className="whitespace-normal text-xs">
                       {formatValue(step.facts?.stop_reason ?? evidenceNote(step))}
+                      {typeof step.facts?.code === 'string' && step.facts.code
+                        ? `（${step.facts.code}）`
+                        : ''}
                     </TableCell>
                     <TableCell>
                       <FactsCell facts={step.facts ?? {}} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      {(exploration.safe_actions ?? []).length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>已复核的安全动作</CardTitle>
+            <CardDescription>
+              仅保留稳定的角色名称或测试标识，不含临时页面序号，可供后续回放复核使用。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>步骤</TableHead>
+                  <TableHead>动作</TableHead>
+                  <TableHead>路径 / 定位</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(exploration.safe_actions ?? []).map((action) => (
+                  <TableRow key={`${action.step}:${action.action}`}>
+                    <TableCell className="tabular-nums">{action.step}</TableCell>
+                    <TableCell>
+                      <Badge variant="secondary">{action.action}</Badge>
+                    </TableCell>
+                    <TableCell className="whitespace-normal break-all font-mono text-xs">
+                      {action.path ??
+                        (action.locator?.testid
+                          ? `testid=${action.locator.testid}`
+                          : `role=${action.locator?.role ?? ''} name=${action.locator?.name ?? ''}`)}
                     </TableCell>
                   </TableRow>
                 ))}

@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -67,6 +75,10 @@ class ExplorationRequestModel(Base):
             "request_sha IS NULL OR length(request_sha) = 64",
             name="exploration_requests_request_sha_check",
         ),
+        CheckConstraint(
+            "retry_of_request_id IS NULL OR retry_of_request_id <> id",
+            name="exploration_requests_retry_self_check",
+        ),
         Index("exploration_requests_created", "created_ms", "id"),
     )
 
@@ -79,9 +91,134 @@ class ExplorationRequestModel(Base):
     owner_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", name="exploration_requests_owner_user_id_fkey"), nullable=True
     )
+    retry_of_request_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "exploration_requests.id",
+            name="exploration_requests_retry_of_request_id_fkey",
+        ),
+        nullable=True,
+    )
     request_key: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
     request_sha: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ExplorationExecutionModel(Base):
+    __tablename__ = "exploration_executions"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('QUEUED','RUNNING','CANCELLING','FINISHED','CANCELLED')",
+            name="exploration_executions_state_check",
+        ),
+        CheckConstraint("epoch BETWEEN 0 AND 2", name="exploration_executions_epoch_check"),
+        CheckConstraint(
+            "(state IN ('FINISHED','CANCELLED')) = (ended_ms IS NOT NULL)",
+            name="exploration_executions_ended_check",
+        ),
+        CheckConstraint(
+            "(state IN ('RUNNING','CANCELLING')) = (lease_until_ms IS NOT NULL)",
+            name="exploration_executions_lease_check",
+        ),
+        CheckConstraint(
+            "state <> 'RUNNING' OR epoch > 0", name="exploration_executions_running_epoch_check"
+        ),
+        CheckConstraint(
+            "jsonb_typeof(progress) = 'object'", name="exploration_executions_progress_check"
+        ),
+        CheckConstraint("model_calls >= 0", name="exploration_executions_model_calls_check"),
+        Index("exploration_executions_state", "state", "created_ms", "request_id"),
+    )
+
+    request_id: Mapped[str] = mapped_column(
+        ForeignKey(
+            "exploration_requests.id",
+            name="exploration_executions_request_id_fkey",
+        ),
+        primary_key=True,
+    )
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="exploration_executions_owner_user_id_fkey"), nullable=True
+    )
+    target_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="QUEUED")
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    worker_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lease_until_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    dispatched_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    progress: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    model_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    executor_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    stop_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stop_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    started_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    ended_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class ExplorationArtifactModel(Base):
+    """Redacted screenshot owned directly by an exploration request (no trial FK)."""
+
+    __tablename__ = "exploration_artifacts"
+    __table_args__ = (
+        CheckConstraint("epoch BETWEEN 1 AND 2", name="exploration_artifacts_epoch_check"),
+        CheckConstraint("length(step_id) > 0", name="exploration_artifacts_step_check"),
+        CheckConstraint("length(sha256) = 64", name="exploration_artifacts_sha_check"),
+        CheckConstraint("bytes BETWEEN 0 AND 10485760", name="exploration_artifacts_bytes_check"),
+        Index("exploration_artifacts_request_epoch", "request_id", "epoch"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    request_id: Mapped[str] = mapped_column(
+        ForeignKey(
+            "exploration_requests.id",
+            name="exploration_artifacts_request_id_fkey",
+        ),
+        nullable=False,
+    )
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="exploration_artifacts_owner_user_id_fkey"), nullable=True
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    step_id: Mapped[str] = mapped_column(Text, nullable=False)
+    media_type: Mapped[str] = mapped_column(Text, nullable=False)
+    object_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ExplorationBrowserSessionModel(Base):
+    """Active hosted browser session bound to one exploration execution."""
+
+    __tablename__ = "exploration_browser_sessions"
+    __table_args__ = (
+        CheckConstraint("epoch BETWEEN 1 AND 2", name="exploration_browser_sessions_epoch_check"),
+        Index("exploration_browser_sessions_request_epoch", "request_id", "epoch"),
+    )
+
+    session_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str] = mapped_column(Text, nullable=False)
+    request_id: Mapped[str] = mapped_column(
+        ForeignKey(
+            "exploration_requests.id",
+            name="exploration_browser_sessions_request_id_fkey",
+        ),
+        nullable=False,
+    )
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "users.id",
+            name="exploration_browser_sessions_owner_user_id_fkey",
+        ),
+        nullable=True,
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    deadline_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    lease_until_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    ended_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ExplorationReviewModel(Base):

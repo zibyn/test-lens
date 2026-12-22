@@ -38,6 +38,12 @@ from test_lens.execution.scheduler import (
     release_undispatched,
     renew_lease,
 )
+from test_lens.exploration.execution import (
+    ExplorationLease,
+    claim_next_exploration,
+    reap_expired_explorations,
+)
+from test_lens.exploration.runner import process_exploration_lease
 from test_lens.reporting import service as reporting_service
 from test_lens.shared import storage
 from test_lens.shared.canonical import canonical_json
@@ -1382,6 +1388,7 @@ class Supervisor:
     def __init__(self, worker_id: str | None = None) -> None:
         self.worker_id = worker_id or f"worker-{os.getpid()}"
         self.inflight: dict[str, asyncio.Task[None]] = {}
+        self.exploration_inflight: dict[str, asyncio.Task[None]] = {}
         self.browser_inflight = 0
         self.stop_event = asyncio.Event()
         self.wake_event = asyncio.Event()
@@ -1401,9 +1408,10 @@ class Supervisor:
             self.task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.task
-        for task in list(self.inflight.values()):
+        tasks = list(self.inflight.values()) + list(self.exploration_inflight.values())
+        for task in tasks:
             task.cancel()
-        for task in list(self.inflight.values()):
+        for task in tasks:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
@@ -1420,11 +1428,21 @@ class Supervisor:
         if browser:
             self.browser_inflight -= 1
 
+    def _finish_exploration(self, request_id: str) -> None:
+        self.exploration_inflight.pop(f"exp:{request_id}", None)
+        self.browser_inflight -= 1
+
     async def _run_trial(self, lease: Lease, browser: bool) -> None:
         try:
             await process_lease(lease)
         finally:
             self._finish(lease.trial_id, browser)
+
+    async def _run_exploration(self, lease: ExplorationLease) -> None:
+        try:
+            await process_exploration_lease(lease)
+        finally:
+            self._finish_exploration(lease.request_id)
 
     async def tick(self) -> None:
         now_wall = now_ms()
@@ -1438,24 +1456,41 @@ class Supervisor:
         if mono - self._last_recovery >= 5.0:
             try:
                 await reap_expired(now_wall)
+                await reap_expired_explorations(now_wall)
                 await finalize_pending(now_wall)
             except Exception:  # noqa: BLE001
                 logger.exception("recovery tick failed")
             self._last_recovery = mono
-        while len(self.inflight) < settings.worker_slots:
+        while len(self.inflight) + len(self.exploration_inflight) < settings.worker_slots:
             lease = await claim_next(self.worker_id, now_ms(), accept=self._accept)
-            if lease is None:
-                break
-            # Determine browser pool from the trial's case pools for accounting.
-            browser = await self._needs_browser(lease)
-            try:
-                task = asyncio.create_task(self._run_trial(lease, browser))
-                self.inflight[lease.trial_id] = task
-                if browser:
-                    self.browser_inflight += 1
-            except Exception:  # noqa: BLE001
-                logger.exception("failed to schedule trial %s", lease.trial_id)
-                break
+            if lease is not None:
+                # Determine browser pool from the trial's case pools for accounting.
+                browser = await self._needs_browser(lease)
+                try:
+                    task = asyncio.create_task(self._run_trial(lease, browser))
+                    self.inflight[lease.trial_id] = task
+                    if browser:
+                        self.browser_inflight += 1
+                except Exception:  # noqa: BLE001
+                    logger.exception("failed to schedule trial %s", lease.trial_id)
+                    break
+                continue
+            # Exploration shares the single browser slot with browser trials.
+            if self.browser_inflight < 1:
+                exploration_lease = await claim_next_exploration(self.worker_id, now_ms())
+                if exploration_lease is not None:
+                    key = f"exp:{exploration_lease.request_id}"
+                    try:
+                        task = asyncio.create_task(self._run_exploration(exploration_lease))
+                        self.exploration_inflight[key] = task
+                        self.browser_inflight += 1
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "failed to schedule exploration %s", exploration_lease.request_id
+                        )
+                        break
+                    continue
+            break
 
     async def _needs_browser(self, lease: Lease) -> bool:
         async with async_session_factory() as session:

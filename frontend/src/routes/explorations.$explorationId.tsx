@@ -129,6 +129,15 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
           <span className="inline-flex flex-wrap items-center gap-2">
             <span className="font-mono text-xs">{explorationId}</span>
             <CopyButton value={explorationId} label="复制探索 ID" />
+            {exploration?.exploration_request_id && (
+              <Link
+                to="/explorations/new"
+                search={{ request: exploration.exploration_request_id }}
+                className="font-mono text-xs underline-offset-4 hover:underline"
+              >
+                请求 {shortId(exploration.exploration_request_id)}
+              </Link>
+            )}
             {latest && (
               <StatusBadge meta={reviewDecisionMeta} code={latest.decision} />
             )}

@@ -61,6 +61,13 @@ class Settings(BaseSettings):
     # 在线证据（脱敏截图）在对象存储中的保留期限；到期后记录保留但截图不可回读
     evidence_retention_days: int = 30
 
+    # 服务端智能探索的兼容 OpenAI 模型接口（仅 Worker/后端持有，不下发页面或执行器）
+    exploration_model_base_url: str = ""
+    exploration_model_name: str = ""
+    exploration_model_api_key: str = ""
+    exploration_model_timeout_ms: int = 30_000
+    exploration_model_max_response_bytes: int = 131_072
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

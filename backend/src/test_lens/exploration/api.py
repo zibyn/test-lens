@@ -57,6 +57,29 @@ async def get_exploration_request(
 
 
 @router.post(
+    "/exploration-requests/{request_id}/start",
+    response_model=ExplorationRequest,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_exploration_request(
+    request_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> ExplorationRequest:
+    return await service.start_request(request_id, principal)
+
+
+@router.post(
+    "/exploration-requests/{request_id}/cancel",
+    response_model=ExplorationRequest,
+)
+async def cancel_exploration_request(
+    request_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> ExplorationRequest:
+    return await service.cancel_request(request_id, principal)
+
+
+@router.post(
     "/explorations",
     response_model=Exploration,
     status_code=status.HTTP_201_CREATED,

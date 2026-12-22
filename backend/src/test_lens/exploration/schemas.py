@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, StrictInt, StringConstraints, field_validator
@@ -102,6 +102,28 @@ class ExplorationList(StrictModel):
     total: int = Field(ge=0)
 
 
+class ExplorationArtifact(StrictModel):
+    id: IdStr
+    step_id: str = Field(min_length=1, max_length=200)
+    epoch: int = Field(ge=1, le=2)
+    media_type: str = Field(min_length=1)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    bytes: int = Field(ge=0, le=10_485_760)
+
+
+class SafeLocator(StrictModel):
+    role: Literal["button", "link", "summary", "checkbox", "radio", "tab", "menuitem"] | None = None
+    name: str | None = Field(default=None, max_length=120)
+    testid: str | None = Field(default=None, max_length=128)
+
+
+class SafeAction(StrictModel):
+    step: int = Field(ge=1)
+    action: Literal["open", "click", "read"]
+    path: str | None = Field(default=None, min_length=1, max_length=2048)
+    locator: SafeLocator | None = None
+
+
 class Exploration(StrictModel):
     id: IdStr
     url: str
@@ -111,6 +133,8 @@ class Exploration(StrictModel):
     sources: list[str]
     steps: list[Evidence]
     missing_evidence: list[str]
+    artifacts: list[ExplorationArtifact] = Field(default_factory=list)
+    safe_actions: list[SafeAction] = Field(default_factory=list)
     reviews: list[ExplorationReview] = Field(default_factory=list)
     created_ms: int = Field(ge=0)
 
@@ -157,6 +181,7 @@ class SaveExplorationRequest(StrictModel):
     authorized_origins: list[OriginText] = Field(min_length=1, max_length=20)
     budget: ExplorationBudget
     target_id: IdStr | None = None
+    retry_of_request_id: IdStr | None = None
 
     @field_validator("url")
     @classmethod
@@ -179,6 +204,44 @@ class SaveExplorationRequest(StrictModel):
         return list(dict.fromkeys(normalized))
 
 
+class ExplorationExecutionState(StrEnum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    CANCELLING = "CANCELLING"
+    FINISHED = "FINISHED"
+    CANCELLED = "CANCELLED"
+
+
+class ExplorationRequestStatus(StrEnum):
+    SAVED = "SAVED"
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    STOPPED = "STOPPED"
+    RESULT = "RESULT"
+
+
+class ExplorationProgress(StrictModel):
+    steps: int = Field(ge=0, le=1000)
+    model_calls: int = Field(ge=0, le=1000)
+    last_action: str | None = Field(default=None, max_length=200)
+
+
+class ExplorationExecution(StrictModel):
+    request_id: IdStr
+    state: ExplorationExecutionState
+    epoch: int = Field(ge=0, le=2)
+    lease_until_ms: int | None
+    dispatched_ms: int | None
+    progress: ExplorationProgress
+    model_version: str | None = None
+    executor_version: str | None = None
+    stop_reason: str | None = None
+    stop_detail: str | None = None
+    created_ms: int = Field(ge=0)
+    started_ms: int | None
+    ended_ms: int | None
+
+
 class ExplorationRequestResult(StrictModel):
     id: IdStr
     stop_reason: str
@@ -193,6 +256,9 @@ class ExplorationRequest(StrictModel):
     authorized_origins: list[str]
     budget: ExplorationBudget
     target_id: IdStr | None = None
+    retry_of_request_id: IdStr | None = None
+    status: ExplorationRequestStatus
+    execution: ExplorationExecution | None = None
     result: ExplorationRequestResult | None = None
     created_ms: int = Field(ge=0)
 
