@@ -99,6 +99,12 @@ test('探索请求和复核草稿', async (t) => {
     assert.equal(await name.inputValue(), '标题检查')
     assert.equal(await input.inputValue(), '标题')
     assert.equal(await expected.inputValue(), '见微')
+    const freshContextPage = await browser.newPage()
+    await freshContextPage.goto(detail)
+    await freshContextPage.getByLabel('测试集 ID').waitFor()
+    assert.equal(await freshContextPage.getByLabel('测试集 ID').inputValue(), 'saved-draft')
+    assert.equal(await freshContextPage.getByLabel('任务名称').inputValue(), '标题检查')
+    await freshContextPage.close()
     await button('放弃修改').click()
     await button('确认放弃').click()
     await page.reload()
@@ -130,30 +136,31 @@ test('探索请求和复核草稿', async (t) => {
     await page.getByText('1 步 · 缺证 3').waitFor()
   })
 
-  await t.test('存储空间不足时保留输入并在离开前提醒', async () => {
+  await t.test('保存失败时保留输入、离开前提醒并可在重试后恢复', async () => {
     await page.goto(detail)
     await suiteId.waitFor()
-    await page.evaluate(() => {
-      const save = Storage.prototype.setItem
-      Storage.prototype.setItem = function (key, value) {
-        if (this === sessionStorage) {
-          Storage.prototype.setItem = save
-          throw new DOMException('Storage full', 'QuotaExceededError')
-        }
-        save.call(this, key, value)
+    const failDraftWrites = async (route) => {
+      const method = route.request().method()
+      if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
+        await route.abort('failed')
+        return
       }
-    })
-    await suiteId.fill('quota-test')
+      await route.continue()
+    }
+    await page.route('**/api/v1/suite-drafts**', failDraftWrites)
+    await suiteId.fill('retry-test')
     await page.getByText(/草稿保存失败/).waitFor()
     for (const action of ['驳回', '要求补证', '确认并生成草稿']) {
       assert.ok(await button(action).isDisabled(), action)
     }
     await page.getByRole('link', { name: '返回探索记录' }).click()
     await button('继续编辑').click()
-    assert.equal(await suiteId.inputValue(), 'quota-test')
+    assert.equal(await suiteId.inputValue(), 'retry-test')
+    await page.unroute('**/api/v1/suite-drafts**', failDraftWrites)
     await button('重试保存').click()
+    await page.getByText(/草稿已保存/).waitFor()
     assert.ok(await button('确认并生成草稿').isEnabled())
     await page.reload()
-    assert.equal(await suiteId.inputValue(), 'quota-test')
+    assert.equal(await suiteId.inputValue(), 'retry-test')
   })
 })

@@ -379,12 +379,12 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await page.getByLabel('期望的版本号').nth(1).fill('v-expected-4')
   const versionPostKeys = []
   const recordVersionPost = (request) => {
-    if (request.method() === 'POST' && request.url().endsWith(`/api/v1/suites/${SUITE_ID}/versions`)) {
+    if (request.method() === 'POST' && /\/api\/v1\/suite-drafts\/draft_[0-9a-f]+\/publish$/.test(request.url())) {
       versionPostKeys.push(request.headers()['idempotency-key'])
     }
   }
   page.on('request', recordVersionPost)
-  await page.route(`**/api/v1/suites/${SUITE_ID}/versions`, async (route) => {
+  await page.route('**/api/v1/suite-drafts/*/publish', async (route) => {
     if (route.request().method() !== 'POST') return route.continue()
     await route.fetch()
     await route.abort('failed')
@@ -419,4 +419,172 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await page.getByRole('button', { name: '用于新版本' }).first().click()
   await page.getByText('仅可无损还原的模板开放中文清单编辑。').waitFor()
   await page.getByLabel('定义 JSON').waitFor()
+})
+
+test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'online_regression_drafts' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+
+  const openPage = async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+    page.setDefaultTimeout(15_000)
+    page.setDefaultNavigationTimeout(15_000)
+    return page
+  }
+
+  const pageA = await openPage()
+  await pageA.goto(`${root}suites`)
+  await pageA.getByLabel('测试集 ID').fill('draft-recover')
+  await pageA.getByLabel('清单名称', { exact: true }).fill('未完成清单草稿')
+  await pageA.getByLabel('在什么系统查（系统 ID）').fill('sample-system')
+  await pageA.getByLabel('查哪个编号（构建 ID）').fill('bld_sample')
+  await waitUntil(async () => {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    return res.data.total === 1 && res.data.items[0].content.name === '未完成清单草稿'
+  }, '清单草稿未保存到服务端')
+  const listed = (await api.request('GET', '/api/v1/suite-drafts')).data
+  assert.equal(listed.items[0].kind, 'checklist')
+  assert.equal(listed.items[0].target_suite_id, 'draft-recover')
+  await pageA.close()
+
+  const pageB = await openPage()
+  await pageB.goto(`${root}suites`)
+  const draftRow = pageB.getByRole('row').filter({ hasText: 'draft-recover' })
+  await draftRow.getByRole('button', { name: '继续编辑' }).click()
+  assert.equal(await pageB.getByLabel('测试集 ID').inputValue(), 'draft-recover')
+  assert.equal(await pageB.getByLabel('清单名称', { exact: true }).inputValue(), '未完成清单草稿')
+  assert.equal(
+    await pageB.getByLabel('在什么系统查（系统 ID）').inputValue(),
+    'sample-system',
+  )
+  assert.equal(await pageB.getByLabel('查哪个编号（构建 ID）').inputValue(), 'bld_sample')
+  await pageB.getByRole('button', { name: '放弃草稿' }).click()
+  await pageB.getByRole('button', { name: '确认放弃' }).click()
+  await waitUntil(async () => {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    return res.data.total === 0
+  }, '放弃草稿未删除服务端草稿')
+  await pageB.waitForFunction(() => document.querySelector('#suite-id')?.value === '')
+  assert.equal((await api.getSuite('draft-recover')).status, 404)
+  await pageB.close()
+
+  const conflictDraft = await api.request('POST', '/api/v1/suite-drafts', {
+    body: {
+      kind: 'checklist',
+      target_suite_id: 'conflict-suite',
+      base_version: 0,
+      content: {
+        name: '初始清单',
+        goal: '确认构建记录可核对',
+        samples: [
+          {
+            id: 'sample-1',
+            systemId: 'sample-system',
+            buildId: 'bld_sample',
+            expectedBuild: 'v1',
+          },
+        ],
+      },
+    },
+  })
+  const conflictId = conflictDraft.data.id
+  const contextA = await openPage()
+  const contextB = await openPage()
+  for (const page of [contextA, contextB]) {
+    await page.goto(`${root}suites`)
+    await page
+      .getByRole('row')
+      .filter({ hasText: 'conflict-suite' })
+      .getByRole('button', { name: '继续编辑' })
+      .click()
+    await page.getByLabel('清单名称', { exact: true }).waitFor()
+  }
+  await contextA.getByLabel('清单名称', { exact: true }).fill('甲保存的清单')
+  await waitUntil(async () => {
+    const res = await api.request('GET', `/api/v1/suite-drafts/${conflictId}`)
+    return res.data.content.name === '甲保存的清单'
+  }, '甲未保存草稿')
+  await contextB.getByLabel('清单名称', { exact: true }).fill('乙保留的清单')
+  await contextB
+    .getByText('草稿已在其他会话更新，请重新核对；当前输入已保留。', { exact: true })
+    .waitFor()
+  assert.equal(
+    await contextB.getByLabel('清单名称', { exact: true }).inputValue(),
+    '乙保留的清单',
+  )
+  assert.equal(
+    (await api.request('GET', `/api/v1/suite-drafts/${conflictId}`)).data.content.name,
+    '甲保存的清单',
+  )
+  await contextB.getByRole('button', { name: '重新核对并保留当前输入' }).click()
+  await waitUntil(async () => {
+    const res = await api.request('GET', `/api/v1/suite-drafts/${conflictId}`)
+    return res.data.content.name === '乙保留的清单'
+  }, '冲突核对后未保存乙方内容')
+  await contextB.getByRole('button', { name: '发布测试集 v1' }).click()
+  await contextB.getByText('测试集版本已发布', { exact: true }).waitFor()
+  assert.equal((await api.getSuite('conflict-suite')).data.latest_version, 1)
+  const publishedVersion = await api.getSuiteVersion('conflict-suite', 1)
+  assert.equal(publishedVersion.status, 200)
+  assert.equal(publishedVersion.data.spec.name, '乙保留的清单')
+  await contextB.goto(`${root}suites/conflict-suite`)
+  await contextB.getByRole('row').filter({ hasText: 'v1' }).first().waitFor()
+  await contextA.close()
+  await contextB.close()
+
+  const orderDraft = await api.request('POST', '/api/v1/suite-drafts', {
+    body: {
+      kind: 'checklist',
+      target_suite_id: 'order-suite',
+      base_version: 0,
+      content: {
+        name: '保存顺序',
+        goal: '确认保存顺序',
+        samples: [
+          {
+            id: 'sample-1',
+            systemId: 'sample-system',
+            buildId: 'bld_sample',
+            expectedBuild: 'v1',
+          },
+        ],
+      },
+    },
+  })
+  const orderId = orderDraft.data.id
+  const orderPage = await openPage()
+  await orderPage.goto(`${root}suites`)
+  await orderPage
+    .getByRole('row')
+    .filter({ hasText: 'order-suite' })
+    .getByRole('button', { name: '继续编辑' })
+    .click()
+  await orderPage.getByLabel('清单名称', { exact: true }).waitFor()
+  const gates = []
+  await orderPage.route(`**/api/v1/suite-drafts/${orderId}`, async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue()
+    const gate = Promise.withResolvers()
+    gates.push(gate)
+    await gate.promise
+    await route.continue()
+  })
+  await orderPage.getByLabel('清单名称', { exact: true }).fill('第一次编辑')
+  await waitUntil(() => gates.length >= 1, '首次自动保存未发出')
+  await orderPage.getByLabel('清单名称', { exact: true }).fill('第二次编辑')
+  gates[0].resolve()
+  await waitUntil(() => gates.length >= 2, '第二次自动保存未发出')
+  assert.equal(await orderPage.getByText(/草稿已保存/).count(), 0)
+  gates[1].resolve()
+  await waitUntil(async () => {
+    const res = await api.request('GET', `/api/v1/suite-drafts/${orderId}`)
+    return res.data.content.name === '第二次编辑'
+  }, '最新编辑未保存')
+  await orderPage.getByText(/草稿已保存/).waitFor()
+  await orderPage.close()
 })

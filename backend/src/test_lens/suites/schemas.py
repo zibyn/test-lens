@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, StrictInt, model_validator
+from pydantic import Field, StrictBool, StrictInt, StringConstraints, model_validator
 
 from test_lens.shared.schemas import IdStr, JsonScalar, PathStr, StrictModel, UsesStr
 
@@ -141,3 +141,133 @@ class SuiteVersion(StrictModel):
     spec: SuiteDefinition
     source: VersionSource | None = None
     created_ms: int = Field(ge=0)
+
+
+class DraftKind(StrEnum):
+    CHECKLIST = "checklist"
+    DISCOVERY = "discovery"
+
+
+BoundedText = Annotated[str, StringConstraints(strict=True, max_length=4000)]
+ShortText = Annotated[str, StringConstraints(strict=True, max_length=200)]
+TargetIdText = Annotated[str, StringConstraints(strict=True, max_length=64)]
+
+
+class ChecklistSampleDraft(StrictModel):
+    id: ShortText = ""
+    systemId: ShortText = ""
+    buildId: ShortText = ""
+    expectedBuild: ShortText = ""
+
+
+class ChecklistDraftContent(StrictModel):
+    name: BoundedText = ""
+    goal: BoundedText = ""
+    samples: list[ChecklistSampleDraft] = Field(default_factory=list, max_length=1000)
+
+
+class DiscoveryInputFieldDraft(StrictModel):
+    key: ShortText = ""
+    type: Literal["text", "int", "bool"]
+    value: BoundedText = ""
+
+
+class DiscoveryRowDraft(StrictModel):
+    id: ShortText = ""
+    fields: list[DiscoveryInputFieldDraft] = Field(default_factory=list, max_length=100)
+
+
+class DiscoverySourceFieldDraft(StrictModel):
+    name: ShortText = ""
+    type: Literal["int", "str", "bool", "number", "scalar", "json"]
+
+
+class DiscoverySourceDraft(StrictModel):
+    name: ShortText = ""
+    fields: list[DiscoverySourceFieldDraft] = Field(default_factory=list, max_length=100)
+
+
+class DiscoveryCheckDraft(StrictModel):
+    id: ShortText = ""
+    actual: BoundedText = ""
+    op: Literal["eq", "gte", "lte"]
+    expectedMode: Literal["literal", "row"]
+    expectedLiteral: BoundedText = ""
+    expectedType: Literal["text", "int", "bool"]
+    expectedRowKey: ShortText = ""
+    block: StrictBool
+
+
+class DiscoveryDraftContent(StrictModel):
+    suiteId: ShortText = ""
+    name: BoundedText = ""
+    goal: BoundedText = ""
+    caseId: ShortText = ""
+    caseName: ShortText = ""
+    binding: Literal["", "external_sources"] = ""
+    rows: list[DiscoveryRowDraft] = Field(default_factory=list, max_length=100)
+    sources: list[DiscoverySourceDraft] = Field(default_factory=list, max_length=100)
+    checks: list[DiscoveryCheckDraft] = Field(default_factory=list, max_length=100)
+
+
+class ChecklistDraftCreate(StrictModel):
+    kind: Literal["checklist"]
+    target_suite_id: TargetIdText = ""
+    base_version: StrictInt = Field(default=0, ge=0)
+    content: ChecklistDraftContent
+    source: VersionSource | None = None
+
+
+class DiscoveryDraftCreate(StrictModel):
+    kind: Literal["discovery"]
+    target_suite_id: TargetIdText = ""
+    base_version: StrictInt = Field(default=0, ge=0)
+    content: DiscoveryDraftContent
+    source: VersionSource
+
+
+CreateSuiteDraft = Annotated[
+    ChecklistDraftCreate | DiscoveryDraftCreate, Field(discriminator="kind")
+]
+
+
+class UpdateSuiteDraft(StrictModel):
+    expected_revision: StrictInt = Field(ge=1)
+    target_suite_id: TargetIdText = ""
+    base_version: StrictInt = Field(default=0, ge=0)
+    content: ChecklistDraftContent | DiscoveryDraftContent
+    source: VersionSource | None = None
+
+
+class PublishSuiteDraft(StrictModel):
+    expected_revision: StrictInt = Field(ge=1)
+    expected_version: StrictInt = Field(ge=0)
+
+
+class SuiteDraftBase(StrictModel):
+    id: IdStr
+    target_suite_id: str
+    base_version: int = Field(ge=0)
+    revision: int = Field(ge=1)
+    source: VersionSource | None = None
+    published: SuiteVersionRef | None = None
+    created_ms: int = Field(ge=0)
+    updated_ms: int = Field(ge=0)
+
+
+class ChecklistSuiteDraft(SuiteDraftBase):
+    kind: Literal["checklist"]
+    content: ChecklistDraftContent
+
+
+class DiscoverySuiteDraft(SuiteDraftBase):
+    kind: Literal["discovery"]
+    content: DiscoveryDraftContent
+
+
+SuiteDraft = Annotated[ChecklistSuiteDraft | DiscoverySuiteDraft, Field(discriminator="kind")]
+
+
+class SuiteDraftList(StrictModel):
+    items: list[SuiteDraft]
+    total: int = Field(ge=0)

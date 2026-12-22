@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, createFileRoute } from '@tanstack/react-router'
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
@@ -48,6 +48,8 @@ const REVIEW_OPTIONS: Array<{
 
 function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const draftFlushRef = useRef<(() => Promise<unknown>) | null>(null)
   const [reason, setReason] = useState('')
   const [reasonError, setReasonError] = useState<string | null>(null)
   const [reviewError, setReviewError] = useState<string | null>(null)
@@ -135,7 +137,24 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
         actions={
           <>
             <Button variant="outline" asChild>
-              <Link to="/explorations">返回探索记录</Link>
+              <Link
+                to="/explorations"
+                onClick={(event) => {
+                  const flush = draftFlushRef.current
+                  if (unsavedDraft || flush === null) return
+                  event.preventDefault()
+                  void (async () => {
+                    try {
+                      await flush()
+                      await navigate({ to: '/explorations' })
+                    } catch {
+                      // The draft editor keeps the input and shows the save error.
+                    }
+                  })()
+                }}
+              >
+                返回探索记录
+              </Link>
             </Button>
             <Button variant="outline" asChild>
               <Link to="/runs">运行回归</Link>
@@ -248,6 +267,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
               review={confirmed}
               onCancel={() => setDraftVisible(false)}
               onUnsavedChange={setUnsavedDraft}
+              flushRef={draftFlushRef}
             />
           )}
           {confirmed && !draftVisible && (

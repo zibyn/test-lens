@@ -3,10 +3,20 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { ChecklistTemplateEditor } from '@/components/checklist-template'
+import { ChecklistTemplateEditor, DraftSaveStatus } from '@/components/checklist-template'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -30,10 +40,16 @@ import {
   validateChecklist,
   type ChecklistTemplateState,
 } from '@/lib/checklist-template'
+import {
+  DraftSaveError,
+  useServerDraft,
+  type ServerSuiteDraft,
+} from '@/lib/discovery-draft'
 import { ID_PATTERN, newIdempotencyKey } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
 
 type SuiteDefinition = components['schemas']['SuiteDefinition']
+type ChecklistSuiteDraft = components['schemas']['ChecklistSuiteDraft']
 type CreateMode = 'template' | 'json'
 
 type FieldName = 'id' | 'spec'
@@ -46,14 +62,45 @@ const FIELD_INPUT_IDS: Record<FieldName, string> = {
 }
 const CONFLICT_MESSAGE = '测试集版本已被更新，本次未发布。请保留输入并刷新后重试。'
 
-export const Route = createFileRoute('/suites/')({ component: SuitesPage })
+export const Route = createFileRoute('/suites/')({ component: SuitesRoute })
 
-function SuitesPage() {
+function SuitesRoute() {
+  const [loadedDraft, setLoadedDraft] = useState<ChecklistSuiteDraft | null>(null)
+  const [epoch, setEpoch] = useState(0)
+  return (
+    <SuitesPage
+      key={`${loadedDraft?.id ?? 'new'}-${epoch}`}
+      initialDraft={loadedDraft}
+      onResumeDraft={(draft) => {
+        setLoadedDraft(draft)
+        setEpoch((value) => value + 1)
+      }}
+      onDraftRemoved={() => {
+        setLoadedDraft(null)
+        setEpoch((value) => value + 1)
+      }}
+    />
+  )
+}
+
+function SuitesPage({
+  initialDraft,
+  onResumeDraft,
+  onDraftRemoved,
+}: {
+  initialDraft: ChecklistSuiteDraft | null
+  onResumeDraft: (draft: ChecklistSuiteDraft) => void
+  onDraftRemoved: () => void
+}) {
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<CreateMode>('template')
-  const [id, setId] = useState('')
+  const [id, setId] = useState(() => initialDraft?.target_suite_id ?? '')
   const [specJson, setSpecJson] = useState('')
-  const [templateState, setTemplateState] = useState<ChecklistTemplateState>(newChecklistTemplateState)
+  const [templateState, setTemplateState] = useState<ChecklistTemplateState>(
+    () =>
+      (initialDraft?.content as ChecklistTemplateState | undefined) ??
+      newChecklistTemplateState(),
+  )
   const [showTemplateErrors, setShowTemplateErrors] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
@@ -64,11 +111,84 @@ function SuitesPage() {
     () => validateChecklist(templateState),
     [templateState],
   )
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [preparingPublish, setPreparingPublish] = useState(false)
+  const pendingDraftPublishRef = useRef<{
+    fingerprint: string
+    draftId: string
+    expectedRevision: number
+    expectedVersion: number
+    key: string
+  } | null>(null)
+  const serverDraft = useServerDraft<ChecklistTemplateState>(
+    'checklist',
+    {
+      target_suite_id: id.trim(),
+      base_version: 0,
+      source: null,
+      content: templateState,
+    },
+    initialDraft,
+    0,
+    mode === 'template',
+  )
 
   const suites = useQuery({
     queryKey: ['suites'],
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/suites', { params: { query: { limit: 100 } } })),
+  })
+  const draftsQuery = useQuery({
+    queryKey: ['suite-drafts', { page: 'suites-index' }],
+    queryFn: async () =>
+      unwrap(await api.GET('/api/v1/suite-drafts', { params: { query: { limit: 100 } } })),
+  })
+
+  const publishDraft = useMutation({
+    mutationFn: async ({
+      draftId,
+      expectedRevision,
+      expectedVersion,
+      key,
+    }: {
+      draftId: string
+      expectedRevision: number
+      expectedVersion: number
+      key: string
+    }) =>
+      unwrap(
+        await api.POST('/api/v1/suite-drafts/{draft_id}/publish', {
+          params: {
+            path: { draft_id: draftId },
+            header: { 'Idempotency-Key': key },
+          },
+          body: { expected_revision: expectedRevision, expected_version: expectedVersion },
+        }),
+      ),
+    onSuccess: async (ref) => {
+      pendingDraftPublishRef.current = null
+      setFormError(null)
+      setFieldErrors({})
+      setShowTemplateErrors(false)
+      setPublished({ suiteId: ref.id, version: ref.version })
+      await queryClient.invalidateQueries({ queryKey: ['suites'] })
+      await queryClient.invalidateQueries({ queryKey: ['suites', ref.id] })
+      await queryClient.invalidateQueries({ queryKey: ['suite-drafts'] })
+    },
+    onError: (error) => {
+      if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
+        pendingDraftPublishRef.current = null
+        serverDraft.markConflict()
+        setFormError('草稿已被更新，本次未发布。请重新核对并保留当前输入。')
+        return
+      }
+      if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
+        pendingDraftPublishRef.current = null
+        setFormError(CONFLICT_MESSAGE)
+        return
+      }
+      setFormError(formatApiError(error))
+    },
   })
 
   const saveVersion = useMutation({
@@ -130,6 +250,59 @@ function SuitesPage() {
     })
   }
 
+  async function submitChecklist(suiteId: string) {
+    const spec = checklistSpec(templateState)
+    setPreparingPublish(true)
+    try {
+      const saved = await serverDraft.flush()
+      const fingerprint = JSON.stringify({
+        suiteId,
+        spec,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        baseVersion: saved.baseVersion,
+      })
+      const pending = pendingDraftPublishRef.current
+      const submission =
+        pending !== null && pending.fingerprint === fingerprint
+          ? pending
+          : {
+              fingerprint,
+              draftId: saved.draftId,
+              expectedRevision: saved.revision,
+              expectedVersion: saved.baseVersion,
+              key: newIdempotencyKey(),
+            }
+      pendingDraftPublishRef.current = submission
+      publishDraft.mutate({
+        draftId: submission.draftId,
+        expectedRevision: submission.expectedRevision,
+        expectedVersion: submission.expectedVersion,
+        key: submission.key,
+      })
+    } catch (error) {
+      if (error instanceof DraftSaveError) {
+        if (!error.conflict) setFormError(error.message)
+      } else {
+        setFormError(formatApiError(error))
+      }
+    } finally {
+      setPreparingPublish(false)
+    }
+  }
+
+  async function discardTemplateDraft() {
+    try {
+      await serverDraft.discard()
+      setDiscardOpen(false)
+      await queryClient.invalidateQueries({ queryKey: ['suite-drafts'] })
+      onDraftRemoved()
+    } catch (error) {
+      setDiscardOpen(false)
+      setFormError(formatApiError(error))
+    }
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
@@ -154,7 +327,7 @@ function SuitesPage() {
         return
       }
       setFieldErrors({})
-      submit(trimmedId, checklistSpec(templateState))
+      void submitChecklist(trimmedId)
       return
     }
 
@@ -228,12 +401,7 @@ function SuitesPage() {
               <Button
                 type="button"
                 variant="ghost"
-                onClick={() => {
-                  setPublished(null)
-                  setShowTemplateErrors(false)
-                  setFieldErrors({})
-                  setFormError(null)
-                }}
+                onClick={onDraftRemoved}
               >
                 继续新建
               </Button>
@@ -306,6 +474,7 @@ function SuitesPage() {
 
             {mode === 'template' ? (
               <>
+                <DraftSaveStatus draft={serverDraft} />
                 <ChecklistTemplateEditor
                   state={templateState}
                   onChange={(next) => {
@@ -316,12 +485,39 @@ function SuitesPage() {
                   showErrors={showTemplateErrors}
                   idPrefix="new-checklist"
                 />
-                <div>
-                  <Button type="submit" disabled={saveVersion.isPending}>
-                    {saveVersion.isPending && <Spinner data-icon="inline-start" />}
-                    {saveVersion.isPending ? '提交中…' : '发布测试集 v1'}
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button type="submit" disabled={preparingPublish || publishDraft.isPending}>
+                    {(preparingPublish || publishDraft.isPending) && (
+                      <Spinner data-icon="inline-start" />
+                    )}
+                    {preparingPublish || publishDraft.isPending ? '提交中…' : '发布测试集 v1'}
                   </Button>
+                  {(serverDraft.draftId !== null || serverDraft.dirty) && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setDiscardOpen(true)}
+                    >
+                      放弃草稿
+                    </Button>
+                  )}
                 </div>
+                <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>放弃当前草稿？</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        将删除服务端草稿并恢复初始中文清单，此操作不会创建测试集版本。
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>继续编辑</AlertDialogCancel>
+                      <AlertDialogAction onClick={() => void discardTemplateDraft()}>
+                        确认放弃
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
               </>
             ) : (
               <>
@@ -374,6 +570,90 @@ function SuitesPage() {
           )}
         </CardContent>
       </Card>
+
+      {draftsQuery.data && draftsQuery.data.items.length > 0 && (
+        <Card id="suite-draft-list" className="scroll-mt-4">
+          <CardHeader>
+            <CardTitle>草稿</CardTitle>
+            <CardDescription>
+              服务端保存的未发布草稿与已发布关联；重新打开不会依赖当前标签页存储。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>类型</TableHead>
+                  <TableHead>目标测试集</TableHead>
+                  <TableHead>修订</TableHead>
+                  <TableHead>更新时间</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {draftsQuery.data.items.map((draft: ServerSuiteDraft) => (
+                  <TableRow key={draft.id}>
+                    <TableCell>
+                      <Badge variant="outline">
+                        {draft.kind === 'checklist' ? '中文清单' : '发现草稿'}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {draft.target_suite_id || '（待填写）'}
+                    </TableCell>
+                    <TableCell>r{draft.revision}</TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {formatMs(draft.updated_ms)}
+                    </TableCell>
+                    <TableCell>
+                      {draft.published ? (
+                        <Badge variant="success">已发布 v{draft.published.version}</Badge>
+                      ) : (
+                        <Badge variant="warning">未发布</Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="space-x-2 text-right">
+                      {draft.published ? (
+                        <Button variant="outline" size="xs" asChild>
+                          <Link to="/suites/$suiteId" params={{ suiteId: draft.published.id }}>
+                            查看版本
+                          </Link>
+                        </Button>
+                      ) : draft.kind === 'checklist' && draft.base_version === 0 ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => onResumeDraft(draft as ChecklistSuiteDraft)}
+                        >
+                          继续编辑
+                        </Button>
+                      ) : draft.kind === 'checklist' && draft.target_suite_id ? (
+                        <Button variant="outline" size="xs" asChild>
+                          <Link to="/suites/$suiteId" params={{ suiteId: draft.target_suite_id }}>
+                            打开测试集
+                          </Link>
+                        </Button>
+                      ) : draft.source ? (
+                        <Button variant="outline" size="xs" asChild>
+                          <Link
+                            to="/explorations/$explorationId"
+                            params={{ explorationId: draft.source.exploration_id }}
+                            hash="task-draft"
+                          >
+                            前往探索
+                          </Link>
+                        </Button>
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       <Card id="suite-list" className="scroll-mt-4">
         <CardHeader>

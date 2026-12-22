@@ -161,6 +161,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/suite-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Suite Drafts */
+        get: operations["list_suite_drafts_api_v1_suite_drafts_get"];
+        put?: never;
+        /** Create Suite Draft */
+        post: operations["create_suite_draft_api_v1_suite_drafts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suite-drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Suite Draft */
+        get: operations["get_suite_draft_api_v1_suite_drafts__draft_id__get"];
+        /** Update Suite Draft */
+        put: operations["update_suite_draft_api_v1_suite_drafts__draft_id__put"];
+        post?: never;
+        /** Abandon Suite Draft */
+        delete: operations["abandon_suite_draft_api_v1_suite_drafts__draft_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suite-drafts/{draft_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish Suite Draft */
+        post: operations["publish_suite_draft_api_v1_suite_drafts__draft_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/explorations": {
         parameters: {
             query?: never;
@@ -514,6 +568,87 @@ export interface components {
             /** Reason */
             reason: string | null;
         };
+        /** ChecklistDraftContent */
+        ChecklistDraftContent: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Goal
+             * @default
+             */
+            goal: string;
+            /** Samples */
+            samples?: components["schemas"]["ChecklistSampleDraft"][];
+        };
+        /** ChecklistDraftCreate */
+        ChecklistDraftCreate: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "checklist";
+            /**
+             * Target Suite Id
+             * @default
+             */
+            target_suite_id: string;
+            /**
+             * Base Version
+             * @default 0
+             */
+            base_version: number;
+            content: components["schemas"]["ChecklistDraftContent"];
+            source?: components["schemas"]["VersionSource"] | null;
+        };
+        /** ChecklistSampleDraft */
+        ChecklistSampleDraft: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Systemid
+             * @default
+             */
+            systemId: string;
+            /**
+             * Buildid
+             * @default
+             */
+            buildId: string;
+            /**
+             * Expectedbuild
+             * @default
+             */
+            expectedBuild: string;
+        };
+        /** ChecklistSuiteDraft */
+        ChecklistSuiteDraft: {
+            /** Id */
+            id: string;
+            /** Target Suite Id */
+            target_suite_id: string;
+            /** Base Version */
+            base_version: number;
+            /** Revision */
+            revision: number;
+            source?: components["schemas"]["VersionSource"] | null;
+            published?: components["schemas"]["SuiteVersionRef"] | null;
+            /** Created Ms */
+            created_ms: number;
+            /** Updated Ms */
+            updated_ms: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "checklist";
+            content: components["schemas"]["ChecklistDraftContent"];
+        };
         /** CompareRequest */
         CompareRequest: {
             /** Basis Run Id */
@@ -574,6 +709,185 @@ export interface components {
             before_counts: components["schemas"]["RowCounts"];
             after_counts: components["schemas"]["RowCounts"];
         };
+        /** DiscoveryCheckDraft */
+        DiscoveryCheckDraft: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Actual
+             * @default
+             */
+            actual: string;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "eq" | "gte" | "lte";
+            /**
+             * Expectedmode
+             * @enum {string}
+             */
+            expectedMode: "literal" | "row";
+            /**
+             * Expectedliteral
+             * @default
+             */
+            expectedLiteral: string;
+            /**
+             * Expectedtype
+             * @enum {string}
+             */
+            expectedType: "text" | "int" | "bool";
+            /**
+             * Expectedrowkey
+             * @default
+             */
+            expectedRowKey: string;
+            /** Block */
+            block: boolean;
+        };
+        /** DiscoveryDraftContent */
+        DiscoveryDraftContent: {
+            /**
+             * Suiteid
+             * @default
+             */
+            suiteId: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Goal
+             * @default
+             */
+            goal: string;
+            /**
+             * Caseid
+             * @default
+             */
+            caseId: string;
+            /**
+             * Casename
+             * @default
+             */
+            caseName: string;
+            /**
+             * Binding
+             * @default
+             * @enum {string}
+             */
+            binding: "" | "external_sources";
+            /** Rows */
+            rows?: components["schemas"]["DiscoveryRowDraft"][];
+            /** Sources */
+            sources?: components["schemas"]["DiscoverySourceDraft"][];
+            /** Checks */
+            checks?: components["schemas"]["DiscoveryCheckDraft"][];
+        };
+        /** DiscoveryDraftCreate */
+        DiscoveryDraftCreate: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "discovery";
+            /**
+             * Target Suite Id
+             * @default
+             */
+            target_suite_id: string;
+            /**
+             * Base Version
+             * @default 0
+             */
+            base_version: number;
+            content: components["schemas"]["DiscoveryDraftContent"];
+            source: components["schemas"]["VersionSource"];
+        };
+        /** DiscoveryInputFieldDraft */
+        DiscoveryInputFieldDraft: {
+            /**
+             * Key
+             * @default
+             */
+            key: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "text" | "int" | "bool";
+            /**
+             * Value
+             * @default
+             */
+            value: string;
+        };
+        /** DiscoveryRowDraft */
+        DiscoveryRowDraft: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /** Fields */
+            fields?: components["schemas"]["DiscoveryInputFieldDraft"][];
+        };
+        /** DiscoverySourceDraft */
+        DiscoverySourceDraft: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Fields */
+            fields?: components["schemas"]["DiscoverySourceFieldDraft"][];
+        };
+        /** DiscoverySourceFieldDraft */
+        DiscoverySourceFieldDraft: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "int" | "str" | "bool" | "number" | "scalar" | "json";
+        };
+        /** DiscoverySuiteDraft */
+        DiscoverySuiteDraft: {
+            /** Id */
+            id: string;
+            /** Target Suite Id */
+            target_suite_id: string;
+            /** Base Version */
+            base_version: number;
+            /** Revision */
+            revision: number;
+            source?: components["schemas"]["VersionSource"] | null;
+            published?: components["schemas"]["SuiteVersionRef"] | null;
+            /** Created Ms */
+            created_ms: number;
+            /** Updated Ms */
+            updated_ms: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "discovery";
+            content: components["schemas"]["DiscoveryDraftContent"];
+        };
+        /**
+         * DraftKind
+         * @enum {string}
+         */
+        DraftKind: "checklist" | "discovery";
         /** Environment */
         Environment: {
             /** Id */
@@ -801,6 +1115,13 @@ export interface components {
             evidence?: components["schemas"]["Evidence"][] | null;
             /** Execution Failed */
             execution_failed?: boolean;
+        };
+        /** PublishSuiteDraft */
+        PublishSuiteDraft: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Expected Version */
+            expected_version: number;
         };
         /** Result */
         Result: {
@@ -1103,6 +1424,13 @@ export interface components {
             /** Versions */
             versions: components["schemas"]["SuiteVersionSummary"][];
         };
+        /** SuiteDraftList */
+        SuiteDraftList: {
+            /** Items */
+            items: (components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"])[];
+            /** Total */
+            total: number;
+        };
         /** SuiteList */
         SuiteList: {
             /** Items */
@@ -1271,6 +1599,24 @@ export interface components {
          * @enum {string}
          */
         TrialState: "READY" | "RUNNING" | "DONE" | "CANCELLED";
+        /** UpdateSuiteDraft */
+        UpdateSuiteDraft: {
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Target Suite Id
+             * @default
+             */
+            target_suite_id: string;
+            /**
+             * Base Version
+             * @default 0
+             */
+            base_version: number;
+            /** Content */
+            content: components["schemas"]["ChecklistDraftContent"] | components["schemas"]["DiscoveryDraftContent"];
+            source?: components["schemas"]["VersionSource"] | null;
+        };
         /** ValueCheck */
         ValueCheck: {
             /** Id */
@@ -1733,6 +2079,206 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuiteVersion"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_suite_drafts_api_v1_suite_drafts_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+                kind?: components["schemas"]["DraftKind"] | null;
+                source_exploration_id?: string | null;
+                target_suite_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteDraftList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_suite_draft_api_v1_suite_drafts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChecklistDraftCreate"] | components["schemas"]["DiscoveryDraftCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_suite_draft_api_v1_suite_drafts__draft_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    update_suite_draft_api_v1_suite_drafts__draft_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSuiteDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    abandon_suite_draft_api_v1_suite_drafts__draft_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    publish_suite_draft_api_v1_suite_drafts__draft_id__publish_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishSuiteDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteVersionRef"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

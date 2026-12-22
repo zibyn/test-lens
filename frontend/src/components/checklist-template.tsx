@@ -2,7 +2,7 @@ import { PlusIcon, Trash2Icon } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { EmptyState } from '@/components/feedback'
+import { EmptyState, ErrorAlert } from '@/components/feedback'
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
@@ -21,6 +21,7 @@ import {
   type ChecklistTemplateState,
   type ChecklistValidation,
 } from '@/lib/checklist-template'
+import { formatMs } from '@/lib/format'
 
 function display(value: string, fallback = '（待填写）') {
   return value.trim() || fallback
@@ -319,6 +320,67 @@ export function ChecklistTemplateEditor({
         </div>
         <ChecklistPreview state={state} />
       </section>
+    </div>
+  )
+}
+
+
+export function DraftSaveStatus({
+  draft,
+}: {
+  draft: {
+    savedAt: number | null
+    dirty: boolean
+    saving: boolean
+    saveError: string | null
+    conflict: boolean
+    retrySave: () => Promise<void>
+    resolveConflictKeepMine: () => Promise<void>
+  }
+}) {
+  const blocked = draft.saveError !== null || draft.conflict
+  return (
+    <div className="flex flex-col gap-2">
+      {draft.savedAt !== null && !draft.dirty && !draft.saving && !blocked && (
+        <p className="text-xs text-muted-foreground">草稿已保存 · {formatMs(draft.savedAt)}</p>
+      )}
+      {(draft.saving || draft.dirty) && !blocked && (
+        <p className="text-xs text-muted-foreground">
+          {draft.saving ? '正在保存草稿…' : '有未保存修改，正在保存…'}
+        </p>
+      )}
+      {draft.conflict && (
+        <ErrorAlert
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void draft.resolveConflictKeepMine()}
+            >
+              重新核对并保留当前输入
+            </Button>
+          }
+        >
+          草稿已在其他会话更新，请重新核对；当前输入已保留。
+        </ErrorAlert>
+      )}
+      {draft.saveError && (
+        <ErrorAlert
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void draft.retrySave()}
+            >
+              重试保存
+            </Button>
+          }
+        >
+          草稿保存失败：{draft.saveError}
+        </ErrorAlert>
+      )}
     </div>
   )
 }
