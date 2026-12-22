@@ -903,6 +903,74 @@ async def test_timeout_calls_cleanup_hook(
     assert cleanup_op["dataset_id"] == stats["cleanups"][0]["dataset_id"]
 
 
+async def test_executor_lost_calls_cleanup_hook(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("slow")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset",
+        cleanup_url=f"{site.origin}/cleanup",
+    )
+    monkeypatch.setattr(settings, "heartbeat_ms", 300)
+    created = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"], selection=_single_row_selection()),
+        headers={"Idempotency-Key": "lifecycle-hooks-executor-lost"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    lease = await claim_next("worker-hooks-lost", now_ms())
+    assert lease is not None and lease.run_id == run_id
+    before = site.stats()["requests"].count("POST /reset")
+    task = asyncio.create_task(process_lease(lease))
+    try:
+        await _wait_for_site_request_count(site, "POST /reset", before + 1)
+        await _wait_for_site_request_count(site, "GET /selftest", 1)
+        await _wait_for_site_request_count(site, "GET /expanded", 1)
+        # The executor becomes unreachable, so the next browser session renew fails and
+        # the worker reports executor loss.
+        monkeypatch.setattr(settings, "browser_executor_url", "http://127.0.0.1:1")
+        await asyncio.wait_for(task, timeout=25)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert run["state"] == "FINISHED", run
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert trials[0]["verdict"] == "UNKNOWN"
+    assert trials[0]["reason"] == "EFFECT_UNKNOWN"
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    assert detail["attempts"][0]["state"] == "EXPIRED"
+    assert detail["attempts"][0]["error_code"] == "EFFECT_UNKNOWN"
+
+    stats = site.stats()
+    assert len(stats["resets"]) == 1 and len(stats["cleanups"]) == 1
+    dataset_id = stats["resets"][0]["dataset_id"]
+    assert dataset_id
+    assert stats["cleanups"][0]["dataset_id"] == dataset_id
+    assert stats["requests"][-1] == "POST /cleanup"
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    reset_op = next(item for item in trace["operations"] if item.get("kind") == "reset")
+    cleanup_op = next(item for item in trace["operations"] if item.get("kind") == "cleanup")
+    assert reset_op["dataset_id"] == dataset_id
+    assert reset_op["ok"] is True
+    assert cleanup_op["ok"] is True
+    assert cleanup_op["status"] == 200
+    assert cleanup_op["dataset_id"] == dataset_id
+
+
 async def test_hooks_are_frozen_in_run_snapshot(
     client: AsyncClient,
     browser_runtime: dict[str, Any],
