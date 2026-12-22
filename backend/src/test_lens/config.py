@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     cancel_grace_ms: int = 10_000
     max_body_bytes: int = 8_388_608
     min_free_bytes: int = 1_073_741_824
+    catalog_targets: str = ""
+    catalog_timeout_ms: int = 5_000
+    catalog_max_pages: int = 10
+    catalog_max_response_bytes: int = 1_048_576
 
     @property
     def cors_origin_list(self) -> list[str]:

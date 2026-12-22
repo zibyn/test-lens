@@ -1,0 +1,49 @@
+{
+  "name": "按编号找回已登记构建",
+  "goal": "确认已登记的构建记录仍能按系统与编号取回且版本一致",
+  "execution_binding": "steps",
+  "cases": [
+    {
+      "id": "history",
+      "name": "按编号核对构建历史",
+      "rows": [
+        {
+          "id": "registered",
+          "values": {
+            "system_id": "sample-system",
+            "build_id": "bld_sample",
+            "expected_build": "v1"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "id": "lookup",
+          "uses": "catalog.lookup@1",
+          "role": "reader",
+          "args": {
+            "system_id": {"$": "row.system_id"},
+            "build_id": {"$": "row.build_id"}
+          },
+          "timeout_ms": 10000
+        }
+      ],
+      "checks": [
+        {
+          "id": "found",
+          "actual": "facts.lookup.found",
+          "op": "eq",
+          "expected": true,
+          "block": true
+        },
+        {
+          "id": "build_matches",
+          "actual": "facts.lookup.build",
+          "op": "eq",
+          "expected": {"$": "row.expected_build"},
+          "block": true
+        }
+      ]
+    }
+  ]
+}

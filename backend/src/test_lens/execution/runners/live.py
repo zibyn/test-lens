@@ -49,7 +49,9 @@ def main() -> int:
         )
         return 1
     try:
-        environment = adapter.create_environment(context["build"], env_snapshot["config"])
+        environment = adapter.create_environment(
+            context["build"], env_snapshot["config"], context.get("target")
+        )
     except (StepFailure, ValueError) as exc:
         code = exc.code if isinstance(exc, StepFailure) else "INVALID_CONFIG"
         _write_message(
@@ -108,6 +110,7 @@ def main() -> int:
                 "facts": outcome.facts,
                 "files": outcome.files,
                 "error_code": outcome.error_code,
+                "diagnostics": outcome.diagnostics,
             }
         except StepFailure as exc:
             response_payload = {
@@ -116,6 +119,7 @@ def main() -> int:
                 "facts": {},
                 "files": [],
                 "error_code": exc.code,
+                "diagnostics": None,
             }
         except Exception as exc:  # noqa: BLE001 - report any adapter failure as a fact
             print(f"step {step_id} crashed: {exc}", file=sys.stderr)
@@ -125,6 +129,7 @@ def main() -> int:
                 "facts": {},
                 "files": [],
                 "error_code": "STEP_ERROR",
+                "diagnostics": None,
             }
         _write_message(
             {

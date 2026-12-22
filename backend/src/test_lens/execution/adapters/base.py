@@ -21,6 +21,7 @@ class StepOutcome:
     facts: dict[str, Any] = field(default_factory=dict)
     files: list[dict[str, str]] = field(default_factory=list)
     error_code: str | None = None
+    diagnostics: dict[str, Any] | None = None
 
 
 class TrialEnvironment(ABC):
@@ -39,5 +40,8 @@ class EnvironmentAdapter(ABC):
 
     @abstractmethod
     def create_environment(
-        self, build: dict[str, Any], config: dict[str, Any]
+        self,
+        build: dict[str, Any],
+        config: dict[str, Any],
+        target: dict[str, Any] | None = None,
     ) -> TrialEnvironment: ...

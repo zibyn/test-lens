@@ -6,10 +6,15 @@ from test_lens.execution.adapters.base import (
     StepOutcome,
     TrialEnvironment,
 )
+from test_lens.execution.adapters.catalog import CatalogAdapter
 from test_lens.execution.adapters.sandbox import SandboxAdapter
 
 _sandbox: EnvironmentAdapter = SandboxAdapter()
-ADAPTERS: dict[str, EnvironmentAdapter] = {_sandbox.name: _sandbox}
+_catalog: EnvironmentAdapter = CatalogAdapter()
+ADAPTERS: dict[str, EnvironmentAdapter] = {
+    _sandbox.name: _sandbox,
+    _catalog.name: _catalog,
+}
 
 
 def get_adapter(name: str) -> EnvironmentAdapter | None:

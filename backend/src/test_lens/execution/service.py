@@ -386,6 +386,21 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
     except CompileError as exc:
         raise _translate_compile_error(exc) from exc
 
+    if environment is not None and environment.adapter == "catalog":
+        from test_lens.execution.adapters.catalog import catalog_target_for
+
+        try:
+            target = catalog_target_for(build.id)
+        except ValueError as exc:
+            raise ApiError(422, "TARGET_CONFIG_INVALID", str(exc), "build_id") from exc
+        if target is None:
+            raise ApiError(
+                422,
+                "TARGET_NOT_CONFIGURED",
+                "该构建未配置受信任的构建历史目标",
+                "build_id",
+            )
+
     if not await worker_online():
         raise ApiError(503, "WORKER_OFFLINE", "Worker 不在线", retryable=True)
     await _check_storage_space()
