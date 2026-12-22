@@ -76,11 +76,11 @@ def _artifact_response(row: ExplorationArtifactModel) -> dict[str, Any]:
     }
 
 
-def _safe_actions(
-    steps: list[dict[str, Any]], reviews: list[ExplorationReviewModel] | None
+def replay_safe_actions(
+    steps: list[dict[str, Any]], latest_decision: str | None
 ) -> list[SafeAction]:
-    confirmed = bool(reviews and reviews[-1].decision == "CONFIRMED")
-    if not confirmed:
+    """Replayable read-only actions from confirmed exploration steps."""
+    if latest_decision != "CONFIRMED":
         return []
     actions: list[SafeAction] = []
     for step in steps:
@@ -126,6 +126,13 @@ def _safe_actions(
             )
         )
     return actions
+
+
+def _safe_actions(
+    steps: list[dict[str, Any]], reviews: list[ExplorationReviewModel] | None
+) -> list[SafeAction]:
+    latest = reviews[-1].decision if reviews else None
+    return replay_safe_actions(steps, latest)
 
 
 def _response(

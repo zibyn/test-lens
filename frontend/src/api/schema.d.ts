@@ -1080,11 +1080,13 @@ export interface components {
              * @default
              * @enum {string}
              */
-            binding: "" | "external_sources";
+            binding: "" | "external_sources" | "steps";
             /** Rows */
             rows?: components["schemas"]["DiscoveryRowDraft"][];
             /** Sources */
             sources?: components["schemas"]["DiscoverySourceDraft"][];
+            /** Steps */
+            steps?: components["schemas"]["DiscoveryStepDraft"][];
             /** Checks */
             checks?: components["schemas"]["DiscoveryCheckDraft"][];
         };
@@ -1158,6 +1160,51 @@ export interface components {
              * @enum {string}
              */
             type: "int" | "str" | "bool" | "number" | "scalar" | "json";
+        };
+        /** DiscoveryStepDraft */
+        DiscoveryStepDraft: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Action
+             * @default
+             * @enum {string}
+             */
+            action: "" | "open" | "click" | "read";
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /**
+             * Locatormode
+             * @default
+             * @enum {string}
+             */
+            locatorMode: "" | "role" | "testid";
+            /**
+             * Role
+             * @default
+             */
+            role: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Testid
+             * @default
+             */
+            testid: string;
+            /**
+             * Observedtext
+             * @default
+             */
+            observedText: string;
         };
         /** DiscoverySuiteDraft */
         DiscoverySuiteDraft: {

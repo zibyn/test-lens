@@ -1,0 +1,103 @@
+{
+  "source": "isolated-site",
+  "note": "隔离站点经授权保存的脱敏探索记录；用于 09 发布与复验验收，不替代 06 的真实模型验收。",
+  "url": "http://127.0.0.1:9/selftest",
+  "goal": "展开健康检查并核对 PostgreSQL、Redis 和 RustFS 的状态",
+  "stop_reason": "GOAL_REACHED",
+  "steps": [
+    {
+      "source": "ui",
+      "step": 1,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000000,
+      "facts": {
+        "action": "open",
+        "path": "/selftest"
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 2,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000001,
+      "facts": {
+        "action": "click",
+        "path": "/selftest",
+        "target": "展开",
+        "locator": {
+          "role": "button",
+          "name": "展开"
+        }
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 3,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000002,
+      "facts": {
+        "action": "read",
+        "path": "/selftest",
+        "target": "PostgreSQL",
+        "locator": {
+          "testid": "health-database-status"
+        },
+        "text": "正常"
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 4,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000003,
+      "facts": {
+        "action": "read",
+        "path": "/selftest",
+        "target": "Redis",
+        "locator": {
+          "testid": "health-redis-status"
+        },
+        "text": "正常"
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 5,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000004,
+      "facts": {
+        "action": "read",
+        "path": "/selftest",
+        "target": "RustFS",
+        "locator": {
+          "testid": "health-storage-status"
+        },
+        "text": "正常"
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "agent",
+      "step": 6,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000005,
+      "facts": {
+        "action": "finish",
+        "goal_reached": true,
+        "goal_basis": "展开后三项状态均显示正常"
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    }
+  ],
+  "missing_evidence": []
+}

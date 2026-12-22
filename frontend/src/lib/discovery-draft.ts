@@ -30,16 +30,124 @@ export interface CheckDraft {
 
 export const FACT_TYPES: FactType[] = ['int', 'str', 'bool', 'number', 'scalar', 'json']
 
+export type Binding = '' | 'external_sources' | 'steps'
+export type StepAction = '' | 'open' | 'click' | 'read'
+export type LocatorMode = '' | 'role' | 'testid'
+export type StepRole = '' | 'button' | 'link' | 'summary' | 'checkbox' | 'radio' | 'tab' | 'menuitem'
+
+export const STEP_ROLES: Array<{ value: Exclude<StepRole, ''>; label: string }> = [
+  { value: 'button', label: '按钮 button' },
+  { value: 'link', label: '链接 link' },
+  { value: 'summary', label: '摘要 summary' },
+  { value: 'checkbox', label: '复选框 checkbox' },
+  { value: 'radio', label: '单选框 radio' },
+  { value: 'tab', label: '标签页 tab' },
+  { value: 'menuitem', label: '菜单项 menuitem' },
+]
+
+export const ACTION_LABELS: Record<Exclude<StepAction, ''>, string> = {
+  open: '打开',
+  click: '点击',
+  read: '读取文字',
+}
+
+export interface StepDraft {
+  id: string
+  action: StepAction
+  path: string
+  locatorMode: LocatorMode
+  role: StepRole | string
+  name: string
+  testid: string
+  observedText: string
+}
+
 export interface DiscoveryDraft {
   suiteId: string
   name: string
   goal: string
   caseId: string
   caseName: string
-  binding: '' | 'external_sources'
+  binding: Binding
   rows: RowDraft[]
   sources: SourceDraft[]
+  steps: StepDraft[]
   checks: CheckDraft[]
+}
+
+export function emptyStep(action: StepAction = 'read'): StepDraft {
+  return {
+    id: '',
+    action,
+    path: '',
+    locatorMode: action === 'click' ? 'role' : action === 'read' ? 'testid' : '',
+    role: '',
+    name: '',
+    testid: '',
+    observedText: '',
+  }
+}
+
+function observedReadText(exploration: Exploration, stepNumber: number): string {
+  const step = exploration.steps.find(
+    (item) => item.step === stepNumber && item.facts?.action === 'read',
+  )
+  const text = step?.facts?.text
+  return typeof text === 'string' ? text : ''
+}
+
+function replaySteps(exploration: Exploration): StepDraft[] {
+  const counts: Record<string, number> = {}
+  const nextId = (action: Exclude<StepAction, ''>) => {
+    counts[action] = (counts[action] ?? 0) + 1
+    return counts[action] === 1 ? action : `${action}-${counts[action]}`
+  }
+  const steps: StepDraft[] = []
+  for (const action of exploration.safe_actions ?? []) {
+    if (action.action === 'open') {
+      steps.push({
+        id: nextId('open'),
+        action: 'open',
+        path: action.path ?? '',
+        locatorMode: '',
+        role: '',
+        name: '',
+        testid: '',
+        observedText: '',
+      })
+      continue
+    }
+    if (action.action !== 'click' && action.action !== 'read') continue
+    const locator = action.locator
+    if (!locator) continue
+    const useTestid = Boolean(locator.testid)
+    steps.push({
+      id: nextId(action.action),
+      action: action.action,
+      path: '',
+      locatorMode: useTestid ? 'testid' : 'role',
+      role: useTestid ? '' : (locator.role ?? ''),
+      name: useTestid ? '' : (locator.name ?? ''),
+      testid: useTestid ? locator.testid ?? '' : '',
+      observedText: action.action === 'read' ? observedReadText(exploration, action.step) : '',
+    })
+  }
+  return steps
+}
+
+function replayChecks(steps: StepDraft[]): CheckDraft[] {
+  const reads = steps.filter((step) => step.action === 'read')
+  if (reads.length === 0) return [newCheck(0)]
+  return reads.map((step, index) => ({
+    id: `check-${index + 1}`,
+    actual: `facts.${step.id || `read-${index + 1}`}.text`,
+    op: 'eq',
+    expectedMode: 'literal',
+    expectedLiteral: '',
+    expectedType: 'text',
+    expectedRowKey: '',
+    block: true,
+  }))
 }
 
 export function newCheck(index: number): CheckDraft {
@@ -56,6 +164,22 @@ export function newCheck(index: number): CheckDraft {
 }
 
 export function newDraft(exploration: Exploration): DiscoveryDraft {
+  const steps = replaySteps(exploration)
+  if (steps.length > 0) {
+    const hasRead = steps.some((step) => step.action === 'read')
+    return {
+      suiteId: `task-${exploration.id.replace(/[^A-Za-z0-9_-]/g, '').slice(-8)}`,
+      name: exploration.goal.slice(0, 80),
+      goal: exploration.goal,
+      caseId: 'case-1',
+      caseName: '确认的只读路径',
+      binding: 'steps',
+      rows: [{ id: 'row-1', fields: [] }],
+      sources: [],
+      steps,
+      checks: hasRead ? replayChecks(steps) : [],
+    }
+  }
   const fields = Object.entries(exploration.steps[0]?.facts ?? {})
     .slice(0, 2)
     .map(([key, value]): InputFieldDraft => ({
@@ -72,7 +196,45 @@ export function newDraft(exploration: Exploration): DiscoveryDraft {
     binding: '',
     rows: [{ id: 'row-1', fields }],
     sources: inferSources(exploration),
+    steps: [],
     checks: [newCheck(0)],
+  }
+}
+
+export function normalizeDraft(content: Partial<DiscoveryDraft>): DiscoveryDraft {
+  return {
+    suiteId: content.suiteId ?? '',
+    name: content.name ?? '',
+    goal: content.goal ?? '',
+    caseId: content.caseId ?? '',
+    caseName: content.caseName ?? '',
+    binding: content.binding ?? '',
+    rows: Array.isArray(content.rows) ? content.rows : [],
+    sources: Array.isArray(content.sources) ? content.sources : [],
+    steps: Array.isArray(content.steps)
+      ? content.steps.map((step) => ({
+          id: step.id ?? '',
+          action: step.action ?? '',
+          path: step.path ?? '',
+          locatorMode: step.locatorMode ?? '',
+          role: step.role ?? '',
+          name: step.name ?? '',
+          testid: step.testid ?? '',
+          observedText: step.observedText ?? '',
+        }))
+      : [],
+    checks: Array.isArray(content.checks)
+      ? content.checks.map((check) => ({
+          id: check.id ?? '',
+          actual: check.actual ?? '',
+          op: check.op ?? 'eq',
+          expectedMode: check.expectedMode ?? 'literal',
+          expectedLiteral: check.expectedLiteral ?? '',
+          expectedType: check.expectedType ?? 'text',
+          expectedRowKey: check.expectedRowKey ?? '',
+          block: check.block !== false,
+        }))
+      : [],
   }
 }
 

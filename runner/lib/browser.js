@@ -832,12 +832,43 @@ export function hostedOpenUrl(policy, rawPath) {
   return url.href;
 }
 
+async function visibleHostedMatches(locator) {
+  let count = 0;
+  try {
+    count = await locator.count();
+  } catch {
+    return [];
+  }
+  const visible = [];
+  for (let index = 0; index < count; index += 1) {
+    const candidate = locator.nth(index);
+    if (await candidate.isVisible().catch(() => false)) visible.push(candidate);
+  }
+  return visible;
+}
+
 async function locateHostedTarget(page, target) {
   const locator = target.testid
-    ? page.getByTestId(target.testid).first()
-    : page.getByRole(target.role, { name: target.name, exact: true }).first();
-  await locator.waitFor({ state: "visible", timeout: 5000 });
-  return locator;
+    ? page.getByTestId(target.testid)
+    : page.getByRole(target.role, { name: target.name, exact: true });
+  const deadline = Date.now() + 5000;
+  let visible = [];
+  for (;;) {
+    visible = await visibleHostedMatches(locator);
+    if (visible.length > 0 || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (visible.length === 0) {
+    const error = new Error("未找到可见的目标控件");
+    error.code = "TARGET_NOT_FOUND";
+    throw error;
+  }
+  if (visible.length > 1) {
+    const error = new Error(`匹配到 ${visible.length} 个可见控件，定位不唯一`);
+    error.code = "TARGET_AMBIGUOUS";
+    throw error;
+  }
+  return visible[0];
 }
 
 async function describeHostedElement(locator) {
@@ -1445,12 +1476,13 @@ export async function executeHostedAction(session, policy, usage, action) {
     let locator;
     try {
       locator = await locateHostedTarget(session.page, action.target);
-    } catch {
+    } catch (error) {
+      const ambiguous = error?.code === "TARGET_AMBIGUOUS";
       return {
         ok: false,
         stop_reason: STOP_REASONS.EXECUTION_ERROR,
-        code: "TARGET_NOT_FOUND",
-        detail: "未找到可见的目标控件",
+        code: ambiguous ? "TARGET_AMBIGUOUS" : "TARGET_NOT_FOUND",
+        detail: ambiguous ? "匹配到多个可见控件，定位不唯一，拒绝猜测点击" : "未找到可见的目标控件",
         durationMs: performance.now() - started,
       };
     }
@@ -1516,12 +1548,13 @@ export async function executeHostedAction(session, policy, usage, action) {
     let locator;
     try {
       locator = await locateHostedTarget(session.page, action.target);
-    } catch {
+    } catch (error) {
+      const ambiguous = error?.code === "TARGET_AMBIGUOUS";
       return {
         ok: false,
         stop_reason: STOP_REASONS.EXECUTION_ERROR,
-        code: "TARGET_NOT_FOUND",
-        detail: "未找到可见的目标内容",
+        code: ambiguous ? "TARGET_AMBIGUOUS" : "TARGET_NOT_FOUND",
+        detail: ambiguous ? "匹配到多个可见内容，定位不唯一" : "未找到可见的目标内容",
         durationMs: performance.now() - started,
       };
     }

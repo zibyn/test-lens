@@ -4,7 +4,7 @@ import { PlusIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { ErrorAlert, LoadingState } from '@/components/feedback'
+import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -35,16 +35,23 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
+  ACTION_LABELS,
   FACT_TYPES,
   DraftSaveError,
+  STEP_ROLES,
+  emptyStep,
   newCheck,
   newDraft,
+  normalizeDraft,
   useServerDraft,
   type CheckDraft,
   type DiscoveryDraft,
   type ExpectedMode,
   type InputFieldDraft,
+  type LocatorMode,
   type RowDraft,
+  type StepAction,
+  type StepDraft,
   type ValueType,
 } from '@/lib/discovery-draft'
 import {
@@ -202,11 +209,14 @@ function DiscoveryDraftFormContent({
 }) {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<DiscoveryDraft>(
-    () => (initialDraft ? (initialDraft.content as DiscoveryDraft) : newDraft(exploration)),
+    () =>
+      initialDraft
+        ? normalizeDraft(initialDraft.content as Partial<DiscoveryDraft>)
+        : newDraft(exploration),
   )
   const [baseVersion, setBaseVersion] = useState(initialDraft?.base_version ?? 0)
   const skipBaseResolveRef = useRef(initialDraft !== null)
-  const { suiteId, name, goal, caseId, caseName, binding, rows, sources, checks } = draft
+  const { suiteId, name, goal, caseId, caseName, binding, rows, sources, steps, checks } = draft
   const [discardOpen, setDiscardOpen] = useState(false)
   const [checkingVersion, setCheckingVersion] = useState(false)
   const [checkingBase, setCheckingBase] = useState(false)
@@ -325,6 +335,26 @@ function DiscoveryDraftFormContent({
     edit({ checks: update(checks) })
   }
 
+  function setSteps(update: (steps: StepDraft[]) => StepDraft[]) {
+    edit({ steps: update(steps) })
+  }
+
+  function updateStep(index: number, patch: Partial<StepDraft>) {
+    setSteps((prev) => prev.map((step, i) => (i === index ? { ...step, ...patch } : step)))
+  }
+
+  function addStep(action: Exclude<StepAction, ''>) {
+    setSteps((prev) => {
+      let count = prev.filter((step) => step.action === action).length + 1
+      let id = count === 1 ? action : `${action}-${count}`
+      while (prev.some((step) => step.id.trim() === id)) {
+        count += 1
+        id = `${action}-${count}`
+      }
+      return [...prev, { ...emptyStep(action), id }]
+    })
+  }
+
   async function discardDraft() {
     const draftId = serverDraft.draftId
     try {
@@ -339,14 +369,23 @@ function DiscoveryDraftFormContent({
     }
   }
 
-  const factOptions = sources.flatMap((source) =>
-    source.fields
-      .filter((field) => FACT_ID_PATTERN.test(source.name) && FACT_ID_PATTERN.test(field.name))
-      .map((field) => ({
-        value: `facts.${source.name}.${field.name}`,
-        label: `${source.name}.${field.name}`,
-      })),
-  )
+  const readSteps = steps.filter((step) => step.action === 'read')
+  const factOptions =
+    binding === 'steps'
+      ? readSteps
+          .filter((step) => ID_PATTERN.test(step.id.trim()))
+          .map((step) => ({
+            value: `facts.${step.id.trim()}.text`,
+            label: `${step.id.trim()}.text`,
+          }))
+      : sources.flatMap((source) =>
+          source.fields
+            .filter((field) => FACT_ID_PATTERN.test(source.name) && FACT_ID_PATTERN.test(field.name))
+            .map((field) => ({
+              value: `facts.${source.name}.${field.name}`,
+              label: `${source.name}.${field.name}`,
+            })),
+        )
   const rowKeys = Array.from(
     new Set(rows.flatMap((row) => row.fields.map((field) => field.key.trim()).filter(Boolean))),
   )
@@ -468,7 +507,7 @@ function DiscoveryDraftFormContent({
         errors.rows = `重复的行 ID：${rowId}`
       }
       seenRowIds.add(rowId)
-      if (row.fields.length === 0) {
+      if (binding !== 'steps' && row.fields.length === 0) {
         errors.rows = `第 ${rowIndex + 1} 行至少填写一个输入字段`
       }
       const values: Record<string, string | number | boolean> = {}
@@ -491,6 +530,171 @@ function DiscoveryDraftFormContent({
       }
       builtRows.push({ id: rowId, values })
     })
+    const rowKeys = Array.from(
+      new Set(rows.flatMap((row) => row.fields.map((field) => field.key.trim()).filter(Boolean))),
+    )
+
+    if (binding === 'steps') {
+      if (steps.length === 0) errors.steps = '至少需要一个浏览器步骤'
+      const builtSteps: components['schemas']['Step'][] = []
+      const seenStepIds = new Set<string>()
+      const readStepIds = new Set<string>()
+      let seenOpen = false
+      steps.forEach((step, index) => {
+        const label = `第 ${index + 1} 步`
+        const stepId = step.id.trim()
+        if (!stepId) errors.steps = `${label}缺少步骤 ID`
+        else if (!ID_PATTERN.test(stepId)) errors.steps = `${label}步骤 ID 格式无效`
+        else if (seenStepIds.has(stepId)) errors.steps = `重复的步骤 ID：${stepId}`
+        seenStepIds.add(stepId)
+        if (!step.action) {
+          errors.steps = `${label}缺少动作类型`
+          return
+        }
+        if (index === 0 && step.action !== 'open') {
+          errors.steps = `${label}必须先打开站内路径`
+        }
+        if (step.action === 'open') {
+          const path = step.path.trim()
+          if (!path) {
+            errors.steps = `${label}缺少站内打开路径`
+          } else if (
+            !path.startsWith('/') ||
+            path.startsWith('//') ||
+            path.includes('\\') ||
+            path.includes('://') ||
+            /[\u0000-\u001f\u007f]/.test(path) ||
+            path.length > 2048
+          ) {
+            errors.steps = `${label}只允许站内路径，禁止任意网址`
+          }
+          seenOpen = true
+          builtSteps.push({
+            id: stepId,
+            uses: 'browser.open@1',
+            role: 'reader',
+            args: { path },
+            timeout_ms: 30000,
+          })
+          return
+        }
+        if (!seenOpen) errors.steps = `${label}缺少打开步骤`
+        const role = step.role.trim()
+        const stepName = step.name.trim()
+        const testid = step.testid.trim()
+        const mode: LocatorMode = step.locatorMode
+          ? step.locatorMode
+          : testid && !(role || stepName)
+            ? 'testid'
+            : role || stepName
+              ? 'role'
+              : ''
+        let args: components['schemas']['Step']['args'] = {}
+        if (mode === 'role') {
+          if (testid) errors.steps = `${label}定位方式与字段不一致`
+          if (!STEP_ROLES.some((item) => item.value === role)) {
+            errors.steps = `${label}控件角色不受支持`
+          }
+          if (!stepName || stepName.length > 120 || /[\u0000-\u001f\u007f]/.test(stepName)) {
+            errors.steps = `${label}缺少控件名称`
+          }
+          args = { role, name: stepName }
+        } else if (mode === 'testid') {
+          if (role || stepName) errors.steps = `${label}定位方式与字段不一致`
+          if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(testid)) {
+            errors.steps = `${label}测试标识无效`
+          }
+          args = { testid }
+        } else {
+          errors.steps = `${label}缺少定位方式`
+        }
+        if (step.action === 'read') readStepIds.add(stepId)
+        builtSteps.push({
+          id: stepId,
+          uses: step.action === 'click' ? 'browser.click@1' : 'browser.read@1',
+          role: 'reader',
+          args,
+          timeout_ms: 15000,
+        })
+      })
+      if (!steps.some((step) => step.action === 'read')) {
+        errors.steps = '缺少文本读取步骤，无法核对独立期望'
+      }
+
+      const availableFacts = new Set(
+        Array.from(readStepIds).map((stepId) => `facts.${stepId}.text`),
+      )
+      if (checks.length === 0) errors.checks = '至少需要一项验收条件'
+      const builtChecks: components['schemas']['ValueCheck'][] = []
+      const seenCheckIds = new Set<string>()
+      checks.forEach((check, index) => {
+        const checkId = check.id.trim()
+        if (!ID_PATTERN.test(checkId) || checkId.startsWith('sys_')) {
+          errors.checks = `第 ${index + 1} 项验收条件 ID 无效（不能以 sys_ 开头）`
+        } else if (seenCheckIds.has(checkId)) {
+          errors.checks = `重复的验收条件 ID：${checkId}`
+        }
+        seenCheckIds.add(checkId)
+        if (!availableFacts.has(check.actual)) {
+          errors.checks = `第 ${index + 1} 项验收条件必须读取已确认的文本读取步骤`
+        }
+        if (check.op !== 'eq') {
+          errors.checks = `第 ${index + 1} 项验收条件只支持等于`
+        }
+        let expected: components['schemas']['VarRef'] | string | number | boolean | null = null
+        if (check.expectedMode === 'row') {
+          const key = check.expectedRowKey.trim()
+          if (!key || !rowKeys.includes(key)) {
+            errors.checks = `第 ${index + 1} 项验收条件需选择输入列`
+          } else {
+            builtRows.forEach((row, rowIndex) => {
+              const value = row.values[key]
+              if (typeof value !== 'string' || !value.trim()) {
+                errors.rows = `第 ${rowIndex + 1} 行（${row.id}）缺少独立期望值 ${key}`
+              }
+            })
+            expected = { $: `row.${key}` }
+          }
+        } else {
+          if (check.expectedType !== 'text') {
+            errors.checks = `第 ${index + 1} 项验收条件的期望必须是文本`
+          }
+          const parsed = parseLiteral('text', check.expectedLiteral)
+          if (parsed.ok && !String(parsed.value).trim()) {
+            errors.checks = `第 ${index + 1} 项验收条件缺少独立期望值，观察值不能自动充当期望`
+          } else if (parsed.ok) {
+            expected = parsed.value
+          }
+        }
+        builtChecks.push({
+          id: checkId,
+          actual: check.actual,
+          op: check.op,
+          expected,
+          block: check.block,
+        })
+      })
+      if (!binding || Object.keys(errors).length > 0) {
+        return { spec: null, errors }
+      }
+      return {
+        spec: {
+          name: name.trim(),
+          goal: goal.trim(),
+          execution_binding: 'steps',
+          cases: [
+            {
+              id: caseId.trim(),
+              name: caseName.trim(),
+              rows: builtRows,
+              steps: builtSteps,
+              checks: builtChecks,
+            },
+          ],
+        },
+        errors,
+      }
+    }
 
     if (sources.length === 0) errors.sources = '至少声明一个外部事实来源'
     const builtSources: Record<string, Record<string, string>> = {}
@@ -572,7 +776,7 @@ function DiscoveryDraftFormContent({
       spec: {
         name: name.trim(),
         goal: goal.trim(),
-        execution_binding: binding,
+        execution_binding: 'external_sources',
         cases: [
           {
             id: caseId.trim(),
@@ -640,6 +844,50 @@ function DiscoveryDraftFormContent({
 
   const publishing = checkingVersion || publishVersion.isPending
 
+  const replayMissing: string[] = []
+  if (binding === 'steps') {
+    if (steps.length === 0) replayMissing.push('缺少浏览器步骤')
+    if (steps.length > 0 && steps[0].action !== 'open') {
+      replayMissing.push('第 1 步必须先打开站内路径')
+    }
+    steps.forEach((step, index) => {
+      const label = `第 ${index + 1} 步`
+      if (!step.action) replayMissing.push(`${label}缺少动作类型`)
+      if (!step.id.trim()) replayMissing.push(`${label}缺少步骤 ID`)
+      if (step.action === 'open' && !step.path.trim()) {
+        replayMissing.push(`${label}缺少站内路径`)
+      }
+      if (step.action === 'click' || step.action === 'read') {
+        const mode = step.locatorMode
+          ? step.locatorMode
+          : step.testid.trim() && !(step.role.trim() || step.name.trim())
+            ? 'testid'
+            : step.role.trim() || step.name.trim()
+              ? 'role'
+              : ''
+        if (mode === 'role' && (!step.role.trim() || !step.name.trim())) {
+          replayMissing.push(`${label}缺少控件角色或名称`)
+        }
+        if (mode === 'testid' && !step.testid.trim()) {
+          replayMissing.push(`${label}缺少测试标识`)
+        }
+        if (!mode) replayMissing.push(`${label}缺少定位方式`)
+      }
+    })
+    if (!steps.some((step) => step.action === 'read')) {
+      replayMissing.push('缺少文本读取步骤，无法核对独立期望')
+    }
+    if (checks.length === 0) replayMissing.push('缺少验收条件')
+    checks.forEach((check, index) => {
+      if (check.expectedMode === 'literal' && !check.expectedLiteral.trim()) {
+        replayMissing.push(`第 ${index + 1} 项验收条件缺少独立期望值`)
+      }
+      if (check.expectedMode === 'row' && !check.expectedRowKey.trim()) {
+        replayMissing.push(`第 ${index + 1} 项验收条件缺少输入列`)
+      }
+    })
+  }
+
   if (published) {
     return (
       <Card>
@@ -657,7 +905,9 @@ function DiscoveryDraftFormContent({
               <Badge variant="success">v{published.version}</Badge>
             </AlertTitle>
             <AlertDescription>
-              发布不会自动运行或批准发布门禁。请为此版本选择被测系统和构建，导出回归请求后在项目内执行。
+              {binding === 'steps'
+                ? '发布不会自动运行或批准发布门禁。请选择被测系统、构建和已配置的浏览器环境后从工作台运行。'
+                : '发布不会自动运行或批准发布门禁。请为此版本选择被测系统和构建，导出回归请求后在项目内执行。'}
             </AlertDescription>
           </Alert>
           <div className="flex flex-wrap gap-2">
@@ -808,28 +1058,292 @@ function DiscoveryDraftFormContent({
               variant="outline"
               value={binding}
               onValueChange={(value) => {
-                if (value === 'external_sources') {
-                  edit({ binding: value })
-                  setFieldErrors((prev) => ({ ...prev, binding: '' }))
+                if (value === 'external_sources' || value === 'steps') {
+                  edit({
+                    binding: value,
+                    ...(value === 'steps' && steps.length === 0
+                      ? { steps: newDraft(exploration).steps }
+                      : {}),
+                  })
+                  setFieldErrors((prev) => ({ ...prev, binding: '', steps: '' }))
                 }
               }}
               aria-label="受信任执行绑定"
             >
+              <ToggleGroupItem value="steps" id="draft-binding-steps">
+                只读浏览器回放（步骤）
+              </ToggleGroupItem>
               <ToggleGroupItem value="external_sources" id="draft-binding">
                 外部事实来源（项目脚本 / CI 导入）
               </ToggleGroupItem>
             </ToggleGroup>
             <FieldDescription>
-              首版发现草稿只绑定由项目侧可信执行器采集并导入的事实来源；模型输出不会变成脚本。
+              {binding === 'steps'
+                ? '只回放经人工确认的站内打开、只读点击和文本读取，不记录或回放登录动作，也不执行模型输出。'
+                : '首版发现草稿只绑定由项目侧可信执行器采集并导入的事实来源；模型输出不会变成脚本。'}
             </FieldDescription>
             <FieldError>{fieldErrors.binding}</FieldError>
           </Field>
 
+          {binding === 'steps' && (
+            <section id="draft-steps" className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-medium">站点与只读步骤</h3>
+                  <p className="text-xs text-muted-foreground">
+                    站点 <span className="font-mono">{exploration.url}</span> · 来源探索{' '}
+                    <span className="font-mono">{exploration.id}</span> · 确认复核{' '}
+                    <span className="font-mono">{review.id}</span>
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addStep('open')}
+                  >
+                    <PlusIcon />
+                    添加打开步骤
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addStep('click')}
+                  >
+                    <PlusIcon />
+                    添加点击步骤
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addStep('read')}
+                  >
+                    <PlusIcon />
+                    添加读取步骤
+                  </Button>
+                </div>
+              </div>
+              {replayMissing.length > 0 && (
+                <Alert>
+                  <AlertTitle>缺少的配置</AlertTitle>
+                  <AlertDescription>
+                    <ul className="list-disc pl-5">
+                      {replayMissing.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              )}
+              {fieldErrors.steps && <FieldError>{fieldErrors.steps}</FieldError>}
+              {steps.length === 0 && (
+                <EmptyState
+                  compact
+                  title="还没有浏览器步骤"
+                  description="从已确认探索选择只读路径，或添加打开、点击、读取步骤。"
+                />
+              )}
+              {steps.map((step, stepIndex) => {
+                const label = `第 ${stepIndex + 1} 步`
+                const mode: LocatorMode =
+                  step.action === 'open'
+                    ? ''
+                    : step.locatorMode
+                      ? step.locatorMode
+                      : step.testid.trim() && !(step.role.trim() || step.name.trim())
+                        ? 'testid'
+                        : 'role'
+                return (
+                  <div
+                    key={stepIndex}
+                    className="flex flex-col gap-3 rounded-lg border p-3"
+                  >
+                    <div className="flex flex-wrap items-end gap-3">
+                      <span className="pb-2 text-xs font-medium text-muted-foreground">
+                        {label}
+                      </span>
+                      <Field className="w-36">
+                        <FieldLabel htmlFor={`draft-step-${stepIndex}-action`}>动作</FieldLabel>
+                        <NativeSelect
+                          id={`draft-step-${stepIndex}-action`}
+                          aria-label={`${label}动作`}
+                          className="w-full"
+                          value={step.action}
+                          onChange={(event) => {
+                            const action = event.target.value as StepAction
+                            updateStep(stepIndex, {
+                              action,
+                              locatorMode:
+                                action === 'click'
+                                  ? 'role'
+                                  : action === 'read'
+                                    ? 'testid'
+                                    : '',
+                              path: action === 'open' ? step.path : '',
+                              role: action === 'open' ? '' : step.role,
+                              name: action === 'open' ? '' : step.name,
+                              testid: action === 'open' ? '' : step.testid,
+                            })
+                          }}
+                        >
+                          <NativeSelectOption value="">请选择</NativeSelectOption>
+                          <NativeSelectOption value="open">
+                            {ACTION_LABELS.open}
+                          </NativeSelectOption>
+                          <NativeSelectOption value="click">
+                            {ACTION_LABELS.click}
+                          </NativeSelectOption>
+                          <NativeSelectOption value="read">
+                            {ACTION_LABELS.read}
+                          </NativeSelectOption>
+                        </NativeSelect>
+                      </Field>
+                      <Field className="min-w-32 flex-1">
+                        <FieldLabel htmlFor={`draft-step-${stepIndex}-id`}>步骤 ID</FieldLabel>
+                        <Input
+                          id={`draft-step-${stepIndex}-id`}
+                          aria-label={`${label} ID`}
+                          value={step.id}
+                          onChange={(event) =>
+                            updateStep(stepIndex, { id: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`移除${label}`}
+                        onClick={() =>
+                          setSteps((prev) => prev.filter((_, index) => index !== stepIndex))
+                        }
+                      >
+                        <Trash2Icon />
+                        移除步骤
+                      </Button>
+                    </div>
+                    {step.action === 'open' && (
+                      <Field>
+                        <FieldLabel htmlFor={`draft-step-${stepIndex}-path`}>
+                          站内打开路径
+                        </FieldLabel>
+                        <Input
+                          id={`draft-step-${stepIndex}-path`}
+                          aria-label={`${label}站内路径`}
+                          placeholder="/selftest"
+                          value={step.path}
+                          onChange={(event) =>
+                            updateStep(stepIndex, { path: event.target.value })
+                          }
+                        />
+                        <FieldDescription>仅允许站内绝对路径，不能填写完整网址。</FieldDescription>
+                      </Field>
+                    )}
+                    {(step.action === 'click' || step.action === 'read') && (
+                      <div className="flex flex-col gap-3">
+                        <div className="flex flex-wrap items-end gap-3">
+                          <Field className="w-40">
+                            <FieldLabel htmlFor={`draft-step-${stepIndex}-mode`}>
+                              定位方式
+                            </FieldLabel>
+                            <NativeSelect
+                              id={`draft-step-${stepIndex}-mode`}
+                              aria-label={`${label}定位方式`}
+                              className="w-full"
+                              value={mode}
+                              onChange={(event) => {
+                                const next = event.target.value as LocatorMode
+                                updateStep(stepIndex, {
+                                  locatorMode: next,
+                                  testid: next === 'role' ? '' : step.testid,
+                                  role: next === 'testid' ? '' : step.role,
+                                  name: next === 'testid' ? '' : step.name,
+                                })
+                              }}
+                            >
+                              <NativeSelectOption value="role">角色与名称</NativeSelectOption>
+                              <NativeSelectOption value="testid">稳定测试标识</NativeSelectOption>
+                            </NativeSelect>
+                          </Field>
+                          {mode === 'role' ? (
+                            <>
+                              <Field className="w-44">
+                                <FieldLabel htmlFor={`draft-step-${stepIndex}-role`}>
+                                  控件角色
+                                </FieldLabel>
+                                <NativeSelect
+                                  id={`draft-step-${stepIndex}-role`}
+                                  aria-label={`${label}控件角色`}
+                                  className="w-full"
+                                  value={step.role}
+                                  onChange={(event) =>
+                                    updateStep(stepIndex, { role: event.target.value })
+                                  }
+                                >
+                                  <NativeSelectOption value="">请选择角色</NativeSelectOption>
+                                  {STEP_ROLES.map((role) => (
+                                    <NativeSelectOption key={role.value} value={role.value}>
+                                      {role.label}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              </Field>
+                              <Field className="min-w-40 flex-1">
+                                <FieldLabel htmlFor={`draft-step-${stepIndex}-name`}>
+                                  控件名称
+                                </FieldLabel>
+                                <Input
+                                  id={`draft-step-${stepIndex}-name`}
+                                  aria-label={`${label}控件名称`}
+                                  value={step.name}
+                                  onChange={(event) =>
+                                    updateStep(stepIndex, { name: event.target.value })
+                                  }
+                                />
+                              </Field>
+                            </>
+                          ) : (
+                            <Field className="min-w-40 flex-1">
+                              <FieldLabel htmlFor={`draft-step-${stepIndex}-testid`}>
+                                测试标识
+                              </FieldLabel>
+                              <Input
+                                id={`draft-step-${stepIndex}-testid`}
+                                aria-label={`${label}测试标识`}
+                                value={step.testid}
+                                onChange={(event) =>
+                                  updateStep(stepIndex, { testid: event.target.value })
+                                }
+                              />
+                            </Field>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          观察值（仅供参考，不会自动填为期望）：
+                          <span className="font-mono" data-testid={`observed-${stepIndex}`}>
+                            {step.observedText || '（未观察到文字）'}
+                          </span>
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </section>
+          )}
+
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-medium">输入行</h3>
-                <p className="text-xs text-muted-foreground">每行对应一次试验的业务输入。</p>
+                <h3 className="text-sm font-medium">输入行 / 样例</h3>
+                <p className="text-xs text-muted-foreground">
+                  {binding === 'steps'
+                    ? '每行对应一次试验样例；固定期望可留空输入字段，按行期望请添加输入字段。'
+                    : '每行对应一次试验的业务输入。'}
+                </p>
               </div>
               <Button
                 type="button"
@@ -838,7 +1352,13 @@ function DiscoveryDraftFormContent({
                 onClick={() =>
                   setRows((prev) => [
                     ...prev,
-                    { id: `row-${prev.length + 1}`, fields: [{ key: '', type: 'text', value: '' }] },
+                    {
+                      id: `row-${prev.length + 1}`,
+                      fields:
+                        binding === 'steps'
+                          ? []
+                          : [{ key: '', type: 'text', value: '' }],
+                    },
                   ])
                 }
               >
@@ -984,6 +1504,7 @@ function DiscoveryDraftFormContent({
             ))}
           </section>
 
+          {binding !== 'steps' && (
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1125,12 +1646,16 @@ function DiscoveryDraftFormContent({
             ))}
           </section>
 
+          )}
+
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-medium">验收条件</h3>
                 <p className="text-xs text-muted-foreground">
-                  明确必须满足与禁止出现的业务结果；阻断项失败会阻止放行。
+                  {binding === 'steps'
+                    ? '读取到的文字必须匹配你确认的独立期望；阻断项失败会阻止放行，未读到的步骤记为未知。'
+                    : '明确必须满足与禁止出现的业务结果；阻断项失败会阻止放行。'}
                 </p>
               </div>
               <Button
@@ -1196,8 +1721,12 @@ function DiscoveryDraftFormContent({
                         }
                       >
                         <NativeSelectOption value="eq">等于</NativeSelectOption>
-                        <NativeSelectOption value="gte">大于等于</NativeSelectOption>
-                        <NativeSelectOption value="lte">小于等于</NativeSelectOption>
+                        {binding !== 'steps' && (
+                          <>
+                            <NativeSelectOption value="gte">大于等于</NativeSelectOption>
+                            <NativeSelectOption value="lte">小于等于</NativeSelectOption>
+                          </>
+                        )}
                       </NativeSelect>
                     </TableCell>
                     <TableCell>
@@ -1242,8 +1771,12 @@ function DiscoveryDraftFormContent({
                             }
                           >
                             <NativeSelectOption value="text">文本</NativeSelectOption>
-                            <NativeSelectOption value="int">整数</NativeSelectOption>
-                            <NativeSelectOption value="bool">布尔</NativeSelectOption>
+                            {binding !== 'steps' && (
+                              <>
+                                <NativeSelectOption value="int">整数</NativeSelectOption>
+                                <NativeSelectOption value="bool">布尔</NativeSelectOption>
+                              </>
+                            )}
                           </NativeSelect>
                           {check.expectedType === 'bool' ? (
                             <NativeSelect
@@ -1298,6 +1831,38 @@ function DiscoveryDraftFormContent({
             </Table>
           </section>
 
+          {binding === 'steps' && (
+            <section className="flex flex-col gap-2 rounded-lg border p-3">
+              <h3 className="text-sm font-medium">发布预览</h3>
+              <p className="text-xs text-muted-foreground">
+                发布后生成不可变浏览器步骤版本；运行时不调用模型，登录按站点策略处理，不保存登录动作。
+              </p>
+              <ol className="list-decimal pl-5 text-xs">
+                {steps.map((step, index) => (
+                  <li key={index}>
+                    {step.action ? ACTION_LABELS[step.action] : '未选择动作'}{' '}
+                    <span className="font-mono">{step.id || '（缺少步骤 ID）'}</span>
+                    {' · '}
+                    {step.action === 'open'
+                      ? step.path || '（缺少路径）'
+                      : step.action === 'read' || step.action === 'click'
+                        ? step.locatorMode === 'testid' ||
+                          (!step.locatorMode && step.testid && !step.role && !step.name)
+                          ? `testid=${step.testid || '（缺少）'}`
+                          : `role=${step.role || '（缺少）'} name=${step.name || '（缺少）'}`
+                        : '—'}
+                    {step.action === 'read' && step.observedText
+                      ? `（观察值参考：${step.observedText}）`
+                      : ''}
+                  </li>
+                ))}
+              </ol>
+              <p className="text-xs text-muted-foreground">
+                验收条件 {checks.length} 项，其中阻断{' '}
+                {checks.filter((check) => check.block).length} 项
+              </p>
+            </section>
+          )}
           {versionConflict && (
             <ErrorAlert
               action={

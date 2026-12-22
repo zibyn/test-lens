@@ -323,6 +323,32 @@ class _LiveRunner:
             session["session_id"], session["epoch"], now_ms(), reason
         )
 
+    async def _browser_target_denied_code(self) -> str | None:
+        if self.environment["adapter"] != "browser":
+            return None
+        frozen = self.run_record.manifest.get("target")
+        if not isinstance(frozen, dict):
+            return "TARGET_NOT_CONFIGURED"
+        policy = frozen.get("policy")
+        if not isinstance(policy, dict):
+            return "TARGET_NOT_CONFIGURED"
+        entry_url = policy.get("entry_url")
+        raw_origins = policy.get("allowed_origins")
+        if not isinstance(entry_url, str) or not isinstance(raw_origins, list):
+            return "TARGET_NOT_CONFIGURED"
+        origins = [item for item in raw_origins if isinstance(item, str)]
+        target_id = frozen.get("id")
+        try:
+            await authorize_execution_target(
+                self.run_record.owner_user_id,
+                url=entry_url,
+                authorized_origins=origins,
+                target_id=target_id if isinstance(target_id, str) else None,
+            )
+        except ExplorationAccessError as exc:
+            return exc.code
+        return None
+
     async def _stop_browser_session(self, reason: str) -> None:
         session = self.browser_session
         if session is None:
@@ -887,6 +913,9 @@ class _LiveRunner:
             frozen = self.run_record.manifest.get("target")
             if not isinstance(frozen, dict) or not isinstance(frozen.get("policy"), dict):
                 return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
+            denied_code = await self._browser_target_denied_code()
+            if denied_code is not None:
+                return _outcome_before_dispatch(denied_code), False
             now_wall = now_ms()
             self.target_deadline_ms = now_wall + min(settings.trial_timeout_ms, 290_000)
             self.target_lease_until_ms = min(now_wall + settings.lease_ms, self.target_deadline_ms)
@@ -997,8 +1026,16 @@ class _LiveRunner:
                     if self.executor_lost:
                         return self._executor_lost_outcome(), True
                     return None, True
-                op = registry.get(step["uses"])
                 started_wall = now_ms()
+                if is_browser:
+                    denied_code = await self._browser_target_denied_code()
+                    if denied_code is not None:
+                        self._trace_step(step, "ERROR", started_wall, denied_code)
+                        self.step_errors.append((step["id"], denied_code))
+                        extra_errors.append(denied_code)
+                        self.write_blocked = True
+                        break
+                op = registry.get(step["uses"])
                 if op is None:
                     # A frozen run may predate removal of an operation.
                     self._trace_step(step, "ERROR", started_wall, "UNKNOWN_OPERATOR")

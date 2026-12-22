@@ -118,6 +118,43 @@ class CompiledRun:
 
 FACT_ID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 FACT_TYPES = frozenset({"int", "str", "bool", "number", "scalar", "json"})
+HOSTED_ROLES = frozenset({"button", "link", "summary", "checkbox", "radio", "tab", "menuitem"})
+TESTID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+
+def _valid_internal_path(value: str) -> bool:
+    return (
+        bool(value)
+        and len(value) <= 2048
+        and value.startswith("/")
+        and not value.startswith("//")
+        and "\\" not in value
+        and "://" not in value
+        and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    )
+
+
+def _validate_browser_args(uses: str, args: dict[str, Any], field_path: str) -> None:
+    if uses == "browser.open@1":
+        path = args.get("path")
+        if isinstance(path, str) and not _valid_internal_path(path):
+            _fail("VALIDATION_ERROR", "打开路径必须是站内路径", f"{field_path}.path")
+        return
+    if uses not in ("browser.click@1", "browser.read@1"):
+        return
+    if "testid" in args:
+        testid = args["testid"]
+        if isinstance(testid, str) and TESTID_PATTERN.fullmatch(testid) is None:
+            _fail("VALIDATION_ERROR", "测试标识格式无效", f"{field_path}.testid")
+        return
+    role = args.get("role")
+    name = args.get("name")
+    if isinstance(role, str) and role not in HOSTED_ROLES:
+        _fail("VALIDATION_ERROR", f"控件角色不受支持: {role}", f"{field_path}.role")
+    if isinstance(name, str) and (
+        not name.strip() or len(name) > 120 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
+    ):
+        _fail("VALIDATION_ERROR", "控件名称无效", f"{field_path}.name")
 
 
 @dataclass
@@ -287,15 +324,18 @@ def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> di
                     f"{sfield}.timeout_ms",
                 )
             args = step["args"]
-            if set(args) != set(op.args):
+            variant = next((item for item in op.variants() if set(args) == set(item)), None)
+            if variant is None:
+                expected = " 或 ".join(str(sorted(item)) for item in op.variants())
                 _fail(
                     "VALIDATION_ERROR",
-                    f"步骤 {step_id} 的参数必须恰好为 {sorted(op.args)}",
+                    f"步骤 {step_id} 的参数必须恰好为 {expected}",
                     f"{sfield}.args",
                 )
+            assert variant is not None
             for arg_name, arg_value in args.items():
                 afield = f"{sfield}.args.{arg_name}"
-                expected_type = op.args[arg_name]
+                expected_type = variant[arg_name]
                 if _is_var_ref(arg_value):
                     _validate_step_ref(arg_value["$"], rows, prior, afield, expected_type, reg)
                 elif not value_matches(expected_type, arg_value):
@@ -304,6 +344,7 @@ def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> di
                         f"参数 {arg_name} 类型不符合 {expected_type}",
                         afield,
                     )
+            _validate_browser_args(uses, args, f"{sfield}.args")
             if "when" in step and step["when"] is not None:
                 when = step["when"]
                 wfield = f"{sfield}.when.path"

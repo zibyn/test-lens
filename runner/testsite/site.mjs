@@ -228,8 +228,22 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
   const writes = [];
   const inputs = [];
   const sessions = new Map();
+  const modes = new Set(["normal", "abnormal", "missing", "slow", "watch"]);
+  let currentHealthMode = healthMode;
   const server = createServer((req, res) => {
     const url = new URL(req.url || "/", "http://test-site.invalid");
+    if (url.pathname === "/__health-mode") {
+      const next = url.searchParams.get("mode") || "";
+      if (!modes.has(next)) {
+        res.statusCode = 400;
+        res.end("invalid mode");
+        return;
+      }
+      currentHealthMode = next;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ mode: currentHealthMode }));
+      return;
+    }
     if (url.pathname === "/__stats") {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.end(JSON.stringify({
@@ -294,7 +308,7 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     }
     if (url.pathname === "/selftest") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.end(healthPage({ mode: healthMode }));
+      res.end(healthPage({ mode: currentHealthMode }));
       return;
     }
     if (url.pathname === "/evidence") {

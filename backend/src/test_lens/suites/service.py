@@ -10,6 +10,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from test_lens.exploration.models import ExplorationModel, ExplorationReviewModel
+from test_lens.exploration.service import replay_safe_actions as safe_actions_for_source
 from test_lens.identity.ownership import require_personal, visible_clause, visible_to
 from test_lens.identity.principal import Principal
 from test_lens.shared.canonical import canonical_json, canonical_sha
@@ -24,6 +25,7 @@ from test_lens.suites.schemas import (
     ChecklistDraftContent,
     ChecklistSuiteDraft,
     CreateSuiteDraft,
+    DiscoveryCheckDraft,
     DiscoveryDraftContent,
     DiscoverySuiteDraft,
     DraftKind,
@@ -95,11 +97,10 @@ async def _validate_source_records(
     await _load_source_records(session, source, principal)
 
 
-async def _validate_discovery_source(
-    session, source: VersionSource | None, spec: SuiteDefinition, principal: Principal
-) -> None:
-    if source is None:
-        return
+async def _validate_replay_source(
+    session, source: VersionSource, principal: Principal
+) -> ExplorationReviewModel:
+    exploration = await session.get(ExplorationModel, source.exploration_id)
     review = await _load_source_records(session, source, principal)
     latest_id = await session.scalar(
         select(ExplorationReviewModel.id)
@@ -111,9 +112,41 @@ async def _validate_discovery_source(
         raise ApiError(
             409,
             "REVIEW_NOT_CONFIRMED",
-            "只有最新的确认复核才能生成任务版本",
+            "只有最新的确认复核才能创建回放草稿",
             "source.review_id",
         )
+    if exploration is not None and not safe_actions_for_source(exploration.steps, review.decision):
+        raise ApiError(
+            409,
+            "REPLAY_SOURCE_UNVERIFIABLE",
+            "确认的探索记录没有可回放的只读动作",
+            "source.exploration_id",
+        )
+    return review
+
+
+async def _validate_discovery_source(
+    session, source: VersionSource | None, spec: SuiteDefinition, principal: Principal
+) -> None:
+    if source is None:
+        return
+    if spec.execution_binding is ExecutionBinding.STEPS:
+        await _validate_replay_source(session, source, principal)
+    else:
+        review = await _load_source_records(session, source, principal)
+        latest_id = await session.scalar(
+            select(ExplorationReviewModel.id)
+            .where(ExplorationReviewModel.exploration_id == source.exploration_id)
+            .order_by(ExplorationReviewModel.created_ms.desc(), ExplorationReviewModel.id.desc())
+            .limit(1)
+        )
+        if review.decision != "CONFIRMED" or latest_id != review.id:
+            raise ApiError(
+                409,
+                "REVIEW_NOT_CONFIRMED",
+                "只有最新的确认复核才能生成任务版本",
+                "source.review_id",
+            )
     goal = spec.goal
     if not isinstance(goal, str) or not goal.strip():
         raise ApiError(422, "VALIDATION_ERROR", "从发现发布时必须明确任务目标", "spec.goal")
@@ -399,10 +432,72 @@ def _parse_discovery_literal(kind: str, raw: str, field: str) -> Any:
     return parsed
 
 
-def _compile_discovery_draft(
-    content_wire: dict[str, Any],
-) -> tuple[SuiteDefinition, dict[str, Any]]:
-    content = _validate_stored_content(DiscoveryDraftContent, content_wire)
+HOSTED_ROLES = frozenset({"button", "link", "summary", "checkbox", "radio", "tab", "menuitem"})
+TESTID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+STEP_TIMEOUT_MS = {"open": 30_000, "click": 15_000, "read": 15_000}
+
+
+def _valid_internal_path(value: str) -> bool:
+    return (
+        bool(value)
+        and len(value) <= 2048
+        and value.startswith("/")
+        and not value.startswith("//")
+        and "\\" not in value
+        and "://" not in value
+        and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    )
+
+
+def _compile_discovery_rows(
+    content: DiscoveryDraftContent, *, require_fields: bool
+) -> tuple[list[dict[str, Any]], set[str]]:
+    if not content.rows:
+        raise _invalid("content.rows", "至少需要一行输入")
+    built_rows: list[dict[str, Any]] = []
+    seen_row_ids: set[str] = set()
+    row_keys: set[str] = set()
+    for row_index, row in enumerate(content.rows):
+        row_id = row.id.strip()
+        if re.fullmatch(ID_PATTERN, row_id) is None:
+            raise _invalid("content.rows", f"第 {row_index + 1} 行 ID 无效")
+        if row_id in seen_row_ids:
+            raise _invalid("content.rows", f"重复的行 ID：{row_id}")
+        seen_row_ids.add(row_id)
+        if require_fields and not row.fields:
+            raise _invalid("content.rows", f"第 {row_index + 1} 行至少填写一个输入字段")
+        values: dict[str, Any] = {}
+        for field in row.fields:
+            key = field.key.strip()
+            if FACT_ID_PATTERN.fullmatch(key) is None:
+                raise _invalid("content.rows", f"第 {row_index + 1} 行包含无效输入字段名")
+            if key in values:
+                raise _invalid("content.rows", f"第 {row_index + 1} 行包含重复输入字段 {key}")
+            values[key] = _parse_discovery_literal(
+                field.type, field.value, f"content.rows[{row_index}].fields"
+            )
+            row_keys.add(key)
+        built_rows.append({"id": row_id, "values": values})
+    return built_rows, row_keys
+
+
+def _validate_discovery_check_ids(content: DiscoveryDraftContent) -> None:
+    if not content.checks:
+        raise _invalid("content.checks", "至少需要一项验收条件")
+    check_ids: set[str] = set()
+    for check_index, check in enumerate(content.checks):
+        check_id = check.id.strip()
+        if re.fullmatch(ID_PATTERN, check_id) is None or check_id.startswith("sys_"):
+            raise _invalid(
+                "content.checks",
+                f"第 {check_index + 1} 项验收条件 ID 无效（不能以 sys_ 开头）",
+            )
+        if check_id in check_ids:
+            raise _invalid("content.checks", f"重复的验收条件 ID：{check_id}")
+        check_ids.add(check_id)
+
+
+def _prepare_discovery_header(content: DiscoveryDraftContent) -> tuple[str, str, str, str]:
     name = content.name.strip()
     if not name:
         raise _invalid("content.name", "请填写任务名称")
@@ -417,36 +512,50 @@ def _compile_discovery_draft(
     case_name = content.caseName.strip()
     if not case_name:
         raise _invalid("content.caseName", "请填写用例名称")
+    return name, goal, case_id, case_name
+
+
+def _parse_discovery_check_expected(
+    check: DiscoveryCheckDraft,
+    check_index: int,
+    built_rows: list[dict[str, Any]],
+    row_keys: set[str],
+) -> Any:
+    if check.expectedMode == "row":
+        key = check.expectedRowKey.strip()
+        if not key or key not in row_keys:
+            raise _invalid("content.checks", f"第 {check_index + 1} 项验收条件需选择输入列")
+        return {"$": f"row.{key}"}
+    expected = _parse_discovery_literal(
+        check.expectedType,
+        check.expectedLiteral,
+        f"content.checks[{check_index}].expectedLiteral",
+    )
+    if check.op in ("gte", "lte") and type(expected) is not int:
+        raise _invalid(
+            "content.checks",
+            f"第 {check_index + 1} 项验收条件使用 {check.op} 时预期应为整数",
+        )
+    return expected
+
+
+def _validate_spec_wire(spec_wire: dict[str, Any]) -> tuple[SuiteDefinition, dict[str, Any]]:
+    try:
+        spec_model = SuiteDefinition.model_validate(spec_wire)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        field = "spec." + ".".join(str(part) for part in first.get("loc", ()))
+        raise _invalid(field, str(first.get("msg", "草稿定义无效"))) from exc
+    return spec_model, spec_model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+
+
+def _compile_external_discovery_draft(
+    content: DiscoveryDraftContent,
+) -> tuple[SuiteDefinition, dict[str, Any]]:
+    name, goal, case_id, case_name = _prepare_discovery_header(content)
     if content.binding != "external_sources":
         raise _invalid("content.binding", "请选择受信任执行绑定")
-
-    if not content.rows:
-        raise _invalid("content.rows", "至少需要一行输入")
-    built_rows: list[dict[str, Any]] = []
-    seen_row_ids: set[str] = set()
-    row_keys: set[str] = set()
-    for row_index, row in enumerate(content.rows):
-        row_id = row.id.strip()
-        if re.fullmatch(ID_PATTERN, row_id) is None:
-            raise _invalid("content.rows", f"第 {row_index + 1} 行 ID 无效")
-        if row_id in seen_row_ids:
-            raise _invalid("content.rows", f"重复的行 ID：{row_id}")
-        seen_row_ids.add(row_id)
-        if not row.fields:
-            raise _invalid("content.rows", f"第 {row_index + 1} 行至少填写一个输入字段")
-        values: dict[str, Any] = {}
-        for field in row.fields:
-            key = field.key.strip()
-            if FACT_ID_PATTERN.fullmatch(key) is None:
-                raise _invalid("content.rows", f"第 {row_index + 1} 行包含无效输入字段名")
-            if key in values:
-                raise _invalid("content.rows", f"第 {row_index + 1} 行包含重复输入字段 {key}")
-            values[key] = _parse_discovery_literal(
-                field.type, field.value, f"content.rows[{row_index}].fields"
-            )
-            row_keys.add(key)
-        built_rows.append({"id": row_id, "values": values})
-
+    built_rows, row_keys = _compile_discovery_rows(content, require_fields=True)
     if not content.sources:
         raise _invalid("content.sources", "至少声明一个外部事实来源")
     built_sources: dict[str, dict[str, str]] = {}
@@ -483,41 +592,15 @@ def _compile_discovery_draft(
             fact_options.add(f"facts.{source_name}.{field_name}")
         built_sources[source_name] = fields
 
-    if not content.checks:
-        raise _invalid("content.checks", "至少需要一项验收条件")
+    _validate_discovery_check_ids(content)
     built_checks: list[dict[str, Any]] = []
-    seen_check_ids: set[str] = set()
     for check_index, check in enumerate(content.checks):
         check_id = check.id.strip()
-        if re.fullmatch(ID_PATTERN, check_id) is None or check_id.startswith("sys_"):
-            raise _invalid(
-                "content.checks",
-                f"第 {check_index + 1} 项验收条件 ID 无效（不能以 sys_ 开头）",
-            )
-        if check_id in seen_check_ids:
-            raise _invalid("content.checks", f"重复的验收条件 ID：{check_id}")
-        seen_check_ids.add(check_id)
         if check.actual not in fact_options:
             raise _invalid(
                 "content.checks", f"第 {check_index + 1} 项验收条件需选择已声明的事实字段"
             )
-        expected: Any
-        if check.expectedMode == "row":
-            key = check.expectedRowKey.strip()
-            if not key or key not in row_keys:
-                raise _invalid("content.checks", f"第 {check_index + 1} 项验收条件需选择输入列")
-            expected = {"$": f"row.{key}"}
-        else:
-            expected = _parse_discovery_literal(
-                check.expectedType,
-                check.expectedLiteral,
-                f"content.checks[{check_index}].expectedLiteral",
-            )
-            if check.op in ("gte", "lte") and type(expected) is not int:
-                raise _invalid(
-                    "content.checks",
-                    f"第 {check_index + 1} 项验收条件使用 {check.op} 时预期应为整数",
-                )
+        expected = _parse_discovery_check_expected(check, check_index, built_rows, row_keys)
         built_checks.append(
             {
                 "id": check_id,
@@ -527,8 +610,7 @@ def _compile_discovery_draft(
                 "block": check.block,
             }
         )
-
-    spec_wire: dict[str, Any] = {
+    spec_wire = {
         "name": name,
         "goal": goal,
         "execution_binding": content.binding,
@@ -542,13 +624,191 @@ def _compile_discovery_draft(
             }
         ],
     }
-    try:
-        spec_model = SuiteDefinition.model_validate(spec_wire)
-    except ValidationError as exc:
-        first = exc.errors()[0]
-        field = "spec." + ".".join(str(part) for part in first.get("loc", ()))
-        raise _invalid(field, str(first.get("msg", "草稿定义无效"))) from exc
-    return spec_model, spec_model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    return _validate_spec_wire(spec_wire)
+
+
+def _step_locator(step, step_index: int) -> dict[str, str]:
+    label = step.id.strip() or f"第 {step_index + 1} 步"
+    field = f"content.steps[{step_index}]"
+    role = step.role.strip()
+    name = step.name.strip()
+    testid = step.testid.strip()
+    if step.locatorMode:
+        mode = step.locatorMode
+    elif testid and not (role or name):
+        mode = "testid"
+    elif role or name:
+        mode = "role"
+    else:
+        mode = ""
+    if not mode:
+        raise _invalid(field, f"第 {step_index + 1} 步（{label}）缺少定位方式")
+    if mode == "role":
+        if testid:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）定位方式与字段不一致")
+        if role not in HOSTED_ROLES:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）控件角色不受支持")
+        if not name or len(name) > 120 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）缺少控件名称")
+        return {"role": role, "name": name}
+    if role or name:
+        raise _invalid(field, f"第 {step_index + 1} 步（{label}）定位方式与字段不一致")
+    if TESTID_PATTERN.fullmatch(testid) is None:
+        raise _invalid(field, f"第 {step_index + 1} 步（{label}）测试标识无效")
+    return {"testid": testid}
+
+
+def _compile_steps_discovery_draft(
+    content: DiscoveryDraftContent,
+) -> tuple[SuiteDefinition, dict[str, Any]]:
+    name, goal, case_id, case_name = _prepare_discovery_header(content)
+    if content.binding != "steps":
+        raise _invalid("content.binding", "请选择受信任执行绑定")
+    built_rows, row_keys = _compile_discovery_rows(content, require_fields=False)
+    if not content.steps:
+        raise _invalid("content.steps", "至少需要一个浏览器步骤")
+    built_steps: list[dict[str, Any]] = []
+    read_steps: set[str] = set()
+    seen_step_ids: set[str] = set()
+    seen_open = False
+    for step_index, step in enumerate(content.steps):
+        field = f"content.steps[{step_index}]"
+        step_id = step.id.strip()
+        if not step_id:
+            raise _invalid(field, f"第 {step_index + 1} 步缺少步骤 ID")
+        if re.fullmatch(ID_PATTERN, step_id) is None:
+            raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）步骤 ID 格式无效")
+        if step_id in seen_step_ids:
+            raise _invalid(field, f"重复的步骤 ID：{step_id}")
+        seen_step_ids.add(step_id)
+        action = step.action
+        if action not in ("open", "click", "read"):
+            raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）缺少动作类型")
+        if step_index == 0 and action != "open":
+            raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）必须先打开站内路径")
+        if action == "open":
+            path = step.path.strip()
+            if not path:
+                raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）缺少站内打开路径")
+            if not _valid_internal_path(path):
+                raise _invalid(
+                    field,
+                    f"第 {step_index + 1} 步（{step_id}）只允许站内路径，禁止任意网址",
+                )
+            seen_open = True
+            built_steps.append(
+                {
+                    "id": step_id,
+                    "uses": "browser.open@1",
+                    "role": "reader",
+                    "args": {"path": path},
+                    "timeout_ms": STEP_TIMEOUT_MS["open"],
+                }
+            )
+            continue
+        if not seen_open:
+            raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）缺少打开步骤")
+        args = _step_locator(step, step_index)
+        if action == "read":
+            read_steps.add(step_id)
+        built_steps.append(
+            {
+                "id": step_id,
+                "uses": f"browser.{action}@1",
+                "role": "reader",
+                "args": args,
+                "timeout_ms": STEP_TIMEOUT_MS[action],
+            }
+        )
+    if not read_steps:
+        raise _invalid("content.steps", "缺少文本读取步骤，无法核对独立期望")
+
+    _validate_discovery_check_ids(content)
+    built_checks: list[dict[str, Any]] = []
+    for check_index, check in enumerate(content.checks):
+        check_id = check.id.strip()
+        actual = check.actual.strip()
+        parts = actual.split(".")
+        if (
+            len(parts) != 3
+            or parts[0] != "facts"
+            or parts[2] != "text"
+            or parts[1] not in read_steps
+        ):
+            raise _invalid(
+                "content.checks",
+                f"第 {check_index + 1} 项验收条件必须读取已确认的文本读取步骤",
+            )
+        if check.op != "eq":
+            raise _invalid("content.checks", f"第 {check_index + 1} 项验收条件只支持等于")
+        if check.expectedMode == "row":
+            key = check.expectedRowKey.strip()
+            if not key:
+                raise _invalid("content.checks", f"第 {check_index + 1} 项验收条件需选择输入列")
+            for row_index, row in enumerate(built_rows):
+                if key not in row["values"]:
+                    raise _invalid(
+                        "content.rows",
+                        f"第 {row_index + 1} 行（{row['id']}）缺少期望列 {key}",
+                    )
+                value = row["values"][key]
+                if type(value) is not str or not value.strip():
+                    raise _invalid(
+                        "content.rows",
+                        f"第 {row_index + 1} 行（{row['id']}）缺少独立期望值 {key}",
+                    )
+            expected: Any = {"$": f"row.{key}"}
+        else:
+            if check.expectedType != "text":
+                raise _invalid(
+                    "content.checks",
+                    f"第 {check_index + 1} 项验收条件的期望必须是文本",
+                )
+            expected = _parse_discovery_literal(
+                "text",
+                check.expectedLiteral,
+                f"content.checks[{check_index}].expectedLiteral",
+            )
+            if not expected.strip():
+                raise _invalid(
+                    "content.checks",
+                    f"第 {check_index + 1} 项验收条件缺少独立期望值，观察值不能自动充当期望",
+                )
+        built_checks.append(
+            {
+                "id": check_id,
+                "actual": actual,
+                "op": check.op,
+                "expected": expected,
+                "block": check.block,
+            }
+        )
+    spec_wire = {
+        "name": name,
+        "goal": goal,
+        "execution_binding": content.binding,
+        "cases": [
+            {
+                "id": case_id,
+                "name": case_name,
+                "rows": built_rows,
+                "steps": built_steps,
+                "checks": built_checks,
+            }
+        ],
+    }
+    return _validate_spec_wire(spec_wire)
+
+
+def _compile_discovery_draft(
+    content_wire: dict[str, Any],
+) -> tuple[SuiteDefinition, dict[str, Any]]:
+    content = _validate_stored_content(DiscoveryDraftContent, content_wire)
+    if content.binding == "external_sources":
+        return _compile_external_discovery_draft(content)
+    if content.binding == "steps":
+        return _compile_steps_discovery_draft(content)
+    raise _invalid("content.binding", "请选择受信任执行绑定")
 
 
 def _validate_content_size(content_wire: dict[str, Any]) -> None:
@@ -631,6 +891,13 @@ async def create_draft(payload: CreateSuiteDraft, principal: Principal) -> Suite
             async with session.begin():
                 await set_lock_timeout(session)
                 await _validate_source_records(session, payload.source, principal)
+                if (
+                    payload.kind == DraftKind.DISCOVERY
+                    and payload.source is not None
+                    and isinstance(payload.content, DiscoveryDraftContent)
+                    and payload.content.binding == "steps"
+                ):
+                    await _validate_replay_source(session, payload.source, principal)
                 session.add(row)
     except DBAPIError as exc:
         if is_lock_error(exc):
@@ -710,6 +977,13 @@ async def update_draft(
                     raise _invalid("content", "草稿类型不匹配")
                 _check_draft_source(payload.source, row.kind)
                 await _validate_source_records(session, payload.source, principal)
+                if (
+                    row.kind == DraftKind.DISCOVERY
+                    and payload.source is not None
+                    and isinstance(payload.content, DiscoveryDraftContent)
+                    and payload.content.binding == "steps"
+                ):
+                    await _validate_replay_source(session, payload.source, principal)
                 row.content = content_wire
                 row.target_suite_id = payload.target_suite_id
                 row.base_version = payload.base_version

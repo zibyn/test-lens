@@ -399,6 +399,7 @@ def _result_error_code(uses: str, result: dict[str, Any]) -> str:
         return "TARGET_UNREACHABLE"
     if code in {
         "TARGET_NOT_FOUND",
+        "TARGET_AMBIGUOUS",
         "NOT_OPENED",
         "DENIED_PATH",
         "OUT_OF_SCOPE_ORIGIN",
@@ -547,13 +548,13 @@ class BrowserEnvironment(TrialEnvironment):
             raise StepFailure("INVALID_ARGS")
         if uses == "browser.open@1":
             action: dict[str, Any] = {"type": "open", "path": args["path"]}
-        elif uses == "browser.click@1":
-            action = {
-                "type": "click",
-                "target": {"role": args["role"], "name": args["name"]},
-            }
-        elif uses == "browser.read@1":
-            action = {"type": "read", "target": {"testid": args["testid"]}}
+        elif uses in ("browser.click@1", "browser.read@1"):
+            target = (
+                {"testid": args["testid"]}
+                if "testid" in args
+                else {"role": args["role"], "name": args["name"]}
+            )
+            action = {"type": "click" if uses == "browser.click@1" else "read", "target": target}
         else:
             raise StepFailure("UNKNOWN_OPERATOR")
         try:

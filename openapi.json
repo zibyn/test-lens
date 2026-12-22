@@ -3823,7 +3823,8 @@
             "type": "string",
             "enum": [
               "",
-              "external_sources"
+              "external_sources",
+              "steps"
             ],
             "title": "Binding",
             "default": ""
@@ -3843,6 +3844,14 @@
             "type": "array",
             "maxItems": 100,
             "title": "Sources"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryStepDraft"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Steps"
           },
           "checks": {
             "items": {
@@ -3992,6 +4001,70 @@
           "type"
         ],
         "title": "DiscoverySourceFieldDraft"
+      },
+      "DiscoveryStepDraft": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Id",
+            "default": ""
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "",
+              "open",
+              "click",
+              "read"
+            ],
+            "title": "Action",
+            "default": ""
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Path",
+            "default": ""
+          },
+          "locatorMode": {
+            "type": "string",
+            "enum": [
+              "",
+              "role",
+              "testid"
+            ],
+            "title": "Locatormode",
+            "default": ""
+          },
+          "role": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Role",
+            "default": ""
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Name",
+            "default": ""
+          },
+          "testid": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Testid",
+            "default": ""
+          },
+          "observedText": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Observedtext",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DiscoveryStepDraft"
       },
       "DiscoverySuiteDraft": {
         "properties": {
