@@ -82,6 +82,71 @@ async function dbCommand(python, script, env) {
   return runCommand(python, ["-c", script], { cwd: BACKEND_DIR, env, timeoutMs: 30_000 });
 }
 
+const CHECK_WORKER_SCRIPT = `import asyncio, os
+from redis.asyncio import Redis
+
+async def main():
+    client = Redis.from_url(os.environ["VERIFY_REDIS_URL"])
+    try:
+        if await client.get("test-lens:worker:heartbeat"):
+            return
+        raise SystemExit(1)
+    finally:
+        await client.aclose()
+
+asyncio.run(main())
+`;
+
+const CLEAR_HEARTBEAT_SCRIPT = `import asyncio, os
+from redis.asyncio import Redis
+
+async def main():
+    client = Redis.from_url(os.environ["VERIFY_REDIS_URL"])
+    try:
+        await client.delete("test-lens:worker:heartbeat")
+    finally:
+        await client.aclose()
+
+asyncio.run(main())
+`;
+
+async function waitForWorker(python, redisUrl, child, env, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = "";
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`隔离 Worker 进程提前退出（退出码 ${child.exitCode}）`);
+    }
+    try {
+      await runCommand(python, ["-c", CHECK_WORKER_SCRIPT], {
+        cwd: BACKEND_DIR,
+        env: { ...env, VERIFY_REDIS_URL: redisUrl },
+        timeoutMs: 5_000,
+      });
+      return;
+    } catch (error) {
+      lastError = sanitizeError(error.message);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error(`隔离 Worker 心跳超时${lastError ? `: ${lastError}` : ""}`);
+}
+
+async function stopProcess(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      proc.kill("SIGKILL");
+      resolve();
+    }, 4000);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    proc.kill("SIGTERM");
+  });
+}
+
 const DDL_SCRIPT = `import asyncio, os
 from urllib.parse import urlparse, urlunparse
 import asyncpg
@@ -106,7 +171,12 @@ async def main():
 asyncio.run(main())
 `;
 
-export async function startIsolatedPlatform({ env = process.env, label = "verify" } = {}) {
+export async function startIsolatedPlatform({
+  env = process.env,
+  label = "verify",
+  worker = false,
+  prepare = null,
+} = {}) {
   const python = path.join(BACKEND_DIR, ".venv", "bin", "python");
   const alembic = path.join(BACKEND_DIR, ".venv", "bin", "alembic");
   if (!existsSync(python) || !existsSync(alembic)) {
@@ -137,18 +207,23 @@ export async function startIsolatedPlatform({ env = process.env, label = "verify
   const dbName = `test_lens_${label.replace(/[^a-z0-9_]/gi, "_")}_${suffix}`.slice(0, 60);
   if (!/^[a-z0-9_]+$/.test(dbName)) throw new Error("临时数据库名无效");
   const tempUrl = baseDbUrl.replace(/\/[^/?]+(?=\?|$)/, `/${dbName}`);
+  const redisUrl = env.TEST_LENS_ISOLATED_REDIS_URL || "redis://localhost:6379/14";
   const commonEnv = { ...env, VERIFY_BASE_DB_URL: baseDbUrl, VERIFY_TEMP_DB: dbName };
 
   await dbCommand(python, DDL_SCRIPT, { ...commonEnv, VERIFY_DB_ACTION: "create" });
   let child = null;
+  let workerChild = null;
   let stopped = false;
   let killChildOnExit = null;
   try {
     await runCommand(alembic, ["upgrade", "head"], {
       cwd: BACKEND_DIR,
-      env: { ...env, DATABASE_URL: tempUrl, REDIS_URL: env.TEST_LENS_ISOLATED_REDIS_URL || "redis://localhost:6379/14" },
+      env: { ...env, DATABASE_URL: tempUrl, REDIS_URL: redisUrl },
       timeoutMs: 60_000,
     });
+    if (prepare) {
+      await prepare({ databaseUrl: tempUrl, dbName, redisUrl });
+    }
     const port = await freePort();
     const baseUrl = `http://127.0.0.1:${port}`;
     child = spawn(
@@ -159,14 +234,16 @@ export async function startIsolatedPlatform({ env = process.env, label = "verify
         env: {
           ...env,
           DATABASE_URL: tempUrl,
-          REDIS_URL: env.TEST_LENS_ISOLATED_REDIS_URL || "redis://localhost:6379/14",
+          REDIS_URL: redisUrl,
           LOG_LEVEL: "WARNING",
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
     let childLog = "";
+    let workerLog = "";
     killChildOnExit = () => {
+      if (workerChild && workerChild.exitCode === null) workerChild.kill("SIGKILL");
       if (child && child.exitCode === null) child.kill("SIGKILL");
     };
     process.once("exit", killChildOnExit);
@@ -181,6 +258,44 @@ export async function startIsolatedPlatform({ env = process.env, label = "verify
     } catch (error) {
       throw new Error(`${error.message}${childLog ? `: ${sanitizeError(childLog.slice(-400))}` : ""}`);
     }
+    if (worker) {
+      const taskiq = path.join(BACKEND_DIR, ".venv", "bin", "taskiq");
+      if (!existsSync(taskiq)) {
+        const error = new Error("缺少后端虚拟环境，无法启动隔离 Worker");
+        error.kind = "unverified";
+        throw error;
+      }
+      await dbCommand(python, CLEAR_HEARTBEAT_SCRIPT, {
+        ...commonEnv,
+        VERIFY_REDIS_URL: redisUrl,
+      });
+      workerChild = spawn(
+        taskiq,
+        ["worker", "test_lens.tasks:broker", "--workers", "1"],
+        {
+          cwd: BACKEND_DIR,
+          env: {
+            ...env,
+            DATABASE_URL: tempUrl,
+            REDIS_URL: redisUrl,
+            TEST_LENS_WORKER_LOOP: "1",
+            LOG_LEVEL: "WARNING",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      workerChild.stdout.on("data", (chunk) => {
+        if (workerLog.length < 32 * 1024) workerLog += chunk.toString("utf8");
+      });
+      workerChild.stderr.on("data", (chunk) => {
+        if (workerLog.length < 32 * 1024) workerLog += chunk.toString("utf8");
+      });
+      try {
+        await waitForWorker(python, redisUrl, workerChild, env);
+      } catch (error) {
+        throw new Error(`${error.message}${workerLog ? `: ${sanitizeError(workerLog.slice(-400))}` : ""}`);
+      }
+    }
     return {
       baseUrl,
       dbName,
@@ -189,19 +304,12 @@ export async function startIsolatedPlatform({ env = process.env, label = "verify
         if (stopped) return;
         stopped = true;
         process.removeListener("exit", killChildOnExit);
-        if (child && child.exitCode === null) {
-          await new Promise((resolve) => {
-            const timer = setTimeout(() => {
-              child.kill("SIGKILL");
-              resolve();
-            }, 4000);
-            child.once("exit", () => {
-              clearTimeout(timer);
-              resolve();
-            });
-            child.kill("SIGTERM");
-          });
-        }
+        await stopProcess(workerChild);
+        await stopProcess(child);
+        await dbCommand(python, CLEAR_HEARTBEAT_SCRIPT, {
+          ...commonEnv,
+          VERIFY_REDIS_URL: redisUrl,
+        }).catch(() => {});
         const cleanup = { server_stopped: true, db_dropped: false, error: null };
         try {
           await dbCommand(python, DDL_SCRIPT, { ...commonEnv, VERIFY_DB_ACTION: "drop" });
@@ -214,7 +322,12 @@ export async function startIsolatedPlatform({ env = process.env, label = "verify
     };
   } catch (error) {
     if (killChildOnExit) process.removeListener("exit", killChildOnExit);
-    if (child && child.exitCode === null) child.kill("SIGKILL");
+    await stopProcess(workerChild);
+    await stopProcess(child);
+    await dbCommand(python, CLEAR_HEARTBEAT_SCRIPT, {
+      ...commonEnv,
+      VERIFY_REDIS_URL: redisUrl,
+    }).catch(() => {});
     await dbCommand(python, DDL_SCRIPT, { ...commonEnv, VERIFY_DB_ACTION: "drop" }).catch(() => {});
     throw error;
   }

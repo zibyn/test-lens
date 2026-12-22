@@ -80,21 +80,23 @@ function EnvironmentsPage() {
     if (!trimmedName) {
       errors.name = '请填写名称'
     }
-    const trimmedConfig = configJson.trim()
-    if (!trimmedConfig) {
-      errors.config = '请填写配置 JSON'
-    } else {
-      try {
-        const parsed: unknown = JSON.parse(trimmedConfig)
-        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          errors.config = '配置必须是 JSON 对象'
-        } else {
-          parsedConfig = parsed as Record<string, unknown>
+    if (adapter !== 'catalog') {
+      const trimmedConfig = configJson.trim()
+      if (!trimmedConfig) {
+        errors.config = '请填写配置 JSON'
+      } else {
+        try {
+          const parsed: unknown = JSON.parse(trimmedConfig)
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            errors.config = '配置必须是 JSON 对象'
+          } else {
+            parsedConfig = parsed as Record<string, unknown>
+          }
+        } catch (error) {
+          errors.config = `配置不是合法 JSON：${
+            error instanceof Error ? error.message : String(error)
+          }`
         }
-      } catch (error) {
-        errors.config = `配置不是合法 JSON：${
-          error instanceof Error ? error.message : String(error)
-        }`
       }
     }
     if (Object.keys(errors).length > 0) {
@@ -114,7 +116,7 @@ function EnvironmentsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="运行环境"
-        description="工作区共享的运行配置，供创建实时运行时选择。当前可选 sandbox 适配器。"
+        description="工作区共享的运行配置，供创建实时运行时选择。当前可选 sandbox 与 catalog 适配器。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/systems">返回被测系统</Link>
@@ -168,29 +170,43 @@ function EnvironmentsPage() {
                   value={adapter}
                   onChange={(event) => {
                     setAdapter(event.target.value)
+                    if (event.target.value === 'catalog') {
+                      setConfigJson('{}')
+                      clearFieldError('config')
+                    }
                     setFormError(null)
                   }}
                 >
                   <NativeSelectOption value="sandbox">sandbox</NativeSelectOption>
+                  <NativeSelectOption value="catalog">catalog</NativeSelectOption>
                 </NativeSelect>
-                <FieldDescription>执行器驱动名称，由执行上下文注册。</FieldDescription>
+                <FieldDescription>
+                  {adapter === 'catalog'
+                    ? '只读构建历史核验。目标地址与允许查询的系统由维护者部署配置提供，此环境无需填写 JSON。'
+                    : '执行器驱动名称，由执行上下文注册。'}
+                </FieldDescription>
               </Field>
-              <Field className="sm:col-span-2" data-invalid={fieldErrors.config ? true : undefined}>
-                <FieldLabel htmlFor="environment-config">配置 JSON</FieldLabel>
-                <Textarea
-                  id="environment-config"
-                  value={configJson}
-                  spellCheck={false}
-                  aria-invalid={fieldErrors.config ? true : undefined}
-                  onChange={(event) => {
-                    setConfigJson(event.target.value)
-                    clearFieldError('config')
-                  }}
-                  className="min-h-20 resize-y font-mono text-xs leading-relaxed"
-                />
-                <FieldDescription>sandbox 适配器不接受配置项，保持空对象。</FieldDescription>
-                <FieldError>{fieldErrors.config}</FieldError>
-              </Field>
+              {adapter !== 'catalog' && (
+                <Field
+                  className="sm:col-span-2"
+                  data-invalid={fieldErrors.config ? true : undefined}
+                >
+                  <FieldLabel htmlFor="environment-config">配置 JSON</FieldLabel>
+                  <Textarea
+                    id="environment-config"
+                    value={configJson}
+                    spellCheck={false}
+                    aria-invalid={fieldErrors.config ? true : undefined}
+                    onChange={(event) => {
+                      setConfigJson(event.target.value)
+                      clearFieldError('config')
+                    }}
+                    className="min-h-20 resize-y font-mono text-xs leading-relaxed"
+                  />
+                  <FieldDescription>sandbox 适配器不接受配置项，保持空对象。</FieldDescription>
+                  <FieldError>{fieldErrors.config}</FieldError>
+                </Field>
+              )}
             </FieldGroup>
             <div>
               <Button type="submit" disabled={createEnvironment.isPending}>
@@ -233,7 +249,7 @@ function EnvironmentsPage() {
           {environments.data && environments.data.items.length === 0 && (
             <EmptyState
               title="还没有运行环境"
-              description="新增一个 sandbox 环境后，即可创建实时运行。"
+              description="新增 sandbox 或 catalog 环境后，即可在运行页选择。"
             />
           )}
           {environments.data && environments.data.items.length > 0 && (

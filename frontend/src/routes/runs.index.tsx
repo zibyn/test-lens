@@ -7,6 +7,7 @@ import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { useRegressionExport } from '@/components/regression-request'
 import { RunTable } from '@/components/run-table'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -21,7 +22,20 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/c
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import {
+  CHECKLIST_TEMPLATE_NAME,
+  parseChecklistTemplate,
+  suiteRequiresCatalog,
+} from '@/lib/checklist-template'
 import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
 import { isExternal } from '@/lib/regression'
@@ -175,12 +189,8 @@ function RunsPage() {
   })
 
   const systemIds = systems.data?.items.map((item) => item.id) ?? []
-  const environmentIds = environments.data?.items.map((item) => item.id) ?? []
   const suiteIds = suites.data?.items.map((item) => item.id) ?? []
   const effectiveSystemId = systemIds.includes(systemId) ? systemId : (systemIds[0] ?? '')
-  const effectiveEnvironmentId = environmentIds.includes(environmentId)
-    ? environmentId
-    : (environmentIds[0] ?? '')
   const effectiveSuiteId = suiteId || (search.invalidSuite ? '' : (suiteIds[0] ?? ''))
 
   const buildsQuery = useQuery({
@@ -212,6 +222,27 @@ function RunsPage() {
   const effectiveSuiteVersion = suiteVersion || String(suiteDetailQuery.data?.latest_version ?? '')
   const versionSpecQuery = useSuiteVersion(effectiveSuiteId, Number(effectiveSuiteVersion))
   const selectedSpec = versionSpecQuery.data
+  const checklist = useMemo(
+    () => (selectedSpec ? parseChecklistTemplate(selectedSpec.spec) : null),
+    [selectedSpec],
+  )
+  const requiresCatalog = useMemo(
+    () => (selectedSpec ? suiteRequiresCatalog(selectedSpec.spec) : false),
+    [selectedSpec],
+  )
+  const compatibleEnvironments = useMemo(
+    () =>
+      (environments.data?.items ?? []).filter(
+        (env) => !requiresCatalog || env.adapter === 'catalog',
+      ),
+    [environments.data, requiresCatalog],
+  )
+  const environmentIds = compatibleEnvironments.map((item) => item.id)
+  const effectiveEnvironmentId = environmentIds.includes(environmentId)
+    ? environmentId
+    : (environmentIds[0] ?? '')
+  const effectiveSystem = systems.data?.items.find((item) => item.id === effectiveSystemId)
+  const effectiveBuild = builds.find((item) => item.id === effectiveBuildId)
   const suiteRows = useMemo<SelectionRow[]>(() => {
     if (!selectedSpec) return []
     return selectedSpec.spec.cases.flatMap((testCase) =>
@@ -368,7 +399,9 @@ function RunsPage() {
     const errors: Partial<Record<RunField, string>> = {}
     if (!effectiveSystemId) errors.systemId = '请选择被测系统'
     if (!effectiveBuildId) errors.buildId = '请选择构建版本'
-    if (!external && !effectiveEnvironmentId) errors.environmentId = '请选择运行环境'
+    if (!external && !effectiveEnvironmentId) {
+      errors.environmentId = requiresCatalog ? '请选择 catalog 运行环境' : '请选择运行环境'
+    }
     if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
     if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
     const repeatsNumber = Number(repeats)
@@ -621,17 +654,31 @@ function RunsPage() {
                   >
                     {environmentIds.length === 0 && (
                       <NativeSelectOption value="" disabled>
-                        {environments.isPending ? '加载中…' : '暂无运行环境'}
+                        {environments.isPending
+                          ? '加载中…'
+                          : requiresCatalog
+                            ? '暂无 catalog 环境'
+                            : '暂无运行环境'}
                       </NativeSelectOption>
                     )}
-                    {environments.data?.items.map((env) => (
+                    {compatibleEnvironments.map((env) => (
                       <NativeSelectOption key={env.id} value={env.id}>
                         {env.name}（{env.adapter}）
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
                   <FieldDescription>
-                    {environmentIds.length === 0 && !environments.isPending ? (
+                    {requiresCatalog ? (
+                      environmentIds.length === 0 && !environments.isPending ? (
+                        <>
+                          缺少可用的 catalog 运行环境：请先到{' '}
+                          <Link to="/environments">运行环境页</Link>{' '}
+                          新增适配器为 catalog 的环境；目标地址与允许查询的系统由维护者部署配置提供。
+                        </>
+                      ) : (
+                        '此清单使用 catalog 只读核验，只接受已配置的 catalog 环境。'
+                      )
+                    ) : environmentIds.length === 0 && !environments.isPending ? (
                       <>
                         还没有运行环境，先到 <Link to="/environments">运行环境页</Link> 创建。
                       </>
@@ -661,6 +708,69 @@ function RunsPage() {
                 <FieldError>{fieldErrors.repeats}</FieldError>
               </Field>
             </FieldGroup>
+
+            {selectedSpec && !mixed && (checklist || requiresCatalog) && (
+              <Alert>
+                <AlertTitle>
+                  {checklist ? `模板：${CHECKLIST_TEMPLATE_NAME}` : 'catalog 只读核验'}
+                </AlertTitle>
+                <AlertDescription className="flex flex-col gap-4">
+                  {checklist && (
+                    <div>
+                      <div className="mb-2 font-medium text-foreground">
+                        样例记录（清单内核对，不是本次被测部署）
+                      </div>
+                      <div className="@container">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>样例行 ID</TableHead>
+                              <TableHead>在什么系统查</TableHead>
+                              <TableHead>查哪个编号</TableHead>
+                              <TableHead>期望的版本号</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {checklist.samples.map((sample, index) => (
+                              <TableRow key={`${sample.id}-${index}`}>
+                                <TableCell className="font-mono text-xs">{sample.id}</TableCell>
+                                <TableCell className="font-mono text-xs">
+                                  {sample.systemId}
+                                </TableCell>
+                                <TableCell className="font-mono text-xs">
+                                  {sample.buildId}
+                                </TableCell>
+                                <TableCell className="font-mono text-xs">
+                                  {sample.expectedBuild}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <div className="mb-1 font-medium text-foreground">
+                      被测部署（本次运行选择）
+                    </div>
+                    <p className="text-sm">
+                      系统{' '}
+                      {effectiveSystem
+                        ? `${effectiveSystem.name}（${effectiveSystem.id}）`
+                        : '未选择'}{' '}
+                      / 构建{' '}
+                      {effectiveBuild
+                        ? `${effectiveBuild.build}（${effectiveBuild.id}）`
+                        : '未选择'}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      catalog 环境按被测部署的构建选择受信任的查询目标，再按上面的样例记录核对系统、编号与期望版本。
+                    </p>
+                  </div>
+                </AlertDescription>
+              </Alert>
+            )}
 
             <Field data-invalid={fieldErrors.selection || fieldErrors.parentId ? true : undefined}>
               <FieldLabel>选择范围</FieldLabel>

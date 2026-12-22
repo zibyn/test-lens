@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useState, type FormEvent } from 'react'
-import { api, formatApiError, unwrap } from '@/api/client'
+import { Link, createFileRoute } from '@tanstack/react-router'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import { ChecklistTemplateEditor } from '@/components/checklist-template'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -20,9 +22,19 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import {
+  CHECKLIST_TEMPLATE_NAME,
+  checklistSpec,
+  newChecklistTemplateState,
+  validateChecklist,
+  type ChecklistTemplateState,
+} from '@/lib/checklist-template'
+import { ID_PATTERN, newIdempotencyKey } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
 
 type SuiteDefinition = components['schemas']['SuiteDefinition']
+type CreateMode = 'template' | 'json'
 
 type FieldName = 'id' | 'spec'
 type FieldErrors = Partial<Record<FieldName, string>>
@@ -32,17 +44,26 @@ const FIELD_INPUT_IDS: Record<FieldName, string> = {
   id: 'suite-id',
   spec: 'suite-spec',
 }
-const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+const CONFLICT_MESSAGE = '测试集版本已被更新，本次未发布。请保留输入并刷新后重试。'
 
 export const Route = createFileRoute('/suites/')({ component: SuitesPage })
 
 function SuitesPage() {
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
+  const [mode, setMode] = useState<CreateMode>('template')
   const [id, setId] = useState('')
   const [specJson, setSpecJson] = useState('')
+  const [templateState, setTemplateState] = useState<ChecklistTemplateState>(newChecklistTemplateState)
+  const [showTemplateErrors, setShowTemplateErrors] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [published, setPublished] = useState<{ suiteId: string; version: number } | null>(null)
+  const pendingPublishRef = useRef<{ fingerprint: string; key: string } | null>(null)
+
+  const templateValidation = useMemo(
+    () => validateChecklist(templateState),
+    [templateState],
+  )
 
   const suites = useQuery({
     queryKey: ['suites'],
@@ -50,21 +71,42 @@ function SuitesPage() {
       unwrap(await api.GET('/api/v1/suites', { params: { query: { limit: 100 } } })),
   })
 
-  const createSuite = useMutation({
-    mutationFn: async ({ suiteId, spec }: { suiteId: string; spec: SuiteDefinition }) =>
+  const saveVersion = useMutation({
+    mutationFn: async ({
+      suiteId,
+      expectedVersion,
+      spec,
+      key,
+    }: {
+      suiteId: string
+      expectedVersion: number
+      spec: SuiteDefinition
+      key: string
+    }) =>
       unwrap(
         await api.POST('/api/v1/suites/{suite_id}/versions', {
-          params: { path: { suite_id: suiteId } },
-          body: { expected_version: 0, spec },
+          params: {
+            path: { suite_id: suiteId },
+            header: { 'Idempotency-Key': key },
+          },
+          body: { expected_version: expectedVersion, spec },
         }),
       ),
     onSuccess: async (ref) => {
+      pendingPublishRef.current = null
       setFormError(null)
       setFieldErrors({})
+      setPublished({ suiteId: ref.id, version: ref.version })
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
-      void navigate({ to: '/suites/$suiteId', params: { suiteId: ref.id } })
+      await queryClient.invalidateQueries({ queryKey: ['suites', ref.id] })
     },
-    onError: (error) => setFormError(formatApiError(error)),
+    onError: (error) => {
+      if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
+        setFormError(CONFLICT_MESSAGE)
+        return
+      }
+      setFormError(formatApiError(error))
+    },
   })
 
   function clearFieldError(field: FieldName) {
@@ -72,17 +114,51 @@ function SuitesPage() {
     setFormError(null)
   }
 
+  function submit(suiteId: string, spec: SuiteDefinition) {
+    const fingerprint = JSON.stringify({ suiteId, expectedVersion: 0, spec })
+    const pending = pendingPublishRef.current
+    const submission =
+      pending !== null && pending.fingerprint === fingerprint
+        ? pending
+        : { fingerprint, key: newIdempotencyKey() }
+    pendingPublishRef.current = submission
+    saveVersion.mutate({
+      suiteId,
+      expectedVersion: 0,
+      spec,
+      key: submission.key,
+    })
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
     const trimmedId = id.trim()
     const errors: FieldErrors = {}
-    let parsedSpec: SuiteDefinition | undefined
     if (!trimmedId) {
       errors.id = '请填写测试集 ID'
     } else if (!ID_PATTERN.test(trimmedId)) {
       errors.id = '测试集 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
     }
+
+    if (mode === 'template') {
+      setShowTemplateErrors(true)
+      if (Object.keys(errors).length > 0 || !templateValidation.valid) {
+        setFieldErrors(errors)
+        const targetId = errors.id
+          ? FIELD_INPUT_IDS.id
+          : document.getElementById('new-checklist-name')
+            ? 'new-checklist-name'
+            : null
+        if (targetId) document.getElementById(targetId)?.focus()
+        return
+      }
+      setFieldErrors({})
+      submit(trimmedId, checklistSpec(templateState))
+      return
+    }
+
+    let parsedSpec: SuiteDefinition | undefined
     if (!specJson.trim()) {
       errors.spec = '请填写定义 JSON'
     } else {
@@ -108,7 +184,64 @@ function SuitesPage() {
       return
     }
     setFieldErrors({})
-    createSuite.mutate({ suiteId: trimmedId, spec: parsedSpec as SuiteDefinition })
+    submit(trimmedId, parsedSpec as SuiteDefinition)
+  }
+
+  if (published) {
+    return (
+      <div className="flex flex-col gap-6">
+        <PageHeader
+          title="测试集"
+          description="管理测试集身份与不可变版本。列表展示每个测试集的最新状态，版本历史在详情中维护。"
+        />
+        <Card>
+          <CardHeader>
+            <CardTitle>测试集版本已发布</CardTitle>
+            <CardDescription>
+              从发布结果可直接进入运行页，刚发布的版本已自动选定。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <Alert>
+              <AlertTitle className="flex flex-wrap items-center gap-2">
+                已发布 <span className="font-mono">{published.suiteId}</span>
+                <Badge variant="success">v{published.version}</Badge>
+              </AlertTitle>
+              <AlertDescription>
+                发布不会自动执行。下一步在运行页选择被测部署与已配置的 catalog 环境。
+              </AlertDescription>
+            </Alert>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild>
+                <Link
+                  to="/runs"
+                  search={{ suiteId: published.suiteId, suiteVersion: published.version }}
+                >
+                  运行此版本
+                </Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/suites/$suiteId" params={{ suiteId: published.suiteId }}>
+                  查看版本历史
+                </Link>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setPublished(null)
+                  setShowTemplateErrors(false)
+                  setFieldErrors({})
+                  setFormError(null)
+                }}
+              >
+                继续新建
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    )
   }
 
   return (
@@ -121,10 +254,33 @@ function SuitesPage() {
       <Card>
         <CardHeader>
           <CardTitle>新建测试集</CardTitle>
-          <CardDescription>填写测试集 ID 与定义 JSON，创建后生成版本 v1。</CardDescription>
+          <CardDescription>
+            选择“{CHECKLIST_TEMPLATE_NAME}”模板填写中文清单并发布 v1；原有高级 JSON 定义仍可查看和维护。
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm font-medium">创建方式</span>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                value={mode}
+                onValueChange={(value) => {
+                  if (!value) return
+                  setMode(value as CreateMode)
+                  setFormError(null)
+                  setFieldErrors({})
+                  setShowTemplateErrors(false)
+                }}
+                aria-label="创建方式"
+              >
+                <ToggleGroupItem value="template">按编号找回已登记构建</ToggleGroupItem>
+                <ToggleGroupItem value="json">高级 JSON 定义</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+
             <FieldGroup>
               <Field data-invalid={fieldErrors.id ? true : undefined}>
                 <FieldLabel htmlFor="suite-id">测试集 ID</FieldLabel>
@@ -136,38 +292,86 @@ function SuitesPage() {
                     setId(event.target.value)
                     clearFieldError('id')
                   }}
-                  placeholder="例如：build-metadata"
+                  placeholder="例如：catalog-lookup"
                   autoComplete="off"
                 />
-                <FieldDescription>填写已有 ID 会被版本冲突拒绝，追加版本请进入详情页。</FieldDescription>
+                <FieldDescription>
+                  {mode === 'template'
+                    ? '发布 v1 使用此 ID；填写已有 ID 会被版本冲突拒绝，追加版本请进入详情页。'
+                    : '填写已有 ID 会被版本冲突拒绝，追加版本请进入详情页。'}
+                </FieldDescription>
                 <FieldError>{fieldErrors.id}</FieldError>
               </Field>
-              <Field data-invalid={fieldErrors.spec ? true : undefined}>
-                <FieldLabel htmlFor="suite-spec">定义 JSON</FieldLabel>
-                <Textarea
-                  id="suite-spec"
-                  value={specJson}
-                  aria-invalid={fieldErrors.spec ? true : undefined}
-                  onChange={(event) => {
-                    setSpecJson(event.target.value)
-                    clearFieldError('spec')
-                  }}
-                  spellCheck={false}
-                  placeholder="填写测试集名称、用例、输入行与验收条件"
-                  className="min-h-72 resize-y font-mono text-xs leading-relaxed"
-                />
-                <FieldDescription>JSON 对象，需要包含 name 与 cases。</FieldDescription>
-                <FieldError>{fieldErrors.spec}</FieldError>
-              </Field>
             </FieldGroup>
-            <div>
-              <Button type="submit" disabled={createSuite.isPending}>
-                {createSuite.isPending && <Spinner data-icon="inline-start" />}
-                {createSuite.isPending ? '提交中…' : '创建测试集'}
-              </Button>
-            </div>
+
+            {mode === 'template' ? (
+              <>
+                <ChecklistTemplateEditor
+                  state={templateState}
+                  onChange={(next) => {
+                    setTemplateState(next)
+                    setFormError(null)
+                  }}
+                  validation={templateValidation}
+                  showErrors={showTemplateErrors}
+                  idPrefix="new-checklist"
+                />
+                <div>
+                  <Button type="submit" disabled={saveVersion.isPending}>
+                    {saveVersion.isPending && <Spinner data-icon="inline-start" />}
+                    {saveVersion.isPending ? '提交中…' : '发布测试集 v1'}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <FieldGroup>
+                  <Field data-invalid={fieldErrors.spec ? true : undefined}>
+                    <FieldLabel htmlFor="suite-spec">定义 JSON</FieldLabel>
+                    <Textarea
+                      id="suite-spec"
+                      value={specJson}
+                      aria-invalid={fieldErrors.spec ? true : undefined}
+                      onChange={(event) => {
+                        setSpecJson(event.target.value)
+                        clearFieldError('spec')
+                      }}
+                      spellCheck={false}
+                      placeholder="填写测试集名称、用例、输入行与验收条件"
+                      className="min-h-72 resize-y font-mono text-xs leading-relaxed"
+                    />
+                    <FieldDescription>JSON 对象，需要包含 name 与 cases。</FieldDescription>
+                    <FieldError>{fieldErrors.spec}</FieldError>
+                  </Field>
+                </FieldGroup>
+                <div>
+                  <Button type="submit" disabled={saveVersion.isPending}>
+                    {saveVersion.isPending && <Spinner data-icon="inline-start" />}
+                    {saveVersion.isPending ? '提交中…' : '创建测试集'}
+                  </Button>
+                </div>
+              </>
+            )}
           </form>
-          {formError && <ErrorAlert className="mt-3">{formError}</ErrorAlert>}
+          {formError && (
+            <ErrorAlert
+              className="mt-3"
+              action={
+                formError === CONFLICT_MESSAGE ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void queryClient.invalidateQueries({ queryKey: ['suites'] })}
+                  >
+                    刷新列表
+                  </Button>
+                ) : undefined
+              }
+            >
+              {formError}
+            </ErrorAlert>
+          )}
         </CardContent>
       </Card>
 
@@ -199,7 +403,7 @@ function SuitesPage() {
           {suites.data && suites.data.items.length === 0 && (
             <EmptyState
               title="还没有测试集"
-              description="填写上方表单创建第一个测试集。"
+              description="使用上方“按编号找回已登记构建”模板创建第一个测试集。"
             />
           )}
           {suites.data && suites.data.items.length > 0 && (

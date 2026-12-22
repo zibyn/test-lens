@@ -3,14 +3,18 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { ChevronRightIcon, XIcon } from 'lucide-react'
 import {
   Fragment,
+  useMemo,
+  useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
 } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import { ChecklistReadable, ChecklistTemplateEditor } from '@/components/checklist-template'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -25,12 +29,21 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import {
+  checklistSpec,
+  parseChecklistTemplate,
+  validateChecklist,
+  type ChecklistTemplateState,
+} from '@/lib/checklist-template'
+import { newIdempotencyKey } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 type SuiteDefinition = components['schemas']['SuiteDefinition']
 
-const CONFLICT_MESSAGE = '测试集版本已被更新，请刷新后重新保存。'
+const CONFLICT_MESSAGE = '测试集版本已被更新，本次未创建版本。请核对版本历史后重试。'
+type EditorMode = 'checklist' | 'json'
 
 export const Route = createFileRoute('/suites/$suiteId')({ component: SuiteDetailRoute })
 
@@ -39,10 +52,17 @@ function SuiteDetailRoute() {
   return <SuiteDetailPage key={suiteId} suiteId={suiteId} />
 }
 
+interface EditorBase {
+  sourceVersion: number
+  expectedVersion: number
+  spec: SuiteDefinition
+  mode: EditorMode
+  nonce: number
+}
+
 function SuiteDetailPage({ suiteId }: { suiteId: string }) {
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
-  const [seed, setSeed] = useState<{ spec: SuiteDefinition; nonce: number } | null>(null)
-  const [savedVersion, setSavedVersion] = useState<number | null>(null)
+  const [editorBase, setEditorBase] = useState<EditorBase | null>(null)
 
   const suiteQuery = useQuery({
     queryKey: ['suites', suiteId],
@@ -65,6 +85,20 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
     enabled: suite !== undefined,
   })
 
+  const defaultBase =
+    latestSpecQuery.data && suite
+      ? {
+          sourceVersion: latestSpecQuery.data.version,
+          expectedVersion: suite.latest_version,
+          spec: latestSpecQuery.data.spec,
+          mode: parseChecklistTemplate(latestSpecQuery.data.spec)
+            ? ('checklist' as const)
+            : ('json' as const),
+          nonce: 1,
+        }
+      : null
+  const activeBase = editorBase ?? defaultBase
+
   const previewQuery = useQuery({
     queryKey: ['suites', suiteId, 'versions', selectedVersion],
     queryFn: async () =>
@@ -77,14 +111,20 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
   })
 
   async function loadIntoForm(version: number) {
+    if (!suite) return
     try {
       const data = await unwrap(
         await api.GET('/api/v1/suites/{suite_id}/versions/{version}', {
           params: { path: { suite_id: suiteId, version } },
         }),
       )
-      setSeed((prev) => ({ spec: data.spec, nonce: (prev?.nonce ?? 0) + 1 }))
-      setSavedVersion(null)
+      setEditorBase((prev) => ({
+        sourceVersion: version,
+        expectedVersion: suite.latest_version,
+        spec: data.spec,
+        mode: parseChecklistTemplate(data.spec) ? 'checklist' : 'json',
+        nonce: (prev?.nonce ?? 0) + 1,
+      }))
     } catch {
       // The form keeps its current content; the list row shows its own error state.
     }
@@ -138,21 +178,15 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
 
       {suite && (
         <>
-          {latestSpecQuery.isPending && <LoadingState label="加载最新定义…" />}
-          {latestSpecQuery.isError && (
+          {!activeBase && latestSpecQuery.isPending && <LoadingState label="加载最新定义…" />}
+          {!activeBase && latestSpecQuery.isError && (
             <ErrorAlert>加载最新定义失败：{formatApiError(latestSpecQuery.error)}</ErrorAlert>
           )}
-          {latestSpecQuery.data && (
-            <SuiteVersionForm
-              key={`${suite.latest_version}-${seed ? `seed-${seed.nonce}` : 'latest'}`}
+          {activeBase && (
+            <SuiteVersionEditorCard
+              key={activeBase.nonce}
               suiteId={suiteId}
-              latestVersion={suite.latest_version}
-              initialSpec={seed?.spec ?? latestSpecQuery.data.spec}
-              savedVersion={savedVersion}
-              onSaved={(version) => {
-                setSavedVersion(version)
-                setSeed(null)
-              }}
+              base={activeBase}
             />
           )}
 
@@ -160,7 +194,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
             <CardHeader>
               <CardTitle>版本历史</CardTitle>
               <CardDescription>
-                共 {suite.versions.length} 个不可变版本，点击一行查看完整定义。
+                共 {suite.versions.length} 个不可变版本，点击一行优先查看中文清单、再查看完整定义。
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -255,10 +289,10 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
                         {isSelected && (
                           <TableRow className="hover:bg-transparent">
                             <TableCell colSpan={6} className="whitespace-normal bg-muted/30 p-0">
-                              <div className="flex flex-col gap-2 p-4">
+                              <div className="flex flex-col gap-3 p-4">
                                 <div className="flex items-center justify-between gap-3">
                                   <div className="flex items-baseline gap-2">
-                                    <h3 className="text-sm font-medium">版本定义</h3>
+                                    <h3 className="text-sm font-medium">版本详情</h3>
                                     <span className="font-mono text-xs text-muted-foreground">
                                       {suiteId}@v{version.version}
                                     </span>
@@ -278,9 +312,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
                                   <ErrorAlert>{formatApiError(previewQuery.error)}</ErrorAlert>
                                 )}
                                 {previewQuery.data && (
-                                  <pre className="max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed">
-                                    {JSON.stringify(previewQuery.data.spec, null, 2)}
-                                  </pre>
+                                  <VersionDetail spec={previewQuery.data.spec} />
                                 )}
                               </div>
                             </TableCell>
@@ -299,42 +331,77 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
   )
 }
 
-function SuiteVersionForm({
-  suiteId,
-  latestVersion,
-  initialSpec,
-  savedVersion,
-  onSaved,
-}: {
-  suiteId: string
-  latestVersion: number
-  initialSpec: SuiteDefinition
-  savedVersion: number | null
-  onSaved: (version: number) => void
-}) {
+function VersionDetail({ spec }: { spec: SuiteDefinition }) {
+  const checklist = parseChecklistTemplate(spec)
+  if (checklist) {
+    return (
+      <>
+        <ChecklistReadable state={checklist} />
+        <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            完整定义（JSON）
+          </summary>
+          <pre className="mt-2 max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed">
+            {JSON.stringify(spec, null, 2)}
+          </pre>
+        </details>
+      </>
+    )
+  }
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        此版本包含高级步骤、外部事实或自定义结构，无法无损还原为中文清单，仅展示完整定义。
+      </p>
+      <pre className="max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed">
+        {JSON.stringify(spec, null, 2)}
+      </pre>
+    </>
+  )
+}
+
+function SuiteVersionEditorCard({ suiteId, base }: { suiteId: string; base: EditorBase }) {
   const queryClient = useQueryClient()
-  const [specJson, setSpecJson] = useState(() => JSON.stringify(initialSpec, null, 2))
+  const parsedBase = useMemo(() => parseChecklistTemplate(base.spec), [base.spec])
+  const canChecklist = parsedBase !== null
+  const [mode, setMode] = useState<EditorMode>(
+    base.mode === 'checklist' && parsedBase ? 'checklist' : 'json',
+  )
+  const [templateState, setTemplateState] = useState<ChecklistTemplateState>(
+    () => parsedBase ?? { name: '', goal: '', samples: [] },
+  )
+  const [showTemplateErrors, setShowTemplateErrors] = useState(false)
+  const [specJson, setSpecJson] = useState(() => JSON.stringify(base.spec, null, 2))
   const [specError, setSpecError] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [publishedVersion, setPublishedVersion] = useState<number | null>(null)
+  const pendingPublishRef = useRef<{ fingerprint: string; key: string } | null>(null)
+  const templateValidation = useMemo(() => validateChecklist(templateState), [templateState])
 
   const saveVersion = useMutation({
     mutationFn: async ({
-      expectedVersion,
       spec,
+      expectedVersion,
+      key,
     }: {
-      expectedVersion: number
       spec: SuiteDefinition
+      expectedVersion: number
+      key: string
     }) =>
       unwrap(
         await api.POST('/api/v1/suites/{suite_id}/versions', {
-          params: { path: { suite_id: suiteId } },
+          params: {
+            path: { suite_id: suiteId },
+            header: { 'Idempotency-Key': key },
+          },
           body: { expected_version: expectedVersion, spec },
         }),
       ),
     onSuccess: async (ref) => {
+      pendingPublishRef.current = null
       setFormError(null)
       setSpecError(null)
-      onSaved(ref.version)
+      setPublishedVersion(ref.version)
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
       await queryClient.invalidateQueries({ queryKey: ['suites', suiteId] })
     },
@@ -348,7 +415,40 @@ function SuiteVersionForm({
     },
   })
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function mutateVersion(spec: SuiteDefinition) {
+    const fingerprint = JSON.stringify({
+      suiteId,
+      expectedVersion: base.expectedVersion,
+      spec,
+    })
+    const pending = pendingPublishRef.current
+    const submission =
+      pending !== null && pending.fingerprint === fingerprint
+        ? pending
+        : { fingerprint, key: newIdempotencyKey() }
+    pendingPublishRef.current = submission
+    saveVersion.mutate({
+      spec,
+      expectedVersion: base.expectedVersion,
+      key: submission.key,
+    })
+  }
+
+  function handleChecklistSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setFormError(null)
+    setShowTemplateErrors(true)
+    if (!templateValidation.valid) {
+      const firstInvalid = document.querySelector<HTMLElement>(
+        '[data-invalid="true"] input, [data-invalid="true"] textarea',
+      )
+      firstInvalid?.focus()
+      return
+    }
+    mutateVersion(checklistSpec(templateState))
+  }
+
+  function handleJsonSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
     if (!specJson.trim()) {
@@ -367,10 +467,35 @@ function SuiteVersionForm({
       return
     }
     setSpecError(null)
-    saveVersion.mutate({
-      expectedVersion: latestVersion,
-      spec: parsed as SuiteDefinition,
-    })
+    mutateVersion(parsed as SuiteDefinition)
+  }
+
+  function changeMode(next: string) {
+    if (!next || next === mode) return
+    setFormError(null)
+    if (next === 'checklist') {
+      if (!canChecklist) return
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(specJson)
+      } catch {
+        setSpecError('当前 JSON 不是合法定义，请先修正后再切换中文清单。')
+        return
+      }
+      const state = parseChecklistTemplate(parsed as SuiteDefinition)
+      if (!state) {
+        setSpecError('当前 JSON 无法无损还原为中文清单，请继续使用高级 JSON 定义。')
+        return
+      }
+      setTemplateState(state)
+      setShowTemplateErrors(false)
+      setSpecError(null)
+      setMode('checklist')
+      return
+    }
+    setSpecJson(JSON.stringify(checklistSpec(templateState), null, 2))
+    setSpecError(null)
+    setMode('json')
   }
 
   return (
@@ -378,59 +503,125 @@ function SuiteVersionForm({
       <CardHeader>
         <CardTitle>追加测试集版本</CardTitle>
         <CardDescription>
-          每次保存都会追加一个不可变版本，当前最新版本为 v{latestVersion}。
+          基于 v{base.sourceVersion} 编辑，将使用基准版本 v{base.expectedVersion} 发布
+          v{base.expectedVersion + 1}；若期间出现新版本，发布会冲突并保留当前输入。
         </CardDescription>
       </CardHeader>
-      <CardContent>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <Field data-invalid={specError ? true : undefined}>
-            <FieldLabel htmlFor="suite-version-spec">定义 JSON</FieldLabel>
-            <Textarea
-              id="suite-version-spec"
-              value={specJson}
-              spellCheck={false}
-              aria-invalid={specError ? true : undefined}
-              onChange={(event) => {
-                setSpecJson(event.target.value)
-                setSpecError(null)
-                setFormError(null)
-              }}
-              className="min-h-72 resize-y font-mono text-xs leading-relaxed"
-            />
-            <FieldDescription>
-              默认载入最新版本定义；保存后生成 v{latestVersion + 1}。
-            </FieldDescription>
-            <FieldError>{specError}</FieldError>
-          </Field>
-          <div className="flex items-center gap-3">
-            <Button type="submit" disabled={saveVersion.isPending}>
-              {saveVersion.isPending && <Spinner data-icon="inline-start" />}
-              {saveVersion.isPending ? '提交中…' : '保存新版本'}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setSpecJson(JSON.stringify(initialSpec, null, 2))
-                setSpecError(null)
-                setFormError(null)
-              }}
-            >
-              撤销编辑
-            </Button>
-            {savedVersion !== null && (
-              <span className="text-sm text-muted-foreground">
-                已保存 <span className="font-mono">{suiteId} v{savedVersion}</span>
+      <CardContent className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-sm font-medium">编辑方式</span>
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={mode}
+            onValueChange={changeMode}
+            aria-label="编辑方式"
+          >
+            {canChecklist && <ToggleGroupItem value="checklist">中文清单</ToggleGroupItem>}
+            <ToggleGroupItem value="json">高级 JSON 定义</ToggleGroupItem>
+          </ToggleGroup>
+          {!canChecklist && (
+            <span className="text-xs text-muted-foreground">仅可无损还原的模板开放中文清单编辑。</span>
+          )}
+        </div>
+
+        {publishedVersion !== null && (
+          <Alert>
+            <AlertTitle className="flex flex-wrap items-center gap-2">
+              已发布 <span className="font-mono">{suiteId}</span>
+              <Badge variant="success">v{publishedVersion}</Badge>
+            </AlertTitle>
+            <AlertDescription>
+              <span className="flex flex-wrap items-center gap-2">
+                版本历史已保留旧版本。
+                <Button variant="outline" size="xs" asChild>
+                  <Link
+                    to="/runs"
+                    search={{ suiteId, suiteVersion: publishedVersion }}
+                  >
+                    运行此版本
+                  </Link>
+                </Button>
               </span>
-            )}
-            <span className="text-xs text-muted-foreground">
-              撤销编辑不会创建版本；保存后才会追加不可变版本。
-            </span>
-          </div>
-        </form>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {mode === 'checklist' ? (
+          <form onSubmit={handleChecklistSubmit} className="flex flex-col gap-4">
+            <ChecklistTemplateEditor
+              state={templateState}
+              onChange={(next) => {
+                setTemplateState(next)
+                setFormError(null)
+              }}
+              validation={templateValidation}
+              showErrors={showTemplateErrors}
+              idPrefix="edit-checklist"
+            />
+            <div className="flex items-center gap-3">
+              <Button type="submit" disabled={saveVersion.isPending || publishedVersion !== null}>
+                {saveVersion.isPending && <Spinner data-icon="inline-start" />}
+                {saveVersion.isPending
+                  ? '提交中…'
+                  : `发布新版本 v${base.expectedVersion + 1}`}
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                发布后追加不可变版本，旧版本保持不变。
+              </span>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleJsonSubmit} className="flex flex-col gap-4">
+            <Field data-invalid={specError ? true : undefined}>
+              <FieldLabel htmlFor="suite-version-spec">定义 JSON</FieldLabel>
+              <Textarea
+                id="suite-version-spec"
+                value={specJson}
+                spellCheck={false}
+                aria-invalid={specError ? true : undefined}
+                onChange={(event) => {
+                  setSpecJson(event.target.value)
+                  setSpecError(null)
+                  setFormError(null)
+                }}
+                className="min-h-72 resize-y font-mono text-xs leading-relaxed"
+              />
+              <FieldDescription>
+                默认载入 v{base.sourceVersion} 定义；保存后生成 v{base.expectedVersion + 1}。
+              </FieldDescription>
+              <FieldError>{specError}</FieldError>
+            </Field>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" disabled={saveVersion.isPending || publishedVersion !== null}>
+                {saveVersion.isPending && <Spinner data-icon="inline-start" />}
+                {saveVersion.isPending ? '提交中…' : '保存新版本'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setSpecJson(JSON.stringify(base.spec, null, 2))
+                  setSpecError(null)
+                  setFormError(null)
+                }}
+              >
+                撤销编辑
+              </Button>
+              {publishedVersion !== null && (
+                <span className="text-sm text-muted-foreground">
+                  已保存 <span className="font-mono">{suiteId} v{publishedVersion}</span>
+                </span>
+              )}
+              <span className="text-xs text-muted-foreground">
+                撤销编辑不会创建版本；保存后才会追加不可变版本。
+              </span>
+            </div>
+          </form>
+        )}
         {formError && (
           <ErrorAlert
-            className="mt-3"
             action={
               formError === CONFLICT_MESSAGE ? (
                 <Button
