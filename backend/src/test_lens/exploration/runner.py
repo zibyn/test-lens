@@ -185,7 +185,6 @@ class HostedExplorationRunner:
         self.executor_lost = False
         self.db_lease_lost = False
         self.deadline_reached = False
-        self.login_pause_ms = 0
 
     def _login_supported(self) -> bool:
         return self.target is not None and self.target.login is not None
@@ -209,7 +208,6 @@ class HostedExplorationRunner:
             now=now_wall,
         )
         self._add_missing("人工登录等待，未保存登录页面内容或截图")
-        paused_from = time.monotonic()
         last_permission = 0.0
         while True:
             if self.cancel_event.is_set():
@@ -230,7 +228,6 @@ class HostedExplorationRunner:
             if row is None:
                 raise _ExecutorFailure("LOGIN_STATE_LOST", "登录状态丢失")
             if row.state == "verified":
-                self.login_pause_ms += int((time.monotonic() - paused_from) * 1000)
                 return
             if row.state == "expired":
                 raise _ResultStopped(
@@ -259,9 +256,11 @@ class HostedExplorationRunner:
         await self._require_permission()
         page = await self._observe_hosted()
         if page.get("sensitive") is True:
-            if page.get("login_required") is True and self._login_supported():
-                return self._sensitive_stop(action_name, page=True)
-            return self._sensitive_stop(action_name, page=True)
+            return self._sensitive_stop(
+                action_name,
+                page=True,
+                login_required=page.get("login_required") is True,
+            )
         if page.get("ok") is not True:
             raw_code = page.get("code")
             code = raw_code if isinstance(raw_code, str) else "STEP_ERROR"
@@ -663,8 +662,26 @@ class HostedExplorationRunner:
             return
         self.evidence.append(entry)
 
-    def _sensitive_stop(self, action_name: str | None, page: bool = False) -> ExplorationOutcome:
-        message = "疑似登录或敏感页面，暂不支持自动处理（待后续登录接管功能开放）"
+    def _sensitive_stop(
+        self,
+        action_name: str | None,
+        page: bool = False,
+        *,
+        login_required: bool = False,
+    ) -> ExplorationOutcome:
+        if login_required and self._login_supported():
+            message = "检测到登录页面，已停止自动探索；需在工作台手动登录接管后继续"
+        elif login_required:
+            message = "检测到疑似登录页面，已停止自动探索；当前站点未配置登录接管策略"
+        elif self._login_supported():
+            message = (
+                "疑似登录或敏感页面，已停止自动探索；"
+                "站点配置了登录时需在工作台手动登录接管后继续，敏感页面不自动采集"
+            )
+        else:
+            message = (
+                "疑似登录或敏感页面，已停止自动探索；当前站点未配置登录接管策略，敏感页面不自动采集"
+            )
         self._add_missing(message)
         self._record_policy(
             action_name,
@@ -683,33 +700,49 @@ class HostedExplorationRunner:
         target_display: str,
         locator: dict[str, str] | None,
     ) -> ExplorationOutcome | None:
-        try:
-            result = await self._execute_hosted(action)
-        except _ExecutorFailure as exc:
-            if exc.code == "LOGIN_REQUIRED" and self._login_supported():
-                await self._enter_login_wait()
-                return await self._after_login_resume(action_name)
-            raise
-        if result.get("ok") is not True:
-            raw_code = result.get("code")
-            code = raw_code if isinstance(raw_code, str) else "STEP_ERROR"
-            if (
-                result.get("login_required") is True
-                and code == "LOGIN_REQUIRED"
-                and self._login_supported()
-            ):
-                await self._enter_login_wait()
-                return await self._after_login_resume(action_name)
-            if action_name == "open" and code == "ACTION_FAILED":
-                code = "TARGET_UNREACHABLE"
-            detail = _bounded_reason(result.get("detail"), code)
-            if code in DENIED_CODES or result.get("stop_reason") == "AUTHORIZATION_DENIED":
-                stop_reason = "AUTHORIZATION_DENIED"
-            else:
-                stop_reason = "EXECUTION_ERROR"
-            self._add_missing(f"停止原因: {detail}")
-            self._record_policy(action_name, stop_reason, code, detail)
-            return self._outcome(stop_reason, code)
+        login_retry_used = False
+        while True:
+            try:
+                result = await self._execute_hosted(action)
+            except _ExecutorFailure as exc:
+                if (
+                    exc.code == "LOGIN_REQUIRED"
+                    and self._login_supported()
+                    and not login_retry_used
+                ):
+                    login_retry_used = True
+                    await self._enter_login_wait()
+                    resumed = await self._after_login_resume(action_name)
+                    if resumed is not None:
+                        return resumed
+                    continue
+                raise
+            if result.get("ok") is not True:
+                raw_code = result.get("code")
+                code = raw_code if isinstance(raw_code, str) else "STEP_ERROR"
+                if (
+                    result.get("login_required") is True
+                    and code == "LOGIN_REQUIRED"
+                    and self._login_supported()
+                    and not login_retry_used
+                ):
+                    login_retry_used = True
+                    await self._enter_login_wait()
+                    resumed = await self._after_login_resume(action_name)
+                    if resumed is not None:
+                        return resumed
+                    continue
+                if action_name == "open" and code == "ACTION_FAILED":
+                    code = "TARGET_UNREACHABLE"
+                detail = _bounded_reason(result.get("detail"), code)
+                if code in DENIED_CODES or result.get("stop_reason") == "AUTHORIZATION_DENIED":
+                    stop_reason = "AUTHORIZATION_DENIED"
+                else:
+                    stop_reason = "EXECUTION_ERROR"
+                self._add_missing(f"停止原因: {detail}")
+                self._record_policy(action_name, stop_reason, code, detail)
+                return self._outcome(stop_reason, code)
+            break
         shot = result.get("screenshot")
         if result.get("login_required") is True and self._login_supported():
             await self._enter_login_wait()
@@ -929,7 +962,7 @@ class HostedExplorationRunner:
                 if self.lost_event.is_set():
                     raise _LeaseLost()
                 await self._require_permission()
-                elapsed = max(0, now_ms() - self.started_wall - self.login_pause_ms)
+                elapsed = max(0, now_ms() - self.started_wall)
                 if elapsed >= self.max_duration_ms:
                     return self._stop_budget("DURATION_EXCEEDED", "超过执行时长预算")
                 if self.model_calls >= self.max_model_calls:
@@ -940,7 +973,11 @@ class HostedExplorationRunner:
                         await self._enter_login_wait()
                         await self._require_permission()
                         continue
-                    return self._sensitive_stop(self.last_action, page=True)
+                    return self._sensitive_stop(
+                        self.last_action,
+                        page=True,
+                        login_required=page.get("login_required") is True,
+                    )
                 if page.get("ok") is not True:
                     raw_code = page.get("code")
                     code = raw_code if isinstance(raw_code, str) else "STEP_ERROR"

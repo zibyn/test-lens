@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import http.server
 import json
+import socket
+import threading
+import time
 from typing import Any
 
 import pytest
+import uvicorn
+import websockets
 from httpx import AsyncClient
 
 from test_lens.config import settings
@@ -467,6 +475,275 @@ def _stub_model_responder(body: dict[str, Any]) -> str:
         {"action": "finish", "goal_reached": False, "basis": "未看到状态"},
         ensure_ascii=False,
     )
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture
+async def stream_server() -> Any:
+    from test_lens.main import app
+
+    port = _free_port()
+    config = uvicorn.Config(
+        app, host="127.0.0.1", port=port, log_level="warning", lifespan="off", ws="websockets"
+    )
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    deadline = time.monotonic() + 10
+    while not server.started and time.monotonic() < deadline:
+        if task.done():
+            raise RuntimeError("隔离 WebSocket 服务启动失败")
+        await asyncio.sleep(0.05)
+    assert server.started, "隔离 WebSocket 服务启动超时"
+    try:
+        yield {"ws_url": f"ws://127.0.0.1:{port}", "origin": f"http://127.0.0.1:{port}"}
+    finally:
+        server.should_exit = True
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(task, timeout=5)
+
+
+async def _login_web(client_factory: Any, username: str, password: str) -> tuple[AsyncClient, str]:
+    http = client_factory()
+    response = await http.post("/api/v1/session", json={"username": username, "password": password})
+    assert response.status_code == 200, response.text
+    cookie = response.headers["set-cookie"].split(";", 1)[0]
+    http.headers["X-CSRF-Token"] = response.json()["csrf_token"]
+    return http, cookie
+
+
+async def _receive_until(ws: Any, predicate: Any, timeout: float = 5.0) -> list[dict[str, Any]]:
+    seen: list[dict[str, Any]] = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        raw = await asyncio.wait_for(ws.recv(), timeout=max(0.05, deadline - time.monotonic()))
+        message = json.loads(raw)
+        seen.append(message)
+        if predicate(message, seen):
+            return seen
+    raise AssertionError(f"未在限定时间内收到期望消息: {seen}")
+
+
+class _FakeExplorationExecutor:
+    """Private-executor boundary driving the precheck LOGIN_REQUIRED path."""
+
+    def __init__(self) -> None:
+        self.session_id = "fake_explore_1"
+        self.task_id: str | None = None
+        self.epoch: int | None = None
+        self.deadline_ms: int | None = None
+        self.lease_until_ms: int | None = None
+        self.seq = 0
+        self.prepare_deadline_ms: int | None = None
+        self.action_calls: list[dict[str, Any]] = []
+        self.executed_actions: list[dict[str, Any]] = []
+        self.login_precheck_sent = False
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send(self, status: int, payload: dict[str, Any]) -> None:
+                data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except BrokenPipeError, ConnectionResetError:
+                    pass
+
+            def _body(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0:
+                    return {}
+                return json.loads(self.rfile.read(length).decode("utf-8"))
+
+            def _common(self) -> dict[str, Any]:
+                return {
+                    "session_id": outer.session_id,
+                    "task_id": outer.task_id,
+                    "epoch": outer.epoch,
+                    "deadline_ms": outer.deadline_ms,
+                    "lease_until_ms": outer.lease_until_ms,
+                }
+
+            def do_GET(self) -> None:  # noqa: N802
+                pathname = self.path.split("?", 1)[0]
+                if pathname == "/internal/browser/v1/ready":
+                    self._send(
+                        200,
+                        {
+                            "ready": True,
+                            "executor": {"version": "fake-explore-executor-1"},
+                            "browser_version": "fake-browser-1",
+                            "slot_available": True,
+                        },
+                    )
+                    return
+                self._send(404, {"code": "NOT_FOUND", "message": "unknown"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                body = self._body()
+                pathname = self.path.split("?", 1)[0]
+                if pathname == "/internal/browser/v1/sessions/prepare":
+                    with outer._lock:
+                        outer.task_id = body.get("task_id")
+                        outer.epoch = body.get("epoch")
+                        outer.deadline_ms = body.get("deadline_ms")
+                        outer.lease_until_ms = body.get("lease_until_ms")
+                        outer.prepare_deadline_ms = outer.deadline_ms
+                        outer.seq = 0
+                        payload = {
+                            **outer._common(),
+                            "seq": 0,
+                            "executor": {"version": "fake-explore-executor-1"},
+                            "browser_version": "fake-browser-1",
+                        }
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/actions":
+                    action = body.get("action") or {}
+                    with outer._lock:
+                        outer.action_calls.append(action)
+                        if action.get("type") == "click" and not outer.login_precheck_sent:
+                            outer.login_precheck_sent = True
+                            precheck = True
+                        else:
+                            precheck = False
+                        if not precheck:
+                            outer.seq += 1
+                            outer.executed_actions.append(action)
+                            payload = {
+                                **outer._common(),
+                                "seq": outer.seq,
+                                "result": {
+                                    "ok": True,
+                                    "url": f"http://fake.test{action.get('path') or '/app'}",
+                                    "text": "",
+                                    "screenshot": {
+                                        "status": "MISSING",
+                                        "code": "CAPTURE_UNAVAILABLE",
+                                        "reason": "未保存截图",
+                                    },
+                                },
+                            }
+                    if precheck:
+                        self._send(
+                            409,
+                            {"code": "LOGIN_REQUIRED", "message": "等待人工登录，自动化已暂停"},
+                        )
+                    else:
+                        self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/observe":
+                    with outer._lock:
+                        outer.seq += 1
+                        payload = {
+                            **outer._common(),
+                            "seq": outer.seq,
+                            "result": {
+                                "ok": True,
+                                "url": "http://fake.test/app",
+                                "path": "/app",
+                                "title": "应用",
+                                "text": "应用页面",
+                                "elements": [
+                                    {
+                                        "index": 0,
+                                        "tag": "button",
+                                        "label": "执行动作",
+                                        "target": {"testid": "go"},
+                                    }
+                                ],
+                            },
+                        }
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/renew":
+                    with outer._lock:
+                        payload = {**outer._common(), "seq": outer.seq}
+                    self._send(200, payload)
+                    return
+                if pathname.startswith(f"/internal/browser/v1/sessions/{outer.session_id}/login/"):
+                    with outer._lock:
+                        payload = {**outer._common(), "seq": outer.seq}
+                    if pathname.endswith("/verify"):
+                        payload.update({"ok": True, "verified": True})
+                    else:
+                        payload.update({"ok": True})
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/stop":
+                    with outer._lock:
+                        payload = {**outer._common(), "seq": outer.seq}
+                    outer._stop_event.set()
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/frames":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    hello = {
+                        "type": "hello",
+                        "seq": 0,
+                        "state": "waiting_login",
+                        "viewport": {"width": 1280, "height": 720},
+                    }
+                    try:
+                        self.wfile.write(
+                            json.dumps(hello, ensure_ascii=False).encode("utf-8") + b"\n"
+                        )
+                        self.wfile.flush()
+                        while not outer._stop_event.wait(0.15):
+                            self.wfile.write(
+                                json.dumps(
+                                    {
+                                        "type": "state",
+                                        "seq": 0,
+                                        "state": "waiting_login",
+                                        "viewport": {"width": 1280, "height": 720},
+                                    },
+                                    ensure_ascii=False,
+                                ).encode("utf-8")
+                                + b"\n"
+                            )
+                            self.wfile.flush()
+                    except BrokenPipeError, ConnectionResetError, OSError:
+                        pass
+                    return
+                self._send(404, {"code": "NOT_FOUND", "message": "unknown"})
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self.token = "fake-explore-executor-token"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def _common(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "task_id": self.task_id,
+            "epoch": self.epoch,
+            "deadline_ms": self.deadline_ms,
+            "lease_until_ms": self.lease_until_ms,
+        }
+
+    def close(self) -> None:
+        self._stop_event.set()
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
 
 
 @pytest.fixture
@@ -1129,8 +1406,85 @@ async def test_login_page_stops_hosted_capture(
     exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
     assert exploration["artifacts"] == []
     assert all(step["attachment_ref"] is None for step in exploration["steps"])
-    assert any("登录" in note for note in exploration["missing_evidence"])
+    notes = " ".join(exploration["missing_evidence"])
+    assert "登录" in notes
+    assert "待后续登录接管功能开放" not in notes
+    assert "暂不支持自动处理" not in notes
+    assert "当前站点未配置登录接管策略" in notes
+    assert "敏感页面不自动采集" in notes
     assert any(step["source"] == "policy" for step in exploration["steps"])
+
+
+async def test_sensitive_page_stop_copy_with_login_policy(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    origin = health_site.origin
+    target = {
+        "id": "sensitive-login-policy",
+        "name": "配置登录策略的敏感页面站点",
+        "allowed_users": ["usr_tester"],
+        "entry_url": f"{origin}/evidence",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "manual",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+        },
+        "capture": {
+            "region": "#allowed",
+            "mask_selectors": [],
+            "sensitive_page_selectors": ["#secret"],
+        },
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    saved = await _save_request(
+        client,
+        "sensitive-page-login-policy",
+        {
+            "url": f"{origin}/evidence",
+            "goal": "查看证据页",
+            "authorized_origins": [origin],
+            "target_id": "sensitive-login-policy",
+            "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
+        },
+    )
+    await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "LOGIN_REQUIRED", detail
+    assert detail["execution"]["stop_detail"] == "SENSITIVE_PAGE", detail
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    assert model_server.requests == []
+    assert exploration["artifacts"] == []
+    notes = " ".join(exploration["missing_evidence"])
+    assert "待后续登录接管功能开放" not in notes
+    assert "站点配置了登录时需在工作台手动登录接管后继续" in notes
+    assert "敏感页面不自动采集" in notes
 
 
 async def test_cancel_running_worker_and_active_session(
@@ -1303,3 +1657,122 @@ async def test_supervisor_claims_exploration(
     assert detail["execution"]["stop_reason"] == "GOAL_REACHED"
     assert detail["execution"]["progress"]["steps"] >= 2
     assert supervisor.browser_inflight == 0
+
+
+async def test_exploration_login_precheck_retries_unfinished_action(
+    client: AsyncClient,
+    client_factory: Any,
+    stream_server: dict[str, str],
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    origin = "http://fake.test"
+    target = {
+        "id": "login-site",
+        "name": "登录探索站",
+        "allowed_users": ["usr_tester"],
+        "entry_url": f"{origin}/app",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "manual",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+        },
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    fake = _FakeExplorationExecutor()
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        state = json.loads(prompt[prompt.find("{") :])
+        feedback = state.get("previous_action_result") or ""
+        if "已执行 click" in feedback:
+            return json.dumps(
+                {"action": "finish", "goal_reached": True, "basis": "点击已完成"},
+                ensure_ascii=False,
+            )
+        return json.dumps({"action": "click", "index": 0}, ensure_ascii=False)
+
+    model_server.responder = responder
+    try:
+        saved = await _save_request(
+            client,
+            "login-precheck-retry",
+            {
+                "url": f"{origin}/app",
+                "goal": "点击执行动作",
+                "authorized_origins": [origin],
+                "target_id": "login-site",
+                "budget": {"max_steps": 4, "max_model_calls": 4, "max_duration_ms": 20_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+        )
+        assert lease is not None
+        task = asyncio.create_task(process_exploration_lease(lease))
+        ref: dict[str, Any] | None = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = await client.get(
+                f"/api/v1/exploration-requests/{saved['id']}/browser-session"
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data.get("login"), dict) and data["login"].get("state") == "waiting":
+                    ref = data
+                    break
+            await asyncio.sleep(0.05)
+        assert ref is not None, "探索未进入等待登录"
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await ws.send(json.dumps({"type": "control_request"}))
+            granted = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert granted[-1]["type"] == "control_granted", granted[-1]
+            await ws.send(json.dumps({"type": "control_handoff"}))
+            handed = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 5
+            )
+            assert handed[-1]["type"] == "control_handed_off", handed[-1]
+
+        await asyncio.wait_for(task, timeout=15)
+        detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert detail["status"] == "RESULT", detail
+        assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+        assert detail["execution"]["progress"]["steps"] == 2, detail["execution"]["progress"]
+        assert [action["type"] for action in fake.action_calls] == ["open", "click", "click"]
+        assert [action["type"] for action in fake.executed_actions] == ["open", "click"]
+        exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+        clicks = [step for step in exploration["steps"] if step["facts"].get("action") == "click"]
+        assert len(clicks) == 1, exploration["steps"]
+        assert clicks[0]["facts"]["locator"] == {"testid": "go"}
+        assert any("登录" in note for note in exploration["missing_evidence"])
+    finally:
+        fake.close()

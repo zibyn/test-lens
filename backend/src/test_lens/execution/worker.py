@@ -483,7 +483,6 @@ class _LiveRunner:
         entry_parts = urlsplit(entry_url)
         entry_origin = f"{entry_parts.scheme}://{entry_parts.netloc}" if entry_parts.netloc else ""
         target_id = target.get("id") if isinstance(target.get("id"), str) else None
-        paused_from = time.monotonic()
         last_permission = 0.0
         while True:
             if self.cancel_event.is_set():
@@ -497,7 +496,6 @@ class _LiveRunner:
             if row is None:
                 return ("login_error", "LOGIN_STATE_LOST")
             if row.state == "verified":
-                self.trial_deadline += time.monotonic() - paused_from
                 return ("verified", None)
             if row.state == "cancelled":
                 if row.reason == "AUTHORIZATION_DENIED":
@@ -917,8 +915,10 @@ class _LiveRunner:
             if denied_code is not None:
                 return _outcome_before_dispatch(denied_code), False
             now_wall = now_ms()
-            self.target_deadline_ms = now_wall + min(settings.trial_timeout_ms, 290_000)
+            budget_ms = min(settings.trial_timeout_ms, 290_000)
+            self.target_deadline_ms = now_wall + budget_ms
             self.target_lease_until_ms = min(now_wall + settings.lease_ms, self.target_deadline_ms)
+            self.trial_deadline = time.monotonic() + budget_ms / 1000
             target = {
                 **frozen,
                 "task_id": self.target_task_id,
@@ -941,7 +941,11 @@ class _LiveRunner:
                 "rep": self.trial.rep,
             },
             "work_dir": str(self.work_dir),
-            "deadline_ms": now_ms() + settings.trial_timeout_ms,
+            "deadline_ms": (
+                self.target_deadline_ms
+                if self.target_deadline_ms is not None
+                else now_ms() + settings.trial_timeout_ms
+            ),
             "allowed_connections": self.allowed_connections,
         }
         if target is not None:

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import http.server
 import json
 import os
 import secrets
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -540,6 +543,76 @@ async def test_browser_target_guards(
     assert not_ready.status_code == 503, not_ready.text
     assert not_ready.json()["code"] == "EXECUTOR_NOT_READY"
     assert "未就绪" in not_ready.json()["message"]
+
+
+async def test_browser_ready_check_does_not_block_event_loop(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await create_system(client, "test-lens", "见微测试部署")
+    build = await create_build(client, "test-lens", "v1")
+    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await save_suite(client, "health-check", ONLINE_SUITE)
+    _configure_target(
+        monkeypatch,
+        site_origin="http://127.0.0.1:9",
+        build_id=build["id"],
+    )
+
+    received = threading.Event()
+    release = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            received.set()
+            release.wait(2.0)
+            payload = json.dumps(
+                {"ready": False, "reason": "执行器忙"}, ensure_ascii=False
+            ).encode()
+            try:
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except BrokenPipeError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(
+        settings, "browser_executor_url", f"http://127.0.0.1:{server.server_address[1]}"
+    )
+    monkeypatch.setattr(settings, "browser_executor_token", "token")
+    try:
+        started = time.monotonic()
+        request_task = asyncio.create_task(
+            client.post(
+                "/api/v1/runs",
+                json=_run_payload(build["id"]),
+                headers={"Idempotency-Key": "browser-ready-nonblocking"},
+            )
+        )
+        got = await asyncio.to_thread(received.wait, 2.5)
+        assert got, "未收到执行器就绪检查请求"
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.0, f"就绪检查阻塞了事件循环: {elapsed:.2f}s"
+        health = await asyncio.wait_for(client.get("/api/health"), timeout=1.0)
+        assert health.status_code == 200
+        release.set()
+        response = await asyncio.wait_for(request_task, timeout=5)
+        assert response.status_code == 503, response.text
+        assert response.json()["code"] == "EXECUTOR_NOT_READY"
+        assert "执行器忙" in response.json()["message"]
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 async def test_live_browser_policy_freeze_blocks_comparison(

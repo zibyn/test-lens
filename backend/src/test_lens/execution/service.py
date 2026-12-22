@@ -593,7 +593,7 @@ async def _insert_run_and_trials(
     await session.flush()
 
 
-def _resolve_browser_target(
+async def _resolve_browser_target(
     build: BuildSnapshot, config: dict[str, Any], principal: Principal
 ) -> dict[str, Any]:
     target_id = config.get("target_id") if isinstance(config, dict) else None
@@ -611,7 +611,7 @@ def _resolve_browser_target(
     ):
         raise ApiError(422, "BUILD_TARGET_MISMATCH", "已登记构建与站点不符", "build_id")
     try:
-        versions = check_executor_ready()
+        versions = await asyncio.to_thread(check_executor_ready)
     except ExecutorClientError as exc:
         raise ApiError(
             503, "EXECUTOR_NOT_READY", exc.message, "environment_id", retryable=True
@@ -655,7 +655,7 @@ async def create_live_run(
         )
     target_snapshot: dict[str, Any] | None = None
     if environment is not None and environment.adapter == "browser":
-        target_snapshot = _resolve_browser_target(build, environment.config, principal)
+        target_snapshot = await _resolve_browser_target(build, environment.config, principal)
     try:
         compiled = compile_run(
             system=system,

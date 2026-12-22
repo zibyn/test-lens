@@ -216,6 +216,7 @@ def site() -> Any:
 class _ModelServer:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
+        self.request_times: list[int] = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -226,6 +227,7 @@ class _ModelServer:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 outer.requests.append(body)
+                outer.request_times.append(now_ms())
                 prompt = ""
                 messages = body.get("messages", [])
                 if messages:
@@ -279,6 +281,7 @@ class _ModelServer:
                     pass
 
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -426,6 +429,275 @@ async def _login_web(client_factory: Any, username: str, password: str) -> tuple
     cookie = response.headers["set-cookie"].split(";", 1)[0]
     http.headers["X-CSRF-Token"] = response.json()["csrf_token"]
     return http, cookie
+
+
+def _deadline_suite() -> dict[str, Any]:
+    return {
+        "name": "登录等待后的总期限",
+        "goal": "登录后读取标记。",
+        "execution_binding": "steps",
+        "cases": [
+            {
+                "id": "login",
+                "name": "登录期限",
+                "rows": [
+                    {
+                        "id": "flow",
+                        "values": {"path": "/login?tag=deadline", "expected": "ok"},
+                    }
+                ],
+                "steps": [
+                    {
+                        "id": "open",
+                        "uses": "browser.open@1",
+                        "role": "reader",
+                        "args": {"path": {"$": "row.path"}},
+                        "timeout_ms": 30000,
+                    },
+                    {
+                        "id": "marker",
+                        "uses": "browser.read@1",
+                        "role": "reader",
+                        "args": {"testid": "marker"},
+                        "timeout_ms": 15000,
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": "marker_text",
+                        "actual": "facts.marker.text",
+                        "op": "eq",
+                        "expected": {"$": "row.expected"},
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+
+
+class _FakeBrowserExecutor:
+    """Deterministic private-executor boundary for deadline tests."""
+
+    def __init__(self, *, slow_read_s: float = 0.0) -> None:
+        self.slow_read_s = slow_read_s
+        self.session_id = "fake_session_1"
+        self.task_id: str | None = None
+        self.epoch: int | None = None
+        self.deadline_ms: int | None = None
+        self.lease_until_ms: int | None = None
+        self.seq = 0
+        self.prepare_deadline_ms: int | None = None
+        self.prepare_lease_until_ms: int | None = None
+        self.renew_deadlines: list[int] = []
+        self.action_log: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send(self, status: int, payload: dict[str, Any]) -> None:
+                data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except BrokenPipeError:
+                    pass
+
+            def _body(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0:
+                    return {}
+                return json.loads(self.rfile.read(length).decode("utf-8"))
+
+            def _common(self) -> dict[str, Any]:
+                return {
+                    "session_id": outer.session_id,
+                    "task_id": outer.task_id,
+                    "epoch": outer.epoch,
+                    "deadline_ms": outer.deadline_ms,
+                    "lease_until_ms": outer.lease_until_ms,
+                }
+
+            def do_GET(self) -> None:  # noqa: N802
+                pathname = self.path.split("?", 1)[0]
+                if pathname == "/internal/browser/v1/ready":
+                    self._send(
+                        200,
+                        {
+                            "ready": True,
+                            "executor": {"version": "fake-executor-1"},
+                            "browser_version": "fake-browser-1",
+                            "slot_available": True,
+                        },
+                    )
+                    return
+                self._send(404, {"code": "NOT_FOUND", "message": "unknown"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                body = self._body()
+                pathname = self.path.split("?", 1)[0]
+                if pathname == "/internal/browser/v1/sessions/prepare":
+                    with outer._lock:
+                        outer.task_id = body.get("task_id")
+                        outer.epoch = body.get("epoch")
+                        outer.deadline_ms = body.get("deadline_ms")
+                        outer.lease_until_ms = body.get("lease_until_ms")
+                        outer.prepare_deadline_ms = outer.deadline_ms
+                        outer.prepare_lease_until_ms = outer.lease_until_ms
+                        outer.seq = 0
+                        payload = {
+                            **outer._common(),
+                            "seq": 0,
+                            "executor": {"version": "fake-executor-1"},
+                            "browser_version": "fake-browser-1",
+                        }
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/actions":
+                    action = body.get("action") or {}
+                    with outer._lock:
+                        outer.action_log.append(action)
+                        call_index = len(outer.action_log)
+                        if call_index == 1:
+                            outer.seq += 1
+                            payload = {
+                                **outer._common(),
+                                "seq": outer.seq,
+                                "result": {
+                                    "ok": True,
+                                    "login_required": True,
+                                    "url": "http://fake.test/login",
+                                    "screenshot": {
+                                        "status": "MISSING",
+                                        "code": "LOGIN_REQUIRED",
+                                        "reason": "需要手动登录，未保存截图",
+                                    },
+                                },
+                            }
+                        else:
+                            slow = outer.slow_read_s
+                        # sleep outside lock below
+                    if call_index != 1:
+                        if slow > 0:
+                            time.sleep(slow)
+                        with outer._lock:
+                            outer.seq += 1
+                            payload = {
+                                **outer._common(),
+                                "seq": outer.seq,
+                                "result": {
+                                    "ok": True,
+                                    "url": "http://fake.test/app",
+                                    "text": "ok",
+                                    "screenshot": {
+                                        "status": "MISSING",
+                                        "code": "CAPTURE_UNAVAILABLE",
+                                        "reason": "未保存截图",
+                                    },
+                                },
+                            }
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/observe":
+                    with outer._lock:
+                        outer.seq += 1
+                        payload = {
+                            **outer._common(),
+                            "seq": outer.seq,
+                            "result": {
+                                "ok": True,
+                                "url": "http://fake.test/app",
+                                "path": "/app",
+                                "title": "应用",
+                                "text": "ok",
+                                "elements": [],
+                            },
+                        }
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/renew":
+                    with outer._lock:
+                        outer.renew_deadlines.append(int(body.get("deadline_ms") or 0))
+                        payload = {**outer._common(), "seq": outer.seq}
+                    self._send(200, payload)
+                    return
+                if pathname.startswith(f"/internal/browser/v1/sessions/{outer.session_id}/login/"):
+                    with outer._lock:
+                        payload = {**outer._common(), "seq": outer.seq}
+                    if pathname.endswith("/verify"):
+                        payload.update({"ok": True, "verified": True})
+                    else:
+                        payload.update({"ok": True})
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/stop":
+                    with outer._lock:
+                        payload = {**outer._common(), "seq": outer.seq}
+                    outer._stop_event.set()
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/frames":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    hello = {
+                        "type": "hello",
+                        "seq": 0,
+                        "state": "waiting_login",
+                        "viewport": {"width": 1280, "height": 720},
+                    }
+                    try:
+                        self.wfile.write(
+                            json.dumps(hello, ensure_ascii=False).encode("utf-8") + b"\n"
+                        )
+                        self.wfile.flush()
+                        while not outer._stop_event.wait(0.15):
+                            self.wfile.write(
+                                json.dumps(
+                                    {
+                                        "type": "state",
+                                        "seq": 0,
+                                        "state": "waiting_login",
+                                        "viewport": {"width": 1280, "height": 720},
+                                    },
+                                    ensure_ascii=False,
+                                ).encode("utf-8")
+                                + b"\n"
+                            )
+                            self.wfile.flush()
+                    except BrokenPipeError, ConnectionResetError, OSError:
+                        pass
+                    return
+                self._send(404, {"code": "NOT_FOUND", "message": "unknown"})
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self.token = "fake-executor-token"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def _common(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "task_id": self.task_id,
+            "epoch": self.epoch,
+            "deadline_ms": self.deadline_ms,
+            "lease_until_ms": self.lease_until_ms,
+        }
+
+    def close(self) -> None:
+        self._stop_event.set()
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
 
 
 def _second_login_suite(tag: str) -> dict[str, Any]:
@@ -1014,6 +1286,172 @@ async def test_timeout_frees_slot(
         await _cancel_run(client, again["run_id"], again["task"])
 
 
+async def test_login_wait_does_not_extend_total_deadline(
+    client: AsyncClient,
+    client_factory: Any,
+    stream_server: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "trial_timeout_ms", 5000)
+    monkeypatch.setattr(settings, "browser_login_wait_timeout_ms", 4000)
+    fake = _FakeBrowserExecutor(slow_read_s=3.2)
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+    try:
+        build = await _seed_login_run(
+            client,
+            monkeypatch,
+            "http://127.0.0.1:9",
+            tag="deadline",
+            spec=_deadline_suite(),
+        )
+        created = await client.post(
+            "/api/v1/runs",
+            json={
+                "system_id": "test-lens",
+                "build_id": build["id"],
+                "environment_id": "browser-login",
+                "suite": {"id": "login-check", "version": 1},
+                "repeats": 1,
+                "selection": {
+                    "kind": "selected",
+                    "pairs": [{"case_id": "login", "row_id": "flow"}],
+                },
+            },
+            headers={"Idempotency-Key": "handoff-deadline-01"},
+        )
+        assert created.status_code == 202, created.text
+        run_id = created.json()["id"]
+        lease = await claim_next(
+            "worker-handoff", now_ms(), accept=lambda item: item.run_id == run_id
+        )
+        assert lease is not None
+        task = asyncio.create_task(process_lease(lease))
+        active = await _wait_active_session(client, run_id, task=task)
+        deadline_ms = active["deadline_ms"]
+        assert active["login"]["total_deadline_ms"] == deadline_ms
+        assert fake.prepare_deadline_ms == deadline_ms
+        assert fake.prepare_lease_until_ms is not None
+        assert fake.prepare_lease_until_ms <= deadline_ms
+
+        # 登录等待占用总期限的一部分；交还后剩余时间只能按原总期限计算。
+        await asyncio.sleep(2.4)
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{active['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await ws.send(json.dumps({"type": "control_request"}))
+            granted = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert granted[-1]["type"] == "control_granted", granted[-1]
+            await ws.send(json.dumps({"type": "control_handoff"}))
+            handed = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 5
+            )
+            assert handed[-1]["type"] == "control_handed_off", handed[-1]
+        await asyncio.wait_for(task, timeout=15)
+        run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+        assert run["state"] == "FINISHED", run
+        trial = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"][0]
+        assert trial["verdict"] == "UNKNOWN", trial
+        assert trial["reason"] in ("TIMEOUT", "PROTOCOL_ERROR"), trial
+        async with async_session_factory() as session:
+            row = (
+                await session.execute(
+                    text("SELECT deadline_ms FROM browser_sessions WHERE session_id = :sid"),
+                    {"sid": active["session_id"]},
+                )
+            ).first()
+        assert row is not None and row.deadline_ms == deadline_ms
+    finally:
+        fake.close()
+
+
+async def test_login_wait_renewal_keeps_total_deadline(
+    client: AsyncClient,
+    client_factory: Any,
+    stream_server: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "heartbeat_ms", 200)
+    monkeypatch.setattr(settings, "trial_timeout_ms", 5000)
+    monkeypatch.setattr(settings, "browser_login_wait_timeout_ms", 4000)
+    fake = _FakeBrowserExecutor(slow_read_s=0.4)
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+    try:
+        build = await _seed_login_run(
+            client,
+            monkeypatch,
+            "http://127.0.0.1:9",
+            tag="deadline",
+            spec=_deadline_suite(),
+        )
+        created = await client.post(
+            "/api/v1/runs",
+            json={
+                "system_id": "test-lens",
+                "build_id": build["id"],
+                "environment_id": "browser-login",
+                "suite": {"id": "login-check", "version": 1},
+                "repeats": 1,
+                "selection": {
+                    "kind": "selected",
+                    "pairs": [{"case_id": "login", "row_id": "flow"}],
+                },
+            },
+            headers={"Idempotency-Key": "handoff-deadline-renew-01"},
+        )
+        assert created.status_code == 202, created.text
+        run_id = created.json()["id"]
+        lease = await claim_next(
+            "worker-handoff", now_ms(), accept=lambda item: item.run_id == run_id
+        )
+        assert lease is not None
+        task = asyncio.create_task(process_lease(lease))
+        active = await _wait_active_session(client, run_id, task=task)
+        deadline_ms = active["deadline_ms"]
+        assert active["login"]["total_deadline_ms"] == deadline_ms
+        assert fake.prepare_deadline_ms == deadline_ms
+
+        await asyncio.sleep(0.5)
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{active['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await ws.send(json.dumps({"type": "control_request"}))
+            granted = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert granted[-1]["type"] == "control_granted", granted[-1]
+            await ws.send(json.dumps({"type": "control_handoff"}))
+            handed = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 5
+            )
+            assert handed[-1]["type"] == "control_handed_off", handed[-1]
+
+        await asyncio.wait_for(task, timeout=15)
+        run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+        assert run["state"] == "FINISHED", run
+        trial = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"][0]
+        assert trial["verdict"] == "PASS", trial
+        assert fake.renew_deadlines, "等待期间与交还后应续租浏览器会话"
+        assert set(fake.renew_deadlines) == {deadline_ms}
+        async with async_session_factory() as session:
+            row = (
+                await session.execute(
+                    text("SELECT deadline_ms FROM browser_sessions WHERE session_id = :sid"),
+                    {"sid": active["session_id"]},
+                )
+            ).first()
+        assert row is not None and row.deadline_ms == deadline_ms
+    finally:
+        fake.close()
+
+
 async def test_revoked_exploration_browser_session_reference_rejected(
     client: AsyncClient,
     browser_runtime: dict[str, Any],
@@ -1126,7 +1564,10 @@ async def test_exploration_handoff_resumes_same_tab(
                 break
         await asyncio.sleep(0.1)
     assert ref is not None, "探索未进入等待登录"
+    assert ref["deadline_ms"] == ref["login"]["total_deadline_ms"]
     assert model_server.requests == [], "等待登录期间不得调用模型"
+    # 登录等待消耗的是同一个总期限，交还后模型看到的剩余时长不能把等待时间加回来。
+    await asyncio.sleep(1.2)
     _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
     session_id = ref["session_id"]
     url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{session_id}/stream"
@@ -1160,6 +1601,21 @@ async def test_exploration_handoff_resumes_same_tab(
         ), exploration["steps"]
         assert any("登录" in note for note in exploration["missing_evidence"])
         assert model_server.requests, "交还后应恢复模型调用"
+        first_prompt = model_server.requests[0]["messages"][-1]["content"]
+        state = json.loads(first_prompt[first_prompt.find("{") :])
+        remaining_budget = state["remaining_budget"]["duration_ms"]
+        assert remaining_budget <= ref["deadline_ms"] - model_server.request_times[0] + 300
+        async with async_session_factory() as session:
+            session_row = (
+                await session.execute(
+                    text(
+                        "SELECT deadline_ms FROM exploration_browser_sessions "
+                        "WHERE session_id = :session_id"
+                    ),
+                    {"session_id": session_id},
+                )
+            ).first()
+        assert session_row is not None and session_row.deadline_ms == ref["deadline_ms"]
         model_payloads = json.dumps(model_server.requests, ensure_ascii=False)
         for marker in ("alice-password-1", "LOGIN-REDIRECT-SECRET", "sid-"):
             assert marker not in model_payloads, f"登录数据不得发送给模型: {marker}"
