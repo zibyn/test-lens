@@ -37,9 +37,13 @@ export function RunConclusion({ run }: { run: RunListItem }) {
       {outcome.unknown > 0 && (
         <span className="text-xs text-warning">未核实项 {outcome.unknown} 次</span>
       )}
-      <span className={partialPass ? 'text-xs text-warning' : 'text-xs text-muted-foreground'}>
-        下一步：{runOutcomeNextStep(run, outcome)}
-      </span>
+      {partialPass ? (
+        <span className="text-xs text-warning">仍需全量回归</span>
+      ) : (
+        <span className="text-xs text-muted-foreground">
+          下一步：{runOutcomeNextStep(run, outcome)}
+        </span>
+      )}
     </div>
   )
 }

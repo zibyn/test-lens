@@ -5,6 +5,7 @@ import pytest
 from conftest import fixture
 
 from test_lens.evaluation.results import evaluate, summarize
+from test_lens.execution.adapters import get_adapter
 from test_lens.reporting.comparison import compare_items, regression_count
 from test_lens.reporting.gate import GateConclusion, GateInputs, decide
 from test_lens.shared.errors import CompileError
@@ -491,5 +492,7 @@ def test_suite_and_run_compile_validation() -> None:
 
 
 def test_sandbox_exposes_only_read_only_metadata_operations() -> None:
-    assert registry.uses() == {"build.field@1", "text.inspect@1"}
+    sandbox = get_adapter("sandbox")
+    assert sandbox is not None
+    assert sandbox.capabilities().operations == {"build.field@1", "text.inspect@1"}
     assert all(op.read_only for op in registry.all())
