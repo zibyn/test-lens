@@ -1,4 +1,4 @@
-.PHONY: help install infra migrate dev-api dev-worker dev-web test test-ux lint typecheck openapi self-test verify-browser verify-decision verify-browser-runtime verify-online-run verify-online-exploration verify-online-view verify-online-login verify-online-replay up down logs
+.PHONY: help install infra migrate dev-api dev-worker dev-web test test-ux lint typecheck openapi self-test verify-browser verify-decision verify-browser-runtime verify-online-run verify-online-exploration verify-online-view verify-online-login verify-online-replay verify-online-browser up down logs
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -63,6 +63,9 @@ verify-online-login: ## 在隔离全栈验收同页手动登录、交还核验�
 
 verify-online-replay: ## 从脱敏探索记录发布只读回放并在关闭模型后完成失败、局部与全量复验
 	node runner/bin/verify-online-replay.js
+
+verify-online-browser: ## 串行服务端交付验收（隔离入口、外部条件与人工记录分开标记）
+	node selftest/acceptance.mjs
 
 openapi: ## 导出 OpenAPI 并刷新前端类型
 	cd backend && uv run test-lens-openapi ../openapi.json

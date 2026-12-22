@@ -1,27 +1,30 @@
 # 架构与技术选型
 
-本文记录 Test Lens 基础架构的组成、选型理由和当前边界。领域模型、上下文边界与不变量以 [`docs/domain-design.md`](domain-design.md) 为准。日期：2026-12-18。
+本文记录 Test Lens 基础架构的组成、选型理由和当前边界。领域模型、上下文边界与不变量以 [`docs/domain-design.md`](domain-design.md) 为准。部署、就绪检查与交付验收见 [`docs/deployment.md`](deployment.md)。日期：2026-12-22。
 
 ## 1. 目标与范围
 
-- 面向「自动测试 / 测评」的平台底座：被测系统与不可变构建、工作区运行环境、测试集不可变版本、运行清单冻结与幂等创建、Worker 租约调度与独立子进程执行、外部观测导入、纯函数判定与汇总、显式基线对比、默认门禁策略、Markdown 双报告与附件证据。
-- 当前领域模型：`System`、`Build`、`Environment`、`Suite`、`SuiteVersion`、`Run`、`Trial`、`Attempt`、`Artifact`、`Observation`、`TrialResult`、`Summary`、`Comparison`、`GatePolicy` / `GateDecision`、`Report`；业务接口前缀 `/api/v1`，健康检查保留 `/api/health`。
-- 技术栈保持既有选型：PostgreSQL 替代随包 SQLite 契约实现、Redis Streams（Taskiq）作为唤醒提示 + DB 租约轮询作为持久化调度、附件与证据对象存入 RustFS。
+- 面向「自动测试 / 测评」的平台：被测系统与不可变构建、运行环境、个人账号与可撤销会话、授权站点、测试集不可变版本、运行清单冻结与幂等创建、Worker 租约调度、服务端浏览器托管执行与只读实时观看、同页手动登录接管与身份核验、服务端智能探索与复核发布、外部观测导入、纯函数判定与汇总、问题与局部/全量复验、显式基线对比、门禁策略、Markdown 双报告与脱敏附件证据。
+- 当前领域模型：`User`、`Session`、`System`、`Build`、`Environment`、`Suite`、`SuiteVersion`、`ExplorationRequest`、`Exploration`、`DiscoveryDraft`、`Run`、`Trial`、`Attempt`、`Artifact`、`Observation`、`TrialResult`、`Summary`、`Comparison`、`Finding`、`GatePolicy` / `GateDecision`、`Report` 等；业务接口前缀 `/api/v1`，健康检查保留 `/api/health`。
+- 技术栈：PostgreSQL、Redis Streams（Taskiq 唤醒提示）与 DB 租约轮询、RustFS 对象存储、独立 Node.js + Playwright + Chromium 服务端执行器，以及后端可选的兼容 OpenAI Chat Completions 模型端点。
 
 ## 2. 架构概览
 
 ```mermaid
 flowchart LR
-    Web[React SPA<br/>Vite + TanStack] -->|/api 代理| API[FastAPI API]
+    Web[普通浏览器<br/>React SPA] -->|/api 与同源 WebSocket| API[FastAPI API]
     API --> PG[(PostgreSQL 18)]
     API -->|enqueue| Redis[(Redis 8 / Streams)]
     API -->|HEAD/PUT| RustFS[(RustFS S3)]
-    Worker[Taskiq worker] -->|consume| Redis
-    Worker --> PG
-    Worker -->|写证据| RustFS
-    Browser[浏览器] -->|/api/v1 下载| API
-    Runner[项目侧 Playwright 执行器] -->|操作页面| Web
-    Runner -->|回查事实、导入观测、读取报告| API
+    Worker[Taskiq worker] --> PG
+    Worker -->|consume| Redis
+    Worker -->|写脱敏证据| RustFS
+    Worker -->|私有控制协议| Executor[Node.js browser-executor<br/>Playwright + Chromium]
+    Executor -->|授权站点出口| Target[获授权被测站点]
+    Worker -->|服务端模型调用| Model[兼容 Chat Completions 端点]
+    Web -->|只读观看/登录控制| Stream[受鉴权 WebSocket]
+    Stream --> Executor
+    Runner[项目侧 CLI 旧入口] -->|回查事实、导入观测、读取报告| API
 ```
 
 后端按业务上下文垂直组织，每个模块拥有自己的模型、请求模型、用例、路由与纯函数：
@@ -29,10 +32,13 @@ flowchart LR
 | 模块 | 职责 | 拥有的写入 |
 | --- | --- | --- |
 | `catalog` | 被测系统、不可变构建、运行环境配置 | `systems`、`builds`、`environments` |
-| `suites` | 测试集版本、操作契约、定义校验与运行编译 | `suites`、`suite_versions` |
-| `execution` | 运行创建、选择范围、租约调度、Worker、适配器与子进程、附件 | `runs`、`trials`、`attempts`、`artifacts` |
+| `identity` | 个人账号、可撤销会话、受限 CLI 令牌、站点白名单与管理员 CLI | `users`、`sessions`（站点配置在部署环境） |
+| `suites` | 测试集版本、操作契约、定义校验、中文清单与步骤发布、运行编译 | `suites`、`suite_versions`、`suite_drafts` |
+| `exploration` | 不可变探索请求、服务端智能探索执行、脱敏证据、人工复核与安全动作摘要 | `exploration_requests`、`explorations` |
+| `execution` | 运行创建、选择范围、租约调度、Worker、browser/sandbox 适配器、登录等待与附件 | `runs`、`trials`、`attempts`、`artifacts` |
+| `browser_stream` / `browser_handoff` | 同源 WebSocket 只读画面、单控制器输入权、断线换代与身份核验 | 会话登录与控制状态 |
 | `evaluation` | 观测导入校验、纯函数判定/评分/汇总、试验结果与汇总快照 | `observations`、`trial_results`、`summaries` |
-| `reporting` | 封存、基线对比、门禁策略、报告渲染与读取 | `comparisons`、`reports` |
+| `reporting` | 封存、基线对比、门禁策略、问题与复验、报告渲染与读取 | `comparisons`、`reports`、`findings` |
 | `shared` | 数据库、时钟、ID、错误、对象存储、Taskiq broker | 基础设施 |
 
 跨上下文通过 ID 引用；写操作由对象所属上下文负责，查询页面可以读取跨上下文投影。
@@ -41,13 +47,19 @@ flowchart LR
 
 1. `POST /api/v1/runs` 校验幂等键与请求摘要，加载被测系统、构建、环境与测试集版本，校验选择范围、父运行兼容性与环境适配器能力，冻结清单并在 PostgreSQL 事务内写入 `runs` 和全部 `READY` 试验；提交后 `execute_run.kiq()` 仅作为唤醒提示（Redis 不可用不影响 DB 轮询领取）。
 2. 导入评测走独立入口 `POST /api/v1/runs/import`：不需要环境或 Worker，在单个事务内写入运行、试验、观测、判定、汇总、门禁结论与报告并直接封存。
-3. Taskiq worker 主进程（`--workers 1`）由 `execution.worker.Supervisor` 驱动：每 500ms 按租约领取试验，最多 4 个槽位（browser 池 1 个），live 试验通过独立子进程 JSONL 协议执行并在派发前登记 `dispatched_ms`；每 10s 续租并刷新 Redis 心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。
-4. 试验提交在单事务内写入执行终态、尝试、附件与评测结果；封存事务校验租约/尝试/终态/清单完整性，写入 `Summary`、`Report`（含默认门禁结论）并把运行置为 `FINISHED` 或 `CANCELLED`。
-5. `GET /api/v1/artifacts/{id}` 从 RustFS 读取附件并校验大小与 SHA-256；`/summary`、`/gate-decision` 与 `/reports/{kind}` 只读已封存结果。
+3. 探索请求 `POST /api/v1/explorations` 保存后可由网页显式启动，与外部交付互斥；服务端 Worker 通过租约执行，模型只返回受限动作，页面文字与模型输出均视为不可信。结果按唯一探索编号封存，复核确认后的只读步骤可经草稿发布为不可变步骤测试集版本。
+4. 服务器浏览器环境在创建运行与派发前核对账号是否在站点 `allowed_users` 中、构建与站点绑定、执行器就绪；Worker 通过私有控制协议启动每任务独立浏览器会话，登记派发标记后执行 `browser.open@1`、`browser.click@1`、`browser.read@1`，按站点 `capture` 生成脱敏截图。站点撤销、账号禁用、租约丢失或取消会停止动作并拒绝过期写入。
+5. 登录页触发手动登录等待：自动化、模型、取证与普通直播暂停，只有本人单个连接临时获得输入权；断线后短时等待原用户重连并换代，交还前按站点 `identity` 信号核验账号与项目空间，不匹配或过期则保持暂停/停止并回收名额。
+6. 实时观看与登录控制经同源受鉴权 WebSocket 传输；输入与画面绑定会话、执行代次和归属用户，会话结束、退出、禁用与站点撤权都会关闭相应访问。
+7. Taskiq worker 主进程（`--workers 1`）每 500ms 按租约领取试验，最多 4 个槽位（browser 池 1 个），每 10s 续租并刷新心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。
+8. 试验提交在单事务内写入执行终态、尝试、附件与评测结果；封存事务校验租约/尝试/终态/清单完整性，写入 `Summary`、`Report`（含默认门禁结论）并把运行置为 `FINISHED` 或 `CANCELLED`。局部复测产生新运行，关联问题时仍要求全量复验才能核验解决，原报告不变。
+9. `GET /api/v1/artifacts/{id}` 校验归属后从 RustFS 读取附件并校验大小与 SHA-256；`/summary`、`/gate-decision` 与 `/reports/{kind}` 只读已封存结果。
 
-### 平台自测
+### 平台自测与部署验收
 
 `make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。项目侧执行器通过前端的同源代理访问 API。它登记系统、构建和[测试集版本](../selftest/suite.json)，运行[浏览器脚本](../selftest/regression.mjs)，再调用 `POST /api/v1/runs/import`。平台按测试集规则判定每一行并封存报告。自测核对试验详情中的证据、页面门禁、报告终态与接口结果。此流程无需 Worker 或模型。
+
+服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目验证执行器与沙箱，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布复验，`make verify-online-exploration` 使用获授权兼容模型端点验证智能探索。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。
 
 浏览器只读步骤无需重置数据。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。
 
@@ -60,6 +72,7 @@ flowchart LR
 | 关注点 | 选型 | 备选与理由 |
 | --- | --- | --- |
 | 运行时 | Python 3.14 + uv | uv 提供锁文件与快速解析；`requires-python = ">=3.14"` |
+| 服务端浏览器 | Node.js + Playwright + Chromium（独立 `browser-executor` 容器） | 每活动任务独占临时浏览器进程与上下文；非 root、只读根文件系统、启用沙箱、单名额，无数据库/Redis/存储/模型凭据，不暴露调试端口 |
 | Web 框架 | FastAPI + Uvicorn | 原生异步、OpenAPI 契约、Pydantic v2 校验 |
 | 配置 | pydantic-settings | 从环境变量与根目录 `.env` 读取，带类型与默认值 |
 | ORM / 迁移 | SQLAlchemy 2.1 async + asyncpg + Alembic | 异步驱动；Alembic async 模板，迁移由 `settings.database_url` 驱动；多模块共享 `shared.db.Base`，`migrations/env.py` 导入全部上下文模型 |
@@ -71,7 +84,7 @@ flowchart LR
 | 前后端契约 | `openapi.json` → openapi-typescript → openapi-fetch | `make openapi` 一条命令刷新；生成文件 `frontend/src/api/schema.d.ts` |
 | 后端质量 | ruff（lint + format）+ ty | ty 为 Astral 类型检查器，支持 Python 3.14；测试用 pytest + pytest-asyncio + httpx + asgi-lifespan |
 | 前端质量 | oxlint + `tsc -b` | Vite 模板默认；生成路由树 `src/routeTree.gen.ts` 由插件维护 |
-| 本地编排 | Docker Compose（PG / Redis / RustFS / backend / worker / frontend） | 前端镜像用 nginx 托管静态文件并反代 `/api` 到 backend |
+| 本地与部署编排 | Docker Compose（PG / Redis / RustFS / backend / worker / browser-executor / frontend） | 前端镜像用 nginx 托管静态文件并反代 `/api` 与 WebSocket 到 backend；私有控制网络与站点出口网络分离 |
 
 ## 4. 关键决策与假设
 
@@ -81,7 +94,8 @@ flowchart LR
 4. **测试直连真实依赖**：测试创建独立数据库 `<db>_test` 并通过 Alembic 升级到 head；Redis 使用 DB 15 并在每个用例前清空。`make infra` 必须先启动。未做测试容器自动拉起。测试覆盖健康检查正常/降级、目录与版本校验、幂等创建、并发同键、实时运行全流程、同步导入、租约过期与取消、封存屏障与不可变性。
 5. **健康检查**：`GET /api/health` 并行检查 PG（`SELECT 1`）、Redis（`PING`）、RustFS（`HEAD bucket`），全部正常返回 200，否则 503 + 各依赖明细；compose 的 backend healthcheck 与 worker/frontend 启动顺序都依赖它。
 6. **数据模型与不可变约束**：`builds` 与 `suite_versions` 通过触发器禁止更新删除；`runs` 以判别列约束来源/环境/选择范围组合并冻结清单字段；`trials`/`attempts` 用部分唯一索引与触发器保证单活动尝试、终态不可改、派发标记只写一次、终态必须存在 `trial_results`；`summaries`、`trial_results`、`comparisons`、`reports` 封存后不可修改；`reports` 插入由触发器校验全部试验终态、运行进入终态前要求报告已存在。
-7. **破坏性重构**：当前尚无外部用户，迁移 `003` 直接替换 v1 表结构，不保留 `/api/v1` 与旧数据迁移；设计文档中的迁移映射留作未来参考。
+7. **身份与归属**：单团队共享目录、测试集与历史，但浏览器任务、个人探索、详情、截图、画面与操作权限默认归发起人；管理员管理账号与站点，不自动获得接管权。会话退出、禁用、站点撤权与任务终止关闭相应访问。
+8. **升级与停用**：迁移向前补齐结构，不清空原构建、草稿、外部结果与封存报告；旧版项目侧 CLI 入口保持原口径。停用新执行能力可停止 `browser-executor` 并清空站点与模型配置后重建 backend/worker，不破坏旧数据；不要用 `down -v` 代替普通停服。
 
 ## 5. 约定
 
@@ -90,10 +104,11 @@ flowchart LR
 - 后端代码风格：ruff（行宽 100，规则 E/F/I/UP/B）；前端 TS 开启 `strict`、`verbatimModuleSyntax`。
 - 共享配置只在 `backend/src/test_lens/config.py` 定义一次；`.env` 不入库，`.env.example` 为模板。
 
-## 6. 尚未包含
+## 6. 当前边界与尚未包含
 
-- 鉴权 / 多租户 / RBAC、限流
-- Worker 内的浏览器、模型和 HTTP 环境适配器。Worker 当前内置的 `sandbox` 只读冻结的构建信息并检查文本。浏览器回归与模型探索由项目侧执行器负责。
-- 孤立附件定时清理、结构化日志 / 指标 / 链路追踪
-- CI 配置、备份恢复演练
-- WebSocket/SSE 实时进度推送（目前前端轮询）
+- 多租户组织权限、浏览器农场与完整桌面、弹窗单点登录、自动托管测试账号、设备密钥与通用脚本编辑器。
+- 首版每个执行节点只有一个浏览器名额，按单节点验收；并发上限、任务时长与模型调用量保持受控假设。
+- 只读业务操作覆盖导航、显示内容、展开与核对文字；写业务数据、密码或验证码代填、跨任务保存登录态不在范围内。
+- 真实站点兼容性、真实模型完成质量与真人理解效果需要单独取证；隔离站点与受控模型通过不代表其他站点或总体产品效果。
+- 孤立附件定时清理任务、结构化日志 / 指标 / 链路追踪、备份恢复演练与自动化 CI 流水线。
+- 旧版项目侧 CLI 与导入路径保留，不自动升级为服务器托管执行；历史无主数据不新增接管入口。

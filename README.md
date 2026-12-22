@@ -6,7 +6,7 @@
 
 你可以让智能体先探索产品，也可以直接接入已有的测试脚本。团队确认验收条件后，见微把浏览器操作、接口响应和业务记录关联到同一次试验。开发者可以据此定位失败步骤，在修复后用同一标准复测。
 
-[自测与多维测评设计](docs/evaluation.md) · [快速开始](#快速开始) · [接入自己的项目](#接入自己的项目) · [在-ci-中比较版本](#在-ci-中比较版本) · [本地开发](#本地开发)
+[产品规划](docs/product-plan.md) · [自测与多维测评设计](docs/evaluation.md) · [快速开始](#快速开始) · [接入自己的项目](#接入自己的项目) · [在-ci-中比较版本](#在-ci-中比较版本) · [本地开发](#本地开发)
 
 ## 从用户目标开始
 
@@ -65,7 +65,7 @@ suite/published  PASS
 make up
 ```
 
-打开 [见微工作台](http://localhost:5180)。[API 文档](http://localhost:8010/docs) 和 [健康检查](http://localhost:8010/api/health) 默认使用端口 8010。浏览器执行器在项目侧单独运行。
+打开 [见微工作台](http://localhost:5180)。[API 文档](http://localhost:8010/docs) 和 [健康检查](http://localhost:8010/api/health) 默认使用端口 8010。服务器浏览器执行器随 Compose 的 `browser-executor` 容器启动；部署、账号、授权站点、HTTPS 入口与排障见[部署与交付验收](docs/deployment.md)。
 
 如需在工作台查看自测结果，等待服务健康后执行下面的命令。将 `--build` 设为当前部署的实际构建标识。示例假设本地容器使用当前 Git 提交构建。
 
@@ -75,13 +75,25 @@ node selftest/run.mjs --url http://localhost:5180 --build "$(git rev-parse --sho
 
 此模式会在指定实例登记自测系统、构建和测试集，只保存一次全量运行，不会额外创建局部复测；核对清单写入这次全量运行目录。按终端给出的链接打开详情。需要比较两个版本时，在同一实例分别保存两次可比的运行。
 
+### 普通用户从登录到复验的网页路径
+
+部署管理员按[部署与交付验收](docs/deployment.md)准备好 HTTPS 入口、数据库迁移、账号、授权站点、服务器浏览器执行器与模型后，普通用户无需安装客户端或开发环境：
+
+1. 在另一台电脑用浏览器登录；没有公开注册入口，账号与站点白名单由管理员维护。
+2. 在 **站点** 查看自己获准的站点；在 **运行回归** 选择系统、构建与服务器浏览器环境，点击 **开始运行**。关闭工作台后任务继续，重新登录可在运行列表与详情查看三行结果与截图。
+3. 在 **开始探索** 选择授权站点并填写目标，由服务端浏览器与模型执行；在 **探索记录** 观看实时画面、接管同一页面登录并交还，核对身份与停止原因。
+4. 复核确认只读步骤并补充独立期望后 **发布任务版本**；被测站点出现显示变化时，从失败建立问题，分别完成局部复测与全量复验。旧报告保持可查。
+5. 退出登录会撤销当前会话并清理本地缓存；站点白名单中的其他账号只能看到自己的站点、运行、探索与证据。
+
+服务端验收入口见[部署与交付验收](docs/deployment.md#5-就绪检查与验收命令)和[验收记录模板](selftest/acceptance-template.md)。没有获授权模型、真实站点、真人登录或另一台电脑时，各项分别标为未验证，不写成全部通过。
+
 ## 接入自己的项目
 
 ### 让智能体探索一个目标
 
-在工作台点击 **开始探索**，输入你有权测试的网址和一个可以观察的目标，例如“在工作台找到健康检查，说明三个依赖各自的状态”。下载探索请求后，在项目侧运行页面给出的命令。
+在工作台点击 **开始探索**，选择管理员已授权的站点并输入一个可以观察的目标，例如“在工作台找到健康检查，说明三个依赖各自的状态”。部署侧配置了兼容模型端点后，点击 **开始探索** 即由服务器浏览器与模型执行，结果进入探索记录供人工复核；仍可只保存或下载探索请求，用项目侧 CLI 旧入口执行。
 
-也可以直接用命令行探索刚启动的本地工作台。
+也可以直接用命令行探索刚启动的本地工作台（旧入口）。
 
 ```bash
 node runner/bin/explore.js \
@@ -103,9 +115,9 @@ node runner/bin/explore.js \
 | --- | --- | --- |
 | 浏览器回归 | 项目已有测试环境和可信脚本 | 选择系统、构建、任务版本及范围，点击 **导出回归请求**，在项目侧运行 `runner/bin/regression.js` |
 | 导入评测 | 现有 CI 或智能体评测工具已经采集了结果 | 通过 **导入评测** 或 `POST /api/v1/runs/import` 提交观测，由见微计算判定和报告 |
-| 实时运行 | 用例使用运行环境支持的步骤 | 选择运行环境并点击 **开始运行**，由 Worker 执行。当前内置适配器为 `sandbox` |
+| 实时运行 | 用例使用运行环境支持的步骤 | 选择运行环境并点击 **开始运行**，由 Worker 执行。当前内置适配器为 `sandbox` 与 `browser`（服务器浏览器只读步骤，可配置授权站点、脱敏截图与同页登录接管） |
 
-内置 `sandbox` 只读取本次运行冻结的构建字段和检查文本。可用[构建信息检查定义](backend/tests/fixtures/build-suite.json)验证 Worker、附件、阻断与失败复跑。示例中的提交号长度是该测试集的要求。旧版模拟业务操作已移除，历史封存报告保留，依赖已移除操作的测试集需要发布新版本。
+内置 `sandbox` 只读取本次运行冻结的构建字段和检查文本。可用[构建信息检查定义](backend/tests/fixtures/build-suite.json)验证 Worker、附件、阻断与失败复跑。示例中的提交号长度是该测试集的要求。旧版模拟业务操作已移除，历史封存报告保留，依赖已移除操作的测试集需要发布新版本。服务器浏览器运行环境由管理员关联授权站点，可执行 `browser.open@1`、`browser.click@1`、`browser.read@1` 只读步骤；模型未配置时仍可运行已发布的步骤版本。
 
 首次运行浏览器回归时，先在 **被测系统** 中登记系统和构建。在任务发布结果中点击 **运行回归**，页面会选中刚发布的版本。将导出的请求保存到仓库根目录，按页面提示执行。假设文件名为 `regression.json`，可以运行以下命令。
 
@@ -147,7 +159,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 下一步要验证什么
 
-当前版本支持 Web 探索、脚本回归和外部观测导入。我们希望进一步量化传统软件和智能体系统的 UI、UX 与业务流程，让评测结果能指导下一次迭代。以下是后续方向。
+当前版本支持项目侧的 Web 探索与脚本回归、平台内的受控构建检查和外部观测导入。[产品规划](docs/product-plan.md)建议先让团队在网页内完成一次回归，从填写验收清单、执行检查到查证差异、复验修复。用真实业务样例检验这套流程能否同时服务软件和智能体评测。后续重点包括以下四项。
 
 - **跨入口验证。** 分别通过页面和产品内的智能体执行同一任务，核对共同的业务结果，记录对话轮数、工具调用和成本。
 - **关联服务端证据。** 将浏览器步骤与已有 APM 中的请求链路、日志和业务事件关联，帮助开发者追查页面异常发生在哪个服务。
@@ -156,7 +168,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 本地开发
 
-前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。项目侧的 Playwright 执行器独立运行。
+前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行；项目侧 Playwright 执行器仍保留给旧入口。
 
 完成 `make install` 和 `make infra` 后，运行 `make migrate`。在三个终端中分别启动 `make dev-api`、`make dev-worker` 和 `make dev-web`，访问 [Vite 开发站点](http://localhost:5173)。本地 API 与容器 API 默认共用 8010 端口，请选择一种启动方式。
 
@@ -167,6 +179,10 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 | `make openapi` | 从后端导出 OpenAPI 并生成前端类型 |
 | `make test-ux` | 在隔离实例验证探索、草稿、回归、对比和复测 |
 | `make verify-browser` | 检查浏览器边界、自测、探索与复测。没有模型授权时，真实模型探索标为未验证，命令返回非零状态 |
+| `make verify-browser-runtime` | 在隔离 Compose 项目验证服务端浏览器沙箱、打开/点击/读取与回收 |
+| `make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` | 在隔离全栈经网页验收首次无模型回归、只读观看、同页登录接管、复核发布与复验 |
+| `make verify-online-exploration` | 使用获授权兼容模型端点验证服务端智能探索；未配置时标为未验证 |
+| `make verify-online-browser` | 串行运行上述隔离验收入口，区分自动化范围与完整验收；缺少真实模型、真实站点、真人登录或另一台电脑时标为未验证并返回非零。记录模板见[验收记录模板](selftest/acceptance-template.md) |
 | `make verify-decision` | 验证版本比较与 CI 退出码 |
 | `make -C runner/analysis verify` | 检查分析结果的证据引用和模型不可用时的行为 |
 | `make logs`、`make down` | 查看容器日志、停止服务 |
