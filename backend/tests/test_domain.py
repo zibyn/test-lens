@@ -502,11 +502,7 @@ def test_sandbox_exposes_only_read_only_metadata_operations() -> None:
         "browser.select@1",
         "browser.check@1",
     )
-    assert all(
-        op.read_only
-        for op in registry.all()
-        if op.uses not in write_operations
-    )
+    assert all(op.read_only for op in registry.all() if op.uses not in write_operations)
     for uses in write_operations:
         op = registry.get(uses)
         assert op is not None and op.read_only is False
