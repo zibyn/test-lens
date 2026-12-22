@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import sys
@@ -43,6 +44,7 @@ from test_lens.shared.canonical import canonical_json
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 from test_lens.shared.errors import ProtocolError
+from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
 from test_lens.suites.compiler import resolve_path
 from test_lens.suites.models import SuiteVersionModel
@@ -51,6 +53,8 @@ from test_lens.suites.registry import registry, validate_output
 logger = logging.getLogger(__name__)
 
 ALLOWED_MEDIA_TYPES = frozenset({"application/json", "text/plain", "image/png", "image/jpeg"})
+MAX_STANDARD_MESSAGE_BYTES = 64 * 1024
+MAX_EVIDENCE_MESSAGE_BYTES = 9 * 1024 * 1024
 SECRET_KEYS = frozenset(
     {
         "password",
@@ -168,6 +172,22 @@ async def _publish_artifact(artifact: PendingArtifact, body: bytes) -> None:
     await storage.put_bytes(artifact.object_key, body, artifact.media_type)
 
 
+def _bounded_reason(value: Any, fallback: str) -> str:
+    text = value if isinstance(value, str) else fallback
+    text = "".join(ch for ch in text if ord(ch) >= 0x20 and ord(ch) != 0x7F).strip()
+    return text[:300] or fallback
+
+
+def _capture_code(value: Any) -> str:
+    if isinstance(value, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", value):
+        return value
+    return "CAPTURE_MISSING"
+
+
+def _validated_evidence(entry: dict[str, Any]) -> dict[str, Any]:
+    return Evidence.model_validate(entry).model_dump(mode="json")
+
+
 def _uncovered_errors(
     case: dict[str, Any], step_errors: list[tuple[str, str]], extra: list[str]
 ) -> tuple[str, ...]:
@@ -236,6 +256,7 @@ class _LiveRunner:
         self.trace_steps: list[dict[str, Any]] = []
         self.step_errors: list[tuple[str, str]] = []
         self.artifacts: list[PendingArtifact] = []
+        self.evidence: list[dict[str, Any]] = []
         self.staged_keys: list[str] = []
         self.write_blocked = False
         self.out_seq = 0
@@ -501,6 +522,16 @@ class _LiveRunner:
                 or not isinstance(payload, dict)
             ):
                 raise ProtocolError("PROTOCOL_ERROR", "消息结构无效")
+            if len(raw) > MAX_STANDARD_MESSAGE_BYTES:
+                media = payload.get("media")
+                has_media = (
+                    isinstance(media, list)
+                    and len(media) == 1
+                    and isinstance(media[0], dict)
+                    and media[0].get("status") == "AVAILABLE"
+                )
+                if not has_media or len(raw) > MAX_EVIDENCE_MESSAGE_BYTES:
+                    raise ProtocolError("PROTOCOL_ERROR", "JSON Lines 消息超出读取上限")
             if seq == self.last_in_seq:
                 continue
             if seq != self.last_in_seq + 1:
@@ -564,6 +595,121 @@ class _LiveRunner:
             cwd=str(self.work_dir),
             env=env,
             start_new_session=True,
+            limit=MAX_EVIDENCE_MESSAGE_BYTES,
+        )
+
+    def _missing_step_evidence(
+        self,
+        step: dict[str, Any],
+        step_index: int,
+        ended_wall: int,
+        reason: str,
+        capture_code: str | None = None,
+    ) -> dict[str, Any]:
+        facts: dict[str, Any] = {"uses": step["uses"], "status": "MISSING"}
+        if capture_code is not None:
+            facts["capture_code"] = capture_code
+        return _validated_evidence(
+            {
+                "source": "browser",
+                "step": step_index,
+                "object": step["id"],
+                "observed_at_ms": ended_wall,
+                "facts": facts,
+                "attachment_ref": None,
+                "missing_reason": _bounded_reason(reason, "未保存截图"),
+            }
+        )
+
+    async def _stage_step_evidence(
+        self,
+        step: dict[str, Any],
+        step_index: int,
+        media_items: Any,
+        ended_wall: int,
+        default_missing_reason: str = "未收到截图证据，未保存",
+    ) -> dict[str, Any]:
+        if not isinstance(media_items, list) or len(media_items) > 1:
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                "截图证据格式无效，未保存",
+                "CAPTURE_INVALID",
+            )
+        if not media_items:
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                default_missing_reason,
+                "CAPTURE_MISSING",
+            )
+        shot = media_items[0]
+        if isinstance(shot, dict) and shot.get("status") == "MISSING":
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                _bounded_reason(shot.get("reason"), "未保存截图"),
+                _capture_code(shot.get("code")),
+            )
+        try:
+            media_type, data, digest, description = storage.decode_evidence_media(shot)
+        except ValueError:
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                "截图证据校验失败，未保存",
+                "CAPTURE_INVALID",
+            )
+        artifact_id = new_id("art")
+        artifact = PendingArtifact(
+            id=artifact_id,
+            step_id=step["id"],
+            epoch=self.lease.epoch,
+            media_type=media_type,
+            object_key=(
+                f"artifacts/{self.lease.run_id}/{self.lease.trial_id}/"
+                f"{self.lease.epoch}/{artifact_id}"
+            ),
+            sha256=digest,
+            bytes=len(data),
+            created_ms=now_ms(),
+        )
+        try:
+            await _publish_artifact(artifact, data)
+        except Exception:  # noqa: BLE001 - evidence upload failure keeps the step fact
+            logger.warning(
+                "evidence media upload failed for %s/%s",
+                self.lease.trial_id,
+                step["id"],
+            )
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                "截图证据上传失败，未保存",
+                "CAPTURE_UPLOAD_FAILED",
+            )
+        self.artifacts.append(artifact)
+        self.staged_keys.append(artifact.object_key)
+        return _validated_evidence(
+            {
+                "source": "browser",
+                "step": step_index,
+                "object": step["id"],
+                "observed_at_ms": ended_wall,
+                "facts": {
+                    "uses": step["uses"],
+                    "status": "AVAILABLE",
+                    "media_note": description,
+                    "redacted": True,
+                },
+                "attachment_ref": artifact.id,
+                "missing_reason": None,
+            }
         )
 
     def _session_handshake_error(self, session: Any) -> str | None:
@@ -596,6 +742,7 @@ class _LiveRunner:
                 attempt_state="CANCELLED",
                 error_code="CANCELLED",
                 artifacts=self.artifacts,
+                evidence=list(self.evidence),
             )
         reason = "EFFECT_UNKNOWN" if killed_in_write else "CANCELLED"
         return TrialOutcome(
@@ -606,6 +753,7 @@ class _LiveRunner:
             attempt_state="CANCELLED",
             error_code=reason,
             artifacts=self.artifacts,
+            evidence=list(self.evidence),
         )
 
     def _executor_lost_outcome(self) -> TrialOutcome:
@@ -621,6 +769,7 @@ class _LiveRunner:
                 attempt_state="EXPIRED",
                 error_code="EFFECT_UNKNOWN",
                 artifacts=self.artifacts,
+                evidence=list(self.evidence),
             )
         return TrialOutcome(
             state="DONE",
@@ -630,6 +779,7 @@ class _LiveRunner:
             attempt_state="EXPIRED",
             error_code="EFFECT_UNKNOWN",
             artifacts=self.artifacts,
+            evidence=list(self.evidence),
         )
 
     async def run(self) -> tuple[TrialOutcome | None, bool]:
@@ -749,7 +899,8 @@ class _LiveRunner:
             protocol_failed = False
             killed_in_write = False
             extra_errors: list[str] = []
-            for step in self.case["steps"]:
+            is_browser = self.environment["adapter"] == "browser"
+            for step_index, step in enumerate(self.case["steps"], start=1):
                 if await self._refresh_cancel_intent() or self.cancel_event.is_set():
                     cancelled_mid = True
                     break
@@ -924,8 +1075,27 @@ class _LiveRunner:
                         self._trace_step(step, "ERROR", started_wall, code)
                         self.step_errors.append((step["id"], code))
                         self.write_blocked = True
+                        if is_browser:
+                            self.evidence.append(
+                                self._missing_step_evidence(
+                                    step,
+                                    step_index,
+                                    ended_wall,
+                                    "步骤产物校验失败，未保存截图",
+                                    _capture_code(code),
+                                )
+                            )
                         continue
                     self.facts[step["id"]] = out_facts
+                    if is_browser:
+                        self.evidence.append(
+                            await self._stage_step_evidence(
+                                step,
+                                step_index,
+                                result_payload.get("media"),
+                                ended_wall,
+                            )
+                        )
                     self._trace_step(
                         step,
                         "OK",
@@ -940,6 +1110,16 @@ class _LiveRunner:
                     self._trace_step(step, "ERROR", started_wall, code, diagnostics=diagnostics)
                     self.step_errors.append((step["id"], code))
                     self.write_blocked = True
+                    if is_browser:
+                        self.evidence.append(
+                            await self._stage_step_evidence(
+                                step,
+                                step_index,
+                                result_payload.get("media"),
+                                ended_wall,
+                                f"步骤未成功完成（{code}），未保存截图",
+                            )
+                        )
 
             if (
                 not protocol_failed
@@ -992,6 +1172,7 @@ class _LiveRunner:
                     reason=reason,
                     result=result,
                     artifacts=self.artifacts,
+                    evidence=list(self.evidence),
                 ),
                 True,
             )
@@ -1155,8 +1336,8 @@ async def _execute_live_trial(lease: Lease) -> None:
                     committed = True
                     outcome = cancelled
             if committed:
-                await reporting_service.finalize_run(lease.run_id, now_ms())
                 runner.staged_keys.clear()
+                await reporting_service.finalize_run(lease.run_id, now_ms())
             else:
                 await _cleanup_artifacts(runner.staged_keys)
         elif dispatched:

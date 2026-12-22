@@ -138,6 +138,7 @@ def main() -> int:
                     "status": outcome.status,
                     "facts": outcome.facts,
                     "files": outcome.files,
+                    "media": outcome.media,
                     "error_code": outcome.error_code,
                     "diagnostics": outcome.diagnostics,
                 }
@@ -147,6 +148,7 @@ def main() -> int:
                     "status": "ERROR",
                     "facts": {},
                     "files": [],
+                    "media": [],
                     "error_code": exc.code,
                     "diagnostics": None,
                 }
@@ -157,6 +159,7 @@ def main() -> int:
                     "status": "ERROR",
                     "facts": {},
                     "files": [],
+                    "media": [],
                     "error_code": "STEP_ERROR",
                     "diagnostics": None,
                 }

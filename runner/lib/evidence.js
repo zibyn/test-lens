@@ -136,6 +136,33 @@ export function sha256Hex(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
+export function isPngBuffer(buffer) {
+  return (
+    Buffer.isBuffer(buffer) &&
+    buffer.length >= 8 &&
+    buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  );
+}
+
+export function missingScreenshot(code, reason) {
+  return { status: "MISSING", code, reason };
+}
+
+export function packageScreenshot(buffer, { region = null } = {}) {
+  if (!isPngBuffer(buffer)) throw new Error("截图不是有效的 PNG 图像");
+  if (buffer.length > MAX_ATTACHMENT_BYTES) throw new Error("截图超过大小上限");
+  return {
+    status: "AVAILABLE",
+    media_type: "image/png",
+    data_base64: buffer.toString("base64"),
+    bytes: buffer.length,
+    sha256: sha256Hex(buffer),
+    redacted: true,
+    description: "已裁剪至站点允许区域并遮挡敏感字段",
+    region,
+  };
+}
+
 export class AttachmentStore {
   constructor(runDir) {
     this.runDir = runDir;

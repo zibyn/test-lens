@@ -18,6 +18,40 @@ class TargetConfigError(ValueError):
     pass
 
 
+def _valid_selector(value: str, label: str) -> str:
+    trimmed = value.strip()
+    if (
+        not trimmed
+        or len(trimmed) > 300
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in trimmed)
+    ):
+        raise ValueError(f"{label} 必须是有效的 CSS 选择器")
+    return trimmed
+
+
+class CaptureConfig(StrictModel):
+    region: str = Field(min_length=1, max_length=300)
+    mask_selectors: list[str] = Field(default_factory=list, max_length=20)
+    sensitive_page_selectors: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("region")
+    @classmethod
+    def _region(cls, value: str) -> str:
+        return _valid_selector(value, "可采集区域")
+
+    @field_validator("mask_selectors", "sensitive_page_selectors")
+    @classmethod
+    def _selectors(cls, values: list[str]) -> list[str]:
+        return [_valid_selector(value, "敏感选择器") for value in values]
+
+    def hosted_policy(self) -> dict[str, object]:
+        return {
+            "region": self.region,
+            "mask_selectors": list(self.mask_selectors),
+            "sensitive_page_selectors": list(self.sensitive_page_selectors),
+        }
+
+
 class TargetConfig(StrictModel):
     id: IdStr
     name: str = Field(min_length=1, max_length=200)
@@ -28,6 +62,7 @@ class TargetConfig(StrictModel):
     login_mode: Literal["none", "manual"] = "none"
     system_id: IdStr | None = None
     build_id: IdStr | None = None
+    capture: CaptureConfig | None = None
 
     @field_validator("entry_url")
     @classmethod
@@ -49,12 +84,15 @@ class TargetConfig(StrictModel):
         return self
 
     def hosted_policy(self) -> dict[str, object]:
-        return {
+        policy: dict[str, object] = {
             "entry_url": self.entry_url,
             "allowed_origins": list(self.allowed_origins),
             "dependency_origins": list(self.dependency_origins),
             "denied_paths": ["/__admin", "/api/"],
         }
+        if self.capture is not None:
+            policy["capture"] = self.capture.hosted_policy()
+        return policy
 
     def policy_version(self) -> str:
         return canonical_sha(
@@ -69,6 +107,7 @@ class TargetConfig(StrictModel):
                 "system_id": self.system_id,
                 "build_id": self.build_id,
                 "denied_paths": ["/__admin", "/api/"],
+                "capture": self.capture.hosted_policy() if self.capture is not None else None,
             }
         )
 

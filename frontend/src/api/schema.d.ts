@@ -3306,12 +3306,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 成功 */
+            /** @description 成功；同源响应仅经鉴权 API 读取 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    "image/png": string;
+                    "image/jpeg": string;
+                    "application/json": string;
+                    "text/plain": string;
                     "application/octet-stream": string;
                 };
             };

@@ -1194,7 +1194,14 @@ async def get_trial(trial_id: str, principal: Principal) -> TrialDetail:
         )
 
 
-async def get_artifact(artifact_id: str, principal: Principal) -> bytes:
+@dataclass(frozen=True)
+class ArtifactContent:
+    body: bytes
+    media_type: str
+    filename: str
+
+
+async def get_artifact_content(artifact_id: str, principal: Principal) -> ArtifactContent:
     async with async_session_factory() as session:
         artifact = await session.get(ArtifactModel, artifact_id)
         if artifact is not None:
@@ -1204,12 +1211,29 @@ async def get_artifact(artifact_id: str, principal: Principal) -> bytes:
                 artifact = None
     if artifact is None:
         raise ApiError(404, "NOT_FOUND", "附件不存在")
+    retention_ms = max(0, settings.evidence_retention_days) * 24 * 60 * 60 * 1000
+    if retention_ms and now_ms() - artifact.created_ms > retention_ms:
+        raise ApiError(410, "EVIDENCE_EXPIRED", "附件已超过部署保留期限，无法回读")
     try:
         body = await storage.get_bytes(artifact.object_key)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("artifact fetch failed for %s: %s", artifact_id, exc)
-        raise ApiError(404, "NOT_FOUND", "附件不存在或不可复核") from exc
+        logger.warning("artifact fetch failed for %s: %s", artifact_id, type(exc).__name__)
+        raise ApiError(410, "EVIDENCE_EXPIRED", "附件已过期或已被清理，无法回读") from exc
     digest = hashlib.sha256(body).hexdigest()
     if len(body) != artifact.bytes or digest != artifact.sha256:
         raise ApiError(409, "EVIDENCE_CORRUPT", "附件摘要不匹配，证据不可复核")
-    return body
+    extension = {
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "application/json": "json",
+        "text/plain": "txt",
+    }.get(artifact.media_type, "bin")
+    return ArtifactContent(
+        body=body,
+        media_type=artifact.media_type,
+        filename=f"{artifact.id}.{extension}",
+    )
+
+
+async def get_artifact(artifact_id: str, principal: Principal) -> bytes:
+    return (await get_artifact_content(artifact_id, principal)).body

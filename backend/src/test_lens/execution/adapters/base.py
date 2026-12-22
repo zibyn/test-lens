@@ -22,6 +22,7 @@ class StepOutcome:
     files: list[dict[str, str]] = field(default_factory=list)
     error_code: str | None = None
     diagnostics: dict[str, Any] | None = None
+    media: list[dict[str, Any]] = field(default_factory=list)
 
 
 class TrialEnvironment(ABC):

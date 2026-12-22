@@ -195,6 +195,38 @@ def _result_error_code(uses: str, result: dict[str, Any]) -> str:
     return "STEP_ERROR"
 
 
+def _extract_hosted_media(result: dict[str, Any]) -> list[dict[str, Any]]:
+    shot = result.get("screenshot")
+    if shot is None:
+        return []
+    if not isinstance(shot, dict):
+        raise StepFailure("PROTOCOL_ERROR")
+    status = shot.get("status")
+    if status == "AVAILABLE":
+        return [
+            {
+                key: shot.get(key)
+                for key in (
+                    "status",
+                    "media_type",
+                    "data_base64",
+                    "bytes",
+                    "sha256",
+                    "redacted",
+                    "description",
+                    "region",
+                )
+            }
+        ]
+    if status == "MISSING":
+        code = shot.get("code")
+        reason = shot.get("reason")
+        if not isinstance(code, str) or not isinstance(reason, str):
+            raise StepFailure("PROTOCOL_ERROR")
+        return [{"status": "MISSING", "code": code, "reason": reason}]
+    raise StepFailure("PROTOCOL_ERROR")
+
+
 def _verify_session_reply(
     data: Any,
     *,
@@ -329,18 +361,24 @@ class BrowserEnvironment(TrialEnvironment):
         if not isinstance(result, dict):
             raise StepFailure("PROTOCOL_ERROR")
         if result.get("ok") is not True:
-            return StepOutcome("ERROR", {}, error_code=_result_error_code(uses, result))
+            return StepOutcome(
+                "ERROR",
+                {},
+                error_code=_result_error_code(uses, result),
+                media=_extract_hosted_media(result),
+            )
+        media = _extract_hosted_media(result)
         if uses == "browser.open@1":
             url = result.get("url")
-            return StepOutcome("OK", {"url": url if isinstance(url, str) else ""})
+            return StepOutcome("OK", {"url": url if isinstance(url, str) else ""}, media=media)
         if uses == "browser.click@1":
-            return StepOutcome("OK", {"clicked": True})
+            return StepOutcome("OK", {"clicked": True}, media=media)
         text = result.get("text")
         if not isinstance(text, str):
             raise StepFailure("PROTOCOL_ERROR")
         if not text.strip():
-            return StepOutcome("ERROR", {}, error_code="MISSING_TEXT")
-        return StepOutcome("OK", {"text": text})
+            return StepOutcome("ERROR", {}, error_code="MISSING_TEXT", media=media)
+        return StepOutcome("OK", {"text": text}, media=media)
 
     def close(self) -> None:
         if self.stopped:

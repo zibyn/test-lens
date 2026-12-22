@@ -72,6 +72,43 @@ function healthPage({ mode = "normal" } = {}) {
 </body></html>`;
 }
 
+function evidencePage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>脱敏证据测试页</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0000ff; }
+  #allowed { position: absolute; left: 20px; top: 20px; width: 320px; height: 180px;
+    background: #ff0000; }
+  #secret { position: absolute; left: 20px; top: 40px; width: 180px; height: 40px;
+    background: #ffff00; color: #000; }
+  #field { position: absolute; left: 20px; top: 110px; width: 180px; height: 28px; }
+  #outside { position: absolute; left: 0; top: 240px; width: 320px; height: 60px;
+    background: #00ff00; }
+</style></head><body>
+  <div id="allowed">
+    <span data-testid="evidence-marker">证据页标记</span>
+    <div id="secret" data-policy="sensitive">测试口令 TOP-SECRET-EVIDENCE</div>
+    <input id="field" type="text" value="输入口令 INPUT-SECRET-EVIDENCE">
+  </div>
+  <div id="outside">区域外色块</div>
+</body></html>`;
+}
+
+function evidenceLoginPage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>登录页</title></head>
+<body>
+  <main id="allowed">
+    <p data-testid="login-marker">请登录</p>
+    <form action="/login" method="post">
+      <input name="username" autocomplete="username">
+      <input name="password" type="password" autocomplete="current-password">
+      <button type="submit">登录</button>
+    </form>
+  </main>
+</body></html>`;
+}
+
 export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode = "normal" } = {}) {
   const requests = [];
   const writes = [];
@@ -104,6 +141,16 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     if (url.pathname === "/selftest") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(healthPage({ mode: healthMode }));
+      return;
+    }
+    if (url.pathname === "/evidence") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(evidencePage());
+      return;
+    }
+    if (url.pathname === "/evidence-login") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(evidenceLoginPage());
       return;
     }
     if (url.pathname === "/write-attempt") {

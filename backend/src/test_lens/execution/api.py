@@ -88,9 +88,13 @@ async def get_trial(
     responses={
         200: {
             "content": {
-                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+                "image/png": {"schema": {"type": "string", "format": "binary"}},
+                "image/jpeg": {"schema": {"type": "string", "format": "binary"}},
+                "application/json": {"schema": {"type": "string", "format": "binary"}},
+                "text/plain": {"schema": {"type": "string", "format": "binary"}},
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
             },
-            "description": "成功",
+            "description": "成功；同源响应仅经鉴权 API 读取",
         }
     },
 )
@@ -98,5 +102,14 @@ async def get_artifact(
     artifact_id: Annotated[str, Path(pattern=ID_PATTERN)],
     principal: Annotated[Principal, Depends(require_principal)],
 ) -> Response:
-    body = await service.get_artifact(artifact_id, principal)
-    return Response(content=body, media_type="application/octet-stream")
+    content = await service.get_artifact_content(artifact_id, principal)
+    return Response(
+        content=content.body,
+        media_type=content.media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'inline; filename="{content.filename}"',
+        },
+    )

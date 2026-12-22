@@ -228,7 +228,60 @@ const HOSTED_POLICY_KEYS = new Set([
   "dependencyOrigins",
   "denied_paths",
   "deniedPaths",
+  "capture",
 ]);
+
+function normalizeSelectorList(raw, label, maxItems = 20) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > maxItems) {
+    throw new Error(`${label} 必须是不超过 ${maxItems} 项的数组`);
+  }
+  return raw.map((item) => {
+    if (
+      typeof item !== "string" ||
+      item.trim().length === 0 ||
+      item.length > 300 ||
+      hasControlChars(item)
+    ) {
+      throw new Error(`${label} 包含无效的 CSS 选择器`);
+    }
+    return item.trim();
+  });
+}
+
+function normalizeCapturePolicy(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("采集范围配置必须是对象");
+  }
+  const keys = new Set([
+    "region",
+    "mask_selectors",
+    "maskSelectors",
+    "sensitive_page_selectors",
+    "sensitivePageSelectors",
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!keys.has(key)) throw new Error(`采集范围配置包含未知字段: ${key}`);
+  }
+  const region = raw.region;
+  if (
+    typeof region !== "string" ||
+    region.trim().length === 0 ||
+    region.length > 300 ||
+    hasControlChars(region)
+  ) {
+    throw new Error("采集范围配置必须包含有效的可采集区域选择器");
+  }
+  return {
+    region: region.trim(),
+    mask_selectors: normalizeSelectorList(raw.mask_selectors ?? raw.maskSelectors, "mask_selectors"),
+    sensitive_page_selectors: normalizeSelectorList(
+      raw.sensitive_page_selectors ?? raw.sensitivePageSelectors,
+      "sensitive_page_selectors",
+    ),
+  };
+}
 
 const HOSTED_ROLES = new Set(["button", "link", "summary", "checkbox", "radio", "tab", "menuitem"]);
 const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -278,6 +331,7 @@ export function normalizeHostedPolicy(raw) {
   );
   const allowedOrigins = Array.from(new Set([entryOrigin, ...allowedRaw, ...dependency]));
   const deniedPaths = normalizePathList(raw.denied_paths ?? raw.deniedPaths, ["/__admin", "/api/"]);
+  const capture = normalizeCapturePolicy(raw.capture);
   return {
     entryUrl: entry.href,
     entryOrigin,
@@ -287,6 +341,7 @@ export function normalizeHostedPolicy(raw) {
     deniedPaths,
     networkDeniedPaths: ["/__admin"],
     networkWriteRules: [],
+    capture,
     budget: { maxSteps: 1000, maxModelCalls: 0, maxDurationMs: 24 * 60 * 60 * 1000 },
   };
 }

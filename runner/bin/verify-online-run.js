@@ -5,7 +5,7 @@
 // the regular user through the web UI. Never touches deployed services.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -198,6 +198,7 @@ from test_lens.shared.db import async_session_factory, engine
 
 async def main():
     await create_user("verify", "verify-password-1", "usr_verify")
+    await create_user("other", "other-password-1", "usr_other")
     async with async_session_factory() as session:
         async with session.begin():
             session.add(SystemModel(id="test-lens", name="见微测试部署", description="", created_ms=1))
@@ -384,6 +385,7 @@ async function main() {
         login_mode: "none",
         system_id: SYSTEM_ID,
         build_id: BUILD_ID,
+        capture: { region: "main" },
       },
       {
         id: TASKSITE_ABNORMAL,
@@ -508,12 +510,100 @@ async function main() {
     assert.deepEqual(normalCounts, { reports: 1, runs: 1, trials: 3 });
     const normalReport = await api.getReport(normal.runId, "test");
     assert.match(normalReport, new RegExp(normal.runId));
+
+    const databaseDetail = normal.details.find((detail) => detail.trial.row_id === "database");
+    const statusShot = databaseDetail.artifacts.find(
+      (artifact) => artifact.media_type === "image/png" && artifact.step_id === "status",
+    );
+    assert.ok(statusShot, "正常运行的 status 步骤缺少脱敏截图附件");
+    assert.match(normalReport, new RegExp(statusShot.id));
+    const statusEvidence = databaseDetail.evidence.find((entry) => entry.object === "status");
+    assert.equal(statusEvidence.attachment_ref, statusShot.id);
+    assert.equal(statusEvidence.missing_reason, null);
+    const shotResponse = await fetch(
+      `${platform.baseUrl}/api/v1/artifacts/${statusShot.id}`,
+      { headers: { Authorization: `Bearer ${api.token}` } },
+    );
+    assert.equal(shotResponse.status, 200);
+    assert.match(shotResponse.headers.get("content-type") || "", /^image\/png/);
+    assert.match(shotResponse.headers.get("cache-control") || "", /private/);
+    assert.match(shotResponse.headers.get("cache-control") || "", /no-store/);
+    assert.equal(shotResponse.headers.get("location"), null);
+    const shotBytes = Buffer.from(await shotResponse.arrayBuffer());
+    assert.equal(shotBytes.length, statusShot.bytes, "截图响应字节数与附件记录不一致");
+    assert.equal(
+      createHash("sha256").update(shotBytes).digest("hex"),
+      statusShot.sha256,
+      "API 直接读取的截图摘要与附件记录不一致",
+    );
+    assert.equal(shotBytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+
     await checkRunUI({
       page,
       runId: normal.runId,
       expectedLabels: ["PostgreSQL", "Redis", "RustFS"],
     });
+
+    // Restart the executor and read the same screenshot from a brand-new login
+    // session, while another account must receive no image bytes.
+    await executor.restart();
+    await waitForSlotAvailable(executor.url, 15_000);
+    const otherComputer = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    try {
+      const remotePage = await otherComputer.newPage();
+      remotePage.setDefaultTimeout(20_000);
+      remotePage.setDefaultNavigationTimeout(20_000);
+      await remotePage.goto(root, { waitUntil: "domcontentloaded" });
+      await remotePage.getByLabel("用户名").fill(USERNAME);
+      await remotePage.getByLabel("密码").fill(PASSWORD);
+      await remotePage.getByRole("button", { name: "登录", exact: true }).click();
+      await remotePage.waitForURL((url) => url.pathname === "/");
+      await remotePage.goto(`${root}runs/${normal.runId}`, { waitUntil: "domcontentloaded" });
+      await remotePage.getByText("本次封存结论（单次报告）").waitFor();
+      await remotePage
+        .getByRole("row")
+        .filter({ hasText: "database" })
+        .first()
+        .click();
+      await remotePage.getByText("步骤截图与媒体证据", { exact: true }).waitFor();
+      const expectedHref = `/api/v1/artifacts/${statusShot.id}`;
+      const screenshotLink = remotePage.locator(`a[href="${expectedHref}"]`).first();
+      await screenshotLink.waitFor();
+      assert.equal(await screenshotLink.getAttribute("href"), expectedHref);
+      const statusImage = remotePage.locator('img[alt="步骤 status 的脱敏截图"]').first();
+      await statusImage.waitFor();
+      await waitUntil(
+        () =>
+          statusImage.evaluate((img) => img.complete && img.naturalWidth > 0),
+        "重启执行器后新会话未能加载脱敏截图",
+        15_000,
+      );
+      const secondRead = await otherComputer.request.get(new URL(expectedHref, root).href);
+      assert.equal(secondRead.status(), 200);
+      assert.match(secondRead.headers()["content-type"] || "", /^image\/png/);
+      const secondBytes = await secondRead.body();
+      assert.equal(
+        createHash("sha256").update(secondBytes).digest("hex"),
+        statusShot.sha256,
+        "新会话经同源接口读回的截图摘要不一致",
+      );
+      await remotePage.getByText(/默认保留 30 天/).waitFor();
+
+      const otherApi = new PlatformClient(platform.baseUrl);
+      await otherApi.signIn({ username: "other", password: "other-password-1" });
+      const denied = await fetch(`${platform.baseUrl}/api/v1/artifacts/${statusShot.id}`, {
+        headers: { Authorization: `Bearer ${otherApi.token}` },
+      });
+      assert.equal(denied.status, 404);
+      const deniedBytes = Buffer.from(await denied.arrayBuffer());
+      assert.notEqual(deniedBytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+      assert.ok(deniedBytes.length < 512, "越权响应不得包含截图字节");
+    } finally {
+      await otherComputer.close();
+    }
     console.log("[通过] 正常三行：3 条 PASS、单一运行与单一报告，页面与目标实际记录一致");
+    console.log("[通过] 重启执行器后新会话仍可回读同一张脱敏截图，链接、摘要与权限均校验");
+    console.log("[通过] 另一账号无法读取截图字节，仅收到拒绝响应");
 
     const abnormalPage = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     const abnormalActual = await readTargetPage(
@@ -579,7 +669,14 @@ async function main() {
     });
     assert.ok(missingSite.requests.some((entry) => entry.startsWith("GET /selftest")));
     assert.deepEqual(missingSite.writes, []);
-    console.log("[通过] 未读到状态记为未知并保留原因，单一报告，目标无写入");
+    await page.goto(`${root}runs/${missing.runId}`, { waitUntil: "domcontentloaded" });
+    await page.getByText("本次封存结论（单次报告）").waitFor();
+    await page.getByRole("row").filter({ hasText: "storage" }).first().click();
+    await page.getByText("步骤截图与媒体证据", { exact: true }).waitFor();
+    await page.getByText(/未配置可采集区域/).first().waitFor();
+    await page.getByText(/默认保留 30 天/).waitFor();
+    await page.getByText("缺证", { exact: true }).first().waitFor();
+    console.log("[通过] 未读到状态记为未知并保留原因，单一报告，目标无写入；缺证提示与保留说明可见");
 
     // Close the workspace while a slow browser run is executing, reopen it and
     // find the finished run from the list.

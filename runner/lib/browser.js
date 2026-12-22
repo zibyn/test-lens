@@ -11,7 +11,12 @@ import path from "node:path";
 
 import { chromium } from "playwright";
 
-import { redactText, sanitizeUrlForEvidence } from "./evidence.js";
+import {
+  missingScreenshot,
+  packageScreenshot,
+  redactText,
+  sanitizeUrlForEvidence,
+} from "./evidence.js";
 import {
   authorizeAction,
   networkAllowed,
@@ -800,6 +805,128 @@ async function describeHostedElement(locator) {
 
 // Executes only structured read-only hosted actions. The server resolves the
 // target control, reclassifies it from the live DOM and enforces policy.
+const HOSTED_MASK_SELECTOR = [
+  '[data-policy="sensitive"]',
+  "[data-sensitive]",
+  'input[type="password"]',
+  'input[type="text"]',
+  'input[type="email"]',
+  'input[type="number"]',
+  'input[type="search"]',
+  'input[type="tel"]',
+  'input[type="url"]',
+  "textarea",
+  '[contenteditable="true"]',
+].join(", ");
+const LOGIN_PATH_PATTERN = /(^|\/)(login|signin|sign-in|auth)(\/|$)/i;
+
+export async function captureHostedScreenshot(page, policy) {
+  const capture = policy?.capture;
+  if (!capture || typeof capture.region !== "string" || !capture.region) {
+    return missingScreenshot("CAPTURE_NOT_CONFIGURED", "站点未配置可采集区域，未保存截图");
+  }
+  const current = page.url();
+  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+    return missingScreenshot("PAGE_NOT_ALLOWED", "当前页面不在授权采集范围，未保存截图");
+  }
+  let pageState;
+  try {
+    pageState = await page.evaluate((selectors) => {
+      const visible = (el) => {
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") return false;
+        if (Number(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+      const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(
+        visible,
+      );
+      const hasConfigured = selectors.some((selector) =>
+        Array.from(document.querySelectorAll(selector)).some(visible),
+      );
+      return {
+        pathname: location.pathname,
+        hasPassword,
+        hasConfigured,
+      };
+    }, capture.sensitive_page_selectors || []);
+  } catch {
+    return missingScreenshot("CAPTURE_FAILED", "无法确认页面安全状态，未保存截图");
+  }
+  let pathname = pageState.pathname || "/";
+  try {
+    pathname = new URL(current).pathname || "/";
+  } catch {
+    return missingScreenshot("PAGE_NOT_ALLOWED", "当前页面不在授权采集范围，未保存截图");
+  }
+  if (
+    pageState.hasPassword ||
+    pageState.hasConfigured ||
+    LOGIN_PATH_PATTERN.test(pathname)
+  ) {
+    return missingScreenshot("SENSITIVE_PAGE", "疑似登录或敏感页面，未保存截图");
+  }
+  const locator = page.locator(capture.region).first();
+  try {
+    await locator.waitFor({ state: "visible", timeout: 2000 });
+  } catch {
+    return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "未找到可见的可采集区域，未保存截图");
+  }
+  let box;
+  try {
+    await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    box = await locator.boundingBox();
+  } catch {
+    return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "未找到可见的可采集区域，未保存截图");
+  }
+  if (!box || box.width < 1 || box.height < 1) {
+    return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "未找到可见的可采集区域，未保存截图");
+  }
+  const viewport = page.viewportSize() || { width: 1280, height: 720 };
+  const x = Math.max(0, Math.floor(box.x));
+  const y = Math.max(0, Math.floor(box.y));
+  const right = Math.min(viewport.width, Math.floor(box.x + box.width));
+  const bottom = Math.min(viewport.height, Math.floor(box.y + box.height));
+  const width = right - x;
+  const height = bottom - y;
+  if (width < 1 || height < 1) {
+    return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "可采集区域不在可见范围内，未保存截图");
+  }
+  const maskSelector = [HOSTED_MASK_SELECTOR, ...(capture.mask_selectors || [])].join(", ");
+  let buffer;
+  try {
+    buffer = await page.screenshot({
+      type: "png",
+      fullPage: false,
+      animations: "disabled",
+      caret: "hide",
+      mask: [page.locator(maskSelector)],
+      maskColor: "#9ca3af",
+      timeout: 8000,
+      clip: { x, y, width, height },
+    });
+  } catch {
+    return missingScreenshot("CAPTURE_FAILED", "无法完成脱敏截图，未保存截图");
+  }
+  try {
+    return packageScreenshot(buffer, { region: { x, y, width, height } });
+  } catch {
+    return missingScreenshot("CAPTURE_FAILED", "截图超过大小上限或格式无效，未保存截图");
+  }
+}
+
+async function withHostedScreenshot(session, policy, result) {
+  if (!result.ok) {
+    return {
+      ...result,
+      screenshot: missingScreenshot("ACTION_NOT_OK", "动作未成功完成，未保存截图"),
+    };
+  }
+  const screenshot = await captureHostedScreenshot(session.page, policy);
+  return { ...result, screenshot };
+}
+
 export async function executeHostedAction(session, policy, usage, action) {
   const pendingViolation = takeSessionViolation(session);
   if (pendingViolation) {
@@ -812,11 +939,13 @@ export async function executeHostedAction(session, policy, usage, action) {
     code,
     detail,
     durationMs: performance.now() - started,
+    screenshot: missingScreenshot("ACTION_NOT_OK", "动作未成功完成，未保存截图"),
   });
   if (action.type === "open") {
     const href = hostedOpenUrl(policy, action.path);
     if (!href) return denied("DENIED_PATH", "打开路径不在授权站点入口范围内");
-    return executeAction(session, policy, usage, { type: "navigate", url: href });
+    const result = await executeAction(session, policy, usage, { type: "navigate", url: href });
+    return withHostedScreenshot(session, policy, result);
   }
   if (action.type === "click") {
     let locator;
@@ -848,7 +977,7 @@ export async function executeHostedAction(session, policy, usage, action) {
     const selector = `[data-testlens-id="${tempId}"]`;
     try {
       await locator.evaluate((el, id) => el.setAttribute("data-testlens-id", id), tempId);
-      return await executeAction(session, policy, usage, {
+      const result = await executeAction(session, policy, usage, {
         type: "click",
         selector,
         label: described.label,
@@ -856,6 +985,7 @@ export async function executeHostedAction(session, policy, usage, action) {
         viewSafe: classification.viewSafe,
         sensitive: classification.sensitive,
       });
+      return await withHostedScreenshot(session, policy, result);
     } finally {
       await session.page
         .locator(selector)
@@ -895,12 +1025,12 @@ export async function executeHostedAction(session, policy, usage, action) {
     const after = takeSessionViolation(session);
     if (after) return { ...after, durationMs: performance.now() - started };
     usage.steps = Number(usage.steps || 0) + 1;
-    return {
+    return withHostedScreenshot(session, policy, {
       ok: true,
       durationMs: performance.now() - started,
       url: sanitizeUrlForEvidence(current),
       text: redactText(String(text ?? ""), 4000),
-    };
+    });
   }
   return {
     ok: false,

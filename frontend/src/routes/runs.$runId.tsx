@@ -13,6 +13,7 @@ import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { EvidenceMediaList } from '@/components/evidence-media'
 import { FindingCreateForm, FindingPanel } from '@/components/finding-panel'
 import { PageHeader } from '@/components/page-header'
 import { RetestRequest } from '@/components/retest-request'
@@ -1922,6 +1923,12 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
       <TraceDiagnostics artifacts={artifacts} />
 
       {evidence.length > 0 && (
+        <Section title="步骤截图与媒体证据">
+          <EvidenceMediaList evidence={evidence} artifacts={artifacts} />
+        </Section>
+      )}
+
+      {evidence.length > 0 && (
         <Section title="观测证据">
           <Table>
             <TableHeader>
@@ -1937,7 +1944,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
             </TableHeader>
             <TableBody>
               {evidence.map((entry) => (
-                <TableRow key={entry.source}>
+                <TableRow key={`${entry.source}:${entry.step}:${entry.object}`}>
                   <TableCell>{entry.step}</TableCell>
                   <TableCell className="font-mono text-xs">{entry.source}</TableCell>
                   <TableCell className="min-w-28 whitespace-normal wrap-anywhere">

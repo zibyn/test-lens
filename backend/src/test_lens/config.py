@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     browser_testsite_port: int = 18081
     browser_verify_timeout_ms: int = 60_000
 
+    # 在线证据（脱敏截图）在对象存储中的保留期限；到期后记录保留但截图不可回读
+    evidence_retention_days: int = 30
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

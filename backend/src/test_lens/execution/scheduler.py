@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from test_lens.config import settings
+from test_lens.evaluation.models import ObservationModel
 from test_lens.evaluation.results import minimal_result
 from test_lens.evaluation.service import store_trial_result, store_trial_results
 from test_lens.execution.models import ArtifactModel, AttemptModel, RunModel, TrialModel
@@ -58,6 +59,7 @@ class TrialOutcome:
     attempt_state: str = "COMPLETED"
     error_code: str | None = None
     artifacts: list[PendingArtifact] = field(default_factory=list)
+    evidence: list[dict[str, Any]] = field(default_factory=list)
 
 
 async def claim_next(
@@ -252,6 +254,7 @@ async def commit_trial(lease: Lease, outcome: TrialOutcome, now_ms_value: int) -
                         text(
                             """
                             SELECT t.state AS trial_state, t.epoch, t.lease_until_ms,
+                                   t.case_id, t.row_id, t.rep,
                                    r.state AS run_state
                             FROM trials t JOIN runs r ON r.id = t.run_id
                             WHERE t.id = :trial_id
@@ -270,6 +273,8 @@ async def commit_trial(lease: Lease, outcome: TrialOutcome, now_ms_value: int) -
                     or row.run_state not in ("QUEUED", "RUNNING", "CANCELLING")
                     or (row.run_state == "CANCELLING" and outcome.attempt_state != "CANCELLED")
                 ):
+                    return False
+                if any(artifact.epoch != lease.epoch for artifact in outcome.artifacts):
                     return False
                 attempt_row = (
                     await session.execute(
@@ -344,6 +349,19 @@ async def commit_trial(lease: Lease, outcome: TrialOutcome, now_ms_value: int) -
                             sha256=artifact.sha256,
                             bytes=artifact.bytes,
                             created_ms=artifact.created_ms,
+                        )
+                    )
+                if outcome.evidence:
+                    result_facts = outcome.result.get("facts")
+                    session.add(
+                        ObservationModel(
+                            run_id=lease.run_id,
+                            case_id=row.case_id,
+                            row_id=row.row_id,
+                            rep=int(row.rep),
+                            source_id=lease.trial_id,
+                            facts=result_facts if isinstance(result_facts, dict) else {},
+                            evidence=outcome.evidence,
                         )
                     )
                 await session.flush()
