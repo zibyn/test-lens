@@ -103,15 +103,55 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
   const request = await download('导出回归请求')
   assert.deepEqual(request.selection, { kind: 'all' })
   const baseline = await run(request, 'Test Lens', 'PASS')
+  const differentVersion = await run(
+    { ...request, approved_task: { ...request.approved_task, suite_version: 2 } },
+    'Test Lens',
+    'PASS',
+  )
+  await page.route('**/gate-decision', (route) => route.abort('connectionfailed'), { times: 1 })
+  await page.goto(root + 'runs/' + baseline)
+  await page.getByText('按用例统计', { exact: true }).waitFor()
+  const gateError = page.getByRole('alert').filter({ hasText: '门禁结论获取失败' })
+  await gateError.getByRole('button', { name: '重试' }).click({ timeout: 4000 })
+  await page.getByText('本次封存结论（单次报告）').locator('..').getByText('通过').waitFor()
+  await page.getByText('暂无可比较的基线', { exact: true }).waitFor()
+  await page.getByText(/查看不可比较的运行/).click()
+  await page.getByText(/任务版本不一致/).waitFor()
+
   await api.request('PATCH', '/api/v1/systems/test-lens', { body: { name: 'Test Lens Preview' } })
   const failed = await run(request, 'Test Lens Preview', 'FAIL')
+  const baselineList = (url) => url.searchParams.get('baseline_for') === failed
+  await page.route(baselineList, (route) => route.abort('connectionfailed'), { times: 1 })
   await page.goto(root + 'runs/' + failed)
-  await page.locator('#baseline-run').selectOption(baseline)
+  const baselineError = page.getByRole('alert').filter({ hasText: '基线运行加载失败' })
+  await baselineError.waitFor()
+  await page.route(baselineList, (route) => {
+    const singleRunPage = new URL(route.request().url())
+    singleRunPage.searchParams.set('limit', '1')
+    return route.continue({ url: singleRunPage.href })
+  })
+  await baselineError.getByRole('button', { name: '重试' }).click()
+  await page.getByRole('button', { name: '加载更早的运行' }).click()
+  const choices = page.getByLabel('基线运行', { exact: true })
+  await choices.selectOption(baseline)
+  assert.equal(await choices.locator(`option[value="${differentVersion}"]`).count(), 0)
   await page.getByRole('button', { name: '计算对比' }).click()
+  const [trial] = (await api.listTrials(failed)).items
+  await page.getByRole('button', { name: '查看试验 ' + trial.id }).click()
+  await page.getByText('观测证据', { exact: true }).waitFor()
+  await page.getByRole('cell', { name: 'Test Lens Preview', exact: true }).first().waitFor()
   const retest = await download('导出复测请求')
   const [task] = version.spec.cases
   const pair = { case_id: task.id, row_id: task.rows[0].id }
   assert.deepEqual(retest.selection, { kind: 'selected', pairs: [pair] })
   await api.request('PATCH', '/api/v1/systems/test-lens', { body: { name: 'Test Lens' } })
-  await run(retest, 'Test Lens', 'PASS')
+  const partial = await run(retest, 'Test Lens', 'PASS')
+  await page.goto(root + 'runs/' + partial)
+  await page.getByText('本次封存结论（单次报告）').locator('..').getByText('通过').waitFor()
+  await page.getByText(/局部复测通过后仍需全量回归/).waitFor()
+  await choices.selectOption(failed)
+  await page.getByRole('button', { name: '计算对比' }).click()
+  await page.getByText('基线对比结论（对照基线）').locator('..').getByText('不完整').waitFor()
+  await page.getByRole('button', { name: '查看试验 ' + trial.id }).click()
+  await page.getByRole('cell', { name: 'Test Lens Preview', exact: true }).first().waitFor()
 })

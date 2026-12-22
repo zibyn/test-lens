@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { analyzeInput } from "../lib/analysis.js";
+import { buildUiReview, writeUiReview } from "../lib/ui-review.js";
 
 const ANALYSIS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ANALYZE_BIN = path.join(ANALYSIS_DIR, "bin", "analyze.js");
@@ -603,5 +604,170 @@ test("test_model_timeout_keeps_deterministic_report", async () => {
       output.sections.retest_scope.some((item) => item.statement.includes("system_name")),
       "超时时缺少确定性复测范围",
     );
+  });
+});
+
+
+test("界面核对输出包含任务与数据指纹以便脱离核对清单比较", () => {
+  const verification = {
+    version: 1,
+    kind: "selftest-verification",
+    status: "PASS",
+    runs: [
+      {
+        local_run_id: "local-ui-identity",
+        run_id: "run_ui_identity",
+        system: { id: "test-lens", name: "Test Lens" },
+        task: { suite_id: "test-lens-selftest", suite_version: 1 },
+        scope: "selected",
+        selection: {
+          kind: "selected",
+          pairs: [
+            { case_id: "suite", row_id: "published" },
+            { case_id: "catalog", row_id: "test_lens" },
+          ],
+        },
+        state: "FINISHED",
+        gate_decision: "CLEAR",
+        viewport: { width: 1280, height: 720 },
+        trials: [
+          { case_id: "suite", row_id: "published", rep: 1, verdict: "PASS" },
+          {
+            case_id: "catalog",
+            row_id: "test_lens",
+            rep: 1,
+            verdict: "PASS",
+            input_row: "catalog/test_lens",
+          },
+          { case_id: "catalog", row_id: "test_lens", rep: 2, verdict: "PASS" },
+        ],
+      },
+    ],
+  };
+  const observations = {
+    version: 1,
+    kind: "selftest-ui-observations",
+    run_id: "run_ui_identity",
+    local_run_id: "local-ui-identity",
+    scope: "selected",
+    viewport: { width: 1280, height: 720 },
+    targets: {},
+    reports: {},
+    error: null,
+  };
+  const review = buildUiReview({ verification, observations });
+  assert.deepEqual(review.task, {
+    system_id: "test-lens",
+    suite_id: "test-lens-selftest",
+    suite_version: 1,
+  });
+  assert.deepEqual(review.data, {
+    scope: "selected",
+    selection: {
+      kind: "selected",
+      pairs: ["catalog/test_lens", "suite/published"],
+    },
+    input_rows: ["catalog/test_lens", "suite/published"],
+    trials: 3,
+  });
+
+  const bare = {
+    ...verification,
+    runs: [
+      {
+        ...verification.runs[0],
+        system: undefined,
+        task: undefined,
+      },
+    ],
+  };
+  const bareReview = buildUiReview({ verification: bare, observations });
+  assert.deepEqual(bareReview.task, {
+    system_id: null,
+    suite_id: null,
+    suite_version: null,
+  });
+});
+
+test("界面规则区分局部与全量范围，输出不覆盖封存报告", async () => {
+  const verification = {
+    version: 1,
+    kind: "selftest-verification",
+    status: "PASS",
+    runs: [
+      {
+        local_run_id: "local-ui-review",
+        run_id: "run_ui_review",
+        scope: "selected",
+        selection: { kind: "selected", pairs: [{ case_id: "catalog", row_id: "test_lens" }] },
+        state: "FINISHED",
+        gate_decision: "CLEAR",
+        viewport: { width: 1280, height: 720 },
+        trials: [{ case_id: "catalog", row_id: "test_lens", rep: 1, verdict: "PASS" }],
+      },
+    ],
+  };
+  const viewport = { width: 1280, height: 720 };
+  const geometry = { x: 10, y: 10, width: 120, height: 24 };
+  const target = (fields = {}) => ({
+    present: true,
+    text: "",
+    value: null,
+    visibility: "first_visible",
+    occlusion: "visible",
+    occluded_by: null,
+    geometry,
+    scroll: { x: 0, y: 0 },
+    viewport,
+    screenshot: { file: "run-list.png", region: geometry },
+    error: null,
+    ...fields,
+  });
+  const observations = {
+    version: 1,
+    kind: "selftest-ui-observations",
+    run_id: "run_ui_review",
+    local_run_id: "local-ui-review",
+    scope: "selected",
+    viewport,
+    targets: {
+      list_reminder: target({
+        present: false,
+        visibility: "not_shown",
+        occlusion: "unknown",
+        geometry: null,
+      }),
+    },
+    reports: {
+      test: { file: "test.md", run_id_present: true, scope_label: "selected", partial_notice: true },
+      analysis: { file: "analysis.md", run_id_present: true, scope_label: "selected", partial_notice: true },
+    },
+  };
+  const review = buildUiReview({ verification, observations });
+  assert.equal(review.dimensions.functional.status, "PASS");
+  assert.equal(review.dimensions.functional.passed, 1);
+  const reminder = review.results.find((item) => item.id === "list_reminder");
+  assert.equal(reminder.status, "FAIL");
+  assert.equal(reminder.reason_code, "NOT_SHOWN");
+  assert.equal(review.dimensions.ui.status, "FAIL");
+
+  await withTempDir(async (dir) => {
+    const sealed = path.join(dir, "analysis.md");
+    await writeFile(sealed, "# 封存分析报告\n", "utf8");
+    await writeFile(
+      path.join(dir, "verification.json"),
+      JSON.stringify(verification, null, 2),
+      "utf8",
+    );
+    const outputPath = path.join(dir, "ui-review.json");
+    const written = await writeUiReview({ verification, observations, outputPath });
+    assert.equal(written.kind, "ui-review");
+    assert.equal(JSON.parse(await readFile(outputPath, "utf8")).run_id, "run_ui_review");
+    assert.equal(await readFile(sealed, "utf8"), "# 封存分析报告\n");
+    await assert.rejects(
+      () => writeUiReview({ verification, observations, outputPath: sealed }),
+      /不能覆盖封存文件/,
+    );
+    assert.equal(await readFile(sealed, "utf8"), "# 封存分析报告\n");
   });
 });

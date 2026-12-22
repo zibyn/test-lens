@@ -53,6 +53,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [pendingDecision, setPendingDecision] = useState<ReviewDecision | null>(null)
   const [draftVisible, setDraftVisible] = useState(true)
+  const [unsavedDraft, setUnsavedDraft] = useState(false)
   const pendingReviewRef = useRef<{ payload: string; key: string } | null>(null)
 
   const explorationQuery = useQuery({
@@ -64,6 +65,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
         }),
       ),
     retry: false,
+    enabled: !unsavedDraft,
   })
 
   const exploration = explorationQuery.data
@@ -190,6 +192,9 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
                 </FieldDescription>
                 <FieldError>{reasonError}</FieldError>
               </Field>
+              {unsavedDraft && (
+                <ErrorAlert>请先在下方任务草稿中重试保存或放弃修改，再提交新的复核决定。</ErrorAlert>
+              )}
               {reviewError && <ErrorAlert>保存复核失败：{reviewError}</ErrorAlert>}
               <div className="flex flex-wrap items-center gap-2">
                 {REVIEW_OPTIONS.map((option) => {
@@ -199,7 +204,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
                       key={option.decision}
                       type="button"
                       variant={option.variant}
-                      disabled={pendingDecision !== null}
+                      disabled={pendingDecision !== null || unsavedDraft}
                       onClick={() => submitReview(option.decision)}
                     >
                       {pending && <Spinner data-icon="inline-start" />}
@@ -242,6 +247,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
               exploration={exploration}
               review={confirmed}
               onCancel={() => setDraftVisible(false)}
+              onUnsavedChange={setUnsavedDraft}
             />
           )}
           {confirmed && !draftVisible && (
@@ -252,7 +258,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
                   <Badge variant="success">已确认</Badge>
                 </CardTitle>
                 <CardDescription>
-                  取消编辑没有创建版本。可随时继续编辑草稿，或到测试集页为已有任务追加新版本。
+                  收起草稿不会创建版本。在本标签页中可继续编辑，也可前往测试集页追加新版本。
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-wrap gap-2">

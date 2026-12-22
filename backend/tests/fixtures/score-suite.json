@@ -1,0 +1,17 @@
+{
+  "name": "评分与重复次数的受控输入",
+  "cases": [{
+    "id": "scores",
+    "name": "断言与可选评分分开统计",
+    "rows": [
+      {"id": "a", "values": {"expected": 0}},
+      {"id": "b", "values": {"expected": 1}},
+      {"id": "c", "values": {"expected": 0}}
+    ],
+    "sources": {"sample": {"value": "int", "score": "number"}},
+    "checks": [
+      {"id": "match", "actual": "facts.sample.value", "op": "eq", "expected": {"$": "row.expected"}, "block": true},
+      {"id": "rating", "actual": "facts.sample.score", "op": "score"}
+    ]
+  }]
+}

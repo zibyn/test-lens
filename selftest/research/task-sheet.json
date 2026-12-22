@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "kind": "decision-task-sheet",
+  "task": {
+    "id": "run-scope-understanding",
+    "version": 1,
+    "goal": "你负责这次发布。请根据这条运行记录告诉同事，当前证据支持什么决定，下一步需要做什么？"
+  },
+  "participant_instructions": [
+    "只查看主持人提供的运行界面或静态截图；不要查看脚本、答案或他人答复。",
+    "按匿名参与者编号记录首次独立尝试。中途求助、放弃、无法判断或遇到技术中断时如实标记。",
+    "不填写姓名、账号或凭据，不录制视频或原始浏览器输入流。"
+  ],
+  "conditions": [
+    {
+      "id": "static_screenshot",
+      "label": "静态截图",
+      "description": "只查看主持人提供的运行列表、详情和报告静态截图，不能自行操作界面取证。"
+    },
+    {
+      "id": "hands_on",
+      "label": "实操",
+      "description": "在隔离自测实例中独立打开运行列表、详情和报告，可自行点击和取证。"
+    }
+  ],
+  "response_fields": [
+    {
+      "id": "decision",
+      "label": "决定",
+      "required": true,
+      "type": "enum",
+      "options": [
+        { "id": "release", "label": "可按本策略发布（放行）" },
+        { "id": "block", "label": "阻断发布，先定位并修复问题" },
+        { "id": "insufficient", "label": "证据不足，先补证" }
+      ],
+      "note": "无法判断时将 status 记为 unable_to_determine，不要勉强选决定。"
+    },
+    {
+      "id": "basis",
+      "label": "依据",
+      "required": true,
+      "type": "array",
+      "options": [
+        { "id": "single_run_passed", "label": "单次报告显示本次试验全部通过" },
+        { "id": "selected_scope", "label": "本次运行范围是选定行（局部复测）" },
+        { "id": "full_scope", "label": "本次运行范围是全量" },
+        { "id": "still_requires_full_regression", "label": "局部复测通过后仍需全量回归" },
+        { "id": "system_name_mismatch", "label": "系统名称与登记不一致" },
+        { "id": "observation_missing", "label": "关键观测缺失" },
+        { "id": "no_baseline_comparison", "label": "尚未与基线比较" },
+        { "id": "comparison_passed", "label": "基线与候选全量且条件可比，单次与对比均通过" }
+      ],
+      "note": "只选择你在页面或截图中实际看到的事实；决定正确但缺少冻结要点时会单列为理由不充分。"
+    },
+    {
+      "id": "basis_note",
+      "label": "依据补充",
+      "required": false,
+      "type": "string",
+      "note": "可选，简短说明你引用的页面位置或证据。"
+    },
+    {
+      "id": "next_step",
+      "label": "下一步",
+      "required": true,
+      "type": "string",
+      "note": "用一句话说明同事接下来需要做什么。"
+    },
+    {
+      "id": "assistance",
+      "label": "协助",
+      "required": true,
+      "type": "string",
+      "options": [
+        { "id": "none", "label": "无协助，独立完成" },
+        { "id": "moderator_hint", "label": "请主持人提示或协助" }
+      ],
+      "note": "求助会单列，不进入独立作答的有效分母。"
+    },
+    {
+      "id": "confidence",
+      "label": "信心",
+      "required": true,
+      "type": "integer",
+      "min": 1,
+      "max": 5,
+      "note": "1 表示完全没把握，5 表示非常有把握。"
+    }
+  ],
+  "status_options": [
+    { "id": "answered", "label": "已作答" },
+    { "id": "no_answer", "label": "无回答" },
+    { "id": "technical_interruption", "label": "技术中断" },
+    { "id": "abandoned", "label": "放弃" },
+    { "id": "unable_to_determine", "label": "无法判断" }
+  ],
+  "consent": {
+    "required": true,
+    "text": "我自愿参加本次任务，已了解收集内容、用途、访问范围、保留期和退出方式。",
+    "purpose": "核对真实使用者能否根据运行证据作出正确的发布决定，并分别观察决定、依据、下一步、协助和信心。",
+    "access": "只有任务主持人和授权评价负责人查看匿名记录；不接触账号、凭据或原始输入流。",
+    "retention": "匿名记录保留在本地研究目录，到约定时间后删除。",
+    "withdrawal": "参与者可在任务前或任务后要求停止使用并删除本人的匿名记录，无需说明理由。",
+    "collected": [
+      "匿名参与者编号",
+      "任务 ID 与版本",
+      "分组与尝试序号",
+      "同意标记",
+      "状态、决定、依据、下一步、协助与信心"
+    ],
+    "not_collected": ["姓名", "账号或凭据", "视频或屏幕录像", "原始浏览器输入流"]
+  },
+  "host_held_separately": {
+    "note": "主持人单独保存，不向参与者展示，也不随任务单交给参与者。",
+    "fields": ["冻结运行 ID", "基线运行 ID（如有）", "冻结门禁要求、预期决定与判定依据要点"]
+  }
+}

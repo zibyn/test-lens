@@ -1,21 +1,21 @@
 # 见微领域设计
 
-状态：设计草案。日期：2026-12-18。
+原始领域设计草案，2026-12-18。以下背景描述重构前的问题。后续的多维测评设计见[从见微自测开始](evaluation.md)。
 
 本文定义见微的业务上下文边界、核心对象、不变量、接口形态，以及从当前实现迁移的路径。本文是解释性设计文档，接口字段以未来实现的 OpenAPI 为准。
 
 ## 背景与问题
 
-当前实现按数据表和 API 资源组织模块，`targets`、`suites`、`runs`、`trials` 直接成为用户概念。这套结构把存储与执行所需的机制提升成了业务对象，页面上难以解释的字段都来自这里。
+重构前的实现按数据表和 API 资源组织模块，`targets`、`suites`、`runs`、`trials` 直接成为用户概念。这套结构把存储与执行所需的机制提升成了业务对象，页面上难以解释的字段都来自这里。
 
 具体表现如下。
 
-- `Target` 混合了三个概念。`backend/src/test_lens/schemas.py` 的 `Target` 包含 `name`、`profile`、`build`。`id` 是被测系统的身份，`profile` 是执行器的运行环境与连接策略，`build` 是被测系统的构建版本。`profile` 在 `worker.py` 中作为 `allowed_connections` 传给执行器，在 `compiler.py` 中决定 live 执行能否通过校验。`build` 在 `adapters.py` 中只被 sandbox 用来模拟 `v2` 缺陷。三个概念生命周期不同，却共用一个修订。
+- `Target` 混合了三个概念。`backend/src/test_lens/schemas.py` 的 `Target` 包含 `name`、`profile`、`build`。`id` 是被测系统的身份，`profile` 是执行器的运行环境与连接策略，`build` 是被测系统的构建版本。`profile` 在 `worker.py` 中作为 `allowed_connections` 传给执行器，在 `compiler.py` 中决定 live 执行能否通过校验。三个概念生命周期不同，却共用一个修订。
 - 修订号成为业务主键。`targets` 和 `suites` 以 `(id, rev)` 存储不可变修订，用户需要理解「修订」才能修改一个构建号。不可变修订是保障可复现性的存储机制，不应该成为用户操作的对象。
 - `Run` 混合了执行与导入。`StartRun` 同时包含 `mode=live|import`、`scope=all|selected|failed`、`observations`、`basis_id`、`parent_id`。worker 里 live 与 import 走两条不同路径。前端创建运行的表单因此需要按条件展示观测 JSON 和父运行。
 - 判定混入了发布门禁。`Summary.decision` 的 `BLOCKED`、`INCOMPLETE`、`REGRESSION`、`FAILED`、`CLEAR` 同时表达测试统计结果和发布结论。指标计算与门禁策略没有分开。
 - 模块按技术层堆放。`models.py` 放全部表，`application.py` 放全部用例，`worker.py` 同时负责调度、租约、执行器、导入、报告封存和守护循环。前端路由逐一对齐 API 资源。没有模块对一个业务上下文负责。
-- 领域模型来自验收契约。`docs/architecture.md` 将实现描述为对契约的 PostgreSQL 适配，`backend/tests/fixtures/approval-target-v1.json` 与 `v2` 只差 `build`，`profile` 始终是 `sandbox`。样例需要的字段直接进入了领域模型。
+- 早期验收样例把特定业务字段带进了通用模型。构建、执行和判定应围绕平台可核验的事实设计。
 
 ## 设计目标
 
@@ -69,7 +69,7 @@ flowchart LR
 规则如下。
 
 - `System` 长期存在，一个系统有多个 `Build`，例如 `v1`、`v2`、`v3`。新增构建不会生成新的系统。
-- `Build` 不可变。构建号 `build` 是业务标识，可以是 `v2` 或 CI 构建号。当前 sandbox 对 `v2` 的特殊模拟属于 `sandbox` 适配器内部行为，领域模型不解释 `build` 字符串。
+- `Build` 不可变。构建号 `build` 是业务标识，可以是 `v2` 或 CI 构建号。执行器只读运行冻结的构建字段，构建名称不决定通过或失败。
 - `Environment` 是工作区内可复用的运行配置，不是构建版本的属性。连接地址、认证引用和连接白名单都属于 `config` 或环境策略。
 - 运行创建时，`Run` 冻结 `System`、`Build`、`Environment` 的展示信息与配置快照。之后修改系统名称或环境配置不会改变历史运行的输入。
 - 适配器注册表属于执行上下文。环境只保存适配器名称与配置，不保存适配器实现。
@@ -93,7 +93,7 @@ flowchart LR
 规则如下。
 
 - `SuiteVersion` 一经保存不可修改。版本包含的用例、检查项与操作版本进入运行清单。
-- 操作契约是测试定义与执行适配器之间的端口。`suites` 用契约校验参数、输出类型与引用。执行适配器实现契约。当前 `domain/registry.py` 中的全局 `sandbox` 操作列表是默认契约目录，不再包含 `SUPPORTED_PROFILES`。
+- 操作契约是测试定义与执行适配器之间的端口。`suites` 用契约校验参数、输出类型与引用。执行适配器实现契约。`suites/registry.py` 声明了当前只读的构建字段读取和文本检查操作。
 - 测试资产不判断当前环境是否支持某个检查项。环境与操作能力是否匹配由执行上下文在运行编译时校验。
 - 运行编译依赖的 `Case`、`Step`、`Check` 结构继续保存在不可变版本中，运行清单冻结实际使用的用例与操作版本。
 
@@ -245,11 +245,11 @@ RunSource =
 
 ```json
 {
-  "system_id": "checkout",
-  "build_id": "checkout-v2",
+  "system_id": "test-lens",
+  "build_id": "bld_example",
   "environment_id": "sandbox",
   "suite": {
-    "id": "approval",
+    "id": "metadata",
     "version": 2
   },
   "repeats": 1,
@@ -272,10 +272,10 @@ RunSource =
 
 ```json
 {
-  "system_id": "checkout",
-  "build_id": "checkout-v2",
+  "system_id": "test-lens",
+  "build_id": "bld_example",
   "suite": {
-    "id": "approval",
+    "id": "metadata",
     "version": 2
   },
   "repeats": 1,
@@ -285,11 +285,11 @@ RunSource =
   "source_label": "ci-import-2026-12-18",
   "observations": [
     {
-      "case_id": "approve-threshold",
-      "row_id": "exact-boundary",
+      "case_id": "metadata",
+      "row_id": "build",
       "rep": 1,
       "source_id": "obs-1",
-      "facts": {}
+      "facts": {"read": {"text": "dev"}, "inspect": {"present": true, "length": 3}}
     }
   ]
 }

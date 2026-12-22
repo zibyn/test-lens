@@ -909,9 +909,46 @@ export interface components {
         /** RunList */
         RunList: {
             /** Items */
-            items: components["schemas"]["Run"][];
+            items: components["schemas"]["RunListItem"][];
             /** Total */
             total: number;
+        };
+        /** RunListItem */
+        RunListItem: {
+            /** Id */
+            id: string;
+            state: components["schemas"]["RunState"];
+            system: components["schemas"]["SystemRef"];
+            build: components["schemas"]["BuildRef"];
+            environment: components["schemas"]["EnvironmentRef"] | null;
+            suite: components["schemas"]["SuiteSnapshot"];
+            /** Selection */
+            selection: components["schemas"]["SelectionAll"] | components["schemas"]["SelectionSelected"] | components["schemas"]["SelectionFailed"];
+            /** Source */
+            source: components["schemas"]["SourceLive"] | components["schemas"]["SourceImported"];
+            /** Repeats */
+            repeats: number;
+            /** Expected */
+            expected: number;
+            /** Settled */
+            settled: number;
+            /** Created Ms */
+            created_ms: number;
+            /** Ended Ms */
+            ended_ms: number | null;
+            outcome: components["schemas"]["RunOutcome"] | null;
+            /** Mismatches */
+            mismatches: string[];
+        };
+        /** RunOutcome */
+        RunOutcome: {
+            decision: components["schemas"]["GateConclusion"];
+            /** Passed */
+            passed: number;
+            /** Failed */
+            failed: number;
+            /** Unknown */
+            unknown: number;
         };
         /**
          * RunState
@@ -1851,6 +1888,7 @@ export interface operations {
                 limit?: number;
                 suite_id?: string | null;
                 state?: components["schemas"]["RunState"] | null;
+                baseline_for?: string | null;
             };
             header?: never;
             path?: never;

@@ -10,13 +10,13 @@ function RootLayout() {
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b">
-        <div className="mx-auto flex h-14 max-w-5xl items-center gap-6 px-4">
+        <div className="mx-auto flex min-h-14 max-w-5xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 sm:py-0">
           <Link to="/" aria-label="见微 TestLens 首页" className="flex items-center gap-2">
             <img src="/favicon.svg" alt="" aria-hidden="true" className="size-6 rounded-md" />
             <span className="text-base font-semibold tracking-tight">见微</span>
             <span className="text-sm text-muted-foreground">TestLens</span>
           </Link>
-          <nav className="flex items-center gap-4" aria-label="主导航">
+          <nav className="flex w-full items-center justify-between gap-2 whitespace-nowrap sm:w-auto sm:gap-4" aria-label="主导航">
             <Link
               to="/"
               className={navBase}

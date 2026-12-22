@@ -49,7 +49,9 @@ flowchart LR
 
 `make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。项目侧执行器通过前端的同源代理访问 API。它登记系统、构建和[测试集版本](../selftest/suite.json)，运行[浏览器脚本](../selftest/regression.mjs)，再调用 `POST /api/v1/runs/import`。平台按测试集规则判定每一行并封存报告。自测核对试验详情中的证据、页面门禁、报告终态与接口结果。此流程无需 Worker 或模型。
 
-浏览器只读步骤无需重置数据。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。旧脚本若使用 `ctx.orderId`，请改读 `ctx.resetData.order_id` 并显式指定观测对象。
+浏览器只读步骤无需重置数据。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。
+
+自测分两步。先验证测试集各行和封存结果，再从运行列表打开该次运行，按构建证据所在行核对来源、对象和本地附件引用。隔离模式另跑一次只选构建行的局部复测，验证列表和详情的复测提示。页面核对失败会让命令失败，但不会改写已经封存的单次结论。自测能证明的范围见[多维测评设计](evaluation.md)。
 
 平台保存事实和附件引用。浏览器截图、索引和未脱敏的 Playwright 追踪文件留在执行器本地。可按试验的用例、行和重复序号在 `result.json` 中找到对应的 `rep-*/attachments/index.json`，用 `attachment_ref` 匹配索引中的 `ref`。自测结束后释放临时实例，保留本地证据和两份报告。对已有测试实例运行时，按[快速开始](../README.md#快速开始)指定前端地址和构建号，运行记录会保留在该实例中。
 
@@ -91,7 +93,7 @@ flowchart LR
 ## 6. 尚未包含
 
 - 鉴权 / 多租户 / RBAC、限流
-- Worker 内的浏览器、模型和 HTTP 环境适配器。Worker 当前内置 `sandbox`，浏览器回归与模型探索由项目侧执行器负责。
+- Worker 内的浏览器、模型和 HTTP 环境适配器。Worker 当前内置的 `sandbox` 只读冻结的构建信息并检查文本。浏览器回归与模型探索由项目侧执行器负责。
 - 孤立附件定时清理、结构化日志 / 指标 / 链路追踪
 - CI 配置、备份恢复演练
 - WebSocket/SSE 实时进度推送（目前前端轮询）

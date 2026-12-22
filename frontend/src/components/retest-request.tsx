@@ -5,6 +5,7 @@ import type { components } from '@/api/schema'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { useRegressionExport } from '@/components/regression-request'
 import { RunLink } from '@/components/run-link'
+import { RunConclusion } from '@/components/run-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -233,6 +234,7 @@ export function RetestRequest({
                   <TableHead>构建</TableHead>
                   <TableHead>范围</TableHead>
                   <TableHead>状态</TableHead>
+                  <TableHead>单次结论</TableHead>
                   <TableHead>创建时间</TableHead>
                 </TableRow>
               </TableHeader>
@@ -252,6 +254,7 @@ export function RetestRequest({
                     <TableCell>
                       <StatusBadge meta={runStateMeta} code={item.state} />
                     </TableCell>
+                    <TableCell><RunConclusion run={item} /></TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                       {formatMs(item.created_ms)}
                     </TableCell>

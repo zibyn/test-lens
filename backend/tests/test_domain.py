@@ -26,17 +26,15 @@ from test_lens.suites.schemas import SuiteDefinition
 
 
 def _suite_spec(name: str) -> dict:
-    return SuiteDefinition.model_validate(fixture(name)["spec"]).model_dump(
-        mode="json", by_alias=True
-    )
+    return SuiteDefinition.model_validate(fixture(name)).model_dump(mode="json", by_alias=True)
 
 
 def _system() -> SystemSnapshot:
-    return SystemSnapshot(id="checkout", name="收银台", description="")
+    return SystemSnapshot(id="test-lens", name="见微", description="")
 
 
 def _build(build: str = "v2") -> BuildSnapshot:
-    return BuildSnapshot(id=f"bld_{build}", system_id="checkout", build=build)
+    return BuildSnapshot(id=f"bld_{build}", system_id="test-lens", build=build)
 
 
 def _environment() -> EnvironmentSnapshot:
@@ -48,22 +46,17 @@ def _capabilities() -> AdapterCapabilities:
 
 
 def _suite() -> SuiteVersionData:
-    spec = _suite_spec("approval-suite")
-    return SuiteVersionData(id="approval", version=1, name=spec["name"], spec=spec)
+    spec = _suite_spec("build-suite")
+    return SuiteVersionData(id="metadata", version=1, name=spec["name"], spec=spec)
 
 
-def _approval_items(build: int) -> list[dict[str, Any]]:
-    case = fixture("approval-suite")["spec"]["cases"][0]
+def _metadata_items(commit: str) -> list[dict[str, Any]]:
+    case = fixture("build-suite")["cases"][0]
     items: list[dict[str, Any]] = []
+    fields = {"system_id": "test-lens", "build": "dev", "commit": commit}
     for row in case["rows"]:
-        cents = row["values"]["cents"]
-        review = cents > 100000 if build == 2 else cents >= 100000
-        facts = {
-            "audit": {
-                "state": "PENDING" if review else "ISSUED",
-                "count": 0 if review else 1,
-            }
-        }
+        text = fields[row["id"]]
+        facts = {"inspect": {"present": bool(text), "length": len(text)}}
         verdict, _, result = evaluate(case, row, facts)
         items.append(
             {
@@ -77,13 +70,13 @@ def _approval_items(build: int) -> list[dict[str, Any]]:
     return items
 
 
-def test_approval_evaluation_summary_and_gate() -> None:
-    case = fixture("approval-suite")["spec"]["cases"][0]
-    before, after = _approval_items(2), _approval_items(3)
+def test_metadata_evaluation_summary_and_gate() -> None:
+    case = fixture("build-suite")["cases"][0]
+    before, after = _metadata_items(""), _metadata_items("abc1234")
     bad = summarize("run_B", before, [case])
     assert bad["totals"]["passed"] == 2
     assert bad["totals"]["blocked"] == 1
-    assert {t["row_id"] for t in before if t["verdict"] == "FAIL"} == {"edge"}
+    assert {t["row_id"] for t in before if t["verdict"] == "FAIL"} == {"commit"}
     assert bad["metric_version"] == "v1"
 
     blocked = decide(
@@ -102,8 +95,8 @@ def test_approval_evaluation_summary_and_gate() -> None:
     changes = compare_items(after, before)
     assert changes == [
         {
-            "case_id": "approval",
-            "row_id": "edge",
+            "case_id": "metadata",
+            "row_id": "commit",
             "before": "UNSTABLE",
             "after": "STABLE",
             "before_counts": {"planned": 1, "passed": 0, "failed": 1, "unknown": 0},
@@ -139,32 +132,32 @@ def test_approval_evaluation_summary_and_gate() -> None:
 
 
 def test_error_priority_score_and_missing() -> None:
-    case = fixture("approval-suite")["spec"]["cases"][0]
+    case = fixture("build-suite")["cases"][0]
     row = case["rows"][1]
-    good = {"audit": {"state": "PENDING", "count": 0}}
-    bad = {"audit": {"state": "ISSUED", "count": 0}}
+    good = {"inspect": {"present": True, "length": 7}}
+    bad = {"inspect": {"present": True, "length": 6}}
     assert evaluate(case, row, good, required_errors=("STEP_ERROR",))[0] == "UNKNOWN"
     assert evaluate(case, row, bad, required_errors=("STEP_ERROR",))[0] == "FAIL"
 
-    agent_case = fixture("agent-suite")["spec"]["cases"][0]
-    agent_row = agent_case["rows"][0]
+    score_case = fixture("score-suite")["cases"][0]
+    score_row = score_case["rows"][0]
     verdict, _, result = evaluate(
-        agent_case,
-        agent_row,
-        {"audit": {"count": 0}, "judge": {"correct": True}},
+        score_case,
+        score_row,
+        {"sample": {"value": 0}},
     )
     assert verdict == "PASS"
     assert result["checks"][-1]["status"] == "UNSCORED"
     items = [
         {
-            "case_id": agent_case["id"],
-            "row_id": agent_row["id"],
+            "case_id": score_case["id"],
+            "row_id": score_row["id"],
             "rep": 1,
             "verdict": "UNKNOWN",
             "result": result,
         }
     ]
-    summary = summarize("r", items, [agent_case])
+    summary = summarize("r", items, [score_case])
     assert summary["totals"]["unknown"] == 1
     assert (
         decide(
@@ -175,42 +168,38 @@ def test_error_priority_score_and_missing() -> None:
     )
 
 
-def test_agent_repeat_regression() -> None:
-    case = fixture("agent-suite")["spec"]["cases"][0]
+def test_repeat_regression_with_scores() -> None:
+    case = fixture("score-suite")["cases"][0]
     rows = {row["id"]: row for row in case["rows"]}
     observations = {
         1: {
-            ("ask", 1): 0,
-            ("ask", 2): 0,
-            ("ask", 3): 0,
-            ("confirm", 1): 1,
-            ("confirm", 2): 1,
-            ("confirm", 3): 0,
-            ("stop", 1): 0,
-            ("stop", 2): 1,
-            ("stop", 3): 1,
+            ("a", 1): 0,
+            ("a", 2): 0,
+            ("a", 3): 0,
+            ("b", 1): 1,
+            ("b", 2): 1,
+            ("b", 3): 0,
+            ("c", 1): 0,
+            ("c", 2): 1,
+            ("c", 3): 1,
         },
         2: {
-            ("ask", 1): 1,
-            ("ask", 2): 0,
-            ("ask", 3): 1,
-            ("confirm", 1): 1,
-            ("confirm", 2): 1,
-            ("confirm", 3): 1,
-            ("stop", 1): 0,
-            ("stop", 2): 0,
-            ("stop", 3): 0,
+            ("a", 1): 1,
+            ("a", 2): 0,
+            ("a", 3): 1,
+            ("b", 1): 1,
+            ("b", 2): 1,
+            ("b", 3): 1,
+            ("c", 1): 0,
+            ("c", 2): 0,
+            ("c", 3): 0,
         },
     }
 
     def items(version: int) -> list[dict[str, Any]]:
         data: list[dict[str, Any]] = []
         for (row_id, rep), count in observations[version].items():
-            facts = {
-                "chat": {"order_id": f"o-{row_id}-{rep}", "answer": "测试答复"},
-                "audit": {"count": count},
-                "judge": {"correct": True, "clarity": 0.8},
-            }
+            facts = {"sample": {"value": count, "score": rep / 3}}
             verdict, _, result = evaluate(
                 case, rows[row_id], facts, source_id=f"v{version}-{row_id}-{rep}"
             )
@@ -226,7 +215,7 @@ def test_agent_repeat_regression() -> None:
         return data
 
     a, b = items(1), items(2)
-    summary = summarize("run_agent_B", b, [case])
+    summary = summarize("run_B", b, [case])
     assert sum(t["verdict"] == "PASS" for t in a) == 6
     assert summary["totals"] == {
         "planned": 9,
@@ -238,28 +227,28 @@ def test_agent_repeat_regression() -> None:
         "rows": 3,
     }
     assert summary["scores"][0]["count"] == 9
-    assert {t["row_id"] for t in b if t["verdict"] == "FAIL"} == {"ask"}
+    assert {t["row_id"] for t in b if t["verdict"] == "FAIL"} == {"a"}
     changes = compare_items(b, a)
     assert changes == [
         {
-            "case_id": "assistant",
-            "row_id": "ask",
+            "case_id": "scores",
+            "row_id": "a",
             "before": "STABLE",
             "after": "UNSTABLE",
             "before_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
             "after_counts": {"planned": 3, "passed": 1, "failed": 2, "unknown": 0},
         },
         {
-            "case_id": "assistant",
-            "row_id": "confirm",
+            "case_id": "scores",
+            "row_id": "b",
             "before": "UNSTABLE",
             "after": "STABLE",
             "before_counts": {"planned": 3, "passed": 2, "failed": 1, "unknown": 0},
             "after_counts": {"planned": 3, "passed": 3, "failed": 0, "unknown": 0},
         },
         {
-            "case_id": "assistant",
-            "row_id": "stop",
+            "case_id": "scores",
+            "row_id": "c",
             "before": "UNSTABLE",
             "after": "STABLE",
             "before_counts": {"planned": 3, "passed": 1, "failed": 2, "unknown": 0},
@@ -271,29 +260,29 @@ def test_agent_repeat_regression() -> None:
 
 
 def test_suite_and_run_compile_validation() -> None:
-    spec = _suite_spec("approval-suite")
+    spec = _suite_spec("build-suite")
     validate_suite(spec)
 
     duplicated = copy.deepcopy(spec)
-    duplicated["cases"][0]["rows"][1]["id"] = "low"
+    duplicated["cases"][0]["rows"][1]["id"] = "system_id"
     with pytest.raises(CompileError) as exc:
         validate_suite(duplicated)
     assert exc.value.code == "VALIDATION_ERROR"
 
     missing = copy.deepcopy(spec)
-    missing["cases"][0]["checks"][0]["actual"] = "facts.apply.missing"
+    missing["cases"][0]["checks"][0]["actual"] = "facts.read.missing"
     with pytest.raises(CompileError) as exc:
         validate_suite(missing)
     assert exc.value.code == "INVALID_REFERENCE"
 
     future_ref = copy.deepcopy(spec)
-    future_ref["cases"][0]["steps"][0]["args"]["cents"] = {"$": "facts.audit.count"}
+    future_ref["cases"][0]["steps"][0]["args"]["field"] = {"$": "facts.inspect.length"}
     with pytest.raises(CompileError) as exc:
         validate_suite(future_ref)
     assert exc.value.code == "INVALID_REFERENCE"
 
     facts_expected = copy.deepcopy(spec)
-    facts_expected["cases"][0]["checks"][0]["expected"] = {"$": "facts.audit.state"}
+    facts_expected["cases"][0]["checks"][0]["expected"] = {"$": "facts.inspect.present"}
     with pytest.raises(CompileError) as exc:
         validate_suite(facts_expected)
     assert exc.value.code == "INVALID_REFERENCE"
@@ -312,8 +301,8 @@ def test_suite_and_run_compile_validation() -> None:
     )
     assert len(compiled.trials) == 3
     assert compiled.manifest["operations"] == [
-        "refund.audit@1",
-        "refund.submit@1",
+        "build.field@1",
+        "text.inspect@1",
     ]
     assert compiled.manifest["plan"]["build"]["build"] == "v2"
     assert compiled.manifest["source"] == {"kind": "live"}
@@ -338,7 +327,7 @@ def test_suite_and_run_compile_validation() -> None:
         build=_build("v2"),
         environment=_environment(),
         suite=suite,
-        selection=SelectionInput("selected", pairs=(("approval", "edge"),)),
+        selection=SelectionInput("selected", pairs=(("metadata", "commit"),)),
         source=SourceInput("live"),
         repeats=1,
         capabilities=_capabilities(),
@@ -414,12 +403,12 @@ def test_suite_and_run_compile_validation() -> None:
     parent = ParentInfo(
         id="run_B",
         state="FINISHED",
-        system_id="checkout",
-        suite_id="approval",
+        system_id="test-lens",
+        suite_id="metadata",
         suite_version=1,
         source_kind="live",
         repeats=1,
-        failed_rows=(("approval", "edge"),),
+        failed_rows=(("metadata", "commit"),),
     )
     retest = compile_run(
         system=_system(),
@@ -433,7 +422,7 @@ def test_suite_and_run_compile_validation() -> None:
         capabilities=_capabilities(),
         policy=CompilePolicy(),
     )
-    assert [(t.row_id, t.rep) for t in retest.trials] == [("edge", 1)]
+    assert [(t.row_id, t.rep) for t in retest.trials] == [("commit", 1)]
 
     wrong_parent = ParentInfo(
         id=parent.id,
@@ -494,19 +483,13 @@ def test_suite_and_run_compile_validation() -> None:
             source=SourceInput("live"),
             repeats=1,
             capabilities=AdapterCapabilities(
-                operations=frozenset({"refund.submit@1"}),
+                operations=frozenset({"build.field@1"}),
                 allowed_connections=("sandbox",),
             ),
         )
     assert exc.value.code == "UNSUPPORTED_OPERATION"
 
 
-def test_registry_has_required_operations() -> None:
-    for uses in (
-        "refund.submit@1",
-        "refund.audit@1",
-        "refund.review@1",
-        "assistant.chat@1",
-        "support.judge@1",
-    ):
-        assert registry.get(uses) is not None
+def test_sandbox_exposes_only_read_only_metadata_operations() -> None:
+    assert registry.uses() == {"build.field@1", "text.inspect@1"}
+    assert all(op.read_only for op in registry.all())

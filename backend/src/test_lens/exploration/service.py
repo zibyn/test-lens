@@ -25,6 +25,16 @@ def _sources(steps: list[dict]) -> list[str]:
     return list(dict.fromkeys(step["source"] for step in steps))
 
 
+def _missing_count(row: ExplorationModel) -> int:
+    notes = set(row.missing_evidence)
+    notes.update(
+        f"步骤 {step['step']}：{step['missing_reason']}"
+        for step in row.steps
+        if step.get("missing_reason")
+    )
+    return len(notes)
+
+
 def _response(
     row: ExplorationModel, reviews: list[ExplorationReviewModel] | None = None
 ) -> Exploration:
@@ -232,7 +242,7 @@ async def list_explorations(offset: int, limit: int) -> ExplorationList:
                 stop_reason=row.stop_reason,
                 sources=_sources(row.steps),
                 steps_count=len(row.steps),
-                missing_evidence_count=len(row.missing_evidence),
+                missing_evidence_count=_missing_count(row),
                 latest_review=(_review_response(latest[row.id]) if row.id in latest else None),
                 created_ms=row.created_ms,
             )

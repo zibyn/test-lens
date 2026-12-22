@@ -1009,6 +1009,23 @@
               ],
               "title": "State"
             }
+          },
+          {
+            "name": "baseline_for",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Baseline For"
+            }
           }
         ],
         "responses": {
@@ -3229,7 +3246,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/Run"
+              "$ref": "#/components/schemas/RunListItem"
             },
             "type": "array",
             "title": "Items"
@@ -3247,6 +3264,178 @@
           "total"
         ],
         "title": "RunList"
+      },
+      "RunListItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          },
+          "system": {
+            "$ref": "#/components/schemas/SystemRef"
+          },
+          "build": {
+            "$ref": "#/components/schemas/BuildRef"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvironmentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suite": {
+            "$ref": "#/components/schemas/SuiteSnapshot"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelectionAll"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionSelected"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionFailed"
+              }
+            ],
+            "title": "Selection",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "all": "#/components/schemas/SelectionAll",
+                "failed": "#/components/schemas/SelectionFailed",
+                "selected": "#/components/schemas/SelectionSelected"
+              }
+            }
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SourceLive"
+              },
+              {
+                "$ref": "#/components/schemas/SourceImported"
+              }
+            ],
+            "title": "Source",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "imported": "#/components/schemas/SourceImported",
+                "live": "#/components/schemas/SourceLive"
+              }
+            }
+          },
+          "repeats": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeats"
+          },
+          "expected": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Expected"
+          },
+          "settled": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Settled"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "ended_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended Ms"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mismatches": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Mismatches"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "system",
+          "build",
+          "environment",
+          "suite",
+          "selection",
+          "source",
+          "repeats",
+          "expected",
+          "settled",
+          "created_ms",
+          "ended_ms",
+          "outcome",
+          "mismatches"
+        ],
+        "title": "RunListItem"
+      },
+      "RunOutcome": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/GateConclusion"
+          },
+          "passed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Passed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unknown"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "decision",
+          "passed",
+          "failed",
+          "unknown"
+        ],
+        "title": "RunOutcome"
       },
       "RunState": {
         "type": "string",

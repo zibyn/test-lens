@@ -136,7 +136,7 @@ function SuitesPage() {
                     setId(event.target.value)
                     clearFieldError('id')
                   }}
-                  placeholder="例如：approval"
+                  placeholder="例如：build-metadata"
                   autoComplete="off"
                 />
                 <FieldDescription>填写已有 ID 会被版本冲突拒绝，追加版本请进入详情页。</FieldDescription>
@@ -153,7 +153,7 @@ function SuitesPage() {
                     clearFieldError('spec')
                   }}
                   spellCheck={false}
-                  placeholder={'{\n  "name": "审批门槛",\n  "cases": []\n}'}
+                  placeholder="填写测试集名称、用例、输入行与验收条件"
                   className="min-h-72 resize-y font-mono text-xs leading-relaxed"
                 />
                 <FieldDescription>JSON 对象，需要包含 name 与 cases。</FieldDescription>
@@ -171,7 +171,7 @@ function SuitesPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="suite-list" className="scroll-mt-4">
         <CardHeader>
           <CardTitle>测试集列表</CardTitle>
           <CardDescription>
@@ -224,7 +224,12 @@ function SuitesPage() {
                     <TableCell className="text-muted-foreground">
                       {formatMs(suite.created_ms)}
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="space-x-2 text-right">
+                      <Button variant="outline" size="xs" asChild>
+                        <Link to="/runs" search={{ suiteId: suite.id, suiteVersion: suite.latest_version }}>
+                          运行最新版
+                        </Link>
+                      </Button>
                       <Button variant="outline" size="xs" asChild>
                         <Link to="/suites/$suiteId" params={{ suiteId: suite.id }}>
                           版本历史

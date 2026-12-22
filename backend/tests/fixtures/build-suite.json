@@ -1,0 +1,22 @@
+{
+  "name": "构建登记信息",
+  "cases": [
+    {
+      "id": "metadata",
+      "name": "核对运行冻结的构建信息",
+      "rows": [
+        {"id": "system_id", "values": {"field": "system_id", "min_length": 1}},
+        {"id": "commit", "values": {"field": "commit", "min_length": 7}},
+        {"id": "build", "values": {"field": "build", "min_length": 1}}
+      ],
+      "steps": [
+        {"id": "read", "uses": "build.field@1", "role": "reader", "args": {"field": {"$": "row.field"}}, "timeout_ms": 10000},
+        {"id": "inspect", "uses": "text.inspect@1", "role": "reader", "args": {"text": {"$": "facts.read.text"}}, "timeout_ms": 10000}
+      ],
+      "checks": [
+        {"id": "present", "actual": "facts.inspect.present", "op": "eq", "expected": true, "block": true},
+        {"id": "length", "actual": "facts.inspect.length", "op": "gte", "expected": {"$": "row.min_length"}, "block": true}
+      ]
+    }
+  ]
+}

@@ -86,53 +86,23 @@ class Registry:
         return frozenset(self._ops)
 
 
-OPS: list[OpSpec] = [
-    OpSpec(
-        name="refund.submit",
-        version=1,
-        args={"cents": "int"},
-        outputs={"order_id": "str"},
-        roles=frozenset({"staff"}),
-        read_only=False,
-    ),
-    OpSpec(
-        name="refund.audit",
-        version=1,
-        args={"order_id": "str"},
-        outputs={
-            "state": "str",
-            "count": "int",
-            "was_reviewed": "bool",
-            "issued_before_required_review": "bool",
-        },
-        roles=frozenset({"auditor"}),
-        read_only=True,
-    ),
-    OpSpec(
-        name="refund.review",
-        version=1,
-        args={"order_id": "str"},
-        outputs={"reviewed": "bool"},
-        roles=frozenset({"manager"}),
-        read_only=False,
-    ),
-    OpSpec(
-        name="assistant.chat",
-        version=1,
-        args={"message": "str"},
-        outputs={"order_id": "str", "answer": "str"},
-        roles=frozenset({"buyer"}),
-        read_only=False,
-        pool="browser",
-    ),
-    OpSpec(
-        name="support.judge",
-        version=1,
-        args={"answer": "str", "question": "str"},
-        outputs={"correct": "bool", "clarity": "number"},
-        roles=frozenset({"reader"}),
-        read_only=True,
-    ),
-]
-
-registry = Registry(OPS)
+registry = Registry(
+    [
+        OpSpec(
+            name="build.field",
+            version=1,
+            args={"field": "str"},
+            outputs={"text": "str"},
+            roles=frozenset({"reader"}),
+            read_only=True,
+        ),
+        OpSpec(
+            name="text.inspect",
+            version=1,
+            args={"text": "str"},
+            outputs={"present": "bool", "length": "int"},
+            roles=frozenset({"reader"}),
+            read_only=True,
+        ),
+    ]
+)

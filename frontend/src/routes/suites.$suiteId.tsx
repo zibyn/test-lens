@@ -227,7 +227,17 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
                           <TableCell className="text-muted-foreground">
                             {formatMs(version.created_ms)}
                           </TableCell>
-                          <TableCell className="text-right">
+                          <TableCell className="space-x-2 text-right">
+                            <Button variant="outline" size="xs" asChild>
+                              <Link
+                                to="/runs"
+                                search={{ suiteId, suiteVersion: version.version }}
+                                onClick={(event) => event.stopPropagation()}
+                                onKeyDown={(event) => event.stopPropagation()}
+                              >
+                                运行此版本
+                              </Link>
+                            </Button>
                             <Button
                               type="button"
                               variant="outline"

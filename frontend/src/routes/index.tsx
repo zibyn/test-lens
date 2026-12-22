@@ -7,7 +7,7 @@ import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
-import { RunLink } from '@/components/run-link'
+import { RunTable } from '@/components/run-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -30,7 +30,7 @@ import {
 } from '@/components/ui/table'
 import { reviewStatusMeta, stopReasonMeta, type ExplorationListItem } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
-import { activePollInterval, isActive, runStateMeta, selectionLabel } from '@/lib/run-status'
+import { activePollInterval, isActive } from '@/lib/run-status'
 
 type HealthResponse = components['schemas']['HealthResponse']
 
@@ -98,7 +98,7 @@ function OverviewPage() {
               探索网址
             </CardTitle>
             <CardDescription>
-              新用户只填网址和目标。执行器未连接时可下载受限请求，等待结果，不显示虚假进度。
+              填写网址和目标，下载探索请求。在项目中执行后，回到这里复核发现。
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -114,7 +114,7 @@ function OverviewPage() {
               运行回归
             </CardTitle>
             <CardDescription>
-              已有项目直接选择系统、构建版本与测试集版本，运行正式回归并查看对比与复测入口。
+              选择系统、构建和测试集版本。完成后可比较基线、查看失败证据并复测。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
@@ -122,7 +122,7 @@ function OverviewPage() {
               <Link to="/runs">新建回归运行</Link>
             </Button>
             <Button variant="outline" asChild>
-              <Link to="/suites">选择正式任务</Link>
+              <Link to="/suites" hash="suite-list">选择正式任务</Link>
             </Button>
           </CardContent>
         </Card>
@@ -159,7 +159,7 @@ function OverviewPage() {
           {explorations.data && explorationItems.length === 0 && (
             <EmptyState
               title="还没有探索发现"
-              description="点击上方“探索网址”，只需填写网址和目标即可开始。"
+              description="点击“开始探索”，填写网址和目标。"
             />
           )}
           {explorations.data && explorationItems.length > 0 && (
@@ -228,7 +228,7 @@ function OverviewPage() {
           <CardDescription>最近创建的 5 次评测运行。进行中的运行会自动刷新。</CardDescription>
           <CardAction>
             <Button variant="outline" size="sm" asChild>
-              <Link to="/runs">查看全部运行</Link>
+              <Link to="/runs" search={{ view: 'history' }}>查看全部运行</Link>
             </Button>
           </CardAction>
         </CardHeader>
@@ -266,49 +266,7 @@ function OverviewPage() {
             </Empty>
           )}
           {runs.isSuccess && runItems.length > 0 && (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>运行</TableHead>
-                    <TableHead>被测系统 / 构建</TableHead>
-                    <TableHead>测试集</TableHead>
-                    <TableHead>选择范围</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>进度</TableHead>
-                    <TableHead>创建时间</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {runItems.map((run) => (
-                    <TableRow key={run.id}>
-                      <TableCell>
-                        <div className="flex items-center gap-1">
-                          <RunLink runId={run.id} short />
-                          <CopyButton value={run.id} label="复制运行 ID" />
-                        </div>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {run.system.name} / {run.build.build}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {run.suite.id} v{run.suite.version}
-                      </TableCell>
-                      <TableCell>{selectionLabel(run.selection)}</TableCell>
-                      <TableCell>
-                        <StatusBadge meta={runStateMeta} code={run.state} />
-                      </TableCell>
-                      <TableCell className="tabular-nums">
-                        {run.settled} / {run.expected}
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {formatMs(run.created_ms)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+            <RunTable runs={runItems} />
           )}
         </CardContent>
       </Card>
@@ -319,7 +277,7 @@ function OverviewPage() {
             <ActivityIcon className="size-4" aria-hidden="true" />
             系统状态
           </CardTitle>
-          <CardDescription>基础服务健康已从首屏移开，需要时可展开查看。</CardDescription>
+          <CardDescription>查看数据库、缓存和对象存储的连接状态。</CardDescription>
           <CardAction>
             <Button
               type="button"
