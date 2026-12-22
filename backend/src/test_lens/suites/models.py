@@ -78,6 +78,9 @@ class SuiteDraftModel(Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     content: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     target_suite_id: Mapped[str] = mapped_column(Text, nullable=False)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="suite_drafts_owner_user_id_fkey"), nullable=True
+    )
     base_version: Mapped[int] = mapped_column(Integer, nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     source_exploration_id: Mapped[str | None] = mapped_column(

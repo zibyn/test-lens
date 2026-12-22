@@ -42,6 +42,9 @@ class ExplorationModel(Base):
         ),
         nullable=True,
     )
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="explorations_owner_user_id_fkey"), nullable=True
+    )
     request_key: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
     request_sha: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -72,6 +75,10 @@ class ExplorationRequestModel(Base):
     goal: Mapped[str] = mapped_column(Text, nullable=False)
     authorized_origins: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     budget: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    target_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="exploration_requests_owner_user_id_fkey"), nullable=True
+    )
     request_key: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
     request_sha: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -94,6 +101,9 @@ class ExplorationReviewModel(Base):
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     exploration_id: Mapped[str] = mapped_column(ForeignKey("explorations.id"), nullable=False)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="exploration_reviews_owner_user_id_fkey"), nullable=True
+    )
     decision: Mapped[str] = mapped_column(Text, nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     request_key: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)

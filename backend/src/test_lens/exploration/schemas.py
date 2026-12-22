@@ -156,6 +156,7 @@ class SaveExplorationRequest(StrictModel):
     goal: str = Field(min_length=1, max_length=4000)
     authorized_origins: list[OriginText] = Field(min_length=1, max_length=20)
     budget: ExplorationBudget
+    target_id: IdStr | None = None
 
     @field_validator("url")
     @classmethod
@@ -191,6 +192,7 @@ class ExplorationRequest(StrictModel):
     goal: str
     authorized_origins: list[str]
     budget: ExplorationBudget
+    target_id: IdStr | None = None
     result: ExplorationRequestResult | None = None
     created_ms: int = Field(ge=0)
 

@@ -1,7 +1,54 @@
 import createClient from 'openapi-fetch'
 import type { paths } from './schema'
 
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+let csrfToken: string | null = null
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token
+}
+
+/** 清理当前浏览器会话的缓存、待提交内容并通知长连接关闭。 */
+export function clearClientSession(): void {
+  csrfToken = null
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.clear()
+  } catch {
+    // Storage may be unavailable in restricted browser modes.
+  }
+  try {
+    window.localStorage.clear()
+  } catch {
+    // Storage may be unavailable in restricted browser modes.
+  }
+  window.dispatchEvent(new Event('test-lens:session-ended'))
+}
+
 export const api = createClient<paths>({ baseUrl: '/' })
+
+api.use({
+  onRequest({ request }) {
+    if (csrfToken && !SAFE_METHODS.has(request.method.toUpperCase())) {
+      request.headers.set('X-CSRF-Token', csrfToken)
+    }
+    return request
+  },
+  onResponse({ response }) {
+    if (response.status === 401) {
+      let path = ''
+      try {
+        path = new URL(response.url).pathname
+      } catch {
+        path = ''
+      }
+      if (!path.endsWith('/api/v1/session')) {
+        clearClientSession()
+      }
+    }
+    return response
+  },
+})
 
 export interface ErrorEnvelope {
   code: string

@@ -21,6 +21,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Session */
+        get: operations["get_session_api_v1_session_get"];
+        put?: never;
+        /** Create Session */
+        post: operations["create_session_api_v1_session_post"];
+        /** Delete Session */
+        delete: operations["delete_session_api_v1_session_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Browser Targets */
+        get: operations["list_browser_targets_api_v1_browser_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/systems": {
         parameters: {
             query?: never;
@@ -582,6 +618,27 @@ export interface components {
          * @enum {string}
          */
         AttemptState: "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED";
+        /** BrowserTarget */
+        BrowserTarget: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Entry Url */
+            entry_url: string;
+            /**
+             * Login Mode
+             * @enum {string}
+             */
+            login_mode: "none" | "manual";
+        };
+        /** BrowserTargetList */
+        BrowserTargetList: {
+            /** Items */
+            items: components["schemas"]["BrowserTarget"][];
+            /** Total */
+            total: number;
+        };
         /** Build */
         Build: {
             /** Id */
@@ -1126,6 +1183,8 @@ export interface components {
             /** Authorized Origins */
             authorized_origins: string[];
             budget: components["schemas"]["ExplorationBudget"];
+            /** Target Id */
+            target_id?: string | null;
             result?: components["schemas"]["ExplorationRequestResult"] | null;
             /** Created Ms */
             created_ms: number;
@@ -1418,6 +1477,19 @@ export interface components {
             /** Data Seed */
             data_seed?: number | string | null;
         };
+        /** LoginRequest */
+        LoginRequest: {
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+            /**
+             * Client
+             * @default web
+             * @enum {string}
+             */
+            client: "web" | "cli";
+        };
         /** Observation */
         Observation: {
             /** Case Id */
@@ -1649,6 +1721,8 @@ export interface components {
             /** Authorized Origins */
             authorized_origins: string[];
             budget: components["schemas"]["ExplorationBudget"];
+            /** Target Id */
+            target_id?: string | null;
         };
         /** SaveExplorationReview */
         SaveExplorationReview: {
@@ -1722,6 +1796,23 @@ export interface components {
             kind: "selected";
             /** Pairs */
             pairs: components["schemas"]["SelectionPair"][];
+        };
+        /** Session */
+        Session: {
+            user: components["schemas"]["SessionUser"];
+            /** Expires Ms */
+            expires_ms: number;
+            /** Csrf Token */
+            csrf_token?: string | null;
+            /** Token */
+            token?: string | null;
+        };
+        /** SessionUser */
+        SessionUser: {
+            /** Id */
+            id: string;
+            /** Username */
+            username: string;
         };
         /** SourceImported */
         SourceImported: {
@@ -2052,6 +2143,124 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    get_session_api_v1_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_session_api_v1_session_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_session_api_v1_session_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_browser_targets_api_v1_browser_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserTargetList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };

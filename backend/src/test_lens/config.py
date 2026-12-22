@@ -35,6 +35,17 @@ class Settings(BaseSettings):
     catalog_max_pages: int = 10
     catalog_max_response_bytes: int = 1_048_576
 
+    # identity and target authorization
+    session_cookie_name: str = "test_lens_session"
+    session_cookie_secure: bool = True
+    session_ttl_ms: int = 12 * 60 * 60 * 1000
+    cli_session_ttl_ms: int = 24 * 60 * 60 * 1000
+    login_max_failures: int = 5
+    login_failure_window_ms: int = 15 * 60 * 1000
+    browser_targets: str = ""
+    hosted_browser_enabled: bool = False
+    test_lens_isolated_test_mode: bool = False
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

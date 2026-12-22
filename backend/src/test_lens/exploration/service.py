@@ -24,6 +24,9 @@ from test_lens.exploration.schemas import (
     canonical_http_url,
     http_url_origin,
 )
+from test_lens.identity import service as identity_service
+from test_lens.identity.ownership import require_personal, visible_clause, visible_to
+from test_lens.identity.principal import Principal
 from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
@@ -76,7 +79,20 @@ def _review_response(row: ExplorationReviewModel) -> ExplorationReview:
     )
 
 
-async def _replay(key: str, request_sha: str) -> Exploration | None:
+def _replay_conflict() -> ApiError:
+    return ApiError(
+        409,
+        "IDEMPOTENCY_CONFLICT",
+        "幂等键已被不同请求使用",
+        "Idempotency-Key",
+    )
+
+
+def _replay_owner_ok(owner_user_id: str | None, principal: Principal) -> bool:
+    return owner_user_id is None or owner_user_id == principal.user_id
+
+
+async def _replay(key: str, request_sha: str, principal: Principal) -> Exploration | None:
     async with async_session_factory() as session:
         row = (
             await session.execute(
@@ -85,17 +101,14 @@ async def _replay(key: str, request_sha: str) -> Exploration | None:
         ).scalar_one_or_none()
     if row is None:
         return None
-    if row.request_sha != request_sha:
-        raise ApiError(
-            409,
-            "IDEMPOTENCY_CONFLICT",
-            "幂等键已被不同请求使用",
-            "Idempotency-Key",
-        )
+    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+        raise _replay_conflict()
     return _response(row)
 
 
-async def _replay_request(key: str, request_sha: str) -> ExplorationRequest | None:
+async def _replay_request(
+    key: str, request_sha: str, principal: Principal
+) -> ExplorationRequest | None:
     async with async_session_factory() as session:
         row = (
             await session.execute(
@@ -104,13 +117,8 @@ async def _replay_request(key: str, request_sha: str) -> ExplorationRequest | No
         ).scalar_one_or_none()
     if row is None:
         return None
-    if row.request_sha != request_sha:
-        raise ApiError(
-            409,
-            "IDEMPOTENCY_CONFLICT",
-            "幂等键已被不同请求使用",
-            "Idempotency-Key",
-        )
+    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+        raise _replay_conflict()
     return _request_response(row)
 
 
@@ -140,6 +148,7 @@ def _request_response(
             "goal": row.goal,
             "authorized_origins": row.authorized_origins,
             "budget": row.budget,
+            "target_id": row.target_id,
             "result": result_ref,
             "created_ms": row.created_ms,
         }
@@ -147,7 +156,9 @@ def _request_response(
 
 
 async def create_request(
-    payload: SaveExplorationRequest, idempotency_key: str | None
+    payload: SaveExplorationRequest,
+    idempotency_key: str | None,
+    principal: Principal,
 ) -> ExplorationRequest:
     if http_url_origin(payload.url) not in payload.authorized_origins:
         raise ApiError(
@@ -156,10 +167,16 @@ async def create_request(
             "授权来源必须包含目标网址的来源",
             "authorized_origins",
         )
+    target_id = identity_service.resolve_target(
+        principal,
+        url=payload.url,
+        authorized_origins=payload.authorized_origins,
+        target_id=payload.target_id,
+    )
     wire = payload.model_dump(mode="json")
     request_sha = canonical_sha(wire)
     if idempotency_key is not None:
-        existing = await _replay_request(idempotency_key, request_sha)
+        existing = await _replay_request(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
     row = ExplorationRequestModel(
@@ -168,6 +185,8 @@ async def create_request(
         goal=payload.goal,
         authorized_origins=wire["authorized_origins"],
         budget=wire["budget"],
+        target_id=target_id,
+        owner_user_id=principal.user_id,
         request_key=idempotency_key,
         request_sha=request_sha if idempotency_key is not None else None,
         created_ms=now_ms(),
@@ -179,7 +198,7 @@ async def create_request(
     except IntegrityError:
         if idempotency_key is None:
             raise
-        existing = await _replay_request(idempotency_key, request_sha)
+        existing = await _replay_request(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
         raise
@@ -202,14 +221,16 @@ async def _exploration_for_request(session, request_id: str) -> ExplorationModel
     )
 
 
-async def create_exploration(payload: SaveExploration, idempotency_key: str | None) -> Exploration:
+async def create_exploration(
+    payload: SaveExploration, idempotency_key: str | None, principal: Principal
+) -> Exploration:
     wire = payload.model_dump(mode="json", exclude_none=True)
     hash_wire = payload.model_dump(mode="json")
     if hash_wire.get("exploration_request_id") is None:
         hash_wire.pop("exploration_request_id", None)
     request_sha = canonical_sha(hash_wire)
     if idempotency_key is not None:
-        existing = await _replay(idempotency_key, request_sha)
+        existing = await _replay(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
     request_id = payload.exploration_request_id
@@ -221,6 +242,7 @@ async def create_exploration(payload: SaveExploration, idempotency_key: str | No
         steps=wire["steps"],
         missing_evidence=wire["missing_evidence"],
         exploration_request_id=request_id,
+        owner_user_id=principal.user_id,
         request_key=idempotency_key,
         request_sha=request_sha if idempotency_key is not None else None,
         created_ms=now_ms(),
@@ -236,7 +258,7 @@ async def create_exploration(payload: SaveExploration, idempotency_key: str | No
                             .with_for_update()
                         )
                     ).scalar_one_or_none()
-                    if target is None:
+                    if target is None or target.owner_user_id != principal.user_id:
                         raise ApiError(
                             404,
                             "EXPLORATION_REQUEST_NOT_FOUND",
@@ -265,7 +287,7 @@ async def create_exploration(payload: SaveExploration, idempotency_key: str | No
                 session.add(row)
     except IntegrityError:
         if idempotency_key is not None:
-            existing = await _replay(idempotency_key, request_sha)
+            existing = await _replay(idempotency_key, request_sha, principal)
             if existing is not None:
                 return existing
         if request_id is not None:
@@ -296,10 +318,10 @@ async def _reviews_for(session, exploration_id: str) -> list[ExplorationReviewMo
     )
 
 
-async def get_exploration(exploration_id: str) -> Exploration:
+async def get_exploration(exploration_id: str, principal: Principal) -> Exploration:
     async with async_session_factory() as session:
         row = await session.get(ExplorationModel, exploration_id)
-        if row is None:
+        if row is None or not visible_to(row.owner_user_id, principal.user_id):
             raise ApiError(404, "NOT_FOUND", "探索记录不存在")
         reviews = await _reviews_for(session, exploration_id)
     return _response(row, reviews)
@@ -314,23 +336,29 @@ async def _latest_review(session, exploration_id: str) -> ExplorationReviewModel
     )
 
 
-async def get_request(request_id: str) -> ExplorationRequest:
+async def get_request(request_id: str, principal: Principal) -> ExplorationRequest:
     async with async_session_factory() as session:
         row = await session.get(ExplorationRequestModel, request_id)
-        if row is None:
+        if row is None or not visible_to(row.owner_user_id, principal.user_id):
             raise ApiError(404, "NOT_FOUND", "探索请求不存在")
         result = await _exploration_for_request(session, request_id)
+        if result is not None and not visible_to(result.owner_user_id, principal.user_id):
+            result = None
         latest = await _latest_review(session, result.id) if result is not None else None
     return _request_response(row, result, latest)
 
 
-async def list_requests(offset: int, limit: int) -> ExplorationRequestList:
+async def list_requests(offset: int, limit: int, principal: Principal) -> ExplorationRequestList:
+    owner_filter = visible_clause(ExplorationRequestModel.owner_user_id, principal.user_id)
     async with async_session_factory() as session:
-        total = await session.scalar(select(func.count()).select_from(ExplorationRequestModel))
+        total = await session.scalar(
+            select(func.count()).select_from(ExplorationRequestModel).where(owner_filter)
+        )
         rows = list(
             (
                 await session.scalars(
                     select(ExplorationRequestModel)
+                    .where(owner_filter)
                     .order_by(
                         ExplorationRequestModel.created_ms.desc(),
                         ExplorationRequestModel.id.desc(),
@@ -346,7 +374,8 @@ async def list_requests(offset: int, limit: int) -> ExplorationRequestList:
                 (
                     await session.scalars(
                         select(ExplorationModel).where(
-                            ExplorationModel.exploration_request_id.in_(ids)
+                            ExplorationModel.exploration_request_id.in_(ids),
+                            visible_clause(ExplorationModel.owner_user_id, principal.user_id),
                         )
                     )
                 ).all()
@@ -383,7 +412,9 @@ async def list_requests(offset: int, limit: int) -> ExplorationRequestList:
     return ExplorationRequestList(items=items, total=int(total or 0))
 
 
-async def _replay_review(key: str, request_sha: str) -> ExplorationReview | None:
+async def _replay_review(
+    key: str, request_sha: str, principal: Principal
+) -> ExplorationReview | None:
     async with async_session_factory() as session:
         row = (
             await session.execute(
@@ -392,30 +423,30 @@ async def _replay_review(key: str, request_sha: str) -> ExplorationReview | None
         ).scalar_one_or_none()
     if row is None:
         return None
-    if row.request_sha != request_sha:
-        raise ApiError(
-            409,
-            "IDEMPOTENCY_CONFLICT",
-            "幂等键已被不同请求使用",
-            "Idempotency-Key",
-        )
+    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+        raise _replay_conflict()
     return _review_response(row)
 
 
 async def save_review(
-    exploration_id: str, payload: SaveExplorationReview, idempotency_key: str | None
+    exploration_id: str,
+    payload: SaveExplorationReview,
+    idempotency_key: str | None,
+    principal: Principal,
 ) -> ExplorationReview:
     wire = {"exploration_id": exploration_id, **payload.model_dump(mode="json")}
     request_sha = canonical_sha(wire)
     if idempotency_key is not None:
-        existing = await _replay_review(idempotency_key, request_sha)
+        existing = await _replay_review(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
     try:
         async with async_session_factory() as session:
             async with session.begin():
-                if await session.get(ExplorationModel, exploration_id) is None:
+                exploration = await session.get(ExplorationModel, exploration_id)
+                if exploration is None:
                     raise ApiError(404, "NOT_FOUND", "探索记录不存在")
+                require_personal(exploration.owner_user_id, principal.user_id, "探索记录不存在")
                 await session.execute(
                     text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                     {"key": f"exploration:{exploration_id}"},
@@ -429,6 +460,7 @@ async def save_review(
                 row = ExplorationReviewModel(
                     id=new_id("rev"),
                     exploration_id=exploration_id,
+                    owner_user_id=principal.user_id,
                     decision=payload.decision.value,
                     reason=payload.reason,
                     request_key=idempotency_key,
@@ -439,20 +471,24 @@ async def save_review(
     except IntegrityError:
         if idempotency_key is None:
             raise
-        existing = await _replay_review(idempotency_key, request_sha)
+        existing = await _replay_review(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
         raise
     return _review_response(row)
 
 
-async def list_explorations(offset: int, limit: int) -> ExplorationList:
+async def list_explorations(offset: int, limit: int, principal: Principal) -> ExplorationList:
+    owner_filter = visible_clause(ExplorationModel.owner_user_id, principal.user_id)
     async with async_session_factory() as session:
-        total = await session.scalar(select(func.count()).select_from(ExplorationModel))
+        total = await session.scalar(
+            select(func.count()).select_from(ExplorationModel).where(owner_filter)
+        )
         rows = list(
             (
                 await session.scalars(
                     select(ExplorationModel)
+                    .where(owner_filter)
                     .order_by(ExplorationModel.created_ms.desc(), ExplorationModel.id.desc())
                     .offset(offset)
                     .limit(limit)

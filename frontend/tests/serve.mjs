@@ -5,7 +5,12 @@ export async function serveFrontend(apiUrl) {
   const server = await createServer({
     root: path.resolve(import.meta.dirname, '..'),
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, hmr: false, proxy: { '/api': apiUrl } },
+    server: {
+      host: '127.0.0.1',
+      port: 0,
+      hmr: false,
+      proxy: { '/api': { target: apiUrl, changeOrigin: false } },
+    },
   })
   try {
     await server.listen()

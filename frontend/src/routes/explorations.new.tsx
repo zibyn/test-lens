@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { downloadJson } from '@/lib/download'
@@ -30,6 +31,21 @@ type SaveExplorationRequest = components['schemas']['SaveExplorationRequest']
 
 interface ExplorationNewSearch {
   request?: string
+  target?: string
+}
+
+function urlWithinEntry(parsed: URL, entryUrl: string): boolean {
+  try {
+    const entry = new URL(entryUrl)
+    if (parsed.origin !== entry.origin) return false
+    const basePath = entry.pathname || '/'
+    if (basePath === '/') return true
+    const path = parsed.pathname || '/'
+    if (basePath.endsWith('/')) return path.startsWith(basePath)
+    return path === basePath || path.startsWith(`${basePath}/`)
+  } catch {
+    return false
+  }
 }
 
 export const Route = createFileRoute('/explorations/new')({
@@ -37,6 +53,10 @@ export const Route = createFileRoute('/explorations/new')({
     request:
       typeof search.request === 'string' && search.request.length > 0
         ? search.request
+        : undefined,
+    target:
+      typeof search.target === 'string' && search.target.length > 0
+        ? search.target
         : undefined,
   }),
   component: NewExplorationPage,
@@ -49,13 +69,22 @@ function NewExplorationPage() {
   const requestId = search.request ?? null
   const [url, setUrl] = useState('')
   const [goal, setGoal] = useState('')
+  const [targetId, setTargetId] = useState(search.target ?? '')
   const [urlError, setUrlError] = useState<string | null>(null)
   const [goalError, setGoalError] = useState<string | null>(null)
+  const [targetError, setTargetError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [invalidated, setInvalidated] = useState(false)
   const seqRef = useRef(0)
   const attemptRef = useRef<{ body: string; key: string } | null>(null)
+  const targetsQuery = useQuery({
+    queryKey: ['browser-targets'],
+    queryFn: async () => unwrap(await api.GET('/api/v1/browser-targets')),
+  })
+  const targets = targetsQuery.data?.items ?? []
+  const hasTargets = targets.length > 0
+  const selectedTarget = targets.find((item) => item.id === targetId) ?? null
 
   const requestQuery = useQuery({
     queryKey: ['exploration-request', requestId],
@@ -87,15 +116,23 @@ function NewExplorationPage() {
     event.preventDefault()
     const parsed = parseHttpUrl(url)
     const trimmedGoal = goal.trim()
+    const nextTargetError = hasTargets && selectedTarget === null ? '请选择授权站点' : null
     const nextUrlError =
       !url.trim()
         ? '请填写探索网址'
         : parsed === null
           ? '网址必须是有效的 http 或 https 地址，且不能包含账号或密码'
-          : null
+          : selectedTarget !== null && !urlWithinEntry(parsed, selectedTarget.entry_url)
+            ? '网址必须位于所选站点的授权入口范围内'
+            : null
     const nextGoalError = trimmedGoal.length === 0 ? '请填写探索目标' : null
+    setTargetError(nextTargetError)
     setUrlError(nextUrlError)
     setGoalError(nextGoalError)
+    if (nextTargetError) {
+      document.getElementById('exploration-target')?.focus()
+      return
+    }
     if (nextUrlError) {
       document.getElementById('exploration-url')?.focus()
       return
@@ -114,6 +151,7 @@ function NewExplorationPage() {
         max_model_calls: 8,
         max_duration_ms: 120_000,
       },
+      ...(selectedTarget ? { target_id: selectedTarget.id } : {}),
     }
     const bodyJson = JSON.stringify(body)
     if (!attemptRef.current || attemptRef.current.body !== bodyJson) {
@@ -170,6 +208,38 @@ function NewExplorationPage() {
         <CardContent>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <FieldGroup className="grid gap-4">
+              {hasTargets && (
+                <Field data-invalid={targetError ? true : undefined}>
+                  <FieldLabel htmlFor="exploration-target">授权站点</FieldLabel>
+                  <NativeSelect
+                    id="exploration-target"
+                    className="w-full"
+                    value={targetId}
+                    aria-invalid={targetError ? true : undefined}
+                    onChange={(event) => {
+                      const nextId = event.target.value
+                      markEdited()
+                      setTargetId(nextId)
+                      setTargetError(null)
+                      setUrlError(null)
+                      const nextTarget = targets.find((item) => item.id === nextId)
+                      if (nextTarget) setUrl(nextTarget.entry_url)
+                    }}
+                  >
+                    <NativeSelectOption value="">请选择授权站点</NativeSelectOption>
+                    {targets.map((target) => (
+                      <NativeSelectOption key={target.id} value={target.id}>
+                        {target.name}（{target.login_mode === 'none' ? '免登录' : '手动登录'}）
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <FieldDescription>
+                    只能填写所选站点入口范围内的网址，不能扩大授权来源。
+                    {selectedTarget ? ` 授权入口：${selectedTarget.entry_url}` : ''}
+                  </FieldDescription>
+                  <FieldError>{targetError}</FieldError>
+                </Field>
+              )}
               <Field data-invalid={urlError ? true : undefined}>
                 <FieldLabel htmlFor="exploration-url">网址</FieldLabel>
                 <Input
@@ -263,6 +333,7 @@ function NewExplorationPage() {
                 {requestStatusMeta(current).label}
               </Badge>
               <Badge variant="outline">{explorationRequestFile(current)}</Badge>
+              {current.target_id && <Badge variant="outline">{current.target_id}</Badge>}
             </CardTitle>
             <CardDescription>
               请求只包含目标网址、目标、授权来源与预算上限，不含脚本或额外凭据。

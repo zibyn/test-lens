@@ -176,6 +176,7 @@ export async function startIsolatedPlatform({
   label = "verify",
   worker = false,
   prepare = null,
+  isolatedTestMode = true,
 } = {}) {
   const python = path.join(BACKEND_DIR, ".venv", "bin", "python");
   const alembic = path.join(BACKEND_DIR, ".venv", "bin", "alembic");
@@ -236,6 +237,7 @@ export async function startIsolatedPlatform({
           DATABASE_URL: tempUrl,
           REDIS_URL: redisUrl,
           LOG_LEVEL: "WARNING",
+          TEST_LENS_ISOLATED_TEST_MODE: isolatedTestMode ? "1" : "0",
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -280,6 +282,7 @@ export async function startIsolatedPlatform({
             REDIS_URL: redisUrl,
             TEST_LENS_WORKER_LOOP: "1",
             LOG_LEVEL: "WARNING",
+            TEST_LENS_ISOLATED_TEST_MODE: isolatedTestMode ? "1" : "0",
           },
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -298,6 +301,7 @@ export async function startIsolatedPlatform({
     }
     return {
       baseUrl,
+      databaseUrl: tempUrl,
       dbName,
       port,
       async stop() {

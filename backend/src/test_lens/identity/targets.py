@@ -1,0 +1,121 @@
+"""Static deployment configuration for authorized browser test targets."""
+
+from __future__ import annotations
+
+import json
+from typing import Literal
+from urllib.parse import urlsplit
+
+from pydantic import Field, field_validator, model_validator
+
+from test_lens.exploration.schemas import canonical_http_url, http_origin, http_url_origin
+from test_lens.identity.principal import Principal
+from test_lens.shared.schemas import IdStr, StrictModel
+
+
+class TargetConfigError(ValueError):
+    pass
+
+
+class TargetConfig(StrictModel):
+    id: IdStr
+    name: str = Field(min_length=1, max_length=200)
+    allowed_users: list[IdStr] = Field(default_factory=list, max_length=1000)
+    entry_url: str = Field(min_length=1, max_length=2048)
+    allowed_origins: list[str] = Field(default_factory=list, max_length=100)
+    dependency_origins: list[str] = Field(default_factory=list, max_length=100)
+    login_mode: Literal["none", "manual"] = "none"
+
+    @field_validator("entry_url")
+    @classmethod
+    def _entry(cls, value: str) -> str:
+        return canonical_http_url(value)
+
+    @field_validator("allowed_origins", "dependency_origins")
+    @classmethod
+    def _origins(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(http_origin(value) for value in values))
+
+    @model_validator(mode="after")
+    def _include_entry_origin(self) -> TargetConfig:
+        entry_origin = http_url_origin(self.entry_url)
+        if entry_origin not in self.allowed_origins:
+            self.allowed_origins.insert(0, entry_origin)
+        self.allowed_origins = list(dict.fromkeys(self.allowed_origins))
+        self.allowed_users = list(dict.fromkeys(self.allowed_users))
+        return self
+
+
+def parse_targets(raw: str | None) -> list[TargetConfig]:
+    if raw is None or not raw.strip():
+        return []
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise TargetConfigError("BROWSER_TARGETS 不是合法 JSON") from exc
+    if isinstance(data, dict) and set(data) == {"targets"}:
+        data = data["targets"]
+    if not isinstance(data, list):
+        raise TargetConfigError("BROWSER_TARGETS 必须是站点数组")
+    try:
+        targets = [TargetConfig.model_validate(item) for item in data]
+    except ValueError as exc:
+        raise TargetConfigError(f"BROWSER_TARGETS 配置无效: {exc}") from exc
+    ids = [target.id for target in targets]
+    if len(ids) != len(set(ids)):
+        raise TargetConfigError("BROWSER_TARGETS 包含重复的站点 ID")
+    return targets
+
+
+def url_within_entry(url: str, entry_url: str) -> bool:
+    entry_path = urlsplit(entry_url).path or "/"
+    url_path = urlsplit(canonical_http_url(url)).path or "/"
+    if entry_path == "/":
+        return True
+    if entry_path.endswith("/"):
+        return url_path.startswith(entry_path)
+    return url_path == entry_path or url_path.startswith(entry_path + "/")
+
+
+def target_allows_url(target: TargetConfig, url: str) -> bool:
+    return http_url_origin(url) in target.allowed_origins and url_within_entry(
+        url, target.entry_url
+    )
+
+
+def require_target_access(
+    principal: Principal, targets: list[TargetConfig], target_id: str
+) -> TargetConfig:
+    for target in targets:
+        if target.id == target_id and principal.user_id in target.allowed_users:
+            return target
+    raise PermissionError("站点未授权")
+
+
+def select_target(
+    principal: Principal,
+    targets: list[TargetConfig],
+    *,
+    url: str,
+    authorized_origins: list[str],
+    target_id: str | None,
+) -> TargetConfig | None:
+    if not targets:
+        if target_id is not None:
+            raise PermissionError("站点未授权")
+        return None
+    allowed = [target for target in targets if principal.user_id in target.allowed_users]
+    requested_origins = set(authorized_origins)
+    if target_id is not None:
+        for target in allowed:
+            if target.id == target_id:
+                if not target_allows_url(target, url) or not requested_origins.issubset(
+                    target.allowed_origins
+                ):
+                    raise PermissionError("站点未授权")
+                return target
+        raise PermissionError("站点未授权")
+    for target in allowed:
+        if target_allows_url(target, url) and requested_origins.issubset(target.allowed_origins):
+            return target
+    raise PermissionError("站点未授权")

@@ -8,6 +8,7 @@ dependencies = [
     "asyncpg>=0.32",
     "boto3>=1.45",
     "fastapi>=0.168",
+    "pwdlib[argon2]>=0.4.2",
     "pydantic-settings>=2.16",
     "redis>=8.2",
     "sqlalchemy[asyncio]>=2.1",
