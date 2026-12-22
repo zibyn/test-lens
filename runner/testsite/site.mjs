@@ -352,6 +352,8 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
   const writes = [];
   const inputs = [];
   const forms = [];
+  const resets = [];
+  const cleanups = [];
   const sessions = new Map();
   const modes = new Set(["normal", "abnormal", "missing", "slow", "watch"]);
   let currentHealthMode = healthMode;
@@ -376,12 +378,52 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
         writes: [...writes],
         inputs: [...inputs],
         forms: [...forms],
+        resets: [...resets],
+        cleanups: [...cleanups],
         total: requests.length,
       }));
       return;
     }
     const key = `${req.method} ${url.pathname}${url.search}`;
     requests.push(key);
+    if (req.method === "POST" && (url.pathname === "/reset" || url.pathname === "/cleanup")) {
+      let raw = "";
+      req.on("data", (chunk) => {
+        if (raw.length < 4096) raw += chunk.toString("utf8");
+      });
+      req.on("end", () => {
+        let parsed = null;
+        try {
+          parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+          parsed = null;
+        }
+        const datasetId =
+          parsed && typeof parsed === "object" && typeof parsed.dataset_id === "string"
+            ? parsed.dataset_id
+            : parsed && typeof parsed === "object" && typeof parsed.dataset === "string"
+              ? parsed.dataset
+              : null;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        if (!datasetId || datasetId.length > 200) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: "invalid dataset_id" }));
+          return;
+        }
+        const fail = url.searchParams.get("fail");
+        const status = fail ? Number.parseInt(fail, 10) || 500 : 200;
+        const ok = status >= 200 && status < 300;
+        const entry = { dataset_id: datasetId, ok, status };
+        (url.pathname === "/reset" ? resets : cleanups).push(entry);
+        res.statusCode = status;
+        res.end(
+          ok
+            ? JSON.stringify({ ok: true, dataset_id: datasetId })
+            : JSON.stringify({ ok: false, error: "SECRET-FAILURE-BODY" }),
+        );
+      });
+      return;
+    }
     if (url.pathname === "/live/input") {
       let body = "";
       req.on("data", (chunk) => {
@@ -555,6 +597,8 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     writes,
     inputs,
     forms,
+    resets,
+    cleanups,
     async close() {
       await new Promise((resolve) => {
         server.close(() => resolve());

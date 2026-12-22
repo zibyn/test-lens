@@ -806,4 +806,55 @@ test('探索请求和复核草稿', async (t) => {
     assert.deepEqual(caseSpec.steps[5].args, { path: '/async' })
     assert.deepEqual(caseSpec.steps[6].args, { testid: 'async-region' })
   })
+
+  await t.test('探索详情显示重置与清理记录及失败原因', async () => {
+    const hookRecord = await api.submitExploration(
+      {
+        url: root,
+        goal: '展示托管数据钩子结果',
+        stop_reason: 'EXECUTION_ERROR',
+        missing_evidence: ['测试数据重置失败: HTTP 500'],
+        steps: [
+          {
+            source: 'environment',
+            step: 1,
+            object: 'ds-ux-hooks-1',
+            observed_at_ms: Date.now(),
+            facts: {
+              action: 'reset',
+              target: 'ds-ux-hooks-1',
+              ok: false,
+              status: 500,
+              duration_ms: 12,
+              dataset_id: 'ds-ux-hooks-1',
+              detail: '测试数据重置失败: HTTP 500',
+            },
+            attachment_ref: null,
+            missing_reason: '测试数据重置失败: HTTP 500',
+          },
+          {
+            source: 'environment',
+            step: 2,
+            object: 'ds-ux-hooks-1',
+            observed_at_ms: Date.now() + 1,
+            facts: {
+              action: 'cleanup',
+              target: 'ds-ux-hooks-1',
+              ok: true,
+              status: 200,
+              duration_ms: 8,
+              dataset_id: 'ds-ux-hooks-1',
+            },
+            attachment_ref: null,
+            missing_reason: null,
+          },
+        ],
+      },
+      'ux-explore-hooks',
+    )
+    await page.goto(root + 'explorations/' + hookRecord.id)
+    await page.getByText('测试数据重置失败: HTTP 500').first().waitFor()
+    await page.getByText('清理测试数据成功').waitFor()
+    assert.ok((await page.getByText('数据集 ds-ux-hooks-1').count()) > 0)
+  })
 })

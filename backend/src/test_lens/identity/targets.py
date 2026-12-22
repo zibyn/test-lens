@@ -200,11 +200,25 @@ class TargetConfig(StrictModel):
     system_id: IdStr | None = None
     build_id: IdStr | None = None
     capture: CaptureConfig | None = None
+    reset_url: str | None = Field(default=None, max_length=2048)
+    cleanup_url: str | None = Field(default=None, max_length=2048)
 
     @field_validator("entry_url")
     @classmethod
     def _entry(cls, value: str) -> str:
         return canonical_http_url(value)
+
+    @field_validator("reset_url", "cleanup_url")
+    @classmethod
+    def _hook_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            return canonical_http_url(value)
+        except ValueError as exc:
+            raise ValueError(
+                "站点重置与清理地址必须是有效的 http 或 https 地址且不能包含账号密码"
+            ) from exc
 
     @field_validator("allowed_origins", "dependency_origins")
     @classmethod
@@ -225,6 +239,15 @@ class TargetConfig(StrictModel):
             self.login.hosted_policy(allowed)
         return self
 
+    @model_validator(mode="after")
+    def _validate_hooks(self) -> TargetConfig:
+        if (self.reset_url is None) != (self.cleanup_url is None):
+            raise ValueError("站点重置与清理地址必须同时配置或同时省略")
+        for label, url in (("重置", self.reset_url), ("清理", self.cleanup_url)):
+            if url is not None and http_url_origin(url) not in self.allowed_origins:
+                raise ValueError(f"站点{label}地址来源必须在站点授权来源内")
+        return self
+
     def hosted_policy(self) -> dict[str, object]:
         policy: dict[str, object] = {
             "entry_url": self.entry_url,
@@ -237,6 +260,9 @@ class TargetConfig(StrictModel):
         if self.login is not None:
             allowed = self.allowed_origins + self.dependency_origins
             policy["login"] = self.login.hosted_policy(allowed)
+        if self.reset_url is not None and self.cleanup_url is not None:
+            policy["reset_url"] = self.reset_url
+            policy["cleanup_url"] = self.cleanup_url
         return policy
 
     def policy_version(self) -> str:
@@ -258,6 +284,8 @@ class TargetConfig(StrictModel):
                 "build_id": self.build_id,
                 "denied_paths": ["/__admin", "/api/"],
                 "capture": self.capture.hosted_policy() if self.capture is not None else None,
+                "reset_url": self.reset_url,
+                "cleanup_url": self.cleanup_url,
             }
         )
 

@@ -282,7 +282,31 @@ const HOSTED_POLICY_KEYS = new Set([
   "deniedPaths",
   "capture",
   "login",
+  "reset_url",
+  "resetUrl",
+  "cleanup_url",
+  "cleanupUrl",
 ]);
+
+function normalizeHostedHooks(raw, allowedOrigins) {
+  const resetRaw = raw.reset_url ?? raw.resetUrl;
+  const cleanupRaw = raw.cleanup_url ?? raw.cleanupUrl;
+  if (resetRaw === undefined && cleanupRaw === undefined) {
+    return { resetUrl: null, cleanupUrl: null };
+  }
+  if (typeof resetRaw !== "string" || typeof cleanupRaw !== "string") {
+    throw new Error("重置与清理钩子必须同时提供 reset_url 和 cleanup_url");
+  }
+  const reset = parseHttpUrl(resetRaw);
+  const cleanup = parseHttpUrl(cleanupRaw);
+  if (!reset || !cleanup) {
+    throw new Error("重置与清理钩子必须是有效的 http/https 授权地址且不能包含账号密码");
+  }
+  if (!allowedOrigins.includes(reset.origin) || !allowedOrigins.includes(cleanup.origin)) {
+    throw new Error("重置与清理钩子来源必须在站点授权来源内");
+  }
+  return { resetUrl: reset.href, cleanupUrl: cleanup.href };
+}
 
 function normalizeSelectorList(raw, label, maxItems = 20) {
   if (raw === undefined || raw === null) return [];
@@ -670,6 +694,7 @@ export function normalizeHostedPolicy(raw) {
   const deniedPaths = normalizePathList(raw.denied_paths ?? raw.deniedPaths, ["/__admin", "/api/"]);
   const capture = normalizeCapturePolicy(raw.capture);
   const login = normalizeLoginPolicy(raw.login, allowedOrigins);
+  const hooks = normalizeHostedHooks(raw, allowedOrigins);
   return {
     entryUrl: entry.href,
     entryOrigin,
@@ -682,6 +707,7 @@ export function normalizeHostedPolicy(raw) {
     networkWriteRules: [],
     capture,
     login,
+    ...hooks,
     budget: { maxSteps: 1000, maxModelCalls: 0, maxDurationMs: 24 * 60 * 60 * 1000 },
   };
 }

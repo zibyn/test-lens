@@ -358,6 +358,31 @@ test("托管站点策略放行全部网络请求，动作仅接受结构化操�
   }
 });
 
+test("托管站点策略的重置与清理钩子必须成对、使用 http/https 且位于授权来源内", () => {
+  const base = { entry_url: `${origin}/`, allowed_origins: [origin] };
+  const valid = normalizeHostedPolicy({
+    ...base,
+    reset_url: `${origin}/reset`,
+    cleanup_url: `${origin}/cleanup`,
+  });
+  assert.equal(valid.resetUrl, `${origin}/reset`);
+  assert.equal(valid.cleanupUrl, `${origin}/cleanup`);
+  const none = normalizeHostedPolicy(base);
+  assert.equal(none.resetUrl, null);
+  assert.equal(none.cleanupUrl, null);
+  for (const invalid of [
+    { reset_url: `${origin}/reset` },
+    { cleanup_url: `${origin}/cleanup` },
+    { reset_url: "ftp://lens.test/reset", cleanup_url: `${origin}/cleanup` },
+    { reset_url: "http://user:pass@lens.test/reset", cleanup_url: `${origin}/cleanup` },
+    { reset_url: `${origin}/reset`, cleanup_url: "https://outside.test/cleanup" },
+  ]) {
+    assert.throws(() => normalizeHostedPolicy({ ...base, ...invalid }), {
+      message: /重置|清理|钩子/,
+    });
+  }
+});
+
 test("实际连接地址拒绝元数据和非法地址，端口由授权来源限定", () => {
   assert.equal(resolvedAddressAllowed("127.0.0.1"), true);
   assert.equal(resolvedAddressAllowed("10.0.0.5"), true);

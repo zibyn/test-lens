@@ -1866,6 +1866,27 @@ function describeBrowserOperation(operation: BrowserOperation): string {
       ]
       return parts.filter(Boolean).join(' ')
     }
+    case 'reset':
+    case 'cleanup': {
+      const label = kind === 'reset' ? '重置测试数据' : '清理测试数据'
+      const outcome =
+        operation.ok === true
+          ? '成功'
+          : `失败（${String(operation.code ?? 'ERROR')}）`
+      const dataset =
+        typeof operation.dataset_id === 'string' && operation.dataset_id
+          ? ` 数据集：${operation.dataset_id}`
+          : ''
+      const duration =
+        typeof operation.duration_ms === 'number'
+          ? ` 耗时：${operation.duration_ms}ms`
+          : ''
+      const detail =
+        typeof operation.detail === 'string' && operation.detail
+          ? ` 原因：${operation.detail}`
+          : ''
+      return `${label} ${outcome}${dataset}${duration}${detail}`.trim()
+    }
     case 'navigation':
       return `导航到 ${String(operation.url ?? '')}`
     case 'login_wait':

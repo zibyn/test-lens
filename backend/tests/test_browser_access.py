@@ -678,3 +678,66 @@ def test_hosted_login_policy_omits_optional_workspace() -> None:
     login = targets[0].hosted_policy()["login"]
     assert isinstance(login, dict)
     assert login.get("identity") == {"account_selector": "#account", "account": "alice"}
+
+
+def test_hosted_site_reset_cleanup_config() -> None:
+    import pytest
+
+    from test_lens.identity.targets import TargetConfigError, parse_targets
+
+    base = {
+        "id": "site-a",
+        "name": "站点甲",
+        "allowed_users": ["usr_alice"],
+        "entry_url": "https://example.org/",
+        "allowed_origins": ["https://example.org"],
+        "login_mode": "none",
+    }
+
+    def parse(**overrides: object):
+        return parse_targets(json.dumps([{**base, **overrides}]))[0]
+
+    plain = parse()
+    assert "reset_url" not in plain.hosted_policy()
+    assert "cleanup_url" not in plain.hosted_policy()
+
+    target = parse(
+        reset_url="https://example.org/reset",
+        cleanup_url="https://example.org/cleanup",
+    )
+    assert target.reset_url == "https://example.org/reset"
+    assert target.cleanup_url == "https://example.org/cleanup"
+    policy = target.hosted_policy()
+    assert policy["reset_url"] == "https://example.org/reset"
+    assert policy["cleanup_url"] == "https://example.org/cleanup"
+    assert target.policy_version() != plain.policy_version()
+    assert (
+        target.policy_version()
+        != parse(
+            reset_url="https://example.org/reset-v2",
+            cleanup_url="https://example.org/cleanup",
+        ).policy_version()
+    )
+
+    for invalid in [
+        {"reset_url": "https://example.org/reset"},
+        {"cleanup_url": "https://example.org/cleanup"},
+        {
+            "reset_url": "ftp://example.org/reset",
+            "cleanup_url": "https://example.org/cleanup",
+        },
+        {
+            "reset_url": "https://user:pass@example.org/reset",
+            "cleanup_url": "https://example.org/cleanup",
+        },
+        {
+            "reset_url": "https://outside.test/reset",
+            "cleanup_url": "https://example.org/cleanup",
+        },
+        {
+            "reset_url": "https://example.org/reset",
+            "cleanup_url": "https://outside.test/cleanup",
+        },
+    ]:
+        with pytest.raises(TargetConfigError):
+            parse(**invalid)

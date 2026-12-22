@@ -924,6 +924,8 @@ def _configure_site(
     *,
     site_origin: str,
     capture: dict[str, Any] | None = None,
+    reset_url: str | None = None,
+    cleanup_url: str | None = None,
 ) -> None:
     target: dict[str, Any] = {
         "id": "health",
@@ -936,6 +938,10 @@ def _configure_site(
     }
     if capture is not None:
         target["capture"] = capture
+    if reset_url is not None:
+        target["reset_url"] = reset_url
+    if cleanup_url is not None:
+        target["cleanup_url"] = cleanup_url
     monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
 
 
@@ -1065,6 +1071,163 @@ async def test_exploration_evidence_owner(
         },
     ]
     assert (await client.get("/api/v1/runs")).json()["total"] == 0
+
+
+async def test_hosted_exploration_reset_and_cleanup_hooks(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+        reset_url=f"{health_site.origin}/reset",
+        cleanup_url=f"{health_site.origin}/cleanup",
+    )
+    saved = await _save_request(
+        client,
+        "hosted-exploration-hooks-001",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    stats = health_site.stats()
+    assert len(stats["resets"]) == 1 and len(stats["cleanups"]) == 1
+    dataset_id = stats["resets"][0]["dataset_id"]
+    assert dataset_id and stats["cleanups"][0]["dataset_id"] == dataset_id
+    requests = stats["requests"]
+    reset_index = requests.index("POST /reset")
+    target_index = requests.index("GET /selftest")
+    cleanup_index = requests.index("POST /cleanup")
+    assert reset_index < target_index < cleanup_index
+    hook_steps = [step for step in exploration["steps"] if step["source"] == "environment"]
+    assert [(step["facts"]["action"], step["facts"]["ok"]) for step in hook_steps] == [
+        ("reset", True),
+        ("cleanup", True),
+    ]
+    assert all(step["facts"]["dataset_id"] == dataset_id for step in hook_steps)
+    assert all(step["facts"]["status"] == 200 for step in hook_steps)
+
+
+async def test_hosted_exploration_reset_failure_and_cleanup_failure(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+
+    async def run_once(
+        key: str, reset_url: str, cleanup_url: str
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        _configure_site(
+            monkeypatch,
+            site_origin=health_site.origin,
+            capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+            reset_url=reset_url,
+            cleanup_url=cleanup_url,
+        )
+        saved = await _save_request(
+            client,
+            key,
+            {
+                "url": f"{health_site.origin}/selftest",
+                "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+                "authorized_origins": [health_site.origin],
+                "target_id": "health",
+                "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration("explore-worker", now_ms())
+        assert lease is not None and lease.request_id == saved["id"]
+        await process_exploration_lease(lease)
+        detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert detail["status"] == "RESULT", detail
+        exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+        return detail, exploration, health_site.stats()
+
+    requests_before = len(health_site.stats()["requests"])
+    detail, exploration, stats = await run_once(
+        "hosted-hooks-reset-fail",
+        f"{health_site.origin}/reset?fail=500",
+        f"{health_site.origin}/cleanup",
+    )
+    assert detail["execution"]["stop_reason"] == "EXECUTION_ERROR"
+    assert detail["execution"]["stop_detail"] == "ENVIRONMENT_PREPARE_FAILED"
+    new_requests = stats["requests"][requests_before:]
+    assert new_requests[:2] == ["POST /reset?fail=500", "POST /cleanup"]
+    assert "GET /selftest" not in new_requests
+    reset_step = next(
+        step
+        for step in exploration["steps"]
+        if step["source"] == "environment" and step["facts"].get("action") == "reset"
+    )
+    assert reset_step["facts"]["ok"] is False
+    assert "HTTP 500" in reset_step["facts"]["detail"]
+    assert "测试数据重置失败" in " ".join(exploration["missing_evidence"])
+    assert "SECRET-FAILURE-BODY" not in json.dumps(exploration, ensure_ascii=False)
+
+    requests_before = len(health_site.stats()["requests"])
+    detail, exploration, stats = await run_once(
+        "hosted-hooks-cleanup-fail",
+        f"{health_site.origin}/reset",
+        f"{health_site.origin}/cleanup?fail=500",
+    )
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED"
+    new_requests = stats["requests"][requests_before:]
+    assert new_requests[0] == "POST /reset"
+    assert new_requests[-1] == "POST /cleanup?fail=500"
+    assert new_requests.index("GET /selftest") < new_requests.index("POST /cleanup?fail=500")
+    cleanup_step = next(
+        step
+        for step in exploration["steps"]
+        if step["source"] == "environment" and step["facts"].get("action") == "cleanup"
+    )
+    assert cleanup_step["facts"]["ok"] is False
+    assert "HTTP 500" in cleanup_step["facts"]["detail"]
+    assert any("清理失败" in note for note in exploration["missing_evidence"])
+    assert any(
+        step["source"] == "agent" and step["facts"].get("goal_reached") is True
+        for step in exploration["steps"]
+    )
+    assert "SECRET-FAILURE-BODY" not in json.dumps(exploration, ensure_ascii=False)
 
 
 async def test_hosted_exploration_fill_and_press_form(
@@ -1828,6 +1991,8 @@ async def test_cancel_running_worker_and_active_session(
             monkeypatch,
             site_origin=site.origin,
             capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+            reset_url=f"{site.origin}/reset",
+            cleanup_url=f"{site.origin}/cleanup",
         )
         release = threading.Event()
         calls = {"count": 0}
@@ -1904,6 +2069,15 @@ async def test_cancel_running_worker_and_active_session(
         assert exploration["stop_reason"] == "CANCELLED"
         assert any(step["source"] == "policy" for step in exploration["steps"])
         assert any("取消" in note for note in exploration["missing_evidence"])
+        hook_steps = [step for step in exploration["steps"] if step["source"] == "environment"]
+        assert [(step["facts"]["action"], step["facts"]["ok"]) for step in hook_steps] == [
+            ("reset", True),
+            ("cleanup", True),
+        ]
+        stats = site.stats()
+        assert stats["resets"][0]["dataset_id"] == stats["cleanups"][0]["dataset_id"]
+        assert stats["requests"][0] == "POST /reset"
+        assert stats["requests"][-1] == "POST /cleanup"
         owner = Principal(user_id="usr_tester", username="tester", kind="web")
         with pytest.raises(ApiError):
             await get_active_exploration_session_for_request(saved["id"], owner)

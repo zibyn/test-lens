@@ -24,7 +24,13 @@ from test_lens.browser_handoff import end_login, fetch_login, open_login_wait
 from test_lens.config import settings
 from test_lens.evaluation.results import evaluate, minimal_result
 from test_lens.execution import service as execution_service
-from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
+from test_lens.execution.adapters.browser import (
+    ExecutorClientError,
+    HostedExecutorClient,
+    call_site_hook,
+    hook_dataset_id,
+    target_hook_urls,
+)
 from test_lens.execution.heartbeat import heartbeat
 from test_lens.execution.models import RunModel, TrialModel
 from test_lens.execution.scheduler import (
@@ -288,6 +294,20 @@ class _LiveRunner:
         self.executor_lost = False
         self.db_lease_lost = False
         self.dispatched = False
+        self.trace_wanted = False
+        self.hooks: tuple[str, str] | None = None
+        self.dataset_id: str | None = None
+        self.reset_operation: dict[str, Any] | None = None
+        self.cleanup_operation: dict[str, Any] | None = None
+        self.reset_ok = False
+        self.cleanup_attempted = False
+        self.session_established = False
+        if self.environment["adapter"] == "browser":
+            frozen_target = run.manifest.get("target") if isinstance(run.manifest, dict) else None
+            if isinstance(frozen_target, dict):
+                self.hooks = target_hook_urls(frozen_target.get("policy"))
+            if self.hooks:
+                self.dataset_id = hook_dataset_id(self.lease.trial_id)
 
     def _send(self, msg_type: str, payload: dict[str, Any]) -> None:
         assert self.proc is not None and self.proc.stdin is not None
@@ -897,8 +917,58 @@ class _LiveRunner:
             evidence=list(self.evidence),
         )
 
+    def _hook_failed_outcome(self) -> TrialOutcome:
+        return TrialOutcome(
+            state="DONE",
+            verdict="UNKNOWN",
+            reason="ENVIRONMENT_PREPARE_FAILED",
+            result=minimal_result(),
+            attempt_state="COMPLETED",
+            error_code="ENVIRONMENT_PREPARE_FAILED",
+            evidence=list(self.evidence),
+        )
+
+    async def _finish_cleanup_hook(self) -> None:
+        if not self.hooks or not self.dataset_id or self.cleanup_attempted:
+            return
+        if not (self.reset_ok or self.session_established):
+            return
+        self.cleanup_attempted = True
+        _reset_url, cleanup_url = self.hooks
+        try:
+            result = await call_site_hook("cleanup", cleanup_url, self.dataset_id)
+        except Exception:  # noqa: BLE001 - cleanup must never hide the trial outcome
+            result = {
+                "ok": False,
+                "status": 0,
+                "duration_ms": 0,
+                "dataset_id": self.dataset_id,
+                "code": "CLEANUP_FAILED",
+                "detail": "清理失败: 未知原因",
+            }
+        self.cleanup_operation = {"kind": "cleanup", "at": now_ms(), **result}
+
+    def _should_upload_trace(self) -> bool:
+        if self.environment["adapter"] == "browser":
+            return self.dispatched
+        return self.trace_wanted
+
     async def run(self) -> tuple[TrialOutcome | None, bool]:
         """Run one live trial. Returns (outcome, dispatched)."""
+        outcome: TrialOutcome | None = None
+        dispatched = False
+        try:
+            outcome, dispatched = await self._run()
+        finally:
+            await self._finish_cleanup_hook()
+        if outcome is not None and self._should_upload_trace():
+            trace_artifact = await self._upload_trace()
+            if trace_artifact is not None:
+                outcome.artifacts.append(trace_artifact)
+                self.staged_keys.append(trace_artifact.object_key)
+        return outcome, dispatched
+
+    async def _run(self) -> tuple[TrialOutcome | None, bool]:
         target: dict[str, Any] | None = None
         if self.environment["adapter"] == "catalog":
             from test_lens.execution.adapters.catalog import catalog_target_for
@@ -979,6 +1049,7 @@ class _LiveRunner:
                 handshake_error = self._session_handshake_error(session)
                 if handshake_error is not None:
                     if isinstance(session, dict) and isinstance(session.get("session_id"), str):
+                        self.session_established = True
                         self.browser_session = {
                             "session_id": session["session_id"],
                             "task_id": self.target_task_id,
@@ -988,6 +1059,7 @@ class _LiveRunner:
                     await self._terminate()
                     return _outcome_before_dispatch(handshake_error), False
                 assert isinstance(session, dict)
+                self.session_established = True
                 self.browser_session = session
                 self.session_deadline_ms = session["deadline_ms"]
                 self.session_lease_until_ms = session["lease_until_ms"]
@@ -1014,6 +1086,17 @@ class _LiveRunner:
                     lease_until_ms=self.session_lease_until_ms,
                     created_ms=now_ms(),
                 )
+            if self.hooks and self.dataset_id is not None:
+                reset_url, _cleanup_url = self.hooks
+                reset_result = await call_site_hook("reset", reset_url, self.dataset_id)
+                self.reset_operation = {
+                    "kind": "reset",
+                    "at": now_ms(),
+                    **reset_result,
+                }
+                if not reset_result["ok"]:
+                    return self._hook_failed_outcome(), True
+                self.reset_ok = True
             try:
                 await self._send_and_drain("START", {})
             except _ProcessExited:
@@ -1393,11 +1476,7 @@ class _LiveRunner:
                     return self._executor_lost_outcome(), True
                 return None, True
 
-            trace_artifact = await self._upload_trace()
-            if trace_artifact is not None:
-                self.artifacts.append(trace_artifact)
-                self.staged_keys.append(trace_artifact.object_key)
-
+            self.trace_wanted = True
             if cancelled_mid:
                 return (
                     self._cancelled_outcome(
@@ -1474,12 +1553,23 @@ class _LiveRunner:
         self.trace_steps.append(trace)
 
     async def _upload_trace(self) -> PendingArtifact | None:
+        operations: list[dict[str, Any]] = []
+        if self.reset_operation is not None:
+            operations.append(self.reset_operation)
+        operations.extend(self.browser_operations)
+        if self.cleanup_operation is not None:
+            operations.append(self.cleanup_operation)
+        ordered_operations = [
+            {**entry, "seq": index}
+            for index, entry in enumerate(operations, start=1)
+            if isinstance(entry, dict)
+        ]
         trace = {
             "trial_id": self.lease.trial_id,
             "epoch": self.lease.epoch,
             "run_id": self.lease.run_id,
             "steps": self.trace_steps,
-            "operations": self.browser_operations,
+            "operations": ordered_operations,
         }
         body = canonical_json(trace).encode("utf-8")
         digest = hashlib.sha256(body).hexdigest()

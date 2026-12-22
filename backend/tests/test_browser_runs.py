@@ -228,6 +228,8 @@ def _configure_target(
     allowed_users: list[str] | None = None,
     system_id: str = "test-lens",
     build_id: str | None = None,
+    reset_url: str | None = None,
+    cleanup_url: str | None = None,
 ) -> None:
     target: dict[str, Any] = {
         "id": target_id,
@@ -241,6 +243,10 @@ def _configure_target(
     }
     if build_id is not None:
         target["build_id"] = build_id
+    if reset_url is not None:
+        target["reset_url"] = reset_url
+    if cleanup_url is not None:
+        target["cleanup_url"] = cleanup_url
     monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
 
 
@@ -322,6 +328,7 @@ async def test_live_browser_three_rows(
             ("expand", "OK"),
             ("status", "OK"),
         ]
+        assert not any(item.get("kind") in ("reset", "cleanup") for item in trace["operations"])
 
     runs = (await client.get("/api/v1/runs")).json()
     assert runs["total"] == 1
@@ -654,4 +661,53 @@ async def test_live_browser_policy_freeze_blocks_comparison(
     assert compared.status_code == 422, compared.text
     assert compared.json()["code"] == "BASIS_MISMATCH"
     assert "站点授权策略" in compared.json()["message"]
+    assert "target_policy_version" in compared.json()["message"]
+
+
+async def test_live_browser_hook_policy_freeze_blocks_comparison(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("normal")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset",
+        cleanup_url=f"{site.origin}/cleanup",
+    )
+    first = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"]),
+        headers={"Idempotency-Key": "browser-hook-freeze-first"},
+    )
+    assert first.status_code == 202, first.text
+    first_id = first.json()["id"]
+    await drain_run(first_id)
+
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset",
+        cleanup_url=f"{site.origin}/cleanup-v2",
+    )
+    second = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"]),
+        headers={"Idempotency-Key": "browser-hook-freeze-second"},
+    )
+    assert second.status_code == 202, second.text
+    second_id = second.json()["id"]
+    await drain_run(second_id)
+
+    compared = await client.post(
+        f"/api/v1/runs/{second_id}/comparisons",
+        json={"basis_run_id": first_id},
+    )
+    assert compared.status_code == 422, compared.text
+    assert compared.json()["code"] == "BASIS_MISMATCH"
     assert "target_policy_version" in compared.json()["message"]

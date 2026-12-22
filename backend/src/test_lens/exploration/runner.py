@@ -16,7 +16,12 @@ from pydantic import ValidationError
 
 from test_lens.browser_handoff import end_login, fetch_login, open_login_wait
 from test_lens.config import settings
-from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
+from test_lens.execution.adapters.browser import (
+    ExecutorClientError,
+    HostedExecutorClient,
+    call_site_hook,
+    hook_dataset_id,
+)
 from test_lens.exploration import model as model_client
 from test_lens.exploration.access import ExplorationAccessError, authorize_execution_target
 from test_lens.exploration.execution import (
@@ -217,6 +222,11 @@ class HostedExplorationRunner:
         self.executor_lost = False
         self.db_lease_lost = False
         self.deadline_reached = False
+        self.hooks: tuple[str, str] | None = None
+        self.dataset_id: str | None = None
+        self.reset_ok = False
+        self.cleanup_attempted = False
+        self.session_established = False
 
     def _login_supported(self) -> bool:
         return self.target is not None and self.target.login is not None
@@ -1338,7 +1348,73 @@ class HostedExplorationRunner:
             return self._cancelled_outcome()
         return None
 
+    def _record_hook(self, kind: str, result: dict[str, Any]) -> None:
+        step_no = len(self.evidence) + 1
+        dataset_id = str(result.get("dataset_id") or "")
+        facts: dict[str, Any] = {
+            "action": kind,
+            "target": dataset_id,
+            "ok": result.get("ok") is True,
+            "status": int(result.get("status") or 0),
+            "duration_ms": int(result.get("duration_ms") or 0),
+            "dataset_id": dataset_id,
+        }
+        detail = result.get("detail")
+        if isinstance(detail, str) and detail:
+            facts["detail"] = _clip(detail, 300)
+        missing_reason = None
+        if result.get("ok") is not True:
+            missing_reason = _bounded_reason(detail, "环境钩子失败")
+        try:
+            entry = Evidence.model_validate(
+                {
+                    "source": "environment",
+                    "step": step_no,
+                    "object": (dataset_id or kind)[:256],
+                    "observed_at_ms": now_ms(),
+                    "facts": facts,
+                    "attachment_ref": None,
+                    "missing_reason": missing_reason,
+                }
+            ).model_dump(mode="json")
+        except ValidationError:
+            return
+        self.evidence.append(entry)
+
+    async def _finish_cleanup_hook(self) -> None:
+        if not self.hooks or not self.dataset_id or self.cleanup_attempted:
+            return
+        if not (self.reset_ok or self.session_established):
+            return
+        self.cleanup_attempted = True
+        _reset_url, cleanup_url = self.hooks
+        try:
+            result = await call_site_hook("cleanup", cleanup_url, self.dataset_id)
+        except Exception:  # noqa: BLE001 - cleanup must not hide the exploration result
+            result = {
+                "ok": False,
+                "status": 0,
+                "duration_ms": 0,
+                "dataset_id": self.dataset_id,
+                "code": "CLEANUP_FAILED",
+                "detail": "清理失败: 未知原因",
+            }
+        self._record_hook("cleanup", result)
+        if result.get("ok") is not True:
+            self._add_missing(_bounded_reason(result.get("detail"), "清理失败"))
+
     async def run(self) -> ExplorationOutcome | None:
+        outcome: ExplorationOutcome | None = None
+        try:
+            outcome = await self._run()
+        finally:
+            await self._finish_cleanup_hook()
+        if outcome is not None:
+            outcome.steps = list(self.evidence)
+            outcome.missing_evidence = list(self.missing_evidence)
+        return outcome
+
+    async def _run(self) -> ExplorationOutcome | None:
         try:
             await self._require_permission()
         except _AccessDenied as exc:
@@ -1353,6 +1429,9 @@ class HostedExplorationRunner:
         self.deadline_ms = now_wall + min(self.max_duration_ms, 290_000)
         lease_until = min(now_wall + settings.lease_ms, self.deadline_ms)
         assert self.target is not None
+        if self.target.reset_url and self.target.cleanup_url:
+            self.hooks = (self.target.reset_url, self.target.cleanup_url)
+            self.dataset_id = hook_dataset_id(self.lease.request_id)
         policy = self.target.hosted_policy()
         try:
             prepared = await self._wait(
@@ -1384,6 +1463,7 @@ class HostedExplorationRunner:
                 _ExecutorFailure("PROTOCOL_ERROR", "浏览器执行器准备响应不匹配")
             )
         self.session_id = session_id
+        self.session_established = True
         self.seq = 0
         self.lease_until_ms = lease_until
         executor = prepared.get("executor")
@@ -1413,6 +1493,16 @@ class HostedExplorationRunner:
         self.session_row_opened = True
         self.start_monitor()
         try:
+            if self.hooks and self.dataset_id is not None:
+                reset_url, _cleanup_url = self.hooks
+                reset_result = await call_site_hook("reset", reset_url, self.dataset_id)
+                self._record_hook("reset", reset_result)
+                if reset_result.get("ok") is not True:
+                    self._add_missing(
+                        _bounded_reason(reset_result.get("detail"), "测试数据重置失败")
+                    )
+                    return self._outcome("EXECUTION_ERROR", "ENVIRONMENT_PREPARE_FAILED")
+                self.reset_ok = True
             outcome = await self._loop()
             return outcome
         finally:

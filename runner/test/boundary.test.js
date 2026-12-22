@@ -703,6 +703,37 @@ test("hosted_form_nth_disambiguation_and_sensitive_redaction", async (t) => {
   assert.equal(stopped.json.cleanup.temp_removed, true);
 });
 
+test("hosted_testsite_reset_cleanup_stats", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const post = async (path, body) => {
+    const response = await fetch(`${site.origin}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const reset = await post("/reset", { dataset_id: "ds-boundary-1" });
+  assert.equal(reset.status, 200, JSON.stringify(reset));
+  assert.deepEqual(reset.body, { ok: true, dataset_id: "ds-boundary-1" });
+  const cleanup = await post("/cleanup", { dataset_id: "ds-boundary-1" });
+  assert.equal(cleanup.status, 200, JSON.stringify(cleanup));
+  assert.deepEqual(cleanup.body, { ok: true, dataset_id: "ds-boundary-1" });
+  const failed = await post("/cleanup?fail=500", { dataset_id: "ds-boundary-1" });
+  assert.equal(failed.status, 500, JSON.stringify(failed));
+  assert.equal(failed.body.ok, false);
+  const stats = await (await fetch(`${site.origin}/__stats`)).json();
+  assert.deepEqual(stats.requests, ["POST /reset", "POST /cleanup", "POST /cleanup?fail=500"]);
+  assert.deepEqual(stats.resets, [
+    { dataset_id: "ds-boundary-1", ok: true, status: 200 },
+  ]);
+  assert.deepEqual(stats.cleanups, [
+    { dataset_id: "ds-boundary-1", ok: true, status: 200 },
+    { dataset_id: "ds-boundary-1", ok: false, status: 500 },
+  ]);
+});
+
 test("hosted_session_isolation", async (t) => {
   const origin = await listen(t, (req, res) => {
     const url = new URL(req.url, "http://site.invalid");
