@@ -27,6 +27,20 @@ export function redactText(value, maxLength = 2000) {
   return text;
 }
 
+export function redactSecrets(value, secrets = [], maxLength = 1200) {
+  let text = String(value ?? "");
+  for (const secret of secrets) {
+    if (typeof secret === "string" && secret.length > 0) {
+      text = text.split(secret).join("[redacted]");
+    }
+  }
+  text = text
+    .replace(/:\/\/[^:@/\s]+:[^@/\s]+@/g, "://[redacted]@")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(/\b(authorization|x-browser-executor-token)\s*[:=]\s*[^\s,;]+/gi, "$1: [redacted]");
+  return redactText(text, maxLength);
+}
+
 export function sanitizeUrlForEvidence(raw) {
   try {
     const url = new URL(raw);

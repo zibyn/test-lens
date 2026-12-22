@@ -1,4 +1,4 @@
-.PHONY: help install infra migrate dev-api dev-worker dev-web test test-ux lint typecheck openapi self-test verify-browser verify-decision up down logs
+.PHONY: help install infra migrate dev-api dev-worker dev-web test test-ux lint typecheck openapi self-test verify-browser verify-decision verify-browser-runtime up down logs
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -45,6 +45,9 @@ verify-browser: ## 自测、探索发布与复测、动作隔离和真实模型�
 
 verify-decision: ## 版本对比与 CI 退出码验收（独立进程检查 0/1/2、局部复测与不可比）
 	cd runner && node bin/verify-decision.js
+
+verify-browser-runtime: ## 在隔离 Compose 项目验收服务端浏览器（沙箱、打开/点击/读取与回收）
+	node runner/bin/verify-browser-runtime.js
 
 openapi: ## 导出 OpenAPI 并刷新前端类型
 	cd backend && uv run test-lens-openapi ../openapi.json

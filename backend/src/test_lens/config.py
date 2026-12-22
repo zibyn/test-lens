@@ -46,6 +46,18 @@ class Settings(BaseSettings):
     hosted_browser_enabled: bool = False
     test_lens_isolated_test_mode: bool = False
 
+    # private hosted browser executor (not exposed to target pages)
+    browser_executor_url: str = "http://127.0.0.1:8090"
+    browser_executor_token: str = ""
+    browser_executor_bind: str = "127.0.0.1"
+    browser_executor_port: int = 8090
+    browser_control_subnet: str = "172.30.240.0/24"
+    browser_egress_subnet: str = "172.30.241.0/24"
+    browser_executor_control_ip: str = "172.30.240.10"
+    browser_testsite_ip: str = "172.30.241.20"
+    browser_testsite_port: int = 18081
+    browser_verify_timeout_ms: int = 60_000
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

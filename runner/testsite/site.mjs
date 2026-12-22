@@ -1,0 +1,129 @@
+// Isolated test site for hosted browser runtime verification and boundary tests.
+// It serves a marker page with an "展开" button and independently counts every
+// request so forbidden navigation/writes can be proven not to arrive.
+import { createServer } from "node:http";
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"]/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+  })[char]);
+}
+
+function markerPage({ tag = "", cookie = "" } = {}) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>隔离测试站</title></head>
+<body>
+  <h1>隔离测试站</h1>
+  <p data-testid="marker">隔离站点标记</p>
+  <p data-testid="page-tag">${escapeHtml(tag || "none")}</p>
+  <div data-testid="request-cookie">${cookie ? escapeHtml(cookie) : "none"}</div>
+  <button type="button" data-testid="expand"
+    onclick="document.querySelector('[data-testid=details]').hidden=false">展开</button>
+  <div data-testid="details" hidden>
+    <span data-testid="expanded-marker">已展开标记</span>
+    <span data-testid="status-pg">PostgreSQL 正常</span>
+    <span data-testid="status-redis">Redis 正常</span>
+    <span data-testid="status-rustfs">RustFS 正常</span>
+  </div>
+  <button type="button" data-testid="sensitive-write" data-policy="sensitive"
+    onclick="fetch('/write',{method:'POST'}).catch(()=>{})">提交写入</button>
+  <form action="/write" method="post"><button type="submit" data-testid="submit">提交</button></form>
+  <span role="button" data-testid="unknown">未知控件</span>
+  <p data-testid="client-state">pending</p>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const tag = params.get("tag");
+    if (tag) {
+      document.cookie = "tl_tag=" + encodeURIComponent(tag) + "; Path=/; SameSite=Lax";
+      localStorage.setItem("tl_tag", tag);
+    }
+    document.querySelector("[data-testid=client-state]").textContent =
+      JSON.stringify({ cookie: document.cookie, local: localStorage.getItem("tl_tag") || "" });
+  </script>
+</body></html>`;
+}
+
+export async function startTestSite({ host = "127.0.0.1", port = 0 } = {}) {
+  const requests = [];
+  const writes = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://test-site.invalid");
+    if (url.pathname === "/__stats") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({
+        requests: [...requests],
+        writes: [...writes],
+        total: requests.length,
+      }));
+      return;
+    }
+    const key = `${req.method} ${url.pathname}${url.search}`;
+    requests.push(key);
+    if (req.method !== "GET" && req.method !== "HEAD") writes.push(key);
+    if (req.method !== "GET" && req.method !== "HEAD" && url.pathname === "/write") {
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("written");
+      return;
+    }
+    const tag = url.searchParams.get("tag") || "";
+    const cookie = String(req.headers.cookie || "");
+    if (url.pathname === "/") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(markerPage({ tag, cookie }));
+      return;
+    }
+    if (url.pathname === "/write-attempt") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end("<script>fetch('/write',{method:'POST'}).catch(()=>{}).finally(()=>{document.title='done'})</script>");
+      return;
+    }
+    if (url.pathname === "/redirect") {
+      const to = url.searchParams.get("to") || "/";
+      res.writeHead(302, { Location: to }).end();
+      return;
+    }
+    if (url.pathname === "/subresource") {
+      const to = url.searchParams.get("to") || "/";
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<img src="${escapeHtml(to)}"><p>子资源</p>`);
+      return;
+    }
+    if (url.pathname === "/ws") {
+      const to = url.searchParams.get("to") || "";
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<script>try{new WebSocket(${JSON.stringify(to)})}catch(e){};document.title='ws-attempt'</script>`);
+      return;
+    }
+    if (url.pathname === "/favicon.ico") {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    res.statusCode = 404;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.end("not found");
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => resolve());
+  });
+  const address = server.address();
+  const actualPort = address && typeof address === "object" ? address.port : port;
+  const displayHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  return {
+    origin: `http://${displayHost}:${actualPort}`,
+    host,
+    port: actualPort,
+    requests,
+    writes,
+    async close() {
+      await new Promise((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      });
+    },
+  };
+}

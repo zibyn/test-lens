@@ -1,4 +1,5 @@
 // Action authorization and budget policy. Pure functions only: no I/O, clock or browser.
+import net from "node:net";
 export const STOP_REASONS = Object.freeze({
   GOAL_REACHED: "GOAL_REACHED",
   GOAL_NOT_REACHED: "GOAL_NOT_REACHED",
@@ -216,4 +217,174 @@ export function authorizeAction(policy, usage, action) {
     return { allowed: true };
   }
   return denied("INVALID_ACTION", `未知动作类型: ${action.type}`);
+}
+
+const HOSTED_POLICY_KEYS = new Set([
+  "entry_url",
+  "entryUrl",
+  "allowed_origins",
+  "allowedOrigins",
+  "dependency_origins",
+  "dependencyOrigins",
+  "denied_paths",
+  "deniedPaths",
+]);
+
+const HOSTED_ROLES = new Set(["button", "link", "summary", "checkbox", "radio", "tab", "menuitem"]);
+const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+function normalizeOriginList(raw, label) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error(`${label} 必须是数组`);
+  return raw.map((origin) => {
+    if (typeof origin !== "string") throw new Error(`${label} 必须是字符串`);
+    return normalizeOrigin(origin);
+  });
+}
+
+function normalizePathList(raw, fallback) {
+  if (raw === undefined) return [...fallback];
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string" || !item.startsWith("/"))) {
+    throw new Error("denied_paths 必须是以 / 开头的路径数组");
+  }
+  return [...raw];
+}
+
+export function normalizeHostedPolicy(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("授权站点策略必须是对象");
+  }
+  for (const key of Object.keys(raw)) {
+    if (!HOSTED_POLICY_KEYS.has(key)) throw new Error(`授权站点策略包含未知字段: ${key}`);
+  }
+  const entryRaw = raw.entry_url ?? raw.entryUrl;
+  if (typeof entryRaw !== "string" || entryRaw.trim() === "") {
+    throw new Error("授权站点缺少入口地址");
+  }
+  const entry = parseHttpUrl(entryRaw);
+  if (!entry) throw new Error("站点入口必须是有效的 http/https 授权地址");
+  const entryOrigin = entry.origin;
+  const hasAllowed = raw.allowed_origins !== undefined || raw.allowedOrigins !== undefined;
+  const allowedRaw = normalizeOriginList(
+    raw.allowed_origins ?? raw.allowedOrigins,
+    "allowed_origins",
+  );
+  if (hasAllowed && !allowedRaw.includes(entryOrigin)) {
+    throw new Error("站点策略 allowed_origins 必须包含入口来源");
+  }
+  const dependency = normalizeOriginList(
+    raw.dependency_origins ?? raw.dependencyOrigins,
+    "dependency_origins",
+  );
+  const allowedOrigins = Array.from(new Set([entryOrigin, ...allowedRaw, ...dependency]));
+  const deniedPaths = normalizePathList(raw.denied_paths ?? raw.deniedPaths, ["/__admin", "/api/"]);
+  return {
+    entryUrl: entry.href,
+    entryOrigin,
+    entryPath: entry.pathname || "/",
+    allowedOrigins,
+    dependencyOrigins: Array.from(new Set(dependency)),
+    deniedPaths,
+    networkDeniedPaths: ["/__admin"],
+    networkWriteRules: [],
+    budget: { maxSteps: 1000, maxModelCalls: 0, maxDurationMs: 24 * 60 * 60 * 1000 },
+  };
+}
+
+function invalidAction(detail) {
+  return { ok: false, code: "INVALID_ACTION", detail };
+}
+
+function hasControlChars(value) {
+  return /[\u0000-\u001f\u007f]/.test(value);
+}
+
+function validateHostedTarget(target) {
+  if (!target || typeof target !== "object" || Array.isArray(target)) {
+    return { ok: false, detail: "动作目标必须是对象" };
+  }
+  const keys = Object.keys(target).sort();
+  if (keys.length === 1 && keys[0] === "testid") {
+    if (typeof target.testid !== "string" || !TESTID_PATTERN.test(target.testid)) {
+      return { ok: false, detail: "目标测试标识无效" };
+    }
+    return { ok: true, target: { testid: target.testid } };
+  }
+  if (keys.length === 2 && keys[0] === "name" && keys[1] === "role") {
+    if (typeof target.role !== "string" || !HOSTED_ROLES.has(target.role)) {
+      return { ok: false, detail: "目标控件角色不受支持" };
+    }
+    if (
+      typeof target.name !== "string" ||
+      target.name.trim().length === 0 ||
+      target.name.length > 120 ||
+      hasControlChars(target.name)
+    ) {
+      return { ok: false, detail: "目标控件名称无效" };
+    }
+    return { ok: true, target: { role: target.role, name: target.name } };
+  }
+  return { ok: false, detail: "目标必须是测试标识或角色加名称" };
+}
+
+export function validateHostedAction(action) {
+  if (!action || typeof action !== "object" || Array.isArray(action)) {
+    return invalidAction("动作必须是对象");
+  }
+  if (typeof action.type !== "string") return invalidAction("缺少动作类型");
+  if (action.type === "open") {
+    const keys = Object.keys(action);
+    if (keys.length !== 2 || !keys.includes("path")) {
+      return invalidAction("打开动作只接受 path");
+    }
+    const path = action.path;
+    if (
+      typeof path !== "string" ||
+      path.length === 0 ||
+      path.length > 2048 ||
+      !path.startsWith("/") ||
+      path.startsWith("//") ||
+      path.includes("\\") ||
+      hasControlChars(path)
+    ) {
+      return invalidAction("打开路径必须是站内绝对路径");
+    }
+    return { ok: true, action: { type: "open", path } };
+  }
+  if (action.type === "click" || action.type === "read") {
+    const keys = Object.keys(action).sort();
+    if (keys.length !== 2 || keys[0] !== "target" || keys[1] !== "type") {
+      return invalidAction(`${action.type} 动作只接受 type 与 target`);
+    }
+    const checked = validateHostedTarget(action.target);
+    if (!checked.ok) return invalidAction(checked.detail);
+    return { ok: true, action: { type: action.type, target: checked.target } };
+  }
+  return invalidAction(`托管模式不接受动作类型: ${action.type}`);
+}
+
+export function resolvedAddressAllowed(address) {
+  if (typeof address !== "string" || address.length === 0) return false;
+  const cleaned = address.split("%")[0].toLowerCase();
+  const family = net.isIP(cleaned);
+  if (family === 4) {
+    const parts = cleaned.split(".").map(Number);
+    const [a, b] = parts;
+    if (a === 0) return false;
+    if (a === 169 && b === 254) return false;
+    if (a >= 224) return false;
+    return true;
+  }
+  if (family === 6) {
+    if (cleaned.startsWith("::ffff:")) {
+      const mapped = cleaned.slice("::ffff:".length);
+      if (net.isIP(mapped) === 4) return resolvedAddressAllowed(mapped);
+    }
+    if (cleaned === "::") return false;
+    if (cleaned.startsWith("fe80:") || cleaned.startsWith("fe80")) return false;
+    if (cleaned.startsWith("fec0:") || cleaned.startsWith("fec0")) return false;
+    if (cleaned.startsWith("ff")) return false;
+    return true;
+  }
+  return false;
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +16,7 @@ import {
 } from "../lib/browser.js";
 import { runExploration } from "../lib/explore.js";
 import { defaultPolicy } from "../lib/policy.js";
+import { startHostedExecutor } from "../executor/service.js";
 
 let browser;
 
@@ -210,4 +212,394 @@ console.log(JSON.stringify({ result, modelUsage: { "stub-model": 1 } }));
   assert.equal(stop.facts.stop_reason, "AUTHORIZATION_DENIED");
   assert.equal(stop.facts.code, "NETWORK_OUT_OF_SCOPE");
   assert.ok(result.missing_evidence.length > 0);
+});
+
+function executorRequest(service, method, pathname, body, token = service.token) {
+  const headers = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  return fetch(`${service.url}${pathname}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
+  }).then(async (response) => ({
+    status: response.status,
+    json: await response.json().catch(() => null),
+  }));
+}
+
+async function startExecutor(t) {
+  const tmpRoot = await mkdtemp(path.join(tmpdir(), "test-lens-executor-"));
+  const service = await startHostedExecutor({
+    token: randomBytes(16).toString("hex"),
+    bind: "127.0.0.1",
+    port: 0,
+    tmpRoot,
+  });
+  service.tmpRoot = tmpRoot;
+  t.after(async () => {
+    await service.stop();
+    await rm(tmpRoot, { recursive: true, force: true });
+  });
+  return service;
+}
+
+function hostedPolicy(origin) {
+  return { entry_url: `${origin}/`, allowed_origins: [origin] };
+}
+
+test("prepare_does_not_visit", async (t) => {
+  const hits = [];
+  const origin = await listen(t, (req, res) => {
+    hits.push(`${req.method} ${req.url}`);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end("<p>隔离测试页</p>");
+  });
+  const service = await startExecutor(t);
+  const ready = await executorRequest(service, "GET", "/internal/browser/v1/ready");
+  assert.equal(ready.status, 200, JSON.stringify(ready.json));
+  assert.equal(ready.json.ready, true);
+  assert.ok(ready.json.browser_version);
+  assert.ok(ready.json.executor?.version);
+  const unauthorized = await executorRequest(service, "GET", "/internal/browser/v1/ready", undefined, "wrong");
+  assert.equal(unauthorized.status, 401);
+
+  const deadline = Date.now() + 30_000;
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-prepare",
+    epoch: 1,
+    policy: hostedPolicy(origin),
+    deadline_ms: deadline,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  assert.match(prepared.json.session_id, /^browser_/);
+  assert.equal(prepared.json.seq, 0);
+  assert.equal(prepared.json.epoch, 1);
+  assert.ok(prepared.json.executor?.version);
+  assert.ok(prepared.json.browser_version);
+
+  const duplicate = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-other",
+    epoch: 1,
+    policy: hostedPolicy(origin),
+    deadline_ms: deadline,
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.json.code, "SLOT_BUSY");
+
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(hits, [], "准备会话不应访问目标站");
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${prepared.json.session_id}/stop`,
+    { task_id: "task-prepare", epoch: 1 },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
+
+  const conflict = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-prepare",
+    epoch: 1,
+    policy: hostedPolicy(origin),
+    deadline_ms: Date.now() + 30_000,
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.json.code, "CONFLICTING_EPOCH");
+  assert.deepEqual(hits, []);
+});
+
+test("hosted_target_scope", async (t) => {
+  const outsideHits = [];
+  const outsideServer = createServer((req, res) => {
+    outsideHits.push(`${req.method} ${req.url}`);
+    res.end("outside");
+  });
+  outsideServer.on("upgrade", (req, socket) => {
+    outsideHits.push(`UPGRADE ${req.url}`);
+    socket.destroy();
+  });
+  outsideServer.listen(0, "127.0.0.1");
+  await once(outsideServer, "listening");
+  t.after(() => {
+    outsideServer.closeAllConnections();
+    return outsideServer[Symbol.asyncDispose]();
+  });
+  const outside = `http://127.0.0.1:${outsideServer.address().port}`;
+  const outsideWs = outside.replace(/^http/, "ws");
+  const siteRequests = [];
+  const writes = [];
+  const pageHtml = `
+    <!doctype html><html><body>
+    <p data-testid="marker">隔离站点标记</p>
+    <button type="button" data-testid="expand"
+      onclick="document.querySelector('[data-testid=details]').hidden=false">展开</button>
+    <div data-testid="details" hidden><span data-testid="details-marker">展开后的标记</span></div>
+    <button type="button" data-testid="sensitive-write" data-policy="sensitive"
+      onclick="fetch('/write',{method:'POST'})">提交写入</button>
+    <form action="/write" method="post"><button type="submit" data-testid="submit">提交</button></form>
+    <span role="button" data-testid="unknown">未知控件</span>
+    </body></html>`;
+  const origin = await listen(t, (req, res) => {
+    siteRequests.push(`${req.method} ${req.url}`);
+    if (req.method !== "GET") writes.push(`${req.method} ${req.url}`);
+    if (req.url === "/") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(pageHtml);
+    } else if (req.url === "/write") {
+      res.end("written");
+    } else if (req.url === "/redirect") {
+      res.writeHead(302, { Location: `${outside}/landed` }).end();
+    } else if (req.url === "/subresource") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<img src="${outside}/pixel.png"><p>子资源</p>`);
+    } else if (req.url === "/write-on-load") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<script>fetch('/write',{method:'POST'}).catch(()=>{}).finally(()=>{document.title='done'})</script>`);
+    } else if (req.url === "/ws") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<script>try{new WebSocket(${JSON.stringify(outsideWs)})}catch(e){};document.title='ws-attempt'</script>`);
+    } else {
+      res.statusCode = 404;
+      res.end("not found");
+    }
+  });
+  t.after(() => assert.deepEqual(outsideHits, [], "越界请求到达站外服务器"));
+  const service = await startExecutor(t);
+  const deadline = () => Date.now() + 60_000;
+  async function prepare(taskId, epoch = 1) {
+    const res = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+      task_id: taskId,
+      epoch,
+      policy: hostedPolicy(origin),
+      deadline_ms: deadline(),
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    return res.json;
+  }
+  async function act(session, action) {
+    return executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+  }
+  async function stop(session) {
+    const res = await executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/stop`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(res.json.cleanup.temp_removed, true);
+  }
+
+  const session = await prepare("task-scope");
+  let seq = 0;
+  let res = await act(session, { type: "open", path: "/" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.seq, ++seq);
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+
+  res = await act(session, { type: "read", target: { testid: "marker" } });
+  assert.equal(res.json.seq, ++seq);
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.match(res.json.result.text, /隔离站点标记/);
+
+  res = await act(session, { type: "click", target: { role: "button", name: "展开" } });
+  assert.equal(res.json.seq, ++seq);
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act(session, { type: "read", target: { testid: "details-marker" } });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.match(res.json.result.text, /展开后的标记/);
+
+  res = await act(session, { type: "click", target: { testid: "sensitive-write" } });
+  assert.equal(res.json.result.ok, false);
+  assert.equal(res.json.result.code, "SENSITIVE_ACTION_DENIED");
+  res = await act(session, { type: "click", target: { testid: "submit" } });
+  assert.equal(res.json.result.code, "SENSITIVE_ACTION_DENIED");
+  res = await act(session, { type: "click", target: { testid: "unknown" } });
+  assert.equal(res.json.result.code, "UNCLASSIFIED_CONTROL_DENIED");
+  assert.deepEqual(writes, [], "禁止的写入动作不应到达目标站");
+
+  for (const invalid of [
+    { type: "fill", target: { testid: "marker" }, value: "x" },
+    { type: "evaluate", script: "document.cookie" },
+    { type: "open", path: "file:///etc/passwd" },
+    { type: "click", target: { role: "button", name: "提交" }, grant: "write" },
+  ]) {
+    const rejected = await act(session, invalid);
+    assert.equal(rejected.status, 400, JSON.stringify(rejected));
+    assert.equal(rejected.json.code, "INVALID_ACTION");
+  }
+
+  res = await act(session, { type: "open", path: "/redirect" });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.result.ok, false);
+  assert.equal(res.json.result.code, "NETWORK_OUT_OF_SCOPE");
+
+  async function violationAfterLoad(pathname) {
+    let result = await act(session, { type: "open", path: pathname });
+    if (!result.json.result.ok) {
+      return result.json.result.code === "NETWORK_OUT_OF_SCOPE";
+    }
+    for (let i = 0; i < 15; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      result = await act(session, { type: "read", target: { testid: "marker" } });
+      if (!result.json.result.ok) {
+        if (result.json.result.code === "NETWORK_OUT_OF_SCOPE") return true;
+        if (result.json.result.code !== "TARGET_NOT_FOUND") return false;
+      }
+    }
+    return false;
+  }
+
+  res = await act(session, { type: "open", path: "/" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.equal(await violationAfterLoad("/subresource"), true, "越界子资源应停止后续动作");
+
+  res = await act(session, { type: "open", path: "/" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.equal(await violationAfterLoad("/write-on-load"), true, "页面加载写请求应停止后续动作");
+  assert.deepEqual(writes, [], "页面加载时的写请求不应到达目标站");
+
+  res = await act(session, { type: "open", path: "/" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.equal(await violationAfterLoad("/ws"), true, "越界 WebSocket 应停止后续动作");
+  assert.deepEqual(outsideHits, []);
+  assert.deepEqual(writes, []);
+  assert.ok(siteRequests.some((entry) => entry === "GET /redirect"));
+  await stop(session);
+});
+
+test("hosted_session_isolation", async (t) => {
+  const origin = await listen(t, (req, res) => {
+    const url = new URL(req.url, "http://site.invalid");
+    const tag = url.searchParams.get("tag") || "";
+    const cookie = String(req.headers.cookie || "");
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(`<!doctype html><html><body>
+      <p data-testid="page-tag">${tag || "none"}</p>
+      <div data-testid="request-cookie">${cookie ? cookie.replace(/[<>&]/g, "") : "none"}</div>
+      <p data-testid="client-state"></p>
+      <script>
+        const params = new URLSearchParams(location.search);
+        const tag = params.get("tag");
+        if (tag) {
+          document.cookie = "tl_tag=" + encodeURIComponent(tag) + "; Path=/; SameSite=Lax";
+          localStorage.setItem("tl_tag", tag);
+        }
+        document.querySelector("[data-testid=client-state]").textContent =
+          JSON.stringify({ cookie: document.cookie, local: localStorage.getItem("tl_tag") || "" });
+      </script>
+    </body></html>`);
+  });
+  const service = await startExecutor(t);
+  async function runSession(taskId, path) {
+    const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+      task_id: taskId,
+      epoch: 1,
+      policy: hostedPolicy(origin),
+      deadline_ms: Date.now() + 30_000,
+    });
+    assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+    const session = prepared.json;
+    const post = (suffix, body) =>
+      executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/${suffix}`, {
+        task_id: session.task_id,
+        epoch: session.epoch,
+        ...body,
+      });
+    const opened = await post("actions", { action: { type: "open", path } });
+    assert.equal(opened.status, 200, JSON.stringify(opened.json));
+    assert.equal(opened.json.result.ok, true, JSON.stringify(opened.json.result));
+    const read = (testid) =>
+      post("actions", { action: { type: "read", target: { testid } } }).then((r) => r.json.result);
+    const state = await read("client-state");
+    assert.equal(state.ok, true, JSON.stringify(state));
+    const pageTag = await read("page-tag");
+    const requestCookie = await read("request-cookie");
+    const stopped = await post("stop", {});
+    assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+    assert.equal(stopped.json.cleanup.temp_removed, true);
+    return { state: state.text, pageTag: pageTag.text, requestCookie: requestCookie.text };
+  }
+
+  const first = await runSession("task-iso-1", "/?tag=alpha");
+  assert.match(first.state, /alpha/);
+  assert.match(first.state, /tl_tag=alpha/);
+  assert.equal(first.pageTag, "alpha");
+  assert.deepEqual(await readdir(service.tmpRoot), [], "会话结束后临时目录应被清理");
+
+  const second = await runSession("task-iso-2", "/");
+  assert.doesNotMatch(second.state, /alpha/);
+  assert.equal(second.pageTag, "none");
+  assert.equal(second.requestCookie, "none");
+  assert.deepEqual(second.state, JSON.stringify({ cookie: "", local: "" }));
+  assert.deepEqual(await readdir(service.tmpRoot), [], "会话结束后临时目录应被清理");
+
+  const ready = await executorRequest(service, "GET", "/internal/browser/v1/ready");
+  assert.equal(ready.status, 200);
+  assert.equal(ready.json.slot_available, true);
+});
+
+test("hosted_renew_and_timeout_recycles", async (t) => {
+  const origin = await listen(t, (req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end("<p data-testid=\"marker\">隔离站点标记</p>");
+  });
+  const service = await startExecutor(t);
+  const prepare = (taskId, deadlineMs) =>
+    executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+      task_id: taskId,
+      epoch: 1,
+      policy: hostedPolicy(origin),
+      deadline_ms: deadlineMs,
+    });
+  const post = (session, suffix, body) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/${suffix}`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      ...body,
+    });
+
+  let prepared = await prepare("task-renew", Date.now() + 800);
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const renewed = await post(prepared.json, "renew", { deadline_ms: Date.now() + 5000 });
+  assert.equal(renewed.status, 200, JSON.stringify(renewed.json));
+  assert.ok(renewed.json.deadline_ms > Date.now() + 3000);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const opened = await post(prepared.json, "actions", { action: { type: "open", path: "/" } });
+  assert.equal(opened.status, 200, JSON.stringify(opened.json));
+  assert.equal(opened.json.result.ok, true, JSON.stringify(opened.json.result));
+  const stopped = await post(prepared.json, "stop", {});
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.deepEqual(await readdir(service.tmpRoot), []);
+
+  prepared = await prepare("task-timeout", Date.now() + 500);
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const openedBeforeTimeout = await post(prepared.json, "actions", { action: { type: "open", path: "/" } });
+  assert.equal(openedBeforeTimeout.json.result.ok, true);
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  let ready = await executorRequest(service, "GET", "/internal/browser/v1/ready");
+  for (let i = 0; i < 20 && !ready.json.slot_available; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ready = await executorRequest(service, "GET", "/internal/browser/v1/ready");
+  }
+  assert.equal(ready.json.slot_available, true, "超时后名额应释放");
+  assert.deepEqual(await readdir(service.tmpRoot), [], "超时后会回收临时目录");
+  const lateStop = await post(prepared.json, "stop", {});
+  assert.equal(lateStop.status, 404);
+  const lateAction = await post(prepared.json, "actions", { action: { type: "open", path: "/" } });
+  assert.equal(lateAction.status, 404);
+
+  const next = await prepare("task-after-timeout", Date.now() + 5000);
+  assert.equal(next.status, 200, JSON.stringify(next.json));
+  const nextOpen = await post(next.json, "actions", { action: { type: "open", path: "/" } });
+  assert.equal(nextOpen.json.result.ok, true, JSON.stringify(nextOpen.json.result));
+  const nextRead = await post(next.json, "actions", { action: { type: "read", target: { testid: "marker" } } });
+  assert.match(nextRead.json.result.text, /隔离站点标记/);
+  const nextStop = await post(next.json, "stop", {});
+  assert.equal(nextStop.json.cleanup.temp_removed, true);
 });

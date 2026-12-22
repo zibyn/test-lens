@@ -1,0 +1,510 @@
+// Private browser executor service protocol (only used between the trusted
+// backend/worker and this service; never exposed to target pages).
+//
+// Base path: /internal/browser/v1
+// Authentication: Authorization: Bearer <BROWSER_EXECUTOR_TOKEN> on every
+// request. The executor binds only to BROWSER_EXECUTOR_BIND (the private
+// control network address) and never maps a debugging port.
+//
+// Endpoints:
+//   GET  /ready
+//     -> 200 {ready:true, executor, browser_version, sandbox, slot_available}
+//     -> 503 {ready:false, reason}
+//     Readiness is true only after Chromium actually launched with its sandbox.
+//   POST /sessions/prepare
+//     body {task_id, epoch, policy:{entry_url, allowed_origins?,
+//           dependency_origins?, denied_paths?}, deadline_ms}
+//     -> 200 {session_id, task_id, epoch, seq:0, executor, browser_version,
+//             deadline_ms, started_at_ms}
+//     Reserves the single slot and starts a fresh browser process/context.
+//     It does not visit the target. Duplicate occupation -> 409 SLOT_BUSY;
+//     non-increasing epoch for the same task -> 409 CONFLICTING_EPOCH.
+//   POST /sessions/{session_id}/actions
+//     body {task_id, epoch, action:{type:"open",path} |
+//           {type:"click",target:{testid}|{role,name}} |
+//           {type:"read",target:{testid}|{role,name}}}
+//     -> 200 {session_id, task_id, epoch, seq, result:{ok, ...}}
+//   POST /sessions/{session_id}/renew
+//     body {task_id, epoch, deadline_ms}
+//     -> 200 {session_id, task_id, epoch, seq, deadline_ms}
+//   POST /sessions/{session_id}/stop
+//     body {task_id, epoch}
+//     -> 200 {session_id, task_id, epoch, stopped:true, seq,
+//             cleanup:{browser_closed, proxy_closed, temp_removed}}
+//     Deadline expiry reaps the session, closes the browser/proxy and removes
+//     temporary files without a stop request.
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  createIsolatedSession,
+  executeHostedAction,
+  launchChromium,
+  PLAYWRIGHT_VERSION,
+  stopSession,
+} from "../lib/browser.js";
+import { redactText } from "../lib/evidence.js";
+import { normalizeHostedPolicy, validateHostedAction } from "../lib/policy.js";
+
+const BASE_PATH = "/internal/browser/v1";
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_SESSION_MS = 300_000;
+const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+function sanitize(text, secrets = []) {
+  let value = redactText(String(text ?? ""), 600).replace(
+    /:\/\/[^:@/\s]+:[^@/\s]+@/g,
+    "://[redacted]@",
+  );
+  for (const secret of secrets) {
+    if (typeof secret === "string" && secret.length > 0) {
+      value = value.split(secret).join("[redacted]");
+    }
+  }
+  return value;
+}
+
+function sendJson(res, status, body) {
+  if (res.headersSent || res.writableEnded) return;
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error("请求体过大"), { statusCode: 413, code: "BODY_TOO_LARGE" }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (size === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          reject(Object.assign(new Error("请求体必须是 JSON 对象"), { statusCode: 400, code: "INVALID_JSON" }));
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        reject(Object.assign(new Error("请求体不是合法 JSON"), { statusCode: 400, code: "INVALID_JSON" }));
+      }
+    });
+    req.on("error", () => {
+      reject(Object.assign(new Error("读取请求失败"), { statusCode: 400, code: "INVALID_BODY" }));
+    });
+  });
+}
+
+function makeExecutorInfo(browserVersion) {
+  const version = `chromium ${browserVersion || "unknown"}`;
+  return {
+    name: "playwright",
+    version: `playwright ${PLAYWRIGHT_VERSION}`,
+    browser_version: version,
+    display: `playwright ${PLAYWRIGHT_VERSION} / ${version}`,
+    sandbox: true,
+  };
+}
+
+export async function startHostedExecutor({
+  token = process.env.BROWSER_EXECUTOR_TOKEN || "",
+  bind = process.env.BROWSER_EXECUTOR_BIND || "127.0.0.1",
+  port = Number(process.env.BROWSER_EXECUTOR_PORT || 0),
+  tmpRoot = process.env.BROWSER_EXECUTOR_TMP_DIR || path.join(os.tmpdir(), "test-lens-browser-executor"),
+} = {}) {
+  if (typeof token !== "string" || token.length === 0) {
+    throw new Error("缺少 BROWSER_EXECUTOR_TOKEN，拒绝启动私有浏览器执行器");
+  }
+  await mkdir(tmpRoot, { recursive: true });
+  let readyState = { ready: false, starting: true, reason: "尚未完成浏览器启动检查" };
+  let browserVersion = null;
+  let executor = makeExecutorInfo(null);
+  let activeSession = null;
+  let preparing = false;
+  const taskEpochs = new Map();
+  const secrets = [token];
+
+  async function preflight() {
+    const dir = await mkdtemp(path.join(tmpRoot, "preflight-"));
+    let browser = null;
+    try {
+      const launched = await launchChromium({ hosted: true, sessionDir: dir });
+      browser = launched.browser;
+      const page = await browser.newPage();
+      await page.setContent("<!doctype html><p>ready</p>");
+      const text = await page.textContent("p");
+      if (text !== "ready") throw new Error("浏览器启动检查页面内容不符");
+      browserVersion = browser.version();
+      executor = makeExecutorInfo(browserVersion);
+      await browser.close();
+      browser = null;
+      readyState = { ready: true, starting: false, reason: null };
+    } catch (error) {
+      readyState = {
+        ready: false,
+        starting: false,
+        reason: sanitize(error?.message || String(error), secrets),
+      };
+    } finally {
+      if (browser) await browser.close().catch(() => {});
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async function stopActive(session, reason) {
+    if (!session) return null;
+    if (session.stopping) return session.stopping;
+    session.stopping = (async () => {
+      if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
+      let proxyClosed = true;
+      if (session.session) {
+        try {
+          await stopSession(session.session);
+        } catch {
+          proxyClosed = false;
+        }
+      }
+      let browserClosed = true;
+      try {
+        if (session.browser) {
+          await session.browser.close();
+        }
+      } catch {
+        browserClosed = false;
+      }
+      let tempRemoved = false;
+      try {
+        await rm(session.dir, { recursive: true, force: true });
+        tempRemoved = !existsSync(session.dir);
+      } catch {
+        tempRemoved = false;
+      }
+      session.stopped = true;
+      session.stopReason = reason;
+      if (activeSession === session) activeSession = null;
+      return {
+        browser_closed: browserClosed,
+        proxy_closed: proxyClosed,
+        temp_removed: tempRemoved,
+        reason,
+      };
+    })();
+    return session.stopping;
+  }
+
+  function scheduleDeadline(session) {
+    if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
+    session.deadlineTimer = setTimeout(() => {
+      stopActive(session, "deadline").catch(() => {});
+    }, Math.max(0, session.deadlineMs - Date.now()));
+  }
+
+  async function handle(req, res, pathname) {
+    const header = req.headers.authorization || "";
+    const expected = `Bearer ${token}`;
+    const provided = Buffer.from(String(header));
+    const required = Buffer.from(expected);
+    const authorized =
+      provided.length === required.length && timingSafeEqual(provided, required);
+    if (!authorized) {
+      sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权的执行器请求" });
+      return;
+    }
+    if (req.method === "GET" && pathname === `${BASE_PATH}/ready`) {
+      if (!readyState.ready) {
+        sendJson(res, 503, {
+          ready: false,
+          starting: Boolean(readyState.starting),
+          reason: readyState.reason,
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ready: true,
+        executor,
+        browser_version: executor.browser_version,
+        sandbox: true,
+        slot_available: activeSession === null && !preparing,
+      });
+      return;
+    }
+    if (req.method === "POST" && pathname === `${BASE_PATH}/sessions/prepare`) {
+      if (!readyState.ready) {
+        sendJson(res, 503, {
+          ready: false,
+          code: "NOT_READY",
+          starting: Boolean(readyState.starting),
+          reason: readyState.reason,
+        });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.task_id !== "string" || !TASK_ID_PATTERN.test(body.task_id)) {
+        sendJson(res, 400, { code: "INVALID_TASK_ID", message: "任务编号无效" });
+        return;
+      }
+      if (!Number.isSafeInteger(body.epoch) || body.epoch < 1) {
+        sendJson(res, 400, { code: "INVALID_EPOCH", message: "执行代次无效" });
+        return;
+      }
+      let policy;
+      try {
+        policy = normalizeHostedPolicy(body.policy);
+      } catch (error) {
+        sendJson(res, 400, {
+          code: "INVALID_POLICY",
+          message: sanitize(error.message, secrets),
+        });
+        return;
+      }
+      const now = Date.now();
+      if (
+        !Number.isSafeInteger(body.deadline_ms) ||
+        body.deadline_ms <= now ||
+        body.deadline_ms > now + MAX_SESSION_MS
+      ) {
+        sendJson(res, 400, { code: "INVALID_DEADLINE", message: "截止时间无效或超出上限" });
+        return;
+      }
+      if (activeSession || preparing) {
+        sendJson(res, 409, { code: "SLOT_BUSY", message: "浏览器名额已被占用" });
+        return;
+      }
+      const lastEpoch = taskEpochs.get(body.task_id);
+      if (lastEpoch !== undefined && body.epoch <= lastEpoch) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "执行代次冲突" });
+        return;
+      }
+      preparing = true;
+      let sessionDir = null;
+      let browser = null;
+      try {
+        sessionDir = await mkdtemp(path.join(tmpRoot, "session-"));
+        const launched = await launchChromium({ hosted: true, sessionDir });
+        browser = launched.browser;
+        if (!browserVersion) browserVersion = browser.version();
+        const isolated = await createIsolatedSession(browser, policy, { hosted: true });
+        const sessionId = `browser_${randomBytes(12).toString("hex")}`;
+        const session = {
+          id: sessionId,
+          taskId: body.task_id,
+          epoch: body.epoch,
+          policy,
+          deadlineMs: body.deadline_ms,
+          seq: 0,
+          browser,
+          session: isolated,
+          dir: sessionDir,
+          usage: { steps: 0, modelCalls: 0, elapsedMs: 0 },
+          startedMs: now,
+          deadlineTimer: null,
+          stopping: null,
+          stopped: false,
+        };
+        scheduleDeadline(session);
+        activeSession = session;
+        taskEpochs.set(body.task_id, body.epoch);
+        preparing = false;
+        sendJson(res, 200, {
+          session_id: sessionId,
+          task_id: body.task_id,
+          epoch: body.epoch,
+          seq: 0,
+          executor,
+          browser_version: executor.browser_version,
+          deadline_ms: session.deadlineMs,
+          started_at_ms: session.startedMs,
+        });
+      } catch (error) {
+        preparing = false;
+        if (browser) await browser.close().catch(() => {});
+        if (sessionDir) await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
+        sendJson(res, 503, {
+          code: "BROWSER_UNAVAILABLE",
+          message: sanitize(error?.message || String(error), secrets),
+        });
+      }
+      return;
+    }
+    const actionMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/actions$/);
+    if (req.method === "POST" && actionMatch) {
+      const body = await readJsonBody(req);
+      const session = activeSession;
+      if (!session || session.id !== actionMatch[1] || session.stopped) {
+        sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
+        return;
+      }
+      if (session.taskId !== body.task_id || session.epoch !== body.epoch) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "任务或代次冲突" });
+        return;
+      }
+      if (session.stopping) {
+        sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+        return;
+      }
+      if (Date.now() >= session.deadlineMs) {
+        await stopActive(session, "deadline");
+        sendJson(res, 410, { code: "SESSION_EXPIRED", message: "会话已到达截止时间" });
+        return;
+      }
+      const checked = validateHostedAction(body.action);
+      if (!checked.ok) {
+        sendJson(res, 400, { code: "INVALID_ACTION", message: checked.detail });
+        return;
+      }
+      session.seq += 1;
+      session.usage.elapsedMs = Date.now() - session.startedMs;
+      let result;
+      try {
+        result = await executeHostedAction(session.session, session.policy, session.usage, checked.action);
+      } catch (error) {
+        result = {
+          ok: false,
+          stop_reason: "EXECUTION_ERROR",
+          code: "ACTION_FAILED",
+          detail: sanitize(error?.message || String(error), secrets),
+          durationMs: 0,
+        };
+      }
+      sendJson(res, 200, {
+        session_id: session.id,
+        task_id: session.taskId,
+        epoch: session.epoch,
+        seq: session.seq,
+        result,
+      });
+      return;
+    }
+    const renewMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/renew$/);
+    if (req.method === "POST" && renewMatch) {
+      const body = await readJsonBody(req);
+      const session = activeSession;
+      if (!session || session.id !== renewMatch[1] || session.stopped) {
+        sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
+        return;
+      }
+      if (session.taskId !== body.task_id || session.epoch !== body.epoch) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "任务或代次冲突" });
+        return;
+      }
+      if (session.stopping) {
+        sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+        return;
+      }
+      const now = Date.now();
+      if (Date.now() >= session.deadlineMs) {
+        await stopActive(session, "deadline");
+        sendJson(res, 410, { code: "SESSION_EXPIRED", message: "会话已到达截止时间" });
+        return;
+      }
+      if (
+        !Number.isSafeInteger(body.deadline_ms) ||
+        body.deadline_ms <= now ||
+        body.deadline_ms > now + MAX_SESSION_MS
+      ) {
+        sendJson(res, 400, { code: "INVALID_DEADLINE", message: "截止时间无效或超出上限" });
+        return;
+      }
+      session.deadlineMs = body.deadline_ms;
+      scheduleDeadline(session);
+      sendJson(res, 200, {
+        session_id: session.id,
+        task_id: session.taskId,
+        epoch: session.epoch,
+        seq: session.seq,
+        deadline_ms: session.deadlineMs,
+      });
+      return;
+    }
+    const stopMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/stop$/);
+    if (req.method === "POST" && stopMatch) {
+      const body = await readJsonBody(req);
+      const session = activeSession;
+      if (!session || session.id !== stopMatch[1] || session.stopped) {
+        sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
+        return;
+      }
+      if (session.taskId !== body.task_id || session.epoch !== body.epoch) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "任务或代次冲突" });
+        return;
+      }
+      const cleanup = await stopActive(session, "stopped");
+      sendJson(res, 200, {
+        session_id: session.id,
+        task_id: session.taskId,
+        epoch: session.epoch,
+        stopped: true,
+        seq: session.seq,
+        cleanup,
+      });
+      return;
+    }
+    sendJson(res, 404, { code: "NOT_FOUND", message: "未知的执行器接口" });
+  }
+
+  const server = http.createServer((req, res) => {
+    let pathname = null;
+    try {
+      pathname = new URL(req.url || "/", "http://executor.invalid").pathname;
+    } catch {
+      pathname = null;
+    }
+    handle(req, res, pathname).catch((error) => {
+      const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+      const code = typeof error?.code === "string" ? error.code : "EXECUTOR_ERROR";
+      sendJson(res, status, {
+        code,
+        message: sanitize(error?.message || "执行器内部错误", secrets),
+      });
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, bind, () => resolve());
+  });
+  await preflight();
+  const address = server.address();
+  const actualPort = address && typeof address === "object" ? address.port : port;
+  const hostForUrl = bind === "0.0.0.0" || bind === "::" ? "127.0.0.1" : bind;
+  const reaper = setInterval(() => {
+    const session = activeSession;
+    if (session && !session.stopped && Date.now() >= session.deadlineMs) {
+      stopActive(session, "deadline").catch(() => {});
+    }
+  }, 100);
+  reaper.unref?.();
+
+  return {
+    url: `http://${hostForUrl}:${actualPort}`,
+    port: actualPort,
+    token,
+    readyState: () => readyState,
+    async stop() {
+      clearInterval(reaper);
+      if (activeSession) await stopActive(activeSession, "shutdown").catch(() => {});
+      const closed = new Promise((resolve) => server.close(() => resolve()));
+      server.closeAllConnections?.();
+      await closed;
+    },
+  };
+}

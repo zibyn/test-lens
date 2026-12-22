@@ -31,6 +31,8 @@ x-backend-env: &backend-env
   BROWSER_TARGETS: '${BROWSER_TARGETS:-}'
   HOSTED_BROWSER_ENABLED: ${HOSTED_BROWSER_ENABLED:-false}
   TEST_LENS_ISOLATED_TEST_MODE: ${TEST_LENS_ISOLATED_TEST_MODE:-0}
+  BROWSER_EXECUTOR_URL: http://browser-executor:${BROWSER_EXECUTOR_PORT:-8090}
+  BROWSER_EXECUTOR_TOKEN: '${BROWSER_EXECUTOR_TOKEN:-}'
 
 services:
   postgres:
@@ -91,6 +93,9 @@ services:
       - alembic upgrade head && uvicorn test_lens.main:app --host 0.0.0.0 --port 8000
     ports:
       - "${API_PORT:-8010}:8000"
+    networks:
+      - default
+      - browser-control
     depends_on:
       postgres:
         condition: service_healthy
@@ -113,10 +118,111 @@ services:
       <<: *backend-env
       TEST_LENS_WORKER_LOOP: "1"
     command: ["taskiq", "worker", "test_lens.tasks:broker", "--workers", "1"]
+    networks:
+      - default
+      - browser-control
     depends_on:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
+  browser-executor:
+    <<: *logging
+    build:
+      context: ./runner
+      dockerfile: executor/Dockerfile
+      target: executor
+    # Private control protocol only; never map a port or expose CDP to the host.
+    environment:
+      BROWSER_EXECUTOR_TOKEN: '${BROWSER_EXECUTOR_TOKEN:-}'
+      BROWSER_EXECUTOR_BIND: ${BROWSER_EXECUTOR_CONTROL_IP:-172.30.240.10}
+      BROWSER_EXECUTOR_PORT: ${BROWSER_EXECUTOR_PORT:-8090}
+    user: "10001:10001"
+    read_only: true
+    init: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      # Chromium's user-namespace sandbox needs unprivileged user namespaces;
+      # the default Docker seccomp profile blocks them. Never replace this with
+      # --no-sandbox / chromiumSandbox:false: without sandbox the executor
+      # stays not-ready and verification fails.
+      - seccomp=unconfined
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 1.0
+    networks:
+      browser-control:
+        ipv4_address: ${BROWSER_EXECUTOR_CONTROL_IP:-172.30.240.10}
+      browser-egress: {}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://'+process.env.BROWSER_EXECUTOR_BIND+':'+process.env.BROWSER_EXECUTOR_PORT+'/internal/browser/v1/ready',{headers:{Authorization:'Bearer '+process.env.BROWSER_EXECUTOR_TOKEN}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  browser-testsite:
+    <<: *logging
+    profiles: ["verify-browser"]
+    build:
+      context: ./runner
+      dockerfile: executor/Dockerfile
+      target: testsite
+    environment:
+      BROWSER_TESTSITE_HOST: 0.0.0.0
+      BROWSER_TESTSITE_PORT: "8081"
+    ports:
+      - "127.0.0.1:${BROWSER_TESTSITE_PORT:-18081}:8081"
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      browser-egress:
+        ipv4_address: ${BROWSER_TESTSITE_IP:-172.30.241.20}
+    restart: unless-stopped
+
+  browser-verify:
+    <<: *logging
+    profiles: ["verify-browser"]
+    build:
+      context: ./runner
+      dockerfile: executor/Dockerfile
+      target: selfcheck
+    environment:
+      BROWSER_EXECUTOR_URL: http://${BROWSER_EXECUTOR_CONTROL_IP:-172.30.240.10}:${BROWSER_EXECUTOR_PORT:-8090}
+      BROWSER_EXECUTOR_TOKEN: '${BROWSER_EXECUTOR_TOKEN:-}'
+      BROWSER_TESTSITE_URL: http://browser-testsite:8081/
+      BROWSER_VERIFY_TIMEOUT_MS: ${BROWSER_VERIFY_TIMEOUT_MS:-60000}
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - browser-control
+      - browser-egress
+    depends_on:
+      browser-executor:
+        condition: service_started
+      browser-testsite:
+        condition: service_started
 
   frontend:
     <<: *logging
@@ -127,6 +233,20 @@ services:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
+networks:
+  # Private control network: trusted backend/worker and executor only.
+  browser-control:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${BROWSER_CONTROL_SUBNET:-172.30.240.0/24}
+  # Target egress network: executor and authorized targets only; isolated from
+  # the application's default network and from browser-control.
+  browser-egress:
+    ipam:
+      config:
+        - subnet: ${BROWSER_EGRESS_SUBNET:-172.30.241.0/24}
 
 volumes:
   postgres-data:
