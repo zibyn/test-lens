@@ -269,10 +269,11 @@ def _configure_target(
     allowed_users: list[str] | None = None,
     system_id: str = "test-lens",
     build_id: str | None = None,
+    name: str = "见微健康检查",
 ) -> None:
     target: dict[str, Any] = {
         "id": "health",
-        "name": "见微健康检查",
+        "name": name,
         "allowed_users": allowed_users or ["usr_tester"],
         "entry_url": f"{site_origin}/selftest",
         "allowed_origins": [site_origin],
@@ -474,6 +475,79 @@ async def _expect_closed(ws: Any, timeout: float = 4.0) -> Any:
         except ConnectionClosed as exc:
             return exc
     raise AssertionError("连接未在限定时间内关闭")
+
+
+async def test_revoked_run_browser_session_reference_rejected(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("watch")
+    started = await _start_active_trial(client, monkeypatch, site=site, key="stream-revoke-ref-01")
+    try:
+        ref = await client.get(f"/api/v1/runs/{started['run_id']}/browser-session")
+        assert ref.status_code == 200, ref.text
+        _configure_target(
+            monkeypatch,
+            site_origin=site.origin,
+            allowed_users=["usr_other"],
+            build_id=started["build_id"],
+        )
+        revoked = await client.get(f"/api/v1/runs/{started['run_id']}/browser-session")
+        assert revoked.status_code == 404, revoked.text
+    finally:
+        await _cancel_trial(client, started["run_id"], started["task"])
+
+
+async def test_unrelated_target_change_keeps_stream(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    site = target_sites("watch")
+    started = await _start_active_trial(client, monkeypatch, site=site, key="stream-unrelated-01")
+    _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+    url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{started['active'].session_id}/stream"
+    headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+    try:
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda message, _all: message.get("type") == "frame", 6)
+            # 改站点名称或增加其他授权用户不应中断正在执行的画面。
+            _configure_target(
+                monkeypatch,
+                site_origin=site.origin,
+                allowed_users=["usr_tester", "usr_other"],
+                build_id=started["build_id"],
+                name="见微健康检查（更名）",
+            )
+            await asyncio.sleep(0.8)
+            deadline = time.monotonic() + 0.7
+            while time.monotonic() < deadline:
+                try:
+                    raw = await asyncio.wait_for(
+                        ws.recv(), timeout=max(0.05, deadline - time.monotonic())
+                    )
+                except TimeoutError:
+                    break
+                message = json.loads(raw)
+                assert message.get("type") != "error", message
+            assert not started["task"].done(), "站点无关配置变化不应终止任务"
+            # 撤销发起人授权仍须关闭画面。
+            _configure_target(
+                monkeypatch,
+                site_origin=site.origin,
+                allowed_users=["usr_other"],
+                build_id=started["build_id"],
+            )
+            closed = await _expect_closed(ws, timeout=4)
+            assert closed.rcvd is not None
+            assert closed.rcvd.code in (4404, 1008)
+    finally:
+        await _cancel_trial(client, started["run_id"], started["task"])
 
 
 async def test_logout_closes_stream(

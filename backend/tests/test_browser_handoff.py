@@ -428,6 +428,61 @@ async def _login_web(client_factory: Any, username: str, password: str) -> tuple
     return http, cookie
 
 
+def _second_login_suite(tag: str) -> dict[str, Any]:
+    return {
+        "name": "两次登录核对标记",
+        "goal": "同一标签页两次遇到登录页并分别接管后核对应用标记。",
+        "execution_binding": "steps",
+        "cases": [
+            {
+                "id": "login",
+                "name": "两次登录流程",
+                "rows": [
+                    {
+                        "id": "flow",
+                        "values": {
+                            "path": f"/login?tag={tag}",
+                            "expected": "应用标记",
+                        },
+                    }
+                ],
+                "steps": [
+                    {
+                        "id": "open1",
+                        "uses": "browser.open@1",
+                        "role": "reader",
+                        "args": {"path": {"$": "row.path"}},
+                        "timeout_ms": 30000,
+                    },
+                    {
+                        "id": "open2",
+                        "uses": "browser.open@1",
+                        "role": "reader",
+                        "args": {"path": {"$": "row.path"}},
+                        "timeout_ms": 30000,
+                    },
+                    {
+                        "id": "marker",
+                        "uses": "browser.read@1",
+                        "role": "reader",
+                        "args": {"testid": "app-marker"},
+                        "timeout_ms": 15000,
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": "marker_text",
+                        "actual": "facts.marker.text",
+                        "op": "eq",
+                        "expected": {"$": "row.expected"},
+                        "block": True,
+                    },
+                ],
+            }
+        ],
+    }
+
+
 async def _seed_login_run(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -436,13 +491,14 @@ async def _seed_login_run(
     tag: str,
     account: str = "alice",
     workspace: str = "测试空间",
+    spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
     await create_environment(
         client, "browser-login", "登录浏览器", "browser", {"target_id": "login-site"}
     )
-    await save_suite(client, "login-check", _suite(tag))
+    await save_suite(client, "login-check", spec if spec is not None else _suite(tag))
     monkeypatch.setattr(
         settings,
         "browser_targets",
@@ -454,11 +510,16 @@ async def _seed_login_run(
 
 
 async def _wait_active_session(
-    client: AsyncClient, run_id: str, timeout: float = 15
+    client: AsyncClient,
+    run_id: str,
+    timeout: float = 15,
+    task: asyncio.Task[Any] | None = None,
 ) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     last: Any = None
     while time.monotonic() < deadline:
+        if task is not None and task.done():
+            raise AssertionError(f"任务在进入等待登录前已结束: {last}")
         response = await client.get(f"/api/v1/runs/{run_id}/browser-session")
         if response.status_code == 200:
             data = response.json()
@@ -479,9 +540,10 @@ async def _start_run(
     tag: str,
     key: str,
     build_id: str | None = None,
+    spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if build_id is None:
-        build = await _seed_login_run(client, monkeypatch, site_origin, tag=tag)
+        build = await _seed_login_run(client, monkeypatch, site_origin, tag=tag, spec=spec)
         build_id = build["id"]
     created = await client.post(
         "/api/v1/runs",
@@ -662,6 +724,70 @@ async def test_single_controller(
         await _cancel_run(client, started["run_id"], started["task"])
 
 
+async def test_second_login_wait_takeover(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    tag = f"tab-{secrets.token_hex(4)}"
+    started = await _start_run(
+        client,
+        monkeypatch,
+        site.origin,
+        tag=tag,
+        key="handoff-second-01",
+        spec=_second_login_suite(tag),
+    )
+    _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+    session_id = started["session"]["session_id"]
+    url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{session_id}/stream"
+    headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+    try:
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await ws.send(json.dumps({"type": "control_request"}))
+            first = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert first[-1]["type"] == "control_granted", first[-1]
+            await _type_login(ws, username="alice", password="alice-password-1")
+            await ws.send(json.dumps({"type": "control_handoff"}))
+            handed = await _receive_until(
+                ws,
+                lambda m, _all: m.get("type") in ("control_handed_off", "error"),
+                10,
+            )
+            assert handed[-1]["type"] == "control_handed_off", handed[-1]
+
+            # 同一浏览器会话再次进入登录页时必须重新等待并允许再次接管。
+            second = await _wait_active_session(client, started["run_id"], task=started["task"])
+            assert second["login"]["state"] == "waiting"
+            await ws.send(json.dumps({"type": "control_request"}))
+            granted = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert granted[-1]["type"] == "control_granted", granted[-1]
+            await _type_login(ws, username="alice", password="alice-password-1")
+            await ws.send(json.dumps({"type": "control_handoff"}))
+            handed_again = await _receive_until(
+                ws,
+                lambda m, _all: m.get("type") in ("control_handed_off", "error"),
+                10,
+            )
+            assert handed_again[-1]["type"] == "control_handed_off", handed_again[-1]
+
+        finished = await asyncio.wait_for(started["task"], timeout=30)
+        assert finished is None
+        trial = (await client.get(f"/api/v1/runs/{started['run_id']}/trials")).json()["items"][0]
+        assert trial["verdict"] == "PASS", trial
+        assert site.stats()["writes"] == ["POST /login", "POST /login"]
+    finally:
+        await _cancel_run(client, started["run_id"], started["task"])
+
+
 async def test_previous_controller_cannot_resume(
     client: AsyncClient,
     client_factory: Any,
@@ -798,6 +924,48 @@ async def test_wrong_identity_stays_paused(
         await _cancel_run(client, started["run_id"], started["task"])
 
 
+async def test_control_expiry_state_persists(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "browser_login_control_timeout_ms", 400)
+    tag = f"tab-{secrets.token_hex(4)}"
+    started = await _start_run(client, monkeypatch, site.origin, tag=tag, key="handoff-expire-01")
+    _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+    session_id = started["session"]["session_id"]
+    url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{session_id}/stream"
+    headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+    try:
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await ws.send(json.dumps({"type": "control_request"}))
+            granted = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert granted[-1]["type"] == "control_granted", granted[-1]
+            expires = granted[-1]["control_expires_ms"]
+            await asyncio.sleep(max(0, expires - now_ms()) / 1000 + 0.2)
+            await ws.send(json.dumps(_input_message("text", 1, text="x")))
+            reply = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("input_ack", "error"), 3
+            )
+            assert reply[-1]["type"] == "error", reply[-1]
+            assert reply[-1]["code"] == "CONTROL_EXPIRED", reply[-1]
+        status = await client.get(f"/api/v1/runs/{started['run_id']}/browser-session")
+        assert status.status_code == 200, status.text
+        login = status.json()["login"]
+        assert login["state"] == "waiting", login
+        assert login["control_expires_ms"] is None, login
+        assert login["reason"] == "CONTROL_EXPIRED", login
+        assert login["can_take_over"] is True, login
+    finally:
+        await _cancel_run(client, started["run_id"], started["task"])
+
+
 async def test_timeout_frees_slot(
     client: AsyncClient,
     browser_runtime: dict[str, Any],
@@ -844,6 +1012,69 @@ async def test_timeout_frees_slot(
         assert again["session"]["session_id"] != started["session"]["session_id"]
     finally:
         await _cancel_run(client, again["run_id"], again["task"])
+
+
+async def test_revoked_exploration_browser_session_reference_rejected(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = _login_target(site.origin)
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    tag = f"tab-{secrets.token_hex(4)}"
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/login?tag={tag}",
+            "goal": "登录后读取应用页的标签页标记",
+            "authorized_origins": [site.origin],
+            "target_id": "login-site",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+        headers={"Idempotency-Key": "handoff-explore-revoke-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    started = await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        ref: dict[str, Any] | None = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = await client.get(
+                f"/api/v1/exploration-requests/{request_id}/browser-session"
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data.get("login"), dict) and data["login"].get("state") == "waiting":
+                    ref = data
+                    break
+            await asyncio.sleep(0.05)
+        assert ref is not None, "探索未进入等待登录"
+        monkeypatch.setattr(
+            settings,
+            "browser_targets",
+            json.dumps([{**target, "allowed_users": ["usr_other"]}], ensure_ascii=False),
+        )
+        revoked = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        assert revoked.status_code == 404, revoked.text
+    finally:
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
 
 async def test_exploration_handoff_resumes_same_tab(

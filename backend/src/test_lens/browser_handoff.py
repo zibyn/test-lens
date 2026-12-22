@@ -117,6 +117,16 @@ def _set_times(row: BrowserLoginSessionModel, now: int) -> None:
     row.updated_ms = now
 
 
+def _expire_wait_login(row: BrowserLoginSessionModel, now: int) -> None:
+    row.state = "expired"
+    row.ended_ms = now
+    row.reason = "LOGIN_TIMEOUT"
+    row.controller_connection = None
+    row.control_expires_ms = None
+    row.reconnect_until_ms = None
+    _set_times(row, now)
+
+
 async def open_login_wait(
     *,
     session_id: str,
@@ -135,6 +145,32 @@ async def open_login_wait(
             await set_lock_timeout(session)
             existing = await session.get(BrowserLoginSessionModel, session_id)
             if existing is not None:
+                active = (
+                    existing.ended_ms is None
+                    and existing.state in ("waiting", "controlling", "frozen", "verifying")
+                    and current < existing.wait_expires_ms
+                    and current < existing.total_deadline_ms
+                )
+                if active:
+                    return _snapshot(existing)
+                # 同一浏览器会话再次进入登录页：重置为新的等待批次，保留代次单调递增。
+                existing.task_id = task_id
+                existing.kind = kind
+                existing.owner_user_id = owner_user_id
+                existing.epoch = epoch
+                existing.state = "waiting"
+                existing.controller_connection = None
+                existing.input_seq = 0
+                existing.wait_started_ms = current
+                existing.wait_expires_ms = wait_expires
+                existing.total_deadline_ms = deadline_ms
+                existing.control_expires_ms = None
+                existing.reconnect_until_ms = None
+                existing.reason = None
+                existing.created_ms = current
+                existing.updated_ms = current
+                existing.ended_ms = None
+                await session.flush()
                 return _snapshot(existing)
             row = BrowserLoginSessionModel(
                 session_id=session_id,
@@ -178,6 +214,8 @@ async def claim_login_control(
     current = now if now is not None else now_ms()
     timeout = control_timeout_ms or settings.browser_login_control_timeout_ms
     try:
+        error: ApiError | None = None
+        snapshot: LoginSnapshot | None = None
         async with async_session_factory() as session:
             async with session.begin():
                 await set_lock_timeout(session)
@@ -192,36 +230,37 @@ async def claim_login_control(
                     raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
                 _check_owner(row, user_id)
                 if current >= row.wait_expires_ms or current >= row.total_deadline_ms:
-                    row.state = "expired"
-                    row.ended_ms = current
-                    row.reason = "LOGIN_TIMEOUT"
-                    row.controller_connection = None
-                    row.control_expires_ms = None
-                    _set_times(row, current)
-                    raise _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
-                _effective(row, current)
-                if row.state == "verified":
-                    raise _conflict("LOGIN_ALREADY_VERIFIED", "登录已核验")
-                if row.state == "verifying":
-                    raise _conflict("LOGIN_VERIFYING", "正在核验登录身份，请稍后")
-                if row.state == "controlling":
-                    raise _conflict("CONTROLLER_BUSY", "已有连接持有输入控制")
-                if row.state == "frozen":
-                    raise _conflict("RECONNECT_PENDING", "原控制连接断线，等待本人限时重连")
-                if row.state != "waiting":
-                    raise _conflict("LOGIN_NOT_ACTIVE", "当前不可接管登录")
-                row.generation += 1
-                row.state = "controlling"
-                row.controller_connection = connection_id
-                row.control_expires_ms = min(
-                    current + timeout, row.wait_expires_ms, row.total_deadline_ms
-                )
-                row.reconnect_until_ms = None
-                row.input_seq = 0
-                row.reason = None
-                _set_times(row, current)
-                await session.flush()
-                return _snapshot(row)
+                    _expire_wait_login(row, current)
+                    error = _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
+                else:
+                    _effective(row, current)
+                    if row.state == "verified":
+                        error = _conflict("LOGIN_ALREADY_VERIFIED", "登录已核验")
+                    elif row.state == "verifying":
+                        error = _conflict("LOGIN_VERIFYING", "正在核验登录身份，请稍后")
+                    elif row.state == "controlling":
+                        error = _conflict("CONTROLLER_BUSY", "已有连接持有输入控制")
+                    elif row.state == "frozen":
+                        error = _conflict("RECONNECT_PENDING", "原控制连接断线，等待本人限时重连")
+                    elif row.state != "waiting":
+                        error = _conflict("LOGIN_NOT_ACTIVE", "当前不可接管登录")
+                    else:
+                        row.generation += 1
+                        row.state = "controlling"
+                        row.controller_connection = connection_id
+                        row.control_expires_ms = min(
+                            current + timeout, row.wait_expires_ms, row.total_deadline_ms
+                        )
+                        row.reconnect_until_ms = None
+                        row.input_seq = 0
+                        row.reason = None
+                        _set_times(row, current)
+                        await session.flush()
+                        snapshot = _snapshot(row)
+        if error is not None:
+            raise error
+        assert snapshot is not None
+        return snapshot
     except ApiError:
         raise
     except Exception as exc:  # noqa: BLE001 - lock contention surfaces as retryable
@@ -238,6 +277,8 @@ async def reconnect_login_control(
 ) -> LoginSnapshot:
     current = now if now is not None else now_ms()
     timeout = control_timeout_ms or settings.browser_login_control_timeout_ms
+    error: ApiError | None = None
+    snapshot: LoginSnapshot | None = None
     async with async_session_factory() as session:
         async with session.begin():
             await set_lock_timeout(session)
@@ -252,37 +293,37 @@ async def reconnect_login_control(
                 raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
             _check_owner(row, user_id)
             if current >= row.wait_expires_ms or current >= row.total_deadline_ms:
-                row.state = "expired"
-                row.ended_ms = current
-                row.reason = "LOGIN_TIMEOUT"
-                row.controller_connection = None
-                row.control_expires_ms = None
-                row.reconnect_until_ms = None
-                _set_times(row, current)
-                raise _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
-            _effective(row, current)
-            if row.state == "controlling":
-                raise _conflict("CONTROLLER_BUSY", "已有连接持有输入控制")
-            if row.state != "frozen" or row.reconnect_until_ms is None:
-                raise _conflict("RECONNECT_EXPIRED", "重连宽限已过，请重新接管", 410)
-            if current >= row.reconnect_until_ms:
-                row.state = "waiting"
-                row.reconnect_until_ms = None
-                row.reason = "RECONNECT_EXPIRED"
-                _set_times(row, current)
-                raise _conflict("RECONNECT_EXPIRED", "重连宽限已过，请重新接管", 410)
-            row.generation += 1
-            row.state = "controlling"
-            row.controller_connection = connection_id
-            row.control_expires_ms = min(
-                current + timeout, row.wait_expires_ms, row.total_deadline_ms
-            )
-            row.reconnect_until_ms = None
-            row.input_seq = 0
-            row.reason = None
-            _set_times(row, current)
-            await session.flush()
-            return _snapshot(row)
+                _expire_wait_login(row, current)
+                error = _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
+            else:
+                _effective(row, current)
+                if row.state == "controlling":
+                    error = _conflict("CONTROLLER_BUSY", "已有连接持有输入控制")
+                elif row.state != "frozen" or row.reconnect_until_ms is None:
+                    error = _conflict("RECONNECT_EXPIRED", "重连宽限已过，请重新接管", 410)
+                elif current >= row.reconnect_until_ms:
+                    row.state = "waiting"
+                    row.reconnect_until_ms = None
+                    row.reason = "RECONNECT_EXPIRED"
+                    _set_times(row, current)
+                    error = _conflict("RECONNECT_EXPIRED", "重连宽限已过，请重新接管", 410)
+                else:
+                    row.generation += 1
+                    row.state = "controlling"
+                    row.controller_connection = connection_id
+                    row.control_expires_ms = min(
+                        current + timeout, row.wait_expires_ms, row.total_deadline_ms
+                    )
+                    row.reconnect_until_ms = None
+                    row.input_seq = 0
+                    row.reason = None
+                    _set_times(row, current)
+                    await session.flush()
+                    snapshot = _snapshot(row)
+    if error is not None:
+        raise error
+    assert snapshot is not None
+    return snapshot
 
 
 async def freeze_login_control(
@@ -339,6 +380,8 @@ async def release_login_control(
     now: int | None = None,
 ) -> LoginSnapshot:
     current = now if now is not None else now_ms()
+    error: ApiError | None = None
+    snapshot: LoginSnapshot | None = None
     async with async_session_factory() as session:
         async with session.begin():
             await set_lock_timeout(session)
@@ -351,21 +394,30 @@ async def release_login_control(
             ).scalar_one_or_none()
             if row is None or row.ended_ms is not None:
                 raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
-            _effective(row, current)
-            if (
-                row.state != "controlling"
-                or row.controller_connection != connection_id
-                or row.generation != generation
-            ):
-                raise _conflict("CONTROLLER_NOT_ACTIVE", "当前连接不持有输入控制")
-            row.state = "waiting"
-            row.controller_connection = None
-            row.control_expires_ms = None
-            row.reconnect_until_ms = None
-            row.reason = "CONTROL_RELEASED"
-            _set_times(row, current)
-            await session.flush()
-            return _snapshot(row)
+            if current >= row.wait_expires_ms or current >= row.total_deadline_ms:
+                _expire_wait_login(row, current)
+                error = _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
+            else:
+                _effective(row, current)
+                if (
+                    row.state != "controlling"
+                    or row.controller_connection != connection_id
+                    or row.generation != generation
+                ):
+                    error = _conflict("CONTROLLER_NOT_ACTIVE", "当前连接不持有输入控制")
+                else:
+                    row.state = "waiting"
+                    row.controller_connection = None
+                    row.control_expires_ms = None
+                    row.reconnect_until_ms = None
+                    row.reason = "CONTROL_RELEASED"
+                    _set_times(row, current)
+                    await session.flush()
+                    snapshot = _snapshot(row)
+    if error is not None:
+        raise error
+    assert snapshot is not None
+    return snapshot
 
 
 async def accept_login_input(
@@ -377,6 +429,8 @@ async def accept_login_input(
     now: int | None = None,
 ) -> LoginSnapshot:
     current = now if now is not None else now_ms()
+    error: ApiError | None = None
+    snapshot: LoginSnapshot | None = None
     async with async_session_factory() as session:
         async with session.begin():
             await set_lock_timeout(session)
@@ -390,25 +444,32 @@ async def accept_login_input(
             if row is None or row.ended_ms is not None:
                 raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
             if current >= row.wait_expires_ms or current >= row.total_deadline_ms:
-                raise _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
-            _effective(row, current)
-            if row.state != "controlling":
-                raise _conflict("LOGIN_NOT_CONTROLLING", "当前连接不持有输入控制")
-            if row.controller_connection != connection_id or row.generation != generation:
-                raise _conflict("CONTROL_GENERATION_CONFLICT", "控制代次冲突")
-            if row.control_expires_ms is None or current >= row.control_expires_ms:
-                row.state = "waiting"
-                row.controller_connection = None
-                row.control_expires_ms = None
-                row.reason = "CONTROL_EXPIRED"
-                _set_times(row, current)
-                raise _conflict("CONTROL_EXPIRED", "控制有效期已过", 410)
-            if type(seq) is not int or seq != row.input_seq + 1:
-                raise _conflict("INPUT_SEQ_MISMATCH", "输入序号不匹配")
-            row.input_seq = seq
-            _set_times(row, current)
-            await session.flush()
-            return _snapshot(row)
+                _expire_wait_login(row, current)
+                error = _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
+            elif row.state == "controlling":
+                if row.controller_connection != connection_id or row.generation != generation:
+                    error = _conflict("CONTROL_GENERATION_CONFLICT", "控制代次冲突")
+                elif row.control_expires_ms is None or current >= row.control_expires_ms:
+                    row.state = "waiting"
+                    row.controller_connection = None
+                    row.control_expires_ms = None
+                    row.reason = "CONTROL_EXPIRED"
+                    _set_times(row, current)
+                    error = _conflict("CONTROL_EXPIRED", "控制有效期已过", 410)
+                elif type(seq) is not int or seq != row.input_seq + 1:
+                    error = _conflict("INPUT_SEQ_MISMATCH", "输入序号不匹配")
+                else:
+                    row.input_seq = seq
+                    _set_times(row, current)
+                    await session.flush()
+                    snapshot = _snapshot(row)
+            else:
+                _effective(row, current)
+                error = _conflict("LOGIN_NOT_CONTROLLING", "当前连接不持有输入控制")
+    if error is not None:
+        raise error
+    assert snapshot is not None
+    return snapshot
 
 
 async def begin_login_handoff(
@@ -419,6 +480,8 @@ async def begin_login_handoff(
     now: int | None = None,
 ) -> LoginSnapshot:
     current = now if now is not None else now_ms()
+    error: ApiError | None = None
+    snapshot: LoginSnapshot | None = None
     async with async_session_factory() as session:
         async with session.begin():
             await set_lock_timeout(session)
@@ -432,21 +495,28 @@ async def begin_login_handoff(
             if row is None or row.ended_ms is not None:
                 raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
             if current >= row.wait_expires_ms or current >= row.total_deadline_ms:
-                raise _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
-            _effective(row, current)
-            if (
-                row.state != "controlling"
-                or row.controller_connection != connection_id
-                or row.generation != generation
-            ):
-                raise _conflict("CONTROLLER_NOT_ACTIVE", "当前连接不持有输入控制")
-            row.state = "verifying"
-            row.controller_connection = None
-            row.control_expires_ms = None
-            row.reconnect_until_ms = None
-            _set_times(row, current)
-            await session.flush()
-            return _snapshot(row)
+                _expire_wait_login(row, current)
+                error = _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
+            else:
+                _effective(row, current)
+                if (
+                    row.state != "controlling"
+                    or row.controller_connection != connection_id
+                    or row.generation != generation
+                ):
+                    error = _conflict("CONTROLLER_NOT_ACTIVE", "当前连接不持有输入控制")
+                else:
+                    row.state = "verifying"
+                    row.controller_connection = None
+                    row.control_expires_ms = None
+                    row.reconnect_until_ms = None
+                    _set_times(row, current)
+                    await session.flush()
+                    snapshot = _snapshot(row)
+    if error is not None:
+        raise error
+    assert snapshot is not None
+    return snapshot
 
 
 async def finish_login_handoff(

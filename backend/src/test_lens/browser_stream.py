@@ -53,7 +53,6 @@ from test_lens.exploration.models import (
 from test_lens.identity import service as identity_service
 from test_lens.identity.auth import require_principal, websocket_origin_allowed
 from test_lens.identity.principal import ISOLATED_USER_ID, Principal
-from test_lens.identity.targets import TargetConfigError, parse_targets
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 from test_lens.shared.errors import ApiError
@@ -119,26 +118,27 @@ class StreamTarget:
     login_supported: bool
 
 
-def _run_target_allowed(frozen: dict[str, Any] | None, user_id: str) -> Any:
+async def _run_target_allowed(frozen: dict[str, Any] | None, user_id: str) -> Any:
     if not isinstance(frozen, dict):
         return None
+    policy = frozen.get("policy")
+    if not isinstance(policy, dict):
+        return None
+    entry_url = policy.get("entry_url")
+    raw_origins = policy.get("allowed_origins")
+    if not isinstance(entry_url, str) or not isinstance(raw_origins, list):
+        return None
+    origins = [item for item in raw_origins if isinstance(item, str)]
     target_id = frozen.get("id")
-    expected_version = frozen.get("policy_version")
-    if not isinstance(target_id, str) or not target_id:
-        return None
     try:
-        targets = parse_targets(settings.browser_targets)
-    except TargetConfigError:
+        return await authorize_execution_target(
+            user_id,
+            url=entry_url,
+            authorized_origins=origins,
+            target_id=target_id if isinstance(target_id, str) else None,
+        )
+    except ExplorationAccessError:
         return None
-    for target in targets:
-        if target.id != target_id:
-            continue
-        if user_id not in target.allowed_users:
-            return None
-        if expected_version is not None and target.policy_version() != expected_version:
-            return None
-        return target
-    return None
 
 
 async def resolve_stream_target(session_id: str, principal: Principal) -> StreamTarget:
@@ -169,7 +169,7 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
             ):
                 raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
             manifest = run.manifest if isinstance(run.manifest, dict) else {}
-            target_config = _run_target_allowed(manifest.get("target"), principal.user_id)
+            target_config = await _run_target_allowed(manifest.get("target"), principal.user_id)
             if target_config is None:
                 raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
             return StreamTarget(
@@ -233,31 +233,6 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
     )
 
 
-async def _run_login_supported(run_id: str) -> bool:
-    async with async_session_factory() as session:
-        manifest = await session.scalar(select(RunModel.manifest).where(RunModel.id == run_id))
-    target = manifest.get("target") if isinstance(manifest, dict) else None
-    policy = target.get("policy") if isinstance(target, dict) else None
-    return isinstance(policy, dict) and isinstance(policy.get("login"), dict)
-
-
-async def _exploration_login_supported(request_id: str) -> bool:
-    async with async_session_factory() as session:
-        request = await session.get(ExplorationRequestModel, request_id)
-    if request is None:
-        return False
-    try:
-        target = await authorize_execution_target(
-            request.owner_user_id,
-            url=request.url,
-            authorized_origins=list(request.authorized_origins),
-            target_id=request.target_id,
-        )
-    except ExplorationAccessError:
-        return False
-    return target.login is not None
-
-
 async def _login_ref(
     session_id: str, user_id: str, supported: bool, now: int
 ) -> BrowserLoginState | None:
@@ -272,8 +247,8 @@ async def resolve_run_browser_session(run_id: str, principal: Principal) -> Brow
     from test_lens.execution import service as execution_service
 
     active = await execution_service.get_active_browser_session_for_run(run_id, principal)
-    supported = await _run_login_supported(run_id)
-    login = await _login_ref(active.session_id, principal.user_id, supported, now_ms())
+    target = await resolve_stream_target(active.session_id, principal)
+    login = await _login_ref(active.session_id, principal.user_id, target.login_supported, now_ms())
     return BrowserSessionRef(
         session_id=active.session_id,
         task_id=active.task_id,
@@ -281,7 +256,7 @@ async def resolve_run_browser_session(run_id: str, principal: Principal) -> Brow
         deadline_ms=active.deadline_ms,
         lease_until_ms=active.lease_until_ms,
         created_ms=active.created_ms,
-        login_supported=supported,
+        login_supported=target.login_supported,
         login=login,
     )
 
@@ -292,8 +267,8 @@ async def resolve_exploration_browser_session(
     active: ActiveExplorationSession = await get_active_exploration_session_for_request(
         request_id, principal
     )
-    supported = await _exploration_login_supported(request_id)
-    login = await _login_ref(active.session_id, principal.user_id, supported, now_ms())
+    target = await resolve_stream_target(active.session_id, principal)
+    login = await _login_ref(active.session_id, principal.user_id, target.login_supported, now_ms())
     return BrowserSessionRef(
         session_id=active.session_id,
         task_id=active.task_id,
@@ -301,7 +276,7 @@ async def resolve_exploration_browser_session(
         deadline_ms=active.deadline_ms,
         lease_until_ms=active.lease_until_ms,
         created_ms=active.created_ms,
-        login_supported=supported,
+        login_supported=target.login_supported,
         login=login,
     )
 
