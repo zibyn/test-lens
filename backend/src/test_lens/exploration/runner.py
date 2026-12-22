@@ -41,10 +41,13 @@ from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
+from test_lens.suites.registry import MAX_FILL_VALUE_LENGTH, valid_key_sequence
 
 logger = logging.getLogger(__name__)
 
-HOSTED_ROLES = frozenset({"button", "link", "summary", "checkbox", "radio", "tab", "menuitem"})
+HOSTED_ROLES = frozenset(
+    {"button", "link", "summary", "checkbox", "radio", "tab", "menuitem", "textbox"}
+)
 TESTID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 DENIED_CODES = frozenset(
     {
@@ -85,16 +88,18 @@ def _bounded_reason(value: Any, fallback: str, max_len: int = 500) -> str:
     return text or fallback
 
 
-def _valid_target(raw: Any) -> dict[str, str] | None:
+def _valid_target(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     keys = set(raw)
-    if keys == {"testid"}:
+    has_nth = "nth" in keys
+    base = keys - {"nth"}
+    normalized: dict[str, Any] | None = None
+    if base == {"testid"}:
         testid = raw.get("testid")
         if isinstance(testid, str) and TESTID_PATTERN.match(testid):
-            return {"testid": testid}
-        return None
-    if keys == {"role", "name"}:
+            normalized = {"testid": testid}
+    elif base == {"role", "name"}:
         role = raw.get("role")
         name = raw.get("name")
         if (
@@ -104,8 +109,31 @@ def _valid_target(raw: Any) -> dict[str, str] | None:
             and 0 < len(name.strip()) <= 120
             and _clip(name, 121) == name.strip()
         ):
-            return {"role": role, "name": name}
-    return None
+            normalized = {"role": role, "name": name}
+    elif base == {"label"}:
+        label = raw.get("label")
+        if (
+            isinstance(label, str)
+            and 0 < len(label.strip()) <= 120
+            and _clip(label, 121) == label.strip()
+        ):
+            normalized = {"label": label}
+    elif base == {"placeholder"}:
+        placeholder = raw.get("placeholder")
+        if (
+            isinstance(placeholder, str)
+            and 0 < len(placeholder.strip()) <= 120
+            and _clip(placeholder, 121) == placeholder.strip()
+        ):
+            normalized = {"placeholder": placeholder}
+    if normalized is None:
+        return None
+    if has_nth:
+        nth = raw.get("nth")
+        if type(nth) is not int or nth < 0 or nth > 9999:
+            return None
+        normalized["nth"] = nth
+    return normalized
 
 
 class _Cancelled(Exception):
@@ -625,7 +653,7 @@ class HostedExplorationRunner:
         *,
         action_name: str,
         target_display: str,
-        locator: dict[str, str] | None,
+        locator: dict[str, Any] | None,
         attachment_ref: str | None,
         missing_reason: str | None,
         extra_facts: dict[str, Any],
@@ -633,10 +661,12 @@ class HostedExplorationRunner:
         step_no = len(self.evidence) + 1
         path = (self.current_path or "/")[:256]
         facts: dict[str, Any] = {"action": action_name, "path": self.current_path or "/"}
-        if action_name in ("click", "read"):
+        if action_name in ("click", "read", "fill"):
             facts["target"] = _clip(target_display, 200) or target_display
             if locator is not None:
                 facts["locator"] = locator
+        elif action_name == "press":
+            facts["target"] = _clip(target_display, 200) or target_display
         else:
             facts["target"] = path
         for key, value in extra_facts.items():
@@ -698,7 +728,9 @@ class HostedExplorationRunner:
         *,
         action_name: str,
         target_display: str,
-        locator: dict[str, str] | None,
+        locator: dict[str, Any] | None,
+        extra_facts: dict[str, Any] | None = None,
+        fill_sensitive: bool = False,
     ) -> ExplorationOutcome | None:
         login_retry_used = False
         while True:
@@ -777,23 +809,43 @@ class HostedExplorationRunner:
             except ValueError:
                 pass
         step_no = len(self.evidence) + 1
-        attachment_ref, missing_reason, extra_facts = await self._stage_screenshot(step_no, shot)
+        attachment_ref, missing_reason, screenshot_facts = await self._stage_screenshot(
+            step_no, shot
+        )
+        action_facts = dict(extra_facts or {})
+        action_facts.update(screenshot_facts)
         if action_name == "read":
             text = _clip(result.get("text"), 900, multiline=True)
             if text:
-                extra_facts["text"] = text
+                action_facts["text"] = text
+        if action_name == "fill":
+            raw_value = action.get("value")
+            result_value = result.get("value")
+            if isinstance(result_value, str):
+                value = result_value
+            elif fill_sensitive:
+                value = "[redacted]"
+            else:
+                value = _clip(raw_value if isinstance(raw_value, str) else "", 1000)
+            action_facts["value"] = value
+            if fill_sensitive or result.get("sensitive") is True:
+                action_facts["sensitive"] = True
+        if action_name == "press":
+            key = action.get("key")
+            if isinstance(key, str):
+                action_facts["key"] = key
         self._record_action(
             action_name=action_name,
             target_display=target_display,
             locator=locator,
             attachment_ref=attachment_ref,
             missing_reason=missing_reason,
-            extra_facts=extra_facts,
+            extra_facts=action_facts,
         )
         self.steps_executed += 1
         self.last_action = action_name
         await self._persist_progress()
-        if action_name in ("open", "click"):
+        if action_name in ("open", "click", "fill", "press"):
             # Give SPA state updates a brief settle before the next observation.
             await asyncio.sleep(0.15)
         return None
@@ -815,8 +867,10 @@ class HostedExplorationRunner:
                     "tag": element.get("tag"),
                     "type": element.get("type"),
                     "label": element.get("label"),
+                    "placeholder": element.get("placeholder"),
                     "href_path": element.get("href_path"),
                     "disabled": bool(element.get("disabled")),
+                    "readonly": bool(element.get("readonly")),
                 }
             )
         state = {
@@ -1061,8 +1115,26 @@ class HostedExplorationRunner:
                         return outcome
                     previous_feedback = f"已执行 open，当前页面 {self.current_path}"
                     continue
-                if action_name in ("click", "read"):
-                    action_kind = "click" if action_name == "click" else "read"
+                if action_name == "press":
+                    key = parsed.get("key")
+                    if not isinstance(key, str) or not valid_key_sequence(key):
+                        previous_feedback = "按键必须是受支持的固定键名或组合键，请重新选择。"
+                        continue
+                    if self.steps_executed >= self.max_steps:
+                        return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
+                    await self._require_permission()
+                    outcome = await self._execute_action(
+                        {"type": "press", "key": key},
+                        action_name="press",
+                        target_display=key,
+                        locator=None,
+                    )
+                    if outcome is not None:
+                        return outcome
+                    previous_feedback = f"已执行 press，当前页面 {self.current_path}"
+                    continue
+                if action_name in ("click", "read", "fill"):
+                    action_kind: str = str(action_name)
                     raw_index = parsed.get("index", parsed.get("element"))
                     if type(raw_index) is not int:
                         previous_feedback = (
@@ -1079,28 +1151,51 @@ class HostedExplorationRunner:
                     raw_target = element.get("target") if isinstance(element, dict) else None
                     target = _valid_target(raw_target)
                     if target is None:
-                        previous_feedback = "所选控件缺少稳定的角色名称或测试标识，请重新选择。"
+                        previous_feedback = (
+                            "所选控件缺少稳定的角色名称、标签、占位符或测试标识，请重新选择。"
+                        )
                         continue
+                    action_payload: dict[str, Any] = {"type": action_kind, "target": target}
+                    fill_sensitive = False
+                    if action_kind == "fill":
+                        value = parsed.get("value")
+                        if (
+                            not isinstance(value, str)
+                            or len(value) > MAX_FILL_VALUE_LENGTH
+                            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+                        ):
+                            previous_feedback = "填写值必须是有效文本且不能超过长度上限。"
+                            continue
+                        action_payload["value"] = value
+                        fill_sensitive = (
+                            isinstance(element, dict) and element.get("sensitive") is True
+                        )
                     if self.steps_executed >= self.max_steps:
                         return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
                     await self._require_permission()
                     raw_label = element.get("label") if isinstance(element, dict) else None
                     label = _clip(raw_label, 120)
                     display = label or str(
-                        target.get("name") or target.get("testid") or action_kind
+                        target.get("name")
+                        or target.get("testid")
+                        or target.get("label")
+                        or target.get("placeholder")
+                        or action_kind
                     )
                     outcome = await self._execute_action(
-                        {"type": action_kind, "target": target},
+                        action_payload,
                         action_name=action_kind,
                         target_display=display,
                         locator=target,
+                        fill_sensitive=fill_sensitive,
                     )
                     if outcome is not None:
                         return outcome
                     previous_feedback = f"已执行 {action_kind}，当前页面 {self.current_path}"
                     continue
                 previous_feedback = (
-                    f"未知动作 {str(action_name)}，只允许 navigate、click、read、finish。"
+                    f"未知动作 {str(action_name)}，"
+                    "只允许 navigate、click、read、fill、press、finish。"
                 )
             except _Cancelled:
                 return self._cancelled_outcome()

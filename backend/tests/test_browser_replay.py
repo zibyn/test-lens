@@ -533,6 +533,301 @@ async def test_replay_locator_variants(client: AsyncClient) -> None:
     assert spec["cases"][0]["steps"][2]["args"] == {"role": "button", "name": "展开"}
 
 
+async def test_replay_fill_press_draft_and_publish(client: AsyncClient) -> None:
+    res = await client.post(
+        "/api/v1/explorations",
+        json={
+            "url": "http://127.0.0.1:9/form",
+            "goal": "填写标题并提交表单",
+            "stop_reason": "GOAL_REACHED",
+            "steps": [
+                {
+                    "source": "ui",
+                    "step": 1,
+                    "object": "/form",
+                    "observed_at_ms": 1760000000000,
+                    "facts": {"action": "open", "path": "/form"},
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                },
+                {
+                    "source": "ui",
+                    "step": 2,
+                    "object": "/form",
+                    "observed_at_ms": 1760000000001,
+                    "facts": {
+                        "action": "fill",
+                        "path": "/form",
+                        "target": "标题",
+                        "locator": {"testid": "form-title"},
+                        "value": "原始标题",
+                    },
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                },
+                {
+                    "source": "ui",
+                    "step": 3,
+                    "object": "/form",
+                    "observed_at_ms": 1760000000002,
+                    "facts": {
+                        "action": "fill",
+                        "path": "/form",
+                        "target": "敏感字段",
+                        "locator": {"label": "敏感字段", "nth": 1},
+                        "value": "[redacted]",
+                        "sensitive": True,
+                    },
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                },
+                {
+                    "source": "ui",
+                    "step": 4,
+                    "object": "/form",
+                    "observed_at_ms": 1760000000003,
+                    "facts": {
+                        "action": "press",
+                        "path": "/form",
+                        "target": "Enter",
+                        "key": "Enter",
+                    },
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                },
+                {
+                    "source": "ui",
+                    "step": 5,
+                    "object": "/form",
+                    "observed_at_ms": 1760000000004,
+                    "facts": {
+                        "action": "read",
+                        "path": "/form",
+                        "target": "标题结果",
+                        "locator": {"testid": "form-title-result"},
+                        "text": "列值",
+                    },
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                },
+            ],
+            "missing_evidence": [],
+        },
+        headers={"Idempotency-Key": "replay-fill-exploration-01"},
+    )
+    assert res.status_code == 201, res.text
+    exploration = res.json()
+    review = await _review(client, exploration["id"], "CONFIRMED", "replay-fill-confirm-01")
+    source = {"exploration_id": exploration["id"], "review_id": review["id"]}
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    actions = reviewed["safe_actions"]
+    assert [item["action"] for item in actions] == ["open", "fill", "fill", "press", "read"]
+    assert actions[1]["locator"]["testid"] == "form-title"
+    assert actions[1]["value"] == "原始标题"
+    assert actions[2]["locator"]["label"] == "敏感字段"
+    assert actions[2]["locator"]["nth"] == 1
+    assert actions[2]["value"] == "[redacted]"
+    assert actions[3]["key"] == "Enter"
+
+    content = {
+        "suiteId": "replay-fill",
+        "name": "填写与提交表单",
+        "goal": "填写标题并提交表单",
+        "caseId": "form",
+        "caseName": "填写回放",
+        "binding": "steps",
+        "rows": [
+            {"id": "row-1", "fields": [{"key": "title", "type": "text", "value": "列值"}]},
+        ],
+        "sources": [],
+        "steps": [
+            {
+                "id": "open",
+                "action": "open",
+                "path": "/form",
+                "locatorMode": "",
+                "role": "",
+                "name": "",
+                "testid": "",
+                "label": "",
+                "placeholder": "",
+                "nth": None,
+                "valueMode": "",
+                "value": "",
+                "valueRowKey": "",
+                "key": "",
+                "observedText": "",
+            },
+            {
+                "id": "fill-title",
+                "action": "fill",
+                "path": "",
+                "locatorMode": "testid",
+                "role": "",
+                "name": "",
+                "testid": "form-title",
+                "label": "",
+                "placeholder": "",
+                "nth": None,
+                "valueMode": "row",
+                "value": "",
+                "valueRowKey": "title",
+                "key": "",
+                "observedText": "",
+            },
+            {
+                "id": "fill-secret",
+                "action": "fill",
+                "path": "",
+                "locatorMode": "label",
+                "role": "",
+                "name": "",
+                "testid": "",
+                "label": "敏感字段",
+                "placeholder": "",
+                "nth": 1,
+                "valueMode": "literal",
+                "value": "[redacted]",
+                "valueRowKey": "",
+                "key": "",
+                "observedText": "",
+            },
+            {
+                "id": "submit",
+                "action": "press",
+                "path": "",
+                "locatorMode": "",
+                "role": "",
+                "name": "",
+                "testid": "",
+                "label": "",
+                "placeholder": "",
+                "nth": None,
+                "valueMode": "",
+                "value": "",
+                "valueRowKey": "",
+                "key": "Enter",
+                "observedText": "",
+            },
+            {
+                "id": "result",
+                "action": "read",
+                "path": "",
+                "locatorMode": "testid",
+                "role": "",
+                "name": "",
+                "testid": "form-title-result",
+                "label": "",
+                "placeholder": "",
+                "nth": None,
+                "valueMode": "",
+                "value": "",
+                "valueRowKey": "",
+                "key": "",
+                "observedText": "列值",
+            },
+        ],
+        "checks": [
+            {
+                "id": "title_text",
+                "actual": "facts.result.text",
+                "op": "eq",
+                "expectedMode": "literal",
+                "expectedLiteral": "列值",
+                "expectedType": "text",
+                "expectedRowKey": "",
+                "block": True,
+            }
+        ],
+    }
+    created = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-fill",
+            "base_version": 0,
+            "source": source,
+            "content": content,
+        },
+    )
+    assert created.status_code == 201, created.text
+    draft = created.json()
+    assert draft["content"]["steps"][1]["valueMode"] == "row"
+
+    published = await client.post(
+        f"/api/v1/suite-drafts/{draft['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-fill-publish-01"},
+    )
+    assert published.status_code == 201, published.text
+    version = (await client.get("/api/v1/suites/replay-fill/versions/1")).json()
+    case = version["spec"]["cases"][0]
+    assert case["rows"] == [{"id": "row-1", "values": {"title": "列值"}}]
+    assert case["steps"] == [
+        {
+            "id": "open",
+            "uses": "browser.open@1",
+            "role": "reader",
+            "args": {"path": "/form"},
+            "timeout_ms": 30000,
+        },
+        {
+            "id": "fill-title",
+            "uses": "browser.fill@1",
+            "role": "reader",
+            "args": {"testid": "form-title", "value": {"$": "row.title"}},
+            "timeout_ms": 15000,
+        },
+        {
+            "id": "fill-secret",
+            "uses": "browser.fill@1",
+            "role": "reader",
+            "args": {"label": "敏感字段", "nth": 1, "value": "[redacted]"},
+            "timeout_ms": 15000,
+        },
+        {
+            "id": "submit",
+            "uses": "browser.press@1",
+            "role": "reader",
+            "args": {"key": "Enter"},
+            "timeout_ms": 15000,
+        },
+        {
+            "id": "result",
+            "uses": "browser.read@1",
+            "role": "reader",
+            "args": {"testid": "form-title-result"},
+            "timeout_ms": 15000,
+        },
+    ]
+
+    for index, patch in (
+        (1, {"valueRowKey": "missing"}),
+        (2, {"value": "x" * 1001}),
+        (3, {"key": "Enter and then Tab"}),
+    ):
+        bad = {**content, "steps": [dict(step) for step in content["steps"]]}
+        bad["steps"][index].update(patch)
+        res = await client.post(
+            "/api/v1/suite-drafts",
+            json={
+                "kind": "discovery",
+                "target_suite_id": "replay-fill-bad",
+                "base_version": 0,
+                "source": source,
+                "content": bad,
+            },
+        )
+        assert res.status_code == 201, res.text
+        rejected = await client.post(
+            f"/api/v1/suite-drafts/{res.json()['id']}/publish",
+            json={"expected_revision": 1, "expected_version": 0},
+            headers={"Idempotency-Key": f"replay-fill-bad-publish-{index}"},
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["code"] == "VALIDATION_ERROR"
+
+
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER_DIR = ROOT / "runner"
 EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run"
@@ -694,6 +989,11 @@ class _ReplaySite:
         with urllib.request.urlopen(f"{self.origin}/__health-mode?mode={mode}", timeout=5) as res:
             assert res.status == 200
 
+    def stats(self) -> dict[str, Any]:
+        status, payload = _fetch_json(f"{self.origin}/__stats")
+        assert status == 200
+        return payload
+
     def close(self) -> None:
         if self.proc.poll() is None:
             self.proc.terminate()
@@ -724,12 +1024,13 @@ def _configure_replay_target(
     *,
     capture_region: str = "body",
     allowed_users: list[str] | None = None,
+    entry_path: str = "/selftest",
 ) -> None:
     target = {
         "id": "health",
         "name": "回放健康检查",
         "allowed_users": allowed_users or ["usr_tester"],
-        "entry_url": f"{site_origin}/selftest",
+        "entry_url": f"{site_origin}{entry_path}",
         "allowed_origins": [site_origin],
         "dependency_origins": [],
         "login_mode": "none",
@@ -988,6 +1289,233 @@ async def test_replay_comparison_conditions(
     assert "target_policy_version" in policy_mismatch.json()["message"]
 
 
+async def test_replay_fill_press_runtime(
+    client: AsyncClient,
+    replay_runtime: dict[str, Any],
+    replay_site: _ReplaySite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await create_system(client, "replay-sys")
+    build = await create_build(client, "replay-sys", "v1")
+    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/form")
+    suite = {
+        "name": "填写与按键回放",
+        "goal": "填写标题并提交表单",
+        "execution_binding": "steps",
+        "cases": [
+            {
+                "id": "form",
+                "name": "填写回放",
+                "rows": [{"id": "row-1", "values": {"title": "订单 789"}}],
+                "steps": [
+                    {
+                        "id": "open",
+                        "uses": "browser.open@1",
+                        "role": "reader",
+                        "args": {"path": "/form"},
+                        "timeout_ms": 30000,
+                    },
+                    {
+                        "id": "fill-title",
+                        "uses": "browser.fill@1",
+                        "role": "reader",
+                        "args": {"label": "标题", "value": {"$": "row.title"}},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "fill-secret",
+                        "uses": "browser.fill@1",
+                        "role": "reader",
+                        "args": {"testid": "form-secret", "value": "SUPERSECRET-77"},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "submit",
+                        "uses": "browser.press@1",
+                        "role": "reader",
+                        "args": {"key": "Enter"},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "result",
+                        "uses": "browser.read@1",
+                        "role": "reader",
+                        "args": {"testid": "form-title-result"},
+                        "timeout_ms": 15000,
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": "title_text",
+                        "actual": "facts.result.text",
+                        "op": "eq",
+                        "expected": {"$": "row.title"},
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "replay-form", suite)
+    res = await client.post(
+        "/api/v1/runs",
+        json={
+            "system_id": "replay-sys",
+            "build_id": build["id"],
+            "environment_id": "browser",
+            "suite": {"id": "replay-form", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+        },
+        headers={"Idempotency-Key": "replay-fill-runtime-01"},
+    )
+    assert res.status_code == 202, res.text
+    await drain_run(res.json()["id"])
+    run, trials = await _run_trials(client, res.json()["id"])
+    assert run["state"] == "FINISHED"
+    assert [trial["verdict"] for trial in trials] == ["PASS"], trials
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    assert [(step["step_id"], step["status"]) for step in trace["steps"]] == [
+        ("open", "OK"),
+        ("fill-title", "OK"),
+        ("fill-secret", "OK"),
+        ("submit", "OK"),
+        ("result", "OK"),
+    ]
+    action_ops = [
+        item
+        for item in trace["operations"]
+        if item.get("kind") == "action" and item.get("action") in ("fill", "press")
+    ]
+    assert [(item["action"], item.get("value"), item.get("key")) for item in action_ops] == [
+        ("fill", "订单 789", None),
+        ("fill", "[redacted]", None),
+        ("press", None, "Enter"),
+    ]
+    assert action_ops[0]["target"] == {"label": "标题"}
+    assert action_ops[1]["target"] == {"testid": "form-secret"}
+    assert "SUPERSECRET-77" not in json.dumps(trace, ensure_ascii=False)
+    assert "SUPERSECRET-77" not in json.dumps(detail, ensure_ascii=False)
+    stats = replay_site.stats()
+    assert stats["writes"].count("POST /form-submit") == 1
+    assert "SUPERSECRET-77" in stats["forms"][0]
+    assert "title=" in stats["forms"][0]
+
+
+async def test_replay_skips_write_steps_after_previous_error(
+    client: AsyncClient,
+    replay_runtime: dict[str, Any],
+    replay_site: _ReplaySite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await create_system(client, "replay-sys")
+    build = await create_build(client, "replay-sys", "v1")
+    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/form")
+    suite = {
+        "name": "错误后跳过写步骤",
+        "goal": "前一步失败后不填写也不提交",
+        "execution_binding": "steps",
+        "cases": [
+            {
+                "id": "form",
+                "name": "填写跳过",
+                "rows": [{"id": "row-1", "values": {"title": "不应填写"}}],
+                "steps": [
+                    {
+                        "id": "open",
+                        "uses": "browser.open@1",
+                        "role": "reader",
+                        "args": {"path": "/form"},
+                        "timeout_ms": 30000,
+                    },
+                    {
+                        "id": "bad-click",
+                        "uses": "browser.click@1",
+                        "role": "reader",
+                        "args": {"testid": "does-not-exist"},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "fill-title",
+                        "uses": "browser.fill@1",
+                        "role": "reader",
+                        "args": {"label": "标题", "value": {"$": "row.title"}},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "submit",
+                        "uses": "browser.press@1",
+                        "role": "reader",
+                        "args": {"key": "Enter"},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "result",
+                        "uses": "browser.read@1",
+                        "role": "reader",
+                        "args": {"testid": "form-result"},
+                        "timeout_ms": 15000,
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": "still_empty",
+                        "actual": "facts.result.text",
+                        "op": "eq",
+                        "expected": "尚未提交",
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "replay-skip", suite)
+    res = await client.post(
+        "/api/v1/runs",
+        json={
+            "system_id": "replay-sys",
+            "build_id": build["id"],
+            "environment_id": "browser",
+            "suite": {"id": "replay-skip", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+        },
+        headers={"Idempotency-Key": "replay-fill-skip-01"},
+    )
+    assert res.status_code == 202, res.text
+    await drain_run(res.json()["id"])
+    run, trials = await _run_trials(client, res.json()["id"])
+    assert run["state"] == "FINISHED"
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    assert [(step["step_id"], step["status"]) for step in trace["steps"]] == [
+        ("open", "OK"),
+        ("bad-click", "ERROR"),
+        ("fill-title", "SKIPPED"),
+        ("submit", "SKIPPED"),
+        ("result", "OK"),
+    ]
+    skipped = {
+        step["step_id"]: step["error_code"]
+        for step in trace["steps"]
+        if step["status"] == "SKIPPED"
+    }
+    assert skipped == {
+        "fill-title": "BLOCKED_BY_PREVIOUS_ERROR",
+        "submit": "BLOCKED_BY_PREVIOUS_ERROR",
+    }
+    stats = replay_site.stats()
+    assert "POST /form-submit" not in stats["writes"]
+    assert stats["forms"] == []
+
+
 async def _snapshot_run(client: AsyncClient, run_id: str) -> dict[str, Any]:
     trials = (await client.get(f"/api/v1/runs/{run_id}/trials", params={"limit": 100})).json()
     details = [
@@ -1119,10 +1647,7 @@ async def test_replay_rejects_unexecutable_steps(client: AsyncClient) -> None:
             "content": content,
         }
 
-    for extra in (
-        {"action": "navigate"},
-        {"action": "fill"},
-    ):
+    for extra in ({"action": "navigate"},):
         steps = _replay_content()["steps"]
         steps[1] = {**steps[1], **extra}
         res = await client.post("/api/v1/suite-drafts", json=draft(_replay_content(steps=steps)))

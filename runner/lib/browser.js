@@ -853,6 +853,16 @@ export async function executeAction(session, policy, usage, action) {
           .first()
           .waitFor({ state: "visible", timeout: 6_000 });
       }
+    } else if (action.type === "press") {
+      const navigation = page
+        .waitForEvent("framenavigated", { timeout: 2_000 })
+        .then(() => true)
+        .catch(() => false);
+      await page.keyboard.press(action.key, { timeout: 5_000 });
+      await Promise.race([navigation, new Promise((resolve) => setTimeout(resolve, 300))]);
+      if (action.waitForLoadState !== false) {
+        await page.waitForLoadState("domcontentloaded", { timeout: 3_000 }).catch(() => {});
+      }
     } else if (action.type === "finish") {
       // no browser action
     } else {
@@ -936,9 +946,20 @@ async function visibleHostedMatches(locator) {
 }
 
 async function locateHostedTarget(page, target) {
-  const locator = target.testid
-    ? page.getByTestId(target.testid)
-    : page.getByRole(target.role, { name: target.name, exact: true });
+  let locator;
+  if (target.testid) {
+    locator = page.getByTestId(target.testid);
+  } else if (target.role) {
+    locator = page.getByRole(target.role, { name: target.name, exact: true });
+  } else if (target.label) {
+    locator = page.getByLabel(target.label, { exact: true });
+  } else if (target.placeholder) {
+    locator = page.getByPlaceholder(target.placeholder, { exact: true });
+  } else {
+    const error = new Error("目标定位方式无效");
+    error.code = "TARGET_NOT_FOUND";
+    throw error;
+  }
   const deadline = Date.now() + 5000;
   let visible = [];
   for (;;) {
@@ -950,6 +971,14 @@ async function locateHostedTarget(page, target) {
     const error = new Error("未找到可见的目标控件");
     error.code = "TARGET_NOT_FOUND";
     throw error;
+  }
+  if (Number.isInteger(target.nth)) {
+    if (target.nth >= visible.length) {
+      const error = new Error("目标匹配序号超出可见控件数量");
+      error.code = "TARGET_NOT_FOUND";
+      throw error;
+    }
+    return visible[target.nth];
   }
   if (visible.length > 1) {
     const error = new Error(`匹配到 ${visible.length} 个可见控件，定位不唯一`);
@@ -1125,17 +1154,24 @@ export async function snapshotHostedPage(page, policy) {
         const tag = el.tagName.toLowerCase();
         const inputType =
           tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : null;
-        let label = el.getAttribute("aria-label") || "";
+        const labelTexts = el.labels
+          ? Array.from(el.labels)
+              .map((item) => (item.innerText || item.textContent || "").trim())
+              .filter(Boolean)
+          : [];
+        let label = el.getAttribute("aria-label") || labelTexts.join(" ");
         if (!label) {
           if (tag === "input" && ["submit", "button", "reset"].includes(inputType)) {
             label = el.value || "";
-          } else if (tag === "input" || tag === "textarea" || tag === "select") {
-            label = el.getAttribute("placeholder") || el.getAttribute("name") || inputType || "";
-          } else {
+          } else if (!["input", "textarea", "select"].includes(tag)) {
             label = (el.innerText || el.textContent || "").trim();
           }
         }
         label = label.replace(/\s+/g, " ").trim().slice(0, 120);
+        const placeholder = (el.getAttribute("placeholder") || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 120);
         let href = null;
         const rawHref = el.getAttribute("href");
         if (rawHref) {
@@ -1151,8 +1187,10 @@ export async function snapshotHostedPage(page, policy) {
           type_attr: el.getAttribute("type"),
           input_type: inputType,
           label,
+          placeholder,
           href,
           disabled: Boolean(el.disabled) || el.getAttribute("aria-disabled") === "true",
+          readonly: Boolean(el.readOnly) || el.getAttribute("aria-readonly") === "true",
           policy: el.dataset.policy || null,
           sensitive_attr: el.hasAttribute("data-sensitive"),
           in_form: Boolean(el.form),
@@ -1169,7 +1207,7 @@ export async function snapshotHostedPage(page, policy) {
   } catch {
     return { ok: false, code: "SNAPSHOT_FAILED", reason: "无法读取页面内容" };
   }
-  const elements = [];
+  const candidates = [];
   for (const element of raw.elements) {
     let hrefPath = null;
     if (element.href) {
@@ -1187,26 +1225,64 @@ export async function snapshotHostedPage(page, policy) {
       else if (element.tag === "summary") role = "summary";
       else if (element.tag === "input" && element.input_type === "checkbox") role = "checkbox";
       else if (element.tag === "input" && element.input_type === "radio") role = "radio";
+      else if (
+        element.tag === "textarea" ||
+        (element.tag === "input" &&
+          ["text", "email", "search", "tel", "url"].includes(element.input_type))
+      ) {
+        role = "textbox";
+      }
     }
     let target = null;
     if (typeof element.testid === "string" && TESTID_PATTERN.test(element.testid)) {
       target = { testid: element.testid };
-    } else if (role) {
+    } else if (role && element.label) {
       const checked = validateHostedTarget({ role, name: element.label });
       if (checked.ok) target = checked.target;
     }
+    if (!target && element.label) {
+      const checked = validateHostedTarget({ label: element.label });
+      if (checked.ok) target = checked.target;
+    }
+    if (!target && element.placeholder) {
+      const checked = validateHostedTarget({ placeholder: element.placeholder });
+      if (checked.ok) target = checked.target;
+    }
     if (!target) continue;
-    const classification = classifyControl(element);
+    candidates.push({
+      element,
+      role,
+      hrefPath,
+      target,
+      baseKey: JSON.stringify(target),
+      classification: classifyControl(element),
+    });
+  }
+  const groupCounts = new Map();
+  for (const candidate of candidates) {
+    groupCounts.set(candidate.baseKey, (groupCounts.get(candidate.baseKey) || 0) + 1);
+  }
+  const groupIndexes = new Map();
+  const elements = [];
+  for (const candidate of candidates) {
+    const { element, target } = candidate;
+    if (groupCounts.get(candidate.baseKey) > 1) {
+      const nth = groupIndexes.get(candidate.baseKey) || 0;
+      groupIndexes.set(candidate.baseKey, nth + 1);
+      target.nth = nth;
+    }
     elements.push({
       index: elements.length,
       tag: element.tag,
       type: element.input_type,
       label: redactText(element.label, 120),
-      href_path: hrefPath,
+      placeholder: redactText(element.placeholder, 120),
+      href_path: candidate.hrefPath,
       disabled: element.disabled,
+      readonly: element.readonly,
       target,
-      view_safe: classification.viewSafe,
-      sensitive: classification.sensitive,
+      view_safe: candidate.classification.viewSafe,
+      sensitive: candidate.classification.sensitive,
     });
   }
   return {
@@ -1651,6 +1727,89 @@ async function _executeHostedAction(session, policy, usage, action) {
         .catch(() => {});
     }
   }
+  if (action.type === "fill") {
+    let locator;
+    try {
+      locator = await locateHostedTarget(session.page, action.target);
+    } catch (error) {
+      const ambiguous = error?.code === "TARGET_AMBIGUOUS";
+      if (!ambiguous) {
+        const sensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+        if (
+          sensitivity &&
+          (!sensitivity.allowed || sensitivity.uncertain || sensitivity.sensitive)
+        ) {
+          return hostedSensitivityStop(sensitivity, started);
+        }
+      }
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: ambiguous ? "TARGET_AMBIGUOUS" : "TARGET_NOT_FOUND",
+        detail: ambiguous
+          ? "匹配到多个可见控件，定位不唯一，拒绝猜测填写"
+          : "未找到可见的目标控件",
+        durationMs: performance.now() - started,
+      };
+    }
+    let described;
+    try {
+      described = await describeHostedElement(locator);
+    } catch (error) {
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: "ACTION_FAILED",
+        detail: redactText(error.message || String(error), 300),
+        durationMs: performance.now() - started,
+      };
+    }
+    const classification = classifyControl(described);
+    const tempId = `hosted-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const selector = `[data-testlens-id="${tempId}"]`;
+    let outcome;
+    try {
+      await locator.evaluate((el, id) => el.setAttribute("data-testlens-id", id), tempId);
+      const result = await executeAction(session, policy, usage, {
+        type: "fill",
+        selector,
+        value: action.value,
+        label: described.label,
+        href: described.href,
+        viewSafe: classification.viewSafe,
+        sensitive: classification.sensitive,
+      });
+      outcome = await hostedActionResult(session, policy, result, started);
+    } finally {
+      await session.page
+        .evaluate((id) => {
+          for (const el of document.querySelectorAll("[data-testlens-id]")) {
+            if (el.getAttribute("data-testlens-id") === id) {
+              el.removeAttribute("data-testlens-id");
+            }
+          }
+        }, tempId)
+        .catch(() => {});
+    }
+    return {
+      ...outcome,
+      sensitive: classification.sensitive,
+      ...(outcome.ok
+        ? {
+            value: classification.sensitive
+              ? "[redacted]"
+              : redactText(String(action.value ?? ""), 1000),
+          }
+        : {}),
+    };
+  }
+  if (action.type === "press") {
+    const result = await executeAction(session, policy, usage, {
+      type: "press",
+      key: action.key,
+    });
+    return hostedActionResult(session, policy, result, started);
+  }
   if (action.type === "read") {
     const current = session.page.url();
     if (!current || current === "about:blank") {
@@ -1745,6 +1904,14 @@ function summarizeHostedAction(action, result) {
   }
   if (action?.type === "read" && typeof result?.text === "string") {
     summary.text = redactText(result.text, 1000);
+  }
+  if (action?.type === "fill") {
+    summary.value = result?.sensitive === true
+      ? "[redacted]"
+      : redactText(String(action?.value ?? ""), 1000);
+  }
+  if (action?.type === "press") {
+    summary.key = typeof action?.key === "string" ? action.key : null;
   }
   return summary;
 }

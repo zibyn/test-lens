@@ -21,6 +21,7 @@ from test_lens.shared.ids import new_id
 from test_lens.shared.schemas import ID_PATTERN
 from test_lens.suites.compiler import validate_suite
 from test_lens.suites.models import SuiteDraftModel, SuiteModel, SuiteVersionModel
+from test_lens.suites.registry import MAX_FILL_VALUE_LENGTH, valid_key_sequence
 from test_lens.suites.schemas import (
     ChecklistDraftContent,
     ChecklistSuiteDraft,
@@ -133,7 +134,7 @@ async def _validate_replay_source(
         raise ApiError(
             409,
             "REPLAY_SOURCE_UNVERIFIABLE",
-            "确认的探索记录没有可回放的只读动作",
+            "确认的探索记录没有可回放的浏览器动作",
             "source.exploration_id",
         )
     return review
@@ -455,9 +456,17 @@ def _parse_discovery_literal(kind: str, raw: str, field: str) -> Any:
     return parsed
 
 
-HOSTED_ROLES = frozenset({"button", "link", "summary", "checkbox", "radio", "tab", "menuitem"})
+HOSTED_ROLES = frozenset(
+    {"button", "link", "summary", "checkbox", "radio", "tab", "menuitem", "textbox"}
+)
 TESTID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-STEP_TIMEOUT_MS = {"open": 30_000, "click": 15_000, "read": 15_000}
+STEP_TIMEOUT_MS = {
+    "open": 30_000,
+    "click": 15_000,
+    "read": 15_000,
+    "fill": 15_000,
+    "press": 15_000,
+}
 
 
 def _valid_internal_path(value: str) -> bool:
@@ -650,35 +659,107 @@ def _compile_external_discovery_draft(
     return _validate_spec_wire(spec_wire)
 
 
-def _step_locator(step, step_index: int) -> dict[str, str]:
+def _valid_locator_text(value: str) -> bool:
+    return (
+        bool(value)
+        and len(value) <= 120
+        and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    )
+
+
+def _step_locator(step, step_index: int) -> dict[str, Any]:
     label = step.id.strip() or f"第 {step_index + 1} 步"
     field = f"content.steps[{step_index}]"
     role = step.role.strip()
     name = step.name.strip()
     testid = step.testid.strip()
+    target_label = step.label.strip()
+    placeholder = step.placeholder.strip()
     if step.locatorMode:
         mode = step.locatorMode
-    elif testid and not (role or name):
+    elif testid and not (role or name or target_label or placeholder):
         mode = "testid"
     elif role or name:
         mode = "role"
+    elif target_label:
+        mode = "label"
+    elif placeholder:
+        mode = "placeholder"
     else:
         mode = ""
     if not mode:
         raise _invalid(field, f"第 {step_index + 1} 步（{label}）缺少定位方式")
     if mode == "role":
-        if testid:
+        if testid or target_label or placeholder:
             raise _invalid(field, f"第 {step_index + 1} 步（{label}）定位方式与字段不一致")
         if role not in HOSTED_ROLES:
             raise _invalid(field, f"第 {step_index + 1} 步（{label}）控件角色不受支持")
         if not name or len(name) > 120 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
             raise _invalid(field, f"第 {step_index + 1} 步（{label}）缺少控件名称")
-        return {"role": role, "name": name}
-    if role or name:
-        raise _invalid(field, f"第 {step_index + 1} 步（{label}）定位方式与字段不一致")
-    if TESTID_PATTERN.fullmatch(testid) is None:
-        raise _invalid(field, f"第 {step_index + 1} 步（{label}）测试标识无效")
-    return {"testid": testid}
+        args: dict[str, Any] = {"role": role, "name": name}
+    elif mode == "testid":
+        if role or name or target_label or placeholder:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）定位方式与字段不一致")
+        if TESTID_PATTERN.fullmatch(testid) is None:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）测试标识无效")
+        args = {"testid": testid}
+    elif mode == "label":
+        if role or name or testid or placeholder:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）定位方式与字段不一致")
+        if not _valid_locator_text(target_label):
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）缺少控件标签或标签无效")
+        args = {"label": target_label}
+    else:
+        if role or name or testid or target_label:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）定位方式与字段不一致")
+        if not _valid_locator_text(placeholder):
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）缺少占位符或占位符无效")
+        args = {"placeholder": placeholder}
+    if step.nth is not None:
+        args["nth"] = step.nth
+    return args
+
+
+def _fill_value_arg(
+    step, step_index: int, built_rows: list[dict[str, Any]], row_keys: set[str]
+) -> Any:
+    label = step.id.strip() or f"第 {step_index + 1} 步"
+    field = f"content.steps[{step_index}]"
+    mode = step.valueMode
+    if not mode:
+        mode = "row" if step.valueRowKey.strip() and not step.value.strip() else "literal"
+    if mode == "row":
+        key = step.valueRowKey.strip()
+        if not key or key not in row_keys:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）需选择输入列")
+        for row_index, row in enumerate(built_rows):
+            if key not in row["values"]:
+                raise _invalid(
+                    "content.rows",
+                    f"第 {row_index + 1} 行（{row['id']}）缺少填写列 {key}",
+                )
+            value = row["values"][key]
+            if type(value) is not str:
+                raise _invalid(
+                    "content.rows",
+                    f"第 {row_index + 1} 行（{row['id']}）填写列 {key} 必须是文本",
+                )
+            if len(value) > MAX_FILL_VALUE_LENGTH or any(
+                ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value
+            ):
+                raise _invalid(
+                    "content.rows",
+                    f"第 {row_index + 1} 行（{row['id']}）填写列 {key} 无效或超过长度上限",
+                )
+        return {"$": f"row.{key}"}
+    if mode == "literal":
+        value = step.value
+        if len(value) > MAX_FILL_VALUE_LENGTH or any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value
+        ):
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）填写值无效或超过长度上限")
+        return value
+    raise _invalid(field, f"第 {step_index + 1} 步（{label}）填写值来源无效")
 
 
 def _compile_steps_discovery_draft(
@@ -705,7 +786,7 @@ def _compile_steps_discovery_draft(
             raise _invalid(field, f"重复的步骤 ID：{step_id}")
         seen_step_ids.add(step_id)
         action = step.action
-        if action not in ("open", "click", "read"):
+        if action not in ("open", "click", "read", "fill", "press"):
             raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）缺少动作类型")
         if step_index == 0 and action != "open":
             raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）必须先打开站内路径")
@@ -731,7 +812,26 @@ def _compile_steps_discovery_draft(
             continue
         if not seen_open:
             raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）缺少打开步骤")
+        if action == "press":
+            key = step.key.strip()
+            if not valid_key_sequence(key):
+                raise _invalid(
+                    field,
+                    f"第 {step_index + 1} 步（{step_id}）按键必须是受支持的固定键名或组合键",
+                )
+            built_steps.append(
+                {
+                    "id": step_id,
+                    "uses": "browser.press@1",
+                    "role": "reader",
+                    "args": {"key": key},
+                    "timeout_ms": STEP_TIMEOUT_MS["press"],
+                }
+            )
+            continue
         args = _step_locator(step, step_index)
+        if action == "fill":
+            args["value"] = _fill_value_arg(step, step_index, built_rows, row_keys)
         if action == "read":
             read_steps.add(step_id)
         built_steps.append(

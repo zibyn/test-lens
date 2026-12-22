@@ -22,8 +22,10 @@
 //     lease_until_ms defaults to deadline_ms for older callers.
 //   POST /sessions/{session_id}/actions
 //     body {task_id, epoch, action:{type:"open",path} |
-//           {type:"click",target:{testid}|{role,name}} |
-//           {type:"read",target:{testid}|{role,name}}}
+//           {type:"click",target:{testid}|{role,name}|{label}|{placeholder},nth?} |
+//           {type:"read",target:{...}} |
+//           {type:"fill",target:{...},value} |
+//           {type:"press",key}}
 //     -> 200 {session_id, task_id, epoch, seq, result:{ok, ...},
 //             deadline_ms, lease_until_ms}
 //   POST /sessions/{session_id}/renew
@@ -39,6 +41,7 @@
 //   POST /sessions/{session_id}/frames
 //     body {task_id, epoch}
 //     -> 200 application/x-ndjson stream of transient in-memory page frames:
+//     (live view stays read-only; input/action fields are rejected)
 //        {type:"hello", seq, state, viewport}
 //        {type:"state", seq, state, viewport}   state: starting|live|waiting_login|unavailable|ended
 //        {type:"frame", seq, media_type:"image/jpeg", data_base64, bytes, viewport}

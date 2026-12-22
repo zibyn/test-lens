@@ -185,7 +185,7 @@ function EnvironmentsPage() {
                   {adapter === 'catalog'
                     ? '只读构建历史核验。目标地址与允许查询的系统由维护者部署配置提供，此环境无需填写 JSON。'
                     : adapter === 'browser'
-                      ? '服务器浏览器只读步骤。配置填写 {"target_id":"站点 ID"}，站点、系统、构建关联与执行器由部署管理员配置。'
+                      ? '服务器浏览器步骤。配置填写 {"target_id":"站点 ID"}，站点、系统、构建关联与执行器由部署管理员配置。'
                       : '执行器驱动名称，由执行上下文注册。'}
                 </FieldDescription>
               </Field>

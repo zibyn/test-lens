@@ -516,4 +516,92 @@ test('探索请求和复核草稿', async (t) => {
     assert.equal(published.data.spec.cases[0].rows[0].values.title, '保留输入')
     assert.equal(published.data.spec.cases[0].checks[0].expected, '见微')
   })
+
+  await t.test('填写与按键步骤可在复核草稿中映射输入列并发布', async () => {
+    const fillRecord = await api.submitExploration(
+      {
+        url: root,
+        goal: '填写标题并提交表单',
+        stop_reason: 'GOAL_REACHED',
+        missing_evidence: [],
+        steps: [
+          {
+            source: 'ui',
+            step: 1,
+            object: '/form',
+            observed_at_ms: Date.now(),
+            facts: { action: 'open', path: '/form' },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 2,
+            object: '/form',
+            observed_at_ms: Date.now() + 1,
+            facts: {
+              action: 'fill',
+              path: '/form',
+              target: '标题',
+              locator: { testid: 'form-title' },
+              value: '订单 123',
+            },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 3,
+            object: '/form',
+            observed_at_ms: Date.now() + 2,
+            facts: { action: 'press', path: '/form', target: 'Enter', key: 'Enter' },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 4,
+            object: '/form',
+            observed_at_ms: Date.now() + 3,
+            facts: {
+              action: 'read',
+              path: '/form',
+              target: '标题结果',
+              locator: { testid: 'form-title-result' },
+              text: '订单 123',
+            },
+            missing_reason: null,
+          },
+        ],
+      },
+      'ux-explore-fill',
+    )
+    await page.goto(root + 'explorations/' + fillRecord.id)
+    await page.locator('#review-reason').fill('已核对填写与提交')
+    await button('确认并生成草稿').click()
+    await suiteId.waitFor()
+    await page.getByText('站点与浏览器步骤', { exact: true }).waitFor()
+    assert.equal(await page.getByLabel('第 2 步动作', { exact: true }).inputValue(), 'fill')
+    assert.equal(await page.getByLabel('第 2 步测试标识', { exact: true }).inputValue(), 'form-title')
+    assert.equal(await page.getByLabel('第 2 步填写值', { exact: true }).inputValue(), '订单 123')
+    assert.equal(await page.getByLabel('第 3 步动作', { exact: true }).inputValue(), 'press')
+    assert.equal(await page.getByLabel('第 3 步按键', { exact: true }).inputValue(), 'Enter')
+
+    await suiteId.fill('fill-publish')
+    await name.fill('填写并提交')
+    await page.getByRole('button', { name: '为输入行 1 添加输入字段' }).click()
+    await page.locator('#draft-row-0-key-0').fill('title')
+    await page.locator('#draft-row-0-value-0').fill('列订单')
+    await page.getByLabel('第 2 步填写值来源', { exact: true }).selectOption('row')
+    await page.getByLabel('第 2 步填写值输入列', { exact: true }).selectOption('title')
+    await page.getByLabel('验收条件 1 预期值').fill('订单 123')
+    await button('发布任务版本').click()
+    await page.getByText('任务版本已发布', { exact: true }).waitFor()
+    const version = await api.getSuiteVersion('fill-publish', 1)
+    const caseSpec = version.data.spec.cases[0]
+    assert.equal(caseSpec.rows[0].values.title, '列订单')
+    const fillStep = caseSpec.steps.find((step) => step.id === 'fill')
+    assert.equal(fillStep.uses, 'browser.fill@1')
+    assert.deepEqual(fillStep.args, { testid: 'form-title', value: { $: 'row.title' } })
+    const pressStep = caseSpec.steps.find((step) => step.id === 'press')
+    assert.equal(pressStep.uses, 'browser.press@1')
+    assert.deepEqual(pressStep.args, { key: 'Enter' })
+  })
 })

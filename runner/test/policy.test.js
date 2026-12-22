@@ -344,7 +344,7 @@ test("托管站点策略放行全部网络请求，动作仅接受结构化操�
     { type: "navigate", url: "https://lens.test/" },
     { type: "click", target: { selector: "#x" } },
     { type: "click", target: { role: "button", name: "提交" }, grant: "write" },
-    { type: "fill", target: { testid: "name" }, value: "x" },
+    { type: "fill", target: { testid: "name" } },
     { type: "submit", target: { testid: "form" } },
     { type: "evaluate", script: "document.cookie" },
     { type: "open", path: "//evil.test/" },
@@ -377,6 +377,46 @@ test("实际连接地址拒绝元数据和非法地址，端口由授权来源�
     networkAllowed(defaultPolicy({ allowedOrigins: ["https://lens.test:8443"] }), "https://lens.test:8443/x"),
     true,
   );
+});
+
+test("托管动作接受填写、按键、扩展定位和重复控件序号", () => {
+  const filled = validateHostedAction({ type: "fill", target: { testid: "form-title" }, value: "张三" });
+  assert.deepEqual(filled, {
+    ok: true,
+    action: { type: "fill", target: { testid: "form-title" }, value: "张三" },
+  });
+  for (const target of [
+    { role: "textbox", name: "标题" },
+    { label: "标题" },
+    { placeholder: "请输入标题" },
+    { testid: "form-title", nth: 0 },
+  ]) {
+    const checked = validateHostedAction({ type: "fill", target, value: "值" });
+    assert.equal(checked.ok, true, JSON.stringify(target));
+    assert.deepEqual(checked.action.target, target);
+  }
+  assert.deepEqual(validateHostedAction({ type: "press", key: "Enter" }), {
+    ok: true,
+    action: { type: "press", key: "Enter" },
+  });
+  for (const key of ["Tab", "Control+A", "Shift+Tab", "Control+Shift+Enter"]) {
+    assert.equal(validateHostedAction({ type: "press", key }).ok, true, key);
+  }
+  for (const bad of [
+    { type: "fill", target: { testid: "form-title" } },
+    { type: "fill", target: { testid: "form-title" }, value: "x".repeat(1001) },
+    { type: "fill", target: { role: "div", name: "标题" }, value: "x" },
+    { type: "fill", target: { label: "" }, value: "x" },
+    { type: "fill", target: { testid: "form-title", nth: -1 }, value: "x" },
+    { type: "fill", target: { testid: "form-title", nth: 1.5 }, value: "x" },
+    { type: "fill", target: { testid: "form-title" }, value: "x", extra: true },
+    { type: "press", key: "" },
+    { type: "press", key: "Enter and then Tab" },
+    { type: "press", key: "x".repeat(40) },
+    { type: "press", key: "Enter", target: { testid: "form-title" } },
+  ]) {
+    assert.equal(validateHostedAction(bad).ok, false, JSON.stringify(bad));
+  }
 });
 
 test("托管登录身份核验接受省略或为空的独立工作空间字段", () => {

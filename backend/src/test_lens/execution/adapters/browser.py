@@ -1,4 +1,4 @@
-"""Hosted browser environment: read-only steps through the private executor."""
+"""Hosted browser environment: structured browser steps through the private executor."""
 
 from __future__ import annotations
 
@@ -22,7 +22,15 @@ from test_lens.execution.adapters.base import (
 from test_lens.suites.registry import AdapterCapabilities, args_match, registry
 
 ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-BROWSER_OPERATIONS = frozenset({"browser.open@1", "browser.click@1", "browser.read@1"})
+BROWSER_OPERATIONS = frozenset(
+    {
+        "browser.open@1",
+        "browser.click@1",
+        "browser.read@1",
+        "browser.fill@1",
+        "browser.press@1",
+    }
+)
 _DEFAULT_TIMEOUT_MS = 20_000
 
 
@@ -550,13 +558,27 @@ class BrowserEnvironment(TrialEnvironment):
             raise StepFailure("INVALID_ARGS")
         if uses == "browser.open@1":
             action: dict[str, Any] = {"type": "open", "path": args["path"]}
-        elif uses in ("browser.click@1", "browser.read@1"):
-            target = (
-                {"testid": args["testid"]}
-                if "testid" in args
-                else {"role": args["role"], "name": args["name"]}
-            )
-            action = {"type": "click" if uses == "browser.click@1" else "read", "target": target}
+        elif uses in ("browser.click@1", "browser.read@1", "browser.fill@1"):
+            if "testid" in args:
+                target: dict[str, Any] = {"testid": args["testid"]}
+            elif "role" in args:
+                target = {"role": args["role"], "name": args["name"]}
+            elif "label" in args:
+                target = {"label": args["label"]}
+            else:
+                target = {"placeholder": args["placeholder"]}
+            if "nth" in args:
+                target["nth"] = args["nth"]
+            action_kind = {
+                "browser.click@1": "click",
+                "browser.read@1": "read",
+                "browser.fill@1": "fill",
+            }[uses]
+            action = {"type": action_kind, "target": target}
+            if action_kind == "fill":
+                action["value"] = args["value"]
+        elif uses == "browser.press@1":
+            action = {"type": "press", "key": args["key"]}
         else:
             raise StepFailure("UNKNOWN_OPERATOR")
         try:
@@ -609,6 +631,22 @@ class BrowserEnvironment(TrialEnvironment):
             return StepOutcome(
                 "OK",
                 {"clicked": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.fill@1":
+            return StepOutcome(
+                "OK",
+                {"filled": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.press@1":
+            return StepOutcome(
+                "OK",
+                {"pressed": True},
                 media=media,
                 operations=list(self.operations),
                 login_required=login_required,
