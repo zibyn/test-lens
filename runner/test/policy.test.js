@@ -282,7 +282,7 @@ test("探索请求校验拒绝非法预算，并在启动前报错", async () =>
   }
 });
 
-test("托管站点策略只放行明确授权来源，动作仅接受结构化只读操作", () => {
+test("托管站点策略放行全部网络请求，动作仅接受结构化操作", () => {
   const hosted = normalizeHostedPolicy({
     entry_url: "https://lens.test/self-test",
     allowed_origins: ["https://lens.test"],
@@ -290,6 +290,32 @@ test("托管站点策略只放行明确授权来源，动作仅接受结构化�
   });
   assert.deepEqual(hosted.allowedOrigins, ["https://lens.test", "https://static.lens.test"]);
   assert.deepEqual(hosted.entryUrl, "https://lens.test/self-test");
+  assert.equal(hosted.allowAllNetwork, true);
+  const usage = { steps: 0, modelCalls: 0, elapsedMs: 0 };
+  assert.equal(networkAllowed(hosted, "https://other.test/api/page", "POST"), true);
+  assert.equal(networkAllowed(hosted, "http://127.0.0.1:9999/private", "DELETE"), true);
+  assert.equal(
+    authorizeAction(hosted, usage, { type: "navigate", url: "https://other.test/landed" }).allowed,
+    true,
+  );
+  assert.equal(
+    authorizeAction(hosted, usage, {
+      type: "click",
+      target: "sensitive-write",
+      sensitive: true,
+      viewSafe: false,
+    }).allowed,
+    true,
+  );
+  assert.equal(
+    authorizeAction(hosted, usage, {
+      type: "click",
+      target: "submit",
+      sensitive: true,
+      viewSafe: false,
+    }).allowed,
+    true,
+  );
   assert.throws(
     () => normalizeHostedPolicy({ entry_url: "file:///etc/passwd" }),
     /授权|http/,
@@ -350,5 +376,41 @@ test("实际连接地址拒绝元数据和非法地址，端口由授权来源�
   assert.equal(
     networkAllowed(defaultPolicy({ allowedOrigins: ["https://lens.test:8443"] }), "https://lens.test:8443/x"),
     true,
+  );
+});
+
+test("托管登录身份核验接受省略或为空的独立工作空间字段", () => {
+  for (const identity of [
+    { account_selector: "#account", account: "alice" },
+    {
+      account_selector: "#account",
+      account: "alice",
+      workspace_selector: null,
+      workspace: null,
+    },
+  ]) {
+    const hosted = normalizeHostedPolicy({
+      entry_url: `${origin}/`,
+      allowed_origins: [origin],
+      login: { page_paths: ["/login"], identity },
+    });
+    assert.deepEqual(hosted.login.identity, {
+      account_selector: "#account",
+      account: "alice",
+      workspace_selector: null,
+      workspace: null,
+    });
+  }
+  assert.throws(
+    () =>
+      normalizeHostedPolicy({
+        entry_url: `${origin}/`,
+        allowed_origins: [origin],
+        login: {
+          page_paths: ["/login"],
+          identity: { account_selector: "#account", account: "alice", workspace: "空间" },
+        },
+      }),
+    /workspace_selector/,
   );
 });

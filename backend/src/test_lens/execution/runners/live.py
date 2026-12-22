@@ -121,6 +121,7 @@ def main() -> int:
                     "media": outcome.media,
                     "error_code": outcome.error_code,
                     "diagnostics": outcome.diagnostics,
+                    "operations": outcome.operations,
                     "login_required": bool(getattr(outcome, "login_required", False)),
                 }
             except StepFailure as exc:
@@ -132,6 +133,7 @@ def main() -> int:
                     "media": [],
                     "error_code": exc.code,
                     "diagnostics": None,
+                    "operations": list(getattr(environment, "operations", [])),
                 }
             except Exception as exc:  # noqa: BLE001 - report any adapter failure as a fact
                 print(f"step {step_id} crashed: {exc}", file=sys.stderr)
@@ -143,6 +145,7 @@ def main() -> int:
                     "media": [],
                     "error_code": "STEP_ERROR",
                     "diagnostics": None,
+                    "operations": list(getattr(environment, "operations", [])),
                 }
 
         last_payload: dict[str, Any] | None = None

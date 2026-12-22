@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from conftest import (
@@ -24,7 +26,7 @@ from test_lens.execution.scheduler import (
     reap_expired,
     release_undispatched,
 )
-from test_lens.execution.worker import _stage_child_file, drain_run
+from test_lens.execution.worker import _LiveRunner, _stage_child_file, drain_run
 from test_lens.reporting.service import finalize_run
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
@@ -364,3 +366,45 @@ def test_stage_child_file_rejects_unsafe_paths_and_redacts(tmp_path: Path) -> No
             epoch=1,
             step_id="read",
         )
+
+
+async def test_resumed_message_accepts_large_media_nested_in_step_result() -> None:
+    runner = _LiveRunner.__new__(_LiveRunner)
+    runner.lease = cast(Any, SimpleNamespace(trial_id="tr_x", epoch=1))
+    runner.last_in_seq = 3
+
+    async def read_resumed() -> bytes:
+        payload = {
+            "trial_id": "tr_x",
+            "epoch": 1,
+            "seq": 4,
+            "type": "RESUMED",
+            "payload": {
+                "ok": True,
+                "step_result": {
+                    "step_id": "read",
+                    "status": "OK",
+                    "media": [{"status": "AVAILABLE", "data_base64": "x" * 90_000}],
+                },
+            },
+        }
+        return (json.dumps(payload) + "\n").encode("utf-8")
+
+    runner._read_line = lambda *_args, **_kwargs: read_resumed()
+    resumed = await runner._read_message("RESUMED", 1.0, cancel_grace=False)
+    assert resumed["ok"] is True
+    assert resumed["step_result"]["status"] == "OK"
+
+    async def read_oversized() -> bytes:
+        payload = {
+            "trial_id": "tr_x",
+            "epoch": 1,
+            "seq": 4,
+            "type": "RESUMED",
+            "payload": {"ok": True, "text": "x" * 90_000},
+        }
+        return (json.dumps(payload) + "\n").encode("utf-8")
+
+    runner._read_line = lambda *_args, **_kwargs: read_oversized()
+    with pytest.raises(ProtocolError):
+        await runner._read_message("RESUMED", 1.0, cancel_grace=False)

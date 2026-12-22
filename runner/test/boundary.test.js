@@ -311,10 +311,11 @@ test("prepare_does_not_visit", async (t) => {
   assert.deepEqual(hits, []);
 });
 
-test("hosted_target_scope", async (t) => {
+test("hosted_allows_all_network_and_records_operations", async (t) => {
   const outsideHits = [];
   const outsideServer = createServer((req, res) => {
     outsideHits.push(`${req.method} ${req.url}`);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
     res.end("outside");
   });
   outsideServer.on("upgrade", (req, socket) => {
@@ -349,7 +350,8 @@ test("hosted_target_scope", async (t) => {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(pageHtml);
     } else if (req.url === "/write") {
-      res.end("written");
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end("<p>written</p>");
     } else if (req.url === "/redirect") {
       res.writeHead(302, { Location: `${outside}/landed` }).end();
     } else if (req.url === "/subresource") {
@@ -366,7 +368,6 @@ test("hosted_target_scope", async (t) => {
       res.end("not found");
     }
   });
-  t.after(() => assert.deepEqual(outsideHits, [], "越界请求到达站外服务器"));
   const service = await startExecutor(t);
   const deadline = () => Date.now() + 60_000;
   async function prepare(taskId, epoch = 1) {
@@ -415,13 +416,19 @@ test("hosted_target_scope", async (t) => {
   assert.match(res.json.result.text, /展开后的标记/);
 
   res = await act(session, { type: "click", target: { testid: "sensitive-write" } });
-  assert.equal(res.json.result.ok, false);
-  assert.equal(res.json.result.code, "SENSITIVE_ACTION_DENIED");
-  res = await act(session, { type: "click", target: { testid: "submit" } });
-  assert.equal(res.json.result.code, "SENSITIVE_ACTION_DENIED");
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  for (let i = 0; i < 20 && !writes.includes("POST /write"); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(writes.includes("POST /write"), "敏感写按钮应允许点击并发出请求");
+
   res = await act(session, { type: "click", target: { testid: "unknown" } });
-  assert.equal(res.json.result.code, "UNCLASSIFIED_CONTROL_DENIED");
-  assert.deepEqual(writes, [], "禁止的写入动作不应到达目标站");
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+
+  const writesBeforeSubmit = writes.length;
+  res = await act(session, { type: "click", target: { testid: "submit" } });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.ok(writes.length > writesBeforeSubmit, "表单提交按钮应允许点击提交");
 
   for (const invalid of [
     { type: "fill", target: { testid: "marker" }, value: "x" },
@@ -436,40 +443,41 @@ test("hosted_target_scope", async (t) => {
 
   res = await act(session, { type: "open", path: "/redirect" });
   assert.equal(res.status, 200);
-  assert.equal(res.json.result.ok, false);
-  assert.equal(res.json.result.code, "NETWORK_OUT_OF_SCOPE");
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.match(res.json.result.url, /127\.0\.0\.1/);
 
-  async function violationAfterLoad(pathname) {
-    let result = await act(session, { type: "open", path: pathname });
-    if (!result.json.result.ok) {
-      return result.json.result.code === "NETWORK_OUT_OF_SCOPE";
-    }
-    for (let i = 0; i < 15; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      result = await act(session, { type: "read", target: { testid: "marker" } });
-      if (!result.json.result.ok) {
-        if (result.json.result.code === "NETWORK_OUT_OF_SCOPE") return true;
-        if (result.json.result.code !== "TARGET_NOT_FOUND") return false;
-      }
-    }
-    return false;
+  res = await act(session, { type: "open", path: "/subresource" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  await act(session, { type: "read", target: { testid: "marker" } });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  res = await act(session, { type: "open", path: "/write-on-load" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  for (let i = 0; i < 20 && !writes.includes("POST /write"); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  assert.ok(writes.includes("POST /write"), "页面写请求应到达目标站");
 
-  res = await act(session, { type: "open", path: "/" });
+  res = await act(session, { type: "open", path: "/ws" });
   assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
-  assert.equal(await violationAfterLoad("/subresource"), true, "越界子资源应停止后续动作");
-
-  res = await act(session, { type: "open", path: "/" });
-  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
-  assert.equal(await violationAfterLoad("/write-on-load"), true, "页面加载写请求应停止后续动作");
-  assert.deepEqual(writes, [], "页面加载时的写请求不应到达目标站");
-
-  res = await act(session, { type: "open", path: "/" });
-  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
-  assert.equal(await violationAfterLoad("/ws"), true, "越界 WebSocket 应停止后续动作");
-  assert.deepEqual(outsideHits, []);
-  assert.deepEqual(writes, []);
+  for (let i = 0; i < 20 && !outsideHits.some((hit) => hit.startsWith("UPGRADE")); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(outsideHits.some((hit) => hit === "GET /landed"), "跨来源重定向应到达站外");
+  assert.ok(outsideHits.some((hit) => hit === "GET /pixel.png"), "站外子资源应加载");
+  assert.ok(outsideHits.some((hit) => hit.startsWith("UPGRADE")), "站外 WebSocket 应允许连接");
   assert.ok(siteRequests.some((entry) => entry === "GET /redirect"));
+
+  const operations = res.json.operations;
+  assert.ok(Array.isArray(operations) && operations.length > 5, "应返回浏览器操作记录");
+  assert.ok(operations.some((entry) => entry.kind === "action" && entry.action === "open"));
+  assert.ok(operations.some((entry) => entry.kind === "navigation"));
+  assert.ok(operations.some((entry) => entry.kind === "request" && entry.url.includes("/redirect")));
+  assert.ok(
+    operations.some(
+      (entry) => entry.kind === "request" && entry.method === "POST" && entry.url.includes("/write"),
+    ),
+  );
   await stop(session);
 });
 

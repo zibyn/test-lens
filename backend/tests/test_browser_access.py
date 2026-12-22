@@ -652,3 +652,29 @@ async def test_cli_token_file(anonymous_client: AsyncClient, tmp_path: Path) -> 
     refused = run_admin_cli("issue-cli-token", "--username", "alice", "--output-file", str(loose))
     assert refused.returncode != 0
     assert loose.read_text(encoding="utf-8") == "old"
+
+
+def test_hosted_login_policy_omits_optional_workspace() -> None:
+    from test_lens.identity.targets import parse_targets
+
+    targets = parse_targets(
+        json.dumps(
+            [
+                {
+                    "id": "site-a",
+                    "name": "站点甲",
+                    "allowed_users": ["usr_alice"],
+                    "entry_url": "https://example.org/",
+                    "login_mode": "manual",
+                    "login": {
+                        "page_paths": ["/login"],
+                        "allowed_requests": [{"method": "POST", "path": "/login"}],
+                        "identity": {"account_selector": "#account", "account": "alice"},
+                    },
+                }
+            ]
+        )
+    )
+    login = targets[0].hosted_policy()["login"]
+    assert isinstance(login, dict)
+    assert login.get("identity") == {"account_selector": "#account", "account": "alice"}

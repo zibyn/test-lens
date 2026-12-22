@@ -1812,6 +1812,127 @@ function TrialContent({ trialId, active = false }: { trialId: string; active?: b
   return <TrialDetailSections detail={trial.data} />
 }
 
+interface BrowserOperation {
+  seq?: number
+  at?: number
+  kind?: string
+  [key: string]: unknown
+}
+
+function describeBrowserOperation(operation: BrowserOperation): string {
+  const kind = operation.kind ?? 'unknown'
+  switch (kind) {
+    case 'action': {
+      const action = typeof operation.action === 'string' ? operation.action : 'action'
+      const target =
+        operation.target === undefined || operation.target === null
+          ? ''
+          : JSON.stringify(operation.target)
+      const outcome =
+        operation.ok === true
+          ? '成功'
+          : `失败（${String(operation.code ?? operation.stop_reason ?? 'ERROR')}）`
+      const url = typeof operation.url === 'string' && operation.url ? ` → ${operation.url}` : ''
+      const text =
+        typeof operation.text === 'string' && operation.text ? ` 文本：${operation.text}` : ''
+      return `${action} ${target} ${outcome}${url}${text}`.trim()
+    }
+    case 'request':
+    case 'response':
+    case 'request_failed': {
+      const parts = [
+        `${String(operation.method ?? '')} ${String(operation.url ?? '')}`.trim(),
+        operation.status === undefined ? '' : `HTTP ${String(operation.status)}`,
+        operation.resource_type ? `[${String(operation.resource_type)}]` : '',
+        typeof operation.error === 'string' ? operation.error : '',
+      ]
+      return parts.filter(Boolean).join(' ')
+    }
+    case 'navigation':
+      return `导航到 ${String(operation.url ?? '')}`
+    case 'login_wait':
+      return `等待人工登录（${String(operation.state ?? 'waiting')}）`
+    case 'login_control':
+      return `${String(operation.control ?? '')} ${
+        operation.ok === true
+          ? '成功'
+          : `失败（${String(operation.code ?? operation.reason ?? 'ERROR')}）`
+      }`
+    case 'login_input':
+      return `${JSON.stringify(operation.input ?? {})} ${
+        operation.ok === true ? '成功' : `失败（${String(operation.code ?? 'ERROR')}）`
+      }`
+    case 'page_error':
+      return String(operation.message ?? '')
+    default: {
+      const rest = Object.fromEntries(
+        Object.entries(operation).filter(([key]) => !['seq', 'at', 'kind'].includes(key)),
+      )
+      return JSON.stringify(rest)
+    }
+  }
+}
+
+function BrowserOperations({ artifacts }: { artifacts: TrialDetail['artifacts'] }) {
+  const traceArtifact = artifacts.find((artifact) => artifact.step_id === 'trace')
+  const traceQuery = useQuery({
+    queryKey: ['artifacts', traceArtifact?.id, 'trace'],
+    enabled: traceArtifact !== undefined,
+    retry: false,
+    queryFn: async () => {
+      if (!traceArtifact) return null
+      const response = await fetch(`/api/v1/artifacts/${encodeURIComponent(traceArtifact.id)}`)
+      if (!response.ok) {
+        throw new Error(`加载浏览器操作记录失败 (${response.status})`)
+      }
+      return (await response.json()) as { operations?: BrowserOperation[] }
+    },
+  })
+  if (!traceArtifact) return null
+  if (traceQuery.isError) {
+    return (
+      <Section title="浏览器操作记录">
+        <p className="text-xs text-muted-foreground">
+          浏览器操作记录加载失败：{formatApiError(traceQuery.error)}
+        </p>
+      </Section>
+    )
+  }
+  const operations = Array.isArray(traceQuery.data?.operations) ? traceQuery.data.operations : []
+  return (
+    <Section title="浏览器操作记录">
+      {operations.length === 0 ? (
+        <EmptyState title="暂无浏览器操作记录" compact />
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>序号</TableHead>
+              <TableHead>时间</TableHead>
+              <TableHead>类型</TableHead>
+              <TableHead>详情</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {operations.map((operation, index) => (
+              <TableRow key={`${operation.seq ?? index}:${operation.at ?? ''}:${operation.kind ?? ''}`}>
+                <TableCell className="font-mono text-xs">{operation.seq ?? index + 1}</TableCell>
+                <TableCell className="tabular-nums">
+                  {typeof operation.at === 'number' ? formatMs(operation.at) : '—'}
+                </TableCell>
+                <TableCell className="font-mono text-xs">{operation.kind ?? '—'}</TableCell>
+                <TableCell className="whitespace-normal break-all font-mono text-xs">
+                  {describeBrowserOperation(operation)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Section>
+  )
+}
+
 function TrialDetailSections({ detail }: { detail: TrialDetail }) {
   const { row, result, evidence = [], attempts, artifacts } = detail
   const [findingCheckId, setFindingCheckId] = useState<string | null>(null)
@@ -1929,6 +2050,8 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
       </Section>
 
       <TraceDiagnostics artifacts={artifacts} />
+
+      <BrowserOperations artifacts={artifacts} />
 
       {evidence.length > 0 && (
         <Section title="步骤截图与媒体证据">
