@@ -1,6 +1,10 @@
+import json
 from typing import Any
 
 from httpx import AsyncClient
+from sqlalchemy import text
+
+from test_lens.shared.db import engine
 
 REQUEST_BODY: dict[str, Any] = {
     "url": "https://example.org/systems",
@@ -228,6 +232,76 @@ async def test_legacy_unlinked_result(client: AsyncClient) -> None:
     assert listed_requests["items"][0]["id"] == saved_request["id"]
     assert listed_requests["items"][0]["result"] is None
     assert (await client.get("/api/v1/explorations")).json()["total"] == 1
+
+
+async def test_legacy_exploration_retry_keeps_pre_upgrade_hash(client: AsyncClient) -> None:
+    steps = [
+        {
+            "source": "ui",
+            "step": 1,
+            "object": "systems",
+            "observed_at_ms": 1760000001000,
+            "facts": {"action": "open", "path": "/systems"},
+            "attachment_ref": None,
+            "missing_reason": None,
+        }
+    ]
+    body = {
+        "url": "https://example.org/systems",
+        "goal": "找到系统列表入口",
+        "stop_reason": "GOAL_REACHED",
+        "steps": steps,
+        "missing_evidence": ["移动端截图"],
+    }
+    # 升级前保存的行：请求哈希来自未排除空值的 model_dump 结果。
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO explorations (id, url, goal, stop_reason, steps, "
+                "missing_evidence, exploration_request_id, request_key, request_sha, created_ms) "
+                "VALUES (:id, :url, :goal, :stop_reason, CAST(:steps AS jsonb), "
+                "CAST(:missing AS jsonb), NULL, :key, :sha, :created_ms)"
+            ),
+            {
+                "id": "exp_preupgrade001",
+                "url": body["url"],
+                "goal": body["goal"],
+                "stop_reason": body["stop_reason"],
+                "steps": json.dumps(steps, ensure_ascii=False),
+                "missing": json.dumps(body["missing_evidence"], ensure_ascii=False),
+                "key": "legacy-pre-upgrade-001",
+                "sha": "342245128ccb7b914b3fb9ce47c6cbd907c68da675d2ded578da26a5dfd37349",
+                "created_ms": 1760000000000,
+            },
+        )
+
+    retry = await client.post(
+        "/api/v1/explorations",
+        json=body,
+        headers={"Idempotency-Key": "legacy-pre-upgrade-001"},
+    )
+    assert retry.status_code == 201, retry.text
+    assert retry.json()["id"] == "exp_preupgrade001"
+    assert retry.json()["steps"] == steps
+
+
+async def test_exploration_rejects_malformed_urls(client: AsyncClient) -> None:
+    saved_request = await _save_request(client, "malformed-url-request-001")
+    linked_body = _result_payload(saved_request, "GOAL_REACHED", "无效地址")
+    unlinked_body = {k: v for k, v in linked_body.items() if k != "exploration_request_id"}
+
+    for index, url in enumerate(["http://example.org:99999/x", "http://:80/x"]):
+        for suffix, body in (("unlinked", unlinked_body), ("linked", linked_body)):
+            res = await client.post(
+                "/api/v1/explorations",
+                json={**body, "url": url},
+                headers={"Idempotency-Key": f"malformed-url-{index}-{suffix}"},
+            )
+            assert res.status_code == 422, res.text
+            assert res.json()["field"] == "url"
+
+    listed = (await client.get("/api/v1/explorations")).json()
+    assert listed["total"] == 0
 
 
 async def test_request_validation(client: AsyncClient) -> None:

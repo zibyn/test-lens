@@ -80,11 +80,7 @@ class SaveExploration(StrictModel):
     @field_validator("url")
     @classmethod
     def _http_url(cls, value: str) -> str:
-        parts = urlsplit(value)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
-            raise ValueError("探索网址必须是 http 或 https 地址")
-        if parts.username is not None or parts.password is not None:
-            raise ValueError("探索网址不能包含账号或密码")
+        canonical_http_url(value)
         return value
 
 

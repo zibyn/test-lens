@@ -204,7 +204,10 @@ async def _exploration_for_request(session, request_id: str) -> ExplorationModel
 
 async def create_exploration(payload: SaveExploration, idempotency_key: str | None) -> Exploration:
     wire = payload.model_dump(mode="json", exclude_none=True)
-    request_sha = canonical_sha(wire)
+    hash_wire = payload.model_dump(mode="json")
+    if hash_wire.get("exploration_request_id") is None:
+        hash_wire.pop("exploration_request_id", None)
+    request_sha = canonical_sha(hash_wire)
     if idempotency_key is not None:
         existing = await _replay(idempotency_key, request_sha)
         if existing is not None:
