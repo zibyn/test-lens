@@ -239,3 +239,120 @@ test('从失败建立问题，完成局部与全量复验并回看旧证据', as
   assert.deepEqual(await api.getGateDecision(origin.id), originGateBefore)
   assert.equal(await api.getReport(origin.id, 'analysis'), originReportBefore)
 })
+
+test('同一试验的两项失败检查可分别建立问题', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'finding_two_checks',
+    worker: true,
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await api.createSystem({ id: 'two-config', name: '双失败检查' })
+  const build = (await api.createBuild('two-config', { build: 'v1' })).data
+  await api.saveSuiteVersion('two-checks', {
+    name: '双失败检查样例',
+    cases: [
+      {
+        id: 'sample',
+        name: '固定样例',
+        rows: [{ id: 'target', values: {} }],
+        steps: [
+          {
+            id: 'read',
+            uses: 'build.field@1',
+            role: 'reader',
+            args: { field: 'commit' },
+            timeout_ms: 10000,
+          },
+          {
+            id: 'inspect',
+            uses: 'text.inspect@1',
+            role: 'reader',
+            args: { text: { $: 'facts.read.text' } },
+            timeout_ms: 10000,
+          },
+        ],
+        checks: [
+          {
+            id: 'present',
+            actual: 'facts.inspect.present',
+            op: 'eq',
+            expected: true,
+            block: true,
+          },
+          {
+            id: 'length',
+            actual: 'facts.inspect.length',
+            op: 'gte',
+            expected: 7,
+            block: true,
+          },
+        ],
+      },
+    ],
+  })
+
+  const run = (
+    await api.request('POST', '/api/v1/runs', {
+      body: {
+        system_id: 'two-config',
+        build_id: build.id,
+        environment_id: 'sandbox',
+        suite: { id: 'two-checks', version: 1 },
+        repeats: 1,
+        selection: { kind: 'all' },
+      },
+      headers: { 'Idempotency-Key': 'two-checks-origin' },
+      expect: [202],
+    })
+  ).data
+  await waitUntil(
+    async () => (await api.getRun(run.id)).state === 'FINISHED',
+    '隔离 Worker 未在时限内完成运行',
+  )
+
+  await page.goto(`${root}runs/${run.id}`)
+  await page.getByText('本次结果摘要', { exact: true }).waitFor()
+  await page.getByRole('row').filter({ hasText: 'target' }).first().click()
+  const createButtons = page.getByRole('button', { name: '建立问题' })
+  await createButtons.first().waitFor()
+  assert.equal(await createButtons.count(), 2)
+  const [firstCheckId, secondCheckId] = ['present', 'length']
+
+  await createButtons.nth(0).click()
+  assert.equal(
+    await page.getByLabel('问题标题', { exact: true }).inputValue(),
+    `检查 ${firstCheckId} 失败`,
+  )
+  await page.getByLabel('问题标题', { exact: true }).fill('第一项失败')
+  await page.getByRole('button', { name: '保存问题' }).click()
+  await page.getByText('第一项失败', { exact: true }).waitFor()
+
+  await createButtons.nth(1).click()
+  assert.equal(
+    await page.getByLabel('问题标题', { exact: true }).inputValue(),
+    `检查 ${secondCheckId} 失败`,
+  )
+  await page.getByLabel('问题标题', { exact: true }).fill('第二项失败')
+  await page.getByRole('button', { name: '保存问题' }).click()
+  await page.getByText('第二项失败', { exact: true }).waitFor()
+
+  const findings = await api.request('GET', `/api/v1/findings?run_id=${run.id}`, {
+    expect: [200],
+  })
+  const checkIds = findings.data.items.map((finding) => finding.origin.check.id).sort()
+  assert.deepEqual(checkIds, [firstCheckId, secondCheckId].sort())
+})

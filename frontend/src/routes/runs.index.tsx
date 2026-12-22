@@ -64,7 +64,6 @@ type RunSearch = {
   selectionKind?: SelectionKind
   caseId?: string
   rowId?: string
-  sourceKind?: 'live' | 'imported'
 }
 
 type SelectionKind = RunSelection['kind']
@@ -112,7 +111,6 @@ export const Route = createFileRoute('/runs/')({
     selectionKind,
     caseId,
     rowId,
-    sourceKind,
   }): RunSearch => {
     const list: RunSearch = {}
     if (view === 'history') list.view = view
@@ -134,7 +132,6 @@ export const Route = createFileRoute('/runs/')({
     }
     if (typeof caseId === 'string' && ID_PATTERN.test(caseId)) list.caseId = caseId
     if (typeof rowId === 'string' && ID_PATTERN.test(rowId)) list.rowId = rowId
-    if (sourceKind === 'live' || sourceKind === 'imported') list.sourceKind = sourceKind
     if (suiteId === undefined && suiteVersion === undefined) return list
     if (
       typeof suiteId === 'string' &&
@@ -158,7 +155,6 @@ export const Route = createFileRoute('/runs/')({
     search.selectionKind,
     search.caseId,
     search.rowId,
-    search.sourceKind,
   ],
   component: RunsPage,
 })

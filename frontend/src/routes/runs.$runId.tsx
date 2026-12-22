@@ -1794,6 +1794,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
             )}
             {findingCheckId && (
               <FindingCreateForm
+                key={`${detail.trial.id}:${findingCheckId}`}
                 runId={detail.trial.run_id}
                 trialId={detail.trial.id}
                 checkId={findingCheckId}
