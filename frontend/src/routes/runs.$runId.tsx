@@ -126,6 +126,14 @@ function formatValue(value: unknown): string {
   }
 }
 
+function formatFacts(facts: Record<string, unknown> | undefined): string {
+  const entries = Object.entries(facts ?? {})
+  if (entries.length === 0) {
+    return '—'
+  }
+  return entries.map(([key, value]) => `${key}=${formatValue(value)}`).join('；')
+}
+
 function reportPending(error: unknown) {
   return isApiError(error) && error.code === 'REPORT_PENDING'
 }
@@ -1813,6 +1821,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                 <TableHead>步骤</TableHead>
                 <TableHead>来源</TableHead>
                 <TableHead>观测对象</TableHead>
+                <TableHead>事实</TableHead>
                 <TableHead>采集时间</TableHead>
                 <TableHead>本地附件引用</TableHead>
                 <TableHead>缺证原因</TableHead>
@@ -1825,6 +1834,9 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                   <TableCell className="font-mono text-xs">{entry.source}</TableCell>
                   <TableCell className="min-w-28 whitespace-normal wrap-anywhere">
                     {entry.object}
+                  </TableCell>
+                  <TableCell className="min-w-32 whitespace-normal break-all font-mono text-xs">
+                    {formatFacts(entry.facts)}
                   </TableCell>
                   <TableCell>{formatMs(entry.observed_at_ms)}</TableCell>
                   <TableCell className="whitespace-normal break-all font-mono text-xs">
