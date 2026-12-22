@@ -70,6 +70,8 @@ const CONTROL_ERROR_CODES = new Set([
   'LOGIN_INCOMPLETE',
   'IDENTITY_UNVERIFIABLE',
   'LOGIN_STILL_REQUIRED',
+  'NOT_FOUND',
+  'LOGIN_NOT_ACTIVE',
 ])
 
 interface Viewport {
@@ -313,6 +315,7 @@ function LiveBrowserStream({
               ? message.message
               : '实时画面出现错误'
           setStreamError(text)
+          setPendingAction(null)
           if (code === 'RECONNECT_EXPIRED' || code === 'RECONNECT_PENDING') {
             wasControllerRef.current = false
           }
@@ -321,10 +324,7 @@ function LiveBrowserStream({
             if (code !== 'RECONNECT_PENDING') wasControllerRef.current = false
             inputSeqRef.current = 0
             setController(null)
-            setPendingAction(null)
             if (code !== 'LOGIN_POLICY_MISSING') setStatus('waiting_login')
-          } else if (code === 'READ_ONLY') {
-            setPendingAction(null)
           }
           return
         }
