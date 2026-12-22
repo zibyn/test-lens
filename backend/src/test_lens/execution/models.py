@@ -71,6 +71,9 @@ class RunModel(Base):
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     request_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     request_sha: Mapped[str] = mapped_column(Text, nullable=False)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="runs_owner_user_id_fkey"), nullable=True
+    )
     system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), nullable=False)
     build_id: Mapped[str] = mapped_column(ForeignKey("builds.id"), nullable=False)
     environment_id: Mapped[str | None] = mapped_column(ForeignKey("environments.id"), nullable=True)

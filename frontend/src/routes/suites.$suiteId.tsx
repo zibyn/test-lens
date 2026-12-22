@@ -11,6 +11,9 @@ import {
 } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import {
+  BrowserHealthReadable,
+} from '@/components/browser-health-template'
 import { ChecklistReadable, ChecklistTemplateEditor, DraftSaveStatus } from '@/components/checklist-template'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
@@ -40,6 +43,7 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { parseBrowserHealthTemplate } from '@/lib/browser-health-template'
 import {
   checklistSpec,
   parseChecklistTemplate,
@@ -458,6 +462,22 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
 
 function VersionDetail({ spec }: { spec: SuiteDefinition }) {
   const checklist = parseChecklistTemplate(spec)
+  const browserTemplate = parseBrowserHealthTemplate(spec)
+  if (browserTemplate) {
+    return (
+      <>
+        <BrowserHealthReadable template={browserTemplate} />
+        <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            完整定义（JSON）
+          </summary>
+          <pre className="mt-2 max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed">
+            {JSON.stringify(spec, null, 2)}
+          </pre>
+        </details>
+      </>
+    )
+  }
   if (checklist) {
     return (
       <>

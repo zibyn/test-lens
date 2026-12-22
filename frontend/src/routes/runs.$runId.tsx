@@ -80,6 +80,7 @@ type Comparison = components['schemas']['Comparison']
 type Delta = components['schemas']['Delta']
 type RuleEvidence = components['schemas']['RuleEvidence']
 type RunListItem = components['schemas']['RunListItem']
+type Trial = components['schemas']['Trial']
 
 export const Route = createFileRoute('/runs/$runId')({ component: RunDetailRoute })
 
@@ -132,6 +133,19 @@ function formatFacts(facts: Record<string, unknown> | undefined): string {
     return '—'
   }
   return entries.map(([key, value]) => `${key}=${formatValue(value)}`).join('；')
+}
+
+function trialDisplay(trial: Trial): { label: string | null; expected: string; actual: string } {
+  const rawLabel = trial.row?.values.label
+  const label = typeof rawLabel === 'string' && rawLabel ? rawLabel : null
+  const checks = trial.result?.checks ?? []
+  const primary = checks.find((check) => !check.id.startsWith('sys_')) ?? checks[0]
+  const actual = primary?.actual
+  return {
+    label,
+    expected: primary && primary.expected !== null ? formatValue(primary.expected) : '—',
+    actual: actual === undefined || actual === null ? '—' : formatValue(actual),
+  }
 }
 
 function reportPending(error: unknown) {
@@ -521,6 +535,9 @@ function RunDetailPage({ runId }: { runId: string }) {
                       <TableRow>
                         <TableHead>用例</TableHead>
                         <TableHead>行</TableHead>
+                        <TableHead>显示项</TableHead>
+                        <TableHead>预期</TableHead>
+                        <TableHead>实际</TableHead>
                         <TableHead>重复</TableHead>
                         <TableHead>状态</TableHead>
                         <TableHead>Epoch</TableHead>
@@ -531,6 +548,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                     <TableBody>
                       {trialsQuery.data.items.map((trial) => {
                         const isSelected = selectedTrialId === trial.id
+                        const display = trialDisplay(trial)
                         return (
                           <Fragment key={trial.id}>
                             <TableRow
@@ -558,6 +576,15 @@ function RunDetailPage({ runId }: { runId: string }) {
                                 </span>
                               </TableCell>
                               <TableCell className="font-mono text-xs">{trial.row_id}</TableCell>
+                              <TableCell className="text-xs">
+                                {display.label ?? '—'}
+                              </TableCell>
+                              <TableCell className="max-w-40 font-mono text-xs whitespace-normal wrap-anywhere">
+                                {display.expected}
+                              </TableCell>
+                              <TableCell className="max-w-40 font-mono text-xs whitespace-normal wrap-anywhere">
+                                {display.actual}
+                              </TableCell>
                               <TableCell className="tabular-nums">{trial.rep}</TableCell>
                               <TableCell>
                                 <StatusBadge meta={trialStateMeta} code={trial.state} />
@@ -580,7 +607,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                             {isSelected && (
                               <TableRow>
                                 <TableCell
-                                  colSpan={7}
+                                  colSpan={10}
                                   className="whitespace-normal bg-muted/30 p-4"
                                 >
                                   <div ref={detailRef} className="flex flex-col gap-4">

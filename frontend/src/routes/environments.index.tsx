@@ -116,7 +116,7 @@ function EnvironmentsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="运行环境"
-        description="工作区共享的运行配置，供创建实时运行时选择。当前可选 sandbox 与 catalog 适配器。"
+        description="工作区共享的运行配置，供创建实时运行时选择。当前可选 sandbox、catalog 与 browser 适配器。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/systems">返回被测系统</Link>
@@ -179,11 +179,14 @@ function EnvironmentsPage() {
                 >
                   <NativeSelectOption value="sandbox">sandbox</NativeSelectOption>
                   <NativeSelectOption value="catalog">catalog</NativeSelectOption>
+                  <NativeSelectOption value="browser">browser</NativeSelectOption>
                 </NativeSelect>
                 <FieldDescription>
                   {adapter === 'catalog'
                     ? '只读构建历史核验。目标地址与允许查询的系统由维护者部署配置提供，此环境无需填写 JSON。'
-                    : '执行器驱动名称，由执行上下文注册。'}
+                    : adapter === 'browser'
+                      ? '服务器浏览器只读步骤。配置填写 {"target_id":"站点 ID"}，站点、系统、构建关联与执行器由部署管理员配置。'
+                      : '执行器驱动名称，由执行上下文注册。'}
                 </FieldDescription>
               </Field>
               {adapter !== 'catalog' && (
@@ -203,7 +206,11 @@ function EnvironmentsPage() {
                     }}
                     className="min-h-20 resize-y font-mono text-xs leading-relaxed"
                   />
-                  <FieldDescription>sandbox 适配器不接受配置项，保持空对象。</FieldDescription>
+                  <FieldDescription>
+                    {adapter === 'browser'
+                      ? 'browser 适配器只接受 target_id，例如 {"target_id":"health"}。'
+                      : 'sandbox 适配器不接受配置项，保持空对象。'}
+                  </FieldDescription>
                   <FieldError>{fieldErrors.config}</FieldError>
                 </Field>
               )}
@@ -249,7 +256,7 @@ function EnvironmentsPage() {
           {environments.data && environments.data.items.length === 0 && (
             <EmptyState
               title="还没有运行环境"
-              description="新增 sandbox 或 catalog 环境后，即可在运行页选择。"
+              description="新增 sandbox、catalog 或 browser 环境后，即可在运行页选择。"
             />
           )}
           {environments.data && environments.data.items.length > 0 && (

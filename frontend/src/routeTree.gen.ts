@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as SelftestRouteImport } from './routes/selftest'
 import { Route as TargetsRouteImport } from './routes/targets'
 import { Route as EnvironmentsIndexRouteImport } from './routes/environments.index'
 import { Route as ExplorationsIndexRouteImport } from './routes/explorations.index'
@@ -32,6 +33,11 @@ const IndexRoute = IndexRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SelftestRoute = SelftestRouteImport.update({
+  id: '/selftest',
+  path: '/selftest',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TargetsRoute = TargetsRouteImport.update({
@@ -99,6 +105,7 @@ const SystemsSystemIdRoute = SystemsSystemIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/selftest': typeof SelftestRoute
   '/targets': typeof TargetsRoute
   '/explorations/$explorationId': typeof ExplorationsExplorationIdRoute
   '/explorations/new': typeof ExplorationsNewRoute
@@ -115,6 +122,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/selftest': typeof SelftestRoute
   '/targets': typeof TargetsRoute
   '/explorations/$explorationId': typeof ExplorationsExplorationIdRoute
   '/explorations/new': typeof ExplorationsNewRoute
@@ -132,6 +140,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/selftest': typeof SelftestRoute
   '/targets': typeof TargetsRoute
   '/explorations/$explorationId': typeof ExplorationsExplorationIdRoute
   '/explorations/new': typeof ExplorationsNewRoute
@@ -150,6 +159,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
+    | '/selftest'
     | '/targets'
     | '/explorations/$explorationId'
     | '/explorations/new'
@@ -166,6 +176,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/login'
+    | '/selftest'
     | '/targets'
     | '/explorations/$explorationId'
     | '/explorations/new'
@@ -182,6 +193,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/login'
+    | '/selftest'
     | '/targets'
     | '/explorations/$explorationId'
     | '/explorations/new'
@@ -199,6 +211,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
+  SelftestRoute: typeof SelftestRoute
   TargetsRoute: typeof TargetsRoute
   ExplorationsExplorationIdRoute: typeof ExplorationsExplorationIdRoute
   ExplorationsNewRoute: typeof ExplorationsNewRoute
@@ -227,6 +240,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/selftest': {
+      id: '/selftest'
+      path: '/selftest'
+      fullPath: '/selftest'
+      preLoaderRoute: typeof SelftestRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/targets': {
@@ -319,6 +339,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
+  SelftestRoute: SelftestRoute,
   TargetsRoute: TargetsRoute,
   ExplorationsExplorationIdRoute: ExplorationsExplorationIdRoute,
   ExplorationsNewRoute: ExplorationsNewRoute,

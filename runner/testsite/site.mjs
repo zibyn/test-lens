@@ -46,7 +46,30 @@ function markerPage({ tag = "", cookie = "" } = {}) {
 </body></html>`;
 }
 
-export async function startTestSite({ host = "127.0.0.1", port = 0 } = {}) {
+
+function healthPage({ mode = "normal" } = {}) {
+  const status = (key, label) => {
+    if (key === "storage" && mode === "missing") {
+      return `<div class="row"><span>${label}</span><span data-testid="health-${key}-status" style="display:inline-block;min-width:2em">&nbsp;</span></div>`;
+    }
+    const value = key === "redis" && mode === "abnormal" ? "异常" : "正常";
+    return `<div class="row"><span>${label}</span><span data-testid="health-${key}-status">${escapeHtml(value)}</span></div>`;
+  };
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>健康检查</title></head>
+<body>
+  <h1>健康检查</h1>
+  <p>只读自测视图，仅显示依赖状态。</p>
+  <button type="button" onclick="document.querySelector('[data-testid=health-checks]').hidden=false">展开</button>
+  <div data-testid="health-checks" hidden>
+    ${status("database", "PostgreSQL")}
+    ${status("redis", "Redis")}
+    ${status("storage", "RustFS")}
+  </div>
+</body></html>`;
+}
+
+export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode = "normal" } = {}) {
   const requests = [];
   const writes = [];
   const server = createServer((req, res) => {
@@ -73,6 +96,11 @@ export async function startTestSite({ host = "127.0.0.1", port = 0 } = {}) {
     if (url.pathname === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(markerPage({ tag, cookie }));
+      return;
+    }
+    if (url.pathname === "/selftest") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(healthPage({ mode: healthMode }));
       return;
     }
     if (url.pathname === "/write-attempt") {

@@ -60,6 +60,9 @@ class FindingModel(Base):
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="findings_owner_user_id_fkey"), nullable=True
+    )
     origin_run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False)
     origin_trial_id: Mapped[str] = mapped_column(ForeignKey("trials.id"), nullable=False)
     origin_check_id: Mapped[str] = mapped_column(Text, nullable=False)

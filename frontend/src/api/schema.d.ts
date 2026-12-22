@@ -2026,6 +2026,8 @@ export interface components {
             verdict: components["schemas"]["Verdict"] | null;
             /** Reason */
             reason: string | null;
+            row?: components["schemas"]["Row"] | null;
+            result?: components["schemas"]["Result"] | null;
         };
         /** TrialDetail */
         TrialDetail: {

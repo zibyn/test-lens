@@ -3,6 +3,7 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { useMemo, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import { BrowserHealthTemplatePreview } from '@/components/browser-health-template'
 import { ChecklistTemplateEditor, DraftSaveStatus } from '@/components/checklist-template'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
@@ -34,6 +35,10 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
+  browserHealthTemplateSpec,
+  BROWSER_HEALTH_TEMPLATE_NAME,
+} from '@/lib/browser-health-template'
+import {
   CHECKLIST_TEMPLATE_NAME,
   checklistSpec,
   newChecklistTemplateState,
@@ -55,7 +60,7 @@ import {
 
 type SuiteDefinition = components['schemas']['SuiteDefinition']
 type ChecklistSuiteDraft = components['schemas']['ChecklistSuiteDraft']
-type CreateMode = 'template' | 'json'
+type CreateMode = 'template' | 'browser' | 'json'
 
 type FieldName = 'id' | 'spec'
 type FieldErrors = Partial<Record<FieldName, string>>
@@ -323,6 +328,17 @@ function SuitesPage({
       return
     }
 
+    if (mode === 'browser') {
+      if (Object.keys(errors).length > 0) {
+        setFieldErrors(errors)
+        document.getElementById(FIELD_INPUT_IDS.id)?.focus()
+        return
+      }
+      setFieldErrors({})
+      submit(trimmedId, browserHealthTemplateSpec())
+      return
+    }
+
     let parsedSpec: SuiteDefinition | undefined
     if (!specJson.trim()) {
       errors.spec = '请填写定义 JSON'
@@ -373,7 +389,7 @@ function SuitesPage({
                 <Badge variant="success">v{published.version}</Badge>
               </AlertTitle>
               <AlertDescription>
-                发布不会自动执行。下一步在运行页选择被测部署与已配置的 catalog 环境。
+                发布不会自动执行。下一步在运行页选择被测部署与已配置的运行环境。
               </AlertDescription>
             </Alert>
             <div className="flex flex-wrap gap-2">
@@ -415,7 +431,7 @@ function SuitesPage({
         <CardHeader>
           <CardTitle>新建测试集</CardTitle>
           <CardDescription>
-            选择“{CHECKLIST_TEMPLATE_NAME}”模板填写中文清单并发布 v1；原有高级 JSON 定义仍可查看和维护。
+            选择“{CHECKLIST_TEMPLATE_NAME}”或“{BROWSER_HEALTH_TEMPLATE_NAME}”模板发布 v1；原有高级 JSON 定义仍可查看和维护。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -437,6 +453,7 @@ function SuitesPage({
                 aria-label="创建方式"
               >
                 <ToggleGroupItem value="template">按编号找回已登记构建</ToggleGroupItem>
+                <ToggleGroupItem value="browser">展开健康检查</ToggleGroupItem>
                 <ToggleGroupItem value="json">高级 JSON 定义</ToggleGroupItem>
               </ToggleGroup>
             </div>
@@ -510,6 +527,16 @@ function SuitesPage({
                     </AlertDialogFooter>
                   </AlertDialogContent>
                 </AlertDialog>
+              </>
+            ) : mode === 'browser' ? (
+              <>
+                <BrowserHealthTemplatePreview />
+                <div>
+                  <Button type="submit" disabled={saveVersion.isPending}>
+                    {saveVersion.isPending && <Spinner data-icon="inline-start" />}
+                    {saveVersion.isPending ? '提交中…' : '发布测试集 v1'}
+                  </Button>
+                </div>
               </>
             ) : (
               <>

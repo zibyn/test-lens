@@ -33,6 +33,10 @@ import {
 } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
+  parseBrowserHealthTemplate,
+  suiteRequiresBrowser,
+} from '@/lib/browser-health-template'
+import {
   CHECKLIST_TEMPLATE_NAME,
   parseChecklistTemplate,
   suiteRequiresCatalog,
@@ -284,13 +288,20 @@ function RunsPage() {
     () => (selectedSpec ? suiteRequiresCatalog(selectedSpec.spec) : false),
     [selectedSpec],
   )
-  const compatibleEnvironments = useMemo(
-    () =>
-      (environments.data?.items ?? []).filter(
-        (env) => !requiresCatalog || env.adapter === 'catalog',
-      ),
-    [environments.data, requiresCatalog],
+  const requiresBrowser = useMemo(
+    () => (selectedSpec ? suiteRequiresBrowser(selectedSpec.spec) : false),
+    [selectedSpec],
   )
+  const browserTemplate = useMemo(
+    () => (selectedSpec ? parseBrowserHealthTemplate(selectedSpec.spec) : null),
+    [selectedSpec],
+  )
+  const compatibleEnvironments = useMemo(() => {
+    const requiredAdapter = requiresCatalog ? 'catalog' : requiresBrowser ? 'browser' : null
+    return (environments.data?.items ?? []).filter(
+      (env) => !requiredAdapter || env.adapter === requiredAdapter,
+    )
+  }, [environments.data, requiresCatalog, requiresBrowser])
   const environmentIds = compatibleEnvironments.map((item) => item.id)
   const effectiveEnvironmentId = environmentIds.includes(environmentId)
     ? environmentId
@@ -466,7 +477,11 @@ function RunsPage() {
     if (!effectiveSystemId) errors.systemId = '请选择被测系统'
     if (!effectiveBuildId) errors.buildId = '请选择构建版本'
     if (!external && !effectiveEnvironmentId) {
-      errors.environmentId = requiresCatalog ? '请选择 catalog 运行环境' : '请选择运行环境'
+      errors.environmentId = requiresCatalog
+        ? '请选择 catalog 运行环境'
+        : requiresBrowser
+          ? '请选择浏览器运行环境'
+          : '请选择运行环境'
     }
     if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
     if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
@@ -740,7 +755,9 @@ function RunsPage() {
                           ? '加载中…'
                           : requiresCatalog
                             ? '暂无 catalog 环境'
-                            : '暂无运行环境'}
+                            : requiresBrowser
+                              ? '暂无浏览器环境'
+                              : '暂无运行环境'}
                       </NativeSelectOption>
                     )}
                     {compatibleEnvironments.map((env) => (
@@ -759,6 +776,16 @@ function RunsPage() {
                         </>
                       ) : (
                         '此清单使用 catalog 只读核验，只接受已配置的 catalog 环境。'
+                      )
+                    ) : requiresBrowser ? (
+                      environmentIds.length === 0 && !environments.isPending ? (
+                        <>
+                          缺少可用的浏览器运行环境：请先到{' '}
+                          <Link to="/environments">运行环境页</Link>{' '}
+                          新增适配器为 browser 的环境；站点、系统、构建关联与执行器由维护者部署配置提供。
+                        </>
+                      ) : (
+                        '此模板使用服务器浏览器只读步骤，只接受已配置的浏览器环境；模型未配置时也可执行。'
                       )
                     ) : environmentIds.length === 0 && !environments.isPending ? (
                       <>
@@ -791,12 +818,45 @@ function RunsPage() {
               </Field>
             </FieldGroup>
 
-            {selectedSpec && !mixed && (checklist || requiresCatalog) && (
+            {selectedSpec && !mixed && (checklist || requiresCatalog || browserTemplate) && (
               <Alert>
                 <AlertTitle>
-                  {checklist ? `模板：${CHECKLIST_TEMPLATE_NAME}` : 'catalog 只读核验'}
+                  {checklist
+                    ? `模板：${CHECKLIST_TEMPLATE_NAME}`
+                    : browserTemplate
+                      ? `模板：${browserTemplate.name}`
+                      : 'catalog 只读核验'}
                 </AlertTitle>
                 <AlertDescription className="flex flex-col gap-4">
+                  {browserTemplate && (
+                    <div>
+                      <div className="mb-2 font-medium text-foreground">
+                        模板样例（期望由模板独立提供，不取自页面展示值）
+                      </div>
+                      <div className="@container">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>样例行 ID</TableHead>
+                              <TableHead>显示项</TableHead>
+                              <TableHead>稳定测试标识</TableHead>
+                              <TableHead>期望显示</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {browserTemplate.rows.map((row) => (
+                              <TableRow key={row.id}>
+                                <TableCell className="font-mono text-xs">{row.id}</TableCell>
+                                <TableCell className="text-xs">{row.label}</TableCell>
+                                <TableCell className="font-mono text-xs">{row.testid}</TableCell>
+                                <TableCell className="text-xs">{row.expected}</TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </div>
+                  )}
                   {checklist && (
                     <div>
                       <div className="mb-2 font-medium text-foreground">
@@ -847,7 +907,9 @@ function RunsPage() {
                         : '未选择'}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      catalog 环境按被测部署的构建选择受信任的查询目标，再按上面的样例记录核对系统、编号与期望版本。
+                      {browserTemplate
+                        ? '浏览器环境按部署配置打开受限自测视图，点击“展开”后逐行读取稳定标识状态；只对界面显示作结论。'
+                        : 'catalog 环境按被测部署的构建选择受信任的查询目标，再按上面的样例记录核对系统、编号与期望版本。'}
                     </p>
                   </div>
                 </AlertDescription>

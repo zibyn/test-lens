@@ -9,6 +9,7 @@ database or object storage.
 from __future__ import annotations
 
 import json
+import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -65,81 +66,97 @@ def main() -> int:
         )
         return 1
 
-    out_seq = 1
-    _write_message(
-        {
-            "trial_id": trial_id,
-            "epoch": epoch,
-            "seq": out_seq,
-            "type": "READY",
-            "payload": {},
-        }
-    )
-
-    while True:
-        message = _read_message()
-        if message is None:
-            return 0
-        msg_type = message.get("type")
-        if msg_type == "STOP":
-            out_seq += 1
-            _write_message(
-                {
-                    "trial_id": trial_id,
-                    "epoch": epoch,
-                    "seq": out_seq,
-                    "type": "CLOSED",
-                    "payload": {},
-                }
-            )
-            return 0
-        if msg_type != "STEP":
-            continue
-        payload = message.get("payload", {})
-        step_id = payload.get("step_id", "")
-        out_seq += 1
+    def _close_environment() -> None:
+        close = getattr(environment, "close", None)
+        if close is None:
+            return
         try:
-            outcome = environment.execute(
-                payload["uses"],
-                payload["role"],
-                payload.get("args", {}),
-            )
-            response_payload = {
-                "step_id": step_id,
-                "status": outcome.status,
-                "facts": outcome.facts,
-                "files": outcome.files,
-                "error_code": outcome.error_code,
-                "diagnostics": outcome.diagnostics,
-            }
-        except StepFailure as exc:
-            response_payload = {
-                "step_id": step_id,
-                "status": "ERROR",
-                "facts": {},
-                "files": [],
-                "error_code": exc.code,
-                "diagnostics": None,
-            }
-        except Exception as exc:  # noqa: BLE001 - report any adapter failure as a fact
-            print(f"step {step_id} crashed: {exc}", file=sys.stderr)
-            response_payload = {
-                "step_id": step_id,
-                "status": "ERROR",
-                "facts": {},
-                "files": [],
-                "error_code": "STEP_ERROR",
-                "diagnostics": None,
-            }
+            close()
+        except Exception as exc:  # noqa: BLE001 - cleanup must not hide trial result
+            print(f"environment close failed: {exc}", file=sys.stderr)
+
+    def _terminated(_signum: int, _frame: Any) -> None:
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _terminated)
+    out_seq = 1
+    try:
         _write_message(
             {
                 "trial_id": trial_id,
                 "epoch": epoch,
                 "seq": out_seq,
-                "type": "STEP_RESULT",
-                "payload": response_payload,
+                "type": "READY",
+                "payload": {},
             }
         )
+
+        while True:
+            message = _read_message()
+            if message is None:
+                return 0
+            msg_type = message.get("type")
+            if msg_type == "STOP":
+                out_seq += 1
+                _write_message(
+                    {
+                        "trial_id": trial_id,
+                        "epoch": epoch,
+                        "seq": out_seq,
+                        "type": "CLOSED",
+                        "payload": {},
+                    }
+                )
+                return 0
+            if msg_type != "STEP":
+                continue
+            payload = message.get("payload", {})
+            step_id = payload.get("step_id", "")
+            out_seq += 1
+            try:
+                outcome = environment.execute(
+                    payload["uses"],
+                    payload["role"],
+                    payload.get("args", {}),
+                )
+                response_payload = {
+                    "step_id": step_id,
+                    "status": outcome.status,
+                    "facts": outcome.facts,
+                    "files": outcome.files,
+                    "error_code": outcome.error_code,
+                    "diagnostics": outcome.diagnostics,
+                }
+            except StepFailure as exc:
+                response_payload = {
+                    "step_id": step_id,
+                    "status": "ERROR",
+                    "facts": {},
+                    "files": [],
+                    "error_code": exc.code,
+                    "diagnostics": None,
+                }
+            except Exception as exc:  # noqa: BLE001 - report any adapter failure as a fact
+                print(f"step {step_id} crashed: {exc}", file=sys.stderr)
+                response_payload = {
+                    "step_id": step_id,
+                    "status": "ERROR",
+                    "facts": {},
+                    "files": [],
+                    "error_code": "STEP_ERROR",
+                    "diagnostics": None,
+                }
+            _write_message(
+                {
+                    "trial_id": trial_id,
+                    "epoch": epoch,
+                    "seq": out_seq,
+                    "type": "STEP_RESULT",
+                    "payload": response_payload,
+                }
+            )
+    finally:
+        _close_environment()
 
 
 if __name__ == "__main__":  # pragma: no cover - process entrypoint

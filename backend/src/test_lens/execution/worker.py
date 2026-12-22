@@ -405,7 +405,7 @@ class _LiveRunner:
         with contextlib.suppress(Exception):
             await self._send_and_drain("STOP", {})
         try:
-            await asyncio.wait_for(proc.wait(), timeout=1.0)
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
         except TimeoutError:
             await self._terminate()
 
@@ -415,6 +415,10 @@ class _LiveRunner:
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
         }
+        if settings.browser_executor_url:
+            env["BROWSER_EXECUTOR_URL"] = settings.browser_executor_url
+        if settings.browser_executor_token:
+            env["BROWSER_EXECUTOR_TOKEN"] = settings.browser_executor_token
         return await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
@@ -442,6 +446,16 @@ class _LiveRunner:
             if resolved is None:
                 return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
             target = resolved.wire()
+        elif self.environment["adapter"] == "browser":
+            frozen = self.run_record.manifest.get("target")
+            if not isinstance(frozen, dict) or not isinstance(frozen.get("policy"), dict):
+                return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
+            target = {
+                **frozen,
+                "task_id": f"{self.lease.run_id}:{self.lease.trial_id}",
+                "epoch": self.lease.epoch,
+                "deadline_ms": now_ms() + min(settings.trial_timeout_ms, 290_000),
+            }
         context_path = self.work_dir / "context.json"
         context = {
             "run_id": self.lease.run_id,

@@ -10,6 +10,7 @@ from pydantic import Field, field_validator, model_validator
 
 from test_lens.exploration.schemas import canonical_http_url, http_origin, http_url_origin
 from test_lens.identity.principal import Principal
+from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.schemas import IdStr, StrictModel
 
 
@@ -25,6 +26,8 @@ class TargetConfig(StrictModel):
     allowed_origins: list[str] = Field(default_factory=list, max_length=100)
     dependency_origins: list[str] = Field(default_factory=list, max_length=100)
     login_mode: Literal["none", "manual"] = "none"
+    system_id: IdStr | None = None
+    build_id: IdStr | None = None
 
     @field_validator("entry_url")
     @classmethod
@@ -44,6 +47,30 @@ class TargetConfig(StrictModel):
         self.allowed_origins = list(dict.fromkeys(self.allowed_origins))
         self.allowed_users = list(dict.fromkeys(self.allowed_users))
         return self
+
+    def hosted_policy(self) -> dict[str, object]:
+        return {
+            "entry_url": self.entry_url,
+            "allowed_origins": list(self.allowed_origins),
+            "dependency_origins": list(self.dependency_origins),
+            "denied_paths": ["/__admin", "/api/"],
+        }
+
+    def policy_version(self) -> str:
+        return canonical_sha(
+            {
+                "id": self.id,
+                "name": self.name,
+                "allowed_users": sorted(self.allowed_users),
+                "entry_url": self.entry_url,
+                "allowed_origins": list(self.allowed_origins),
+                "dependency_origins": list(self.dependency_origins),
+                "login_mode": self.login_mode,
+                "system_id": self.system_id,
+                "build_id": self.build_id,
+                "denied_paths": ["/__admin", "/api/"],
+            }
+        )
 
 
 def parse_targets(raw: str | None) -> list[TargetConfig]:

@@ -3,8 +3,8 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { ActivityIcon, CompassIcon, PlayIcon } from 'lucide-react'
 import { useState } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
-import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
+import { HealthCheckList, useHealthQuery } from '@/components/health-checks'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { RunTable } from '@/components/run-table'
@@ -32,33 +32,12 @@ import { reviewStatusMeta, stopReasonMeta, type ExplorationListItem } from '@/li
 import { formatMs } from '@/lib/format'
 import { activePollInterval, isActive } from '@/lib/run-status'
 
-type HealthResponse = components['schemas']['HealthResponse']
-
-const checkLabels: Record<string, string> = {
-  database: 'PostgreSQL',
-  redis: 'Redis',
-  storage: 'RustFS',
-}
-
 export const Route = createFileRoute('/')({ component: OverviewPage })
 
 function OverviewPage() {
   const [showHealth, setShowHealth] = useState(false)
 
-  const health = useQuery({
-    queryKey: ['health'],
-    queryFn: async (): Promise<HealthResponse> => {
-      const { data, error } = await api.GET('/api/health')
-      const body = data ?? error
-      if (!body) {
-        throw new Error('无法连接后端服务')
-      }
-      return body
-    },
-    enabled: showHealth,
-    retry: false,
-    refetchInterval: showHealth ? 10_000 : false,
-  })
+  const health = useHealthQuery(showHealth)
 
   const explorations = useQuery({
     queryKey: ['explorations', 'recent'],
@@ -313,28 +292,7 @@ function OverviewPage() {
                 <Badge variant="destructive">异常</Badge>
               </div>
             )}
-            {body && (
-              <div>
-                {Object.entries(body.checks).map(([name, check]) => (
-                  <div
-                    key={name}
-                    className="flex items-center justify-between border-b py-2.5 last:border-b-0"
-                  >
-                    <span className="text-sm">{checkLabels[name] ?? name}</span>
-                    <div className="flex items-center gap-3">
-                      {check.detail && (
-                        <span className="max-w-md truncate text-xs text-muted-foreground">
-                          {check.detail}
-                        </span>
-                      )}
-                      <Badge variant={check.ok ? 'success' : 'destructive'}>
-                        {check.ok ? '正常' : '异常'}
-                      </Badge>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            {body && <HealthCheckList checks={body.checks} />}
           </CardContent>
         )}
       </Card>

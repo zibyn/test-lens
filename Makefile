@@ -49,6 +49,9 @@ verify-decision: ## 版本对比与 CI 退出码验收（独立进程检查 0/1/
 verify-browser-runtime: ## 在隔离 Compose 项目验收服务端浏览器（沙箱、打开/点击/读取与回收）
 	node runner/bin/verify-browser-runtime.js
 
+verify-online-run: ## 在隔离全栈从网页发布并运行首次无模型浏览器回归
+	node runner/bin/verify-online-run.js
+
 openapi: ## 导出 OpenAPI 并刷新前端类型
 	cd backend && uv run test-lens-openapi ../openapi.json
 	cd frontend && pnpm api:types

@@ -446,6 +446,8 @@ def compile_run(
     capabilities: AdapterCapabilities | None = None,
     reg: Registry = default_registry,
     policy: CompilePolicy | None = None,
+    target: dict[str, Any] | None = None,
+    owner_user_id: str | None = None,
 ) -> CompiledRun:
     policy = policy or CompilePolicy()
     spec = suite.spec
@@ -454,9 +456,13 @@ def compile_run(
     if source.kind == "live":
         if environment is None or capabilities is None:
             _fail("VALIDATION_ERROR", "live 运行必须指定运行环境", "environment_id")
+        if environment.adapter == "browser" and target is None:
+            _fail("VALIDATION_ERROR", "浏览器运行必须冻结站点授权策略", "environment_id")
     else:
         if environment is not None or capabilities is not None:
             _fail("VALIDATION_ERROR", "导入运行不能指定运行环境", "environment_id")
+        if target is not None:
+            _fail("VALIDATION_ERROR", "导入运行不能指定目标站点策略", "environment_id")
 
     all_rows: list[tuple[str, str]] = []
     for case in spec["cases"]:
@@ -564,6 +570,9 @@ def compile_run(
     observation_window = {"trial_timeout_ms": policy.trial_timeout_ms}
     environment_config = environment.config if environment is not None else None
     allowed_connections = list(capabilities.allowed_connections) if capabilities else []
+    target_policy_version = target.get("policy_version") if isinstance(target, dict) else None
+    browser_version = target.get("browser_version") if isinstance(target, dict) else None
+    executor_version = target.get("executor_version") if isinstance(target, dict) else None
     comparison_payload = {
         "system_id": system.id,
         "suite_id": suite.id,
@@ -575,6 +584,10 @@ def compile_run(
         "environment_config": environment_config,
         "operations": op_versions,
         "allowed_connections": allowed_connections,
+        "owner_user_id": owner_user_id,
+        "target_policy_version": target_policy_version,
+        "browser_version": browser_version,
+        "executor_version": executor_version,
         "device": policy.device,
         "data_seed": policy.data_seed,
         "evaluator_version": policy.evaluator_version,
@@ -587,6 +600,9 @@ def compile_run(
             "environment_adapter": environment_adapter,
             "environment_config": environment_config,
             "allowed_connections": allowed_connections,
+            "target_policy_version": target_policy_version,
+            "browser_version": browser_version,
+            "executor_version": executor_version,
             "device": policy.device,
             "data_seed": policy.data_seed,
             "evaluator_version": policy.evaluator_version,
@@ -628,6 +644,8 @@ def compile_run(
         "operations": op_versions,
         "case_pools": case_pools,
         "allowed_connections": allowed_connections,
+        "owner_user_id": owner_user_id,
+        "target": target,
         "device": policy.device,
         "data_seed": policy.data_seed,
         "environment_fingerprint": environment_fingerprint,
