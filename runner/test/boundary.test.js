@@ -17,6 +17,7 @@ import {
 import { runExploration } from "../lib/explore.js";
 import { defaultPolicy } from "../lib/policy.js";
 import { startHostedExecutor } from "../executor/service.js";
+import { startTestSite } from "../testsite/site.mjs";
 
 let browser;
 
@@ -431,7 +432,8 @@ test("hosted_allows_all_network_and_records_operations", async (t) => {
   assert.ok(writes.length > writesBeforeSubmit, "表单提交按钮应允许点击提交");
 
   for (const invalid of [
-    { type: "fill", target: { testid: "marker" }, value: "x" },
+    { type: "fill", target: { testid: "marker" } },
+    { type: "press", key: "Enter and then Tab" },
     { type: "evaluate", script: "document.cookie" },
     { type: "open", path: "file:///etc/passwd" },
     { type: "click", target: { role: "button", name: "提交" }, grant: "write" },
@@ -479,6 +481,226 @@ test("hosted_allows_all_network_and_records_operations", async (t) => {
     ),
   );
   await stop(session);
+});
+
+test("hosted_form_snapshot_fields_and_duplicate_nth", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const service = await startExecutor(t);
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-form-snapshot",
+    epoch: 1,
+    policy: hostedPolicy(site.origin),
+    deadline_ms: Date.now() + 30_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const act = (action) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+  const observe = () =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/observe`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+    });
+
+  let res = await act({ type: "open", path: "/form" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await observe();
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  const snapshot = res.json.result;
+  assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
+  const elements = snapshot.elements;
+  const title = elements.find((item) => item.target?.testid === "form-title");
+  assert.ok(title, "缺少标题输入框");
+  assert.equal(title.type, "text");
+  assert.equal(title.label, "标题");
+  assert.equal(title.placeholder, "请输入标题");
+  assert.equal(title.disabled, false);
+  assert.equal(title.readonly, false);
+  assert.equal("nth" in title.target, false);
+  const readonly = elements.find((item) => item.target?.testid === "form-readonly");
+  assert.equal(readonly.readonly, true);
+  const disabled = elements.find((item) => item.target?.testid === "form-disabled");
+  assert.equal(disabled.disabled, true);
+  const note = elements.find((item) => item.label === "备注");
+  assert.equal(note.placeholder, "备注说明");
+  const duplicates = elements.filter((item) => item.label === "重复输入");
+  assert.equal(duplicates.length, 2);
+  assert.deepEqual(
+    duplicates.map((item) => item.target),
+    [
+      { role: "textbox", name: "重复输入", nth: 0 },
+      { role: "textbox", name: "重复输入", nth: 1 },
+    ],
+  );
+  const serialized = JSON.stringify(snapshot);
+  assert.equal(serialized.includes("不可修改"), false, "快照不得回传输入框当前值");
+  assert.equal(serialized.includes("不可用"), false, "快照不得回传输入框当前值");
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${session.session_id}/stop`,
+    { task_id: session.task_id, epoch: session.epoch },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
+});
+
+test("hosted_form_fill_and_press_submit", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const service = await startExecutor(t);
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-form-fill",
+    epoch: 1,
+    policy: hostedPolicy(site.origin),
+    deadline_ms: Date.now() + 30_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const act = (action) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+
+  let res = await act({ type: "open", path: "/form" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act({ type: "fill", target: { label: "标题" }, value: "订单 123" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  const fillOperation = res.json.operations.find(
+    (entry) => entry.kind === "action" && entry.action === "fill",
+  );
+  assert.ok(fillOperation, "操作记录缺少填写动作");
+  assert.deepEqual(fillOperation.target, { label: "标题" });
+  assert.equal(fillOperation.value, "订单 123");
+  assert.equal(fillOperation.ok, true);
+
+  res = await act({ type: "press", key: "Enter" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  const pressOperation = res.json.operations.find(
+    (entry) => entry.kind === "action" && entry.action === "press",
+  );
+  assert.ok(pressOperation, "操作记录缺少按键动作");
+  assert.equal(pressOperation.key, "Enter");
+  assert.equal(pressOperation.ok, true);
+  for (let i = 0; i < 20 && site.writes.length === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(site.writes.includes("POST /form-submit"), JSON.stringify(site.writes));
+  assert.equal(site.forms.length, 1);
+  assert.equal(new URLSearchParams(site.forms[0]).get("title"), "订单 123");
+
+  for (const invalid of [
+    { type: "press", key: "Enter and then Tab" },
+    { type: "press", key: "x".repeat(40) },
+    { type: "fill", target: { label: "标题" }, value: "x".repeat(1001) },
+    { type: "fill", target: { label: "标题" }, value: "x", extra: true },
+  ]) {
+    const rejected = await act(invalid);
+    assert.equal(rejected.status, 400, JSON.stringify(invalid));
+    assert.equal(rejected.json.code, "INVALID_ACTION");
+  }
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${session.session_id}/stop`,
+    { task_id: session.task_id, epoch: session.epoch },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
+});
+
+test("hosted_form_nth_disambiguation_and_sensitive_redaction", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const service = await startExecutor(t);
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-form-nth",
+    epoch: 1,
+    policy: hostedPolicy(site.origin),
+    deadline_ms: Date.now() + 30_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const act = (action) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+
+  let res = await act({ type: "open", path: "/form" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act({
+    type: "fill",
+    target: { role: "textbox", name: "重复输入" },
+    value: "第二个",
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, false, "重复控件未指定序号时应拒绝猜测");
+  assert.equal(res.json.result.code, "TARGET_AMBIGUOUS");
+
+  res = await act({
+    type: "fill",
+    target: { role: "textbox", name: "重复输入", nth: 1 },
+    value: "第二个",
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+
+  res = await act({
+    type: "fill",
+    target: { role: "textbox", name: "重复输入", nth: 5 },
+    value: "越界",
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, false);
+  assert.equal(res.json.result.code, "TARGET_NOT_FOUND");
+
+  res = await act({
+    type: "fill",
+    target: { testid: "form-secret" },
+    value: "SENSITIVE-42",
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.value, "[redacted]");
+  const secretOperation = res.json.operations.find(
+    (entry) =>
+      entry.kind === "action" && entry.action === "fill" && entry.target?.testid === "form-secret",
+  );
+  assert.ok(secretOperation, "操作记录缺少敏感字段填写");
+  assert.equal(secretOperation.value, "[redacted]");
+  assert.equal(JSON.stringify(res.json).includes("SENSITIVE-42"), false);
+
+  res = await act({ type: "press", key: "Enter" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  for (let i = 0; i < 20 && site.forms.length === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(site.forms.length, 1);
+  const params = new URLSearchParams(site.forms[0]);
+  assert.deepEqual(params.getAll("dup"), ["", "第二个"]);
+  assert.equal(params.get("secret"), "SENSITIVE-42");
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${session.session_id}/stop`,
+    { task_id: session.task_id, epoch: session.epoch },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
 });
 
 test("hosted_session_isolation", async (t) => {

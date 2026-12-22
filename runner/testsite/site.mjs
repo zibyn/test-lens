@@ -48,6 +48,34 @@ function markerPage({ tag = "", cookie = "" } = {}) {
 }
 
 
+function formPage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>表单测试页</title></head>
+<body>
+  <h1>表单测试页</h1>
+  <form action="/form-submit" method="post">
+    <label for="title">标题</label>
+    <input id="title" name="title" data-testid="form-title" placeholder="请输入标题">
+    <input name="note" aria-label="备注" placeholder="备注说明">
+    <label for="dup-a">重复输入</label>
+    <input id="dup-a" name="dup" placeholder="重复输入">
+    <label for="dup-b">重复输入</label>
+    <input id="dup-b" name="dup" placeholder="重复输入">
+    <label for="readonly-value">只读字段</label>
+    <input id="readonly-value" name="readonly-value" value="不可修改" readonly
+      data-testid="form-readonly">
+    <label for="disabled-value">禁用字段</label>
+    <input id="disabled-value" name="disabled-value" value="不可用" disabled
+      data-testid="form-disabled">
+    <label for="secret">敏感字段</label>
+    <input id="secret" name="secret" data-testid="form-secret" data-policy="sensitive">
+    <button type="submit" data-testid="form-submit">提交表单</button>
+  </form>
+  <p data-testid="form-result">尚未提交</p>
+</body></html>`;
+}
+
+
 function healthPage({ mode = "normal" } = {}) {
   const status = (key, label) => {
     if (key === "storage" && mode === "missing") {
@@ -227,6 +255,7 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
   const requests = [];
   const writes = [];
   const inputs = [];
+  const forms = [];
   const sessions = new Map();
   const modes = new Set(["normal", "abnormal", "missing", "slow", "watch"]);
   let currentHealthMode = healthMode;
@@ -250,6 +279,7 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
         requests: [...requests],
         writes: [...writes],
         inputs: [...inputs],
+        forms: [...forms],
         total: requests.length,
       }));
       return;
@@ -272,6 +302,21 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     if (req.method !== "GET" && req.method !== "HEAD" && url.pathname === "/write") {
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
       res.end("written");
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/form-submit") {
+      let body = "";
+      req.on("data", (chunk) => {
+        if (body.length < 4096) body += chunk.toString("utf8");
+      });
+      req.on("end", () => {
+        forms.push(body);
+        const submitted = new URLSearchParams(body);
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(
+          `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>提交结果</title></head><body><p data-testid="form-result">${escapeHtml(body)}</p><p data-testid="form-title-result">${escapeHtml(submitted.get("title") || "")}</p></body></html>`,
+        );
+      });
       return;
     }
     if (req.method === "POST" && url.pathname === "/login") {
@@ -309,6 +354,11 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     if (url.pathname === "/selftest") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(healthPage({ mode: currentHealthMode }));
+      return;
+    }
+    if (url.pathname === "/form") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(formPage());
       return;
     }
     if (url.pathname === "/evidence") {
@@ -398,6 +448,7 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     requests,
     writes,
     inputs,
+    forms,
     async close() {
       await new Promise((resolve) => {
         server.close(() => resolve());

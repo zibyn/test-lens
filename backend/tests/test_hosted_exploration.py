@@ -1067,6 +1067,122 @@ async def test_exploration_evidence_owner(
     assert (await client.get("/api/v1/runs")).json()["total"] == 0
 
 
+async def test_hosted_exploration_fill_and_press_form(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        "id": "form-site",
+        "name": "表单测试站",
+        "allowed_users": ["usr_tester"],
+        "entry_url": f"{health_site.origin}/",
+        "allowed_origins": [health_site.origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    calls = ["fill_title", "fill_secret", "press", "finish"]
+
+    def form_responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        elements = state.get("page", {}).get("elements", [])
+        step = calls.pop(0) if calls else "finish"
+        if step == "fill_title":
+            element = next(item for item in elements if item.get("label") == "标题")
+            action = {"action": "fill", "index": element["index"], "value": "订单 456"}
+        elif step == "fill_secret":
+            element = next(item for item in elements if item.get("label") == "敏感字段")
+            action = {"action": "fill", "index": element["index"], "value": "TOPSECRET-99"}
+        elif step == "press":
+            action = {"action": "press", "key": "Enter"}
+        else:
+            action = {"action": "finish", "goal_reached": True, "basis": "表单已提交"}
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = form_responder
+    saved = await _save_request(
+        client,
+        "hosted-form-exploration-001",
+        {
+            "url": f"{health_site.origin}/form",
+            "goal": "填写标题和敏感字段并提交表单",
+            "authorized_origins": [health_site.origin],
+            "target_id": "form-site",
+            "budget": {"max_steps": 8, "max_model_calls": 8, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail
+    assert calls == [], calls
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    steps = exploration["steps"]
+    title_fill = next(
+        step
+        for step in steps
+        if step["facts"].get("action") == "fill"
+        and step["facts"].get("locator", {}).get("testid") == "form-title"
+    )
+    assert title_fill["facts"]["target"] == "标题"
+    assert title_fill["facts"]["value"] == "订单 456"
+    assert title_fill["attachment_ref"] is not None
+    secret_fill = next(
+        step
+        for step in steps
+        if step["facts"].get("action") == "fill"
+        and step["facts"].get("locator", {}).get("testid") == "form-secret"
+    )
+    assert secret_fill["facts"]["value"] == "[redacted]"
+    assert "TOPSECRET-99" not in json.dumps(exploration, ensure_ascii=False)
+    press = next(step for step in steps if step["facts"].get("action") == "press")
+    assert press["facts"]["key"] == "Enter"
+    assert press["attachment_ref"] is not None
+    assert exploration["safe_actions"] == []
+    assert model_server.requests
+    system_prompt = model_server.requests[0]["messages"][0]["content"]
+    assert "fill" in system_prompt and "press" in system_prompt
+    assert "不得提交表单" not in system_prompt
+    assert health_site.stats()["writes"].count("POST /form-submit") == 1
+    assert "title=" in health_site.stats()["forms"][0]
+    assert "TOPSECRET-99" in health_site.stats()["forms"][0]
+
+    review = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对填写与提交动作"},
+    )
+    assert review.status_code == 201, review.text
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    reviewed_actions = reviewed["safe_actions"]
+    assert [item["action"] for item in reviewed_actions] == ["open", "fill", "fill", "press"]
+    fill_actions = [item for item in reviewed_actions if item["action"] == "fill"]
+    assert fill_actions[0]["locator"]["testid"] == "form-title"
+    assert fill_actions[0]["value"] == "订单 456"
+    assert fill_actions[1]["value"] == "[redacted]"
+    assert reviewed_actions[-1]["key"] == "Enter"
+
+
 async def test_model_not_configured_and_executor_offline(
     client: AsyncClient,
     model_server: _ModelServer,

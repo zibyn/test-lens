@@ -1835,7 +1835,13 @@ function describeBrowserOperation(operation: BrowserOperation): string {
       const url = typeof operation.url === 'string' && operation.url ? ` → ${operation.url}` : ''
       const text =
         typeof operation.text === 'string' && operation.text ? ` 文本：${operation.text}` : ''
-      return `${action} ${target} ${outcome}${url}${text}`.trim()
+      const value =
+        typeof operation.value === 'string' && operation.value
+          ? ` 填写值：${operation.value}`
+          : ''
+      const key =
+        typeof operation.key === 'string' && operation.key ? ` 按键：${operation.key}` : ''
+      return `${action} ${target} ${outcome}${url}${text}${value}${key}`.trim()
     }
     case 'request':
     case 'response':
