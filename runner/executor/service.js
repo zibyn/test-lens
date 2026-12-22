@@ -63,6 +63,7 @@ import {
   hostedPageSensitivity,
   launchChromium,
   PLAYWRIGHT_VERSION,
+  recordSessionOperation,
   snapshotHostedPage,
   stopSession,
   takeSessionViolation,
@@ -240,6 +241,27 @@ export async function startHostedExecutor({
     return { width: 1280, height: 720 };
   }
 
+  function operationsSnapshot(session) {
+    return Array.isArray(session.session?.operations) ? session.session.operations : [];
+  }
+
+  function summarizeLoginInput(input) {
+    if (!input || typeof input !== "object") return { kind: "invalid" };
+    if (input.kind === "text") {
+      return {
+        kind: "text",
+        length: typeof input.text === "string" ? input.text.length : 0,
+        text: "[redacted]",
+      };
+    }
+    if (input.kind === "key") return { kind: "key", key: input.key };
+    if (input.kind === "click") return { kind: "click", x: input.x, y: input.y };
+    if (input.kind === "scroll") {
+      return { kind: "scroll", x: input.x, y: input.y, delta_y: input.delta_y };
+    }
+    return { kind: String(input.kind) };
+  }
+
   function loginPublic(session) {
     const login = session.login;
     if (!login) return null;
@@ -268,6 +290,11 @@ export async function startHostedExecutor({
       inputSeq: 0,
       reason: null,
     };
+    recordSessionOperation(session.session, {
+      kind: "login_wait",
+      state: "waiting",
+      wait_expires_ms: session.login.waitExpiresMs,
+    });
     if (session.session?.networkState) session.session.networkState.loginActive = true;
     session.viewState = null;
     return session.login;
@@ -826,6 +853,7 @@ export async function startHostedExecutor({
             sendJson(res, 409, {
               code: "LOGIN_REQUIRED",
               message: "等待人工登录，自动化已暂停",
+              operations: operationsSnapshot(session),
               login: loginPublic(session),
             });
             return;
@@ -843,6 +871,7 @@ export async function startHostedExecutor({
               deadline_ms: session.deadlineMs,
               lease_until_ms: session.leaseUntilMs,
               result: sensitivityDeniedResult(before),
+              operations: operationsSnapshot(session),
               login: loginPublic(session),
             });
             return;
@@ -883,6 +912,7 @@ export async function startHostedExecutor({
         deadline_ms: session.deadlineMs,
         lease_until_ms: session.leaseUntilMs,
         result,
+        operations: operationsSnapshot(session),
         login: loginPublic(session),
       });
       return;
@@ -1004,6 +1034,7 @@ export async function startHostedExecutor({
         deadline_ms: session.deadlineMs,
         lease_until_ms: session.leaseUntilMs,
         result,
+        operations: operationsSnapshot(session),
         login: loginPublic(session),
       });
       return;
@@ -1115,6 +1146,12 @@ export async function startHostedExecutor({
           login.controlExpiresMs = controlExpires;
           login.inputSeq = 0;
           login.reason = null;
+          recordSessionOperation(session.session, {
+            kind: "login_control",
+            control: "grant",
+            generation,
+            ok: true,
+          });
           sendJson(res, 200, {
             session_id: session.id,
             task_id: session.taskId,
@@ -1133,6 +1170,13 @@ export async function startHostedExecutor({
             return;
           }
           freezeLogin(session, loginAction === "revoke" ? "CONTROL_REVOKED" : "CONTROL_FROZEN");
+          recordSessionOperation(session.session, {
+            kind: "login_control",
+            control: loginAction,
+            generation: login.generation,
+            ok: true,
+            reason: login.reason,
+          });
           sendJson(res, 200, {
             session_id: session.id,
             task_id: session.taskId,
@@ -1172,6 +1216,12 @@ export async function startHostedExecutor({
           }
           const checkedInput = validateLoginInput(body.input, viewportFor(session));
           if (!checkedInput.ok) {
+            recordSessionOperation(session.session, {
+              kind: "login_input",
+              input: summarizeLoginInput(body.input),
+              ok: false,
+              code: "INVALID_INPUT",
+            });
             sendJson(res, 400, { code: "INVALID_INPUT", message: checkedInput.detail });
             return;
           }
@@ -1187,13 +1237,27 @@ export async function startHostedExecutor({
             return;
           }
           if (!applied.ok) {
+            recordSessionOperation(session.session, {
+              kind: "login_input",
+              input_seq: seq,
+              input: summarizeLoginInput(checkedInput.input),
+              ok: false,
+              code: applied.code || "INPUT_FAILED",
+            });
             sendJson(res, 400, {
               code: applied.code || "INPUT_FAILED",
               message: applied.detail || "输入未能执行",
+              operations: operationsSnapshot(session),
               login: loginPublic(session),
             });
             return;
           }
+          recordSessionOperation(session.session, {
+            kind: "login_input",
+            input_seq: seq,
+            input: summarizeLoginInput(checkedInput.input),
+            ok: true,
+          });
           sendJson(res, 200, {
             session_id: session.id,
             task_id: session.taskId,
@@ -1201,6 +1265,7 @@ export async function startHostedExecutor({
             seq: session.seq,
             ok: true,
             input_seq: seq,
+            operations: operationsSnapshot(session),
             login: loginPublic(session),
           });
           return;
@@ -1216,6 +1281,12 @@ export async function startHostedExecutor({
           }
           if (result.ok) {
             clearLogin(session);
+            recordSessionOperation(session.session, {
+              kind: "login_control",
+              control: "verify",
+              ok: true,
+              verified: true,
+            });
             sendJson(res, 200, {
               session_id: session.id,
               task_id: session.taskId,
@@ -1223,12 +1294,20 @@ export async function startHostedExecutor({
               seq: session.seq,
               ok: true,
               verified: true,
+              operations: operationsSnapshot(session),
               login: null,
             });
             return;
           }
           login.phase = "waiting";
           login.reason = result.code || "IDENTITY_UNVERIFIABLE";
+          recordSessionOperation(session.session, {
+            kind: "login_control",
+            control: "verify",
+            ok: false,
+            verified: false,
+            code: login.reason,
+          });
           sendJson(res, 200, {
             session_id: session.id,
             task_id: session.taskId,
@@ -1237,6 +1316,7 @@ export async function startHostedExecutor({
             ok: false,
             verified: false,
             code: login.reason,
+            operations: operationsSnapshot(session),
             login: loginPublic(session),
           });
           return;

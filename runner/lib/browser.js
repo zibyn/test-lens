@@ -33,6 +33,17 @@ const require = createRequire(import.meta.url);
 export const PLAYWRIGHT_VERSION = require("playwright/package.json").version;
 
 const ALLOWED_DATA_SCHEMES = new Set(["data:", "blob:", "about:"]);
+const MAX_SESSION_OPERATIONS = 2000;
+
+export function recordSessionOperation(session, entry) {
+  if (!session || !Array.isArray(session.operations)) return;
+  if (session.operations.length >= MAX_SESSION_OPERATIONS) return;
+  session.operations.push({
+    seq: session.operations.length + 1,
+    at: Date.now(),
+    ...entry,
+  });
+}
 
 function isExecutable(filePath) {
   try {
@@ -147,13 +158,15 @@ function connectAllowed(policy, hostname, port) {
   });
 }
 
-async function resolveTargetAddress(hostname, port) {
+async function resolveTargetAddress(hostname, port, { allowAll = false } = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("目标端口无效");
   }
   const host = stripBrackets(hostname);
   if (net.isIP(host)) {
-    if (!resolvedAddressAllowed(host)) throw new Error("目标地址被隔离策略禁止");
+    if (!allowAll && !resolvedAddressAllowed(host)) {
+      throw new Error("目标地址被隔离策略禁止");
+    }
     return { address: host, family: net.isIP(host) };
   }
   let results;
@@ -163,7 +176,7 @@ async function resolveTargetAddress(hostname, port) {
     throw new Error("目标域名解析失败");
   }
   for (const item of results) {
-    if (resolvedAddressAllowed(item.address)) {
+    if (allowAll || resolvedAddressAllowed(item.address)) {
       return { address: item.address, family: item.family };
     }
   }
@@ -203,10 +216,11 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
     const method = req.method || "GET";
     if (
       !parsed ||
-      !networkAllowed(policy, parsed.href, method, {
-        granted: Boolean(networkState?.writeGrantActive),
-        login: Boolean(networkState?.loginActive),
-      })
+      (policy.allowAllNetwork !== true &&
+        !networkAllowed(policy, parsed.href, method, {
+          granted: Boolean(networkState?.writeGrantActive),
+          login: Boolean(networkState?.loginActive),
+        }))
     ) {
       recordBlocked(parsed ? parsed.href : "[invalid-url]", method, "proxy");
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
@@ -222,7 +236,9 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
     let resolved;
     try {
-      resolved = await resolveTargetAddress(parsed.hostname, port);
+      resolved = await resolveTargetAddress(parsed.hostname, port, {
+        allowAll: policy.allowAllNetwork === true,
+      });
     } catch {
       recordBlocked(parsed.href, method, "proxy-address");
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
@@ -279,7 +295,10 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
         port = Number(hostHeader.slice(colon + 1));
       }
     }
-    if (!Number.isInteger(port) || !connectAllowed(policy, hostname, port)) {
+    if (
+      !Number.isInteger(port) ||
+      (policy.allowAllNetwork !== true && !connectAllowed(policy, hostname, port))
+    ) {
       recordBlocked(`https://${stripBrackets(hostname)}:${port}/`, "CONNECT", "proxy-connect");
       clientSocket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       clientSocket.destroy();
@@ -287,7 +306,9 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
     }
     let resolved;
     try {
-      resolved = await resolveTargetAddress(hostname, port);
+      resolved = await resolveTargetAddress(hostname, port, {
+        allowAll: policy.allowAllNetwork === true,
+      });
     } catch {
       recordBlocked(`https://${stripBrackets(hostname)}:${port}/`, "CONNECT", "proxy-connect");
       clientSocket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
@@ -328,7 +349,11 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
       target = null;
     }
     const method = req.method || "GET";
-    if (!target || !networkAllowed(policy, target.href, "GET", { granted: false })) {
+    if (
+      !target ||
+      (policy.allowAllNetwork !== true &&
+        !networkAllowed(policy, target.href, "GET", { granted: false }))
+    ) {
       recordBlocked(target ? target.href : "[invalid-url]", "WEBSOCKET", "websocket", true);
       clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       clientSocket.destroy();
@@ -337,7 +362,9 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
     const port = target.port ? Number(target.port) : target.protocol === "https:" ? 443 : 80;
     let resolved;
     try {
-      resolved = await resolveTargetAddress(target.hostname, port);
+      resolved = await resolveTargetAddress(target.hostname, port, {
+        allowAll: policy.allowAllNetwork === true,
+      });
     } catch {
       recordBlocked(target.href, "WEBSOCKET", "websocket", true);
       clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
@@ -443,12 +470,54 @@ export async function createIsolatedSession(
     });
     await route.abort("blockedbyclient").catch(() => {});
   });
+  const session = {
+    context,
+    page: null,
+    violations,
+    proxy,
+    networkState,
+    handledViolations: 0,
+    hosted,
+    operations: [],
+  };
   context.on("request", (request) => {
     try {
       pageRequestOrigins.add(new URL(request.url()).origin);
     } catch {
       // ignore non-http request urls
     }
+    let frameUrl = "";
+    try {
+      frameUrl = sanitizeUrlForEvidence(request.frame()?.url() || "");
+    } catch {
+      frameUrl = "";
+    }
+    recordSessionOperation(session, {
+      kind: "request",
+      method: request.method(),
+      url: sanitizeUrlForEvidence(request.url()),
+      resource_type: request.resourceType(),
+      frame_url: frameUrl,
+    });
+  });
+  context.on("response", (response) => {
+    const request = response.request();
+    recordSessionOperation(session, {
+      kind: "response",
+      method: request.method(),
+      url: sanitizeUrlForEvidence(response.url()),
+      status: response.status(),
+      resource_type: request.resourceType(),
+    });
+  });
+  context.on("requestfailed", (request) => {
+    recordSessionOperation(session, {
+      kind: "request_failed",
+      method: request.method(),
+      url: sanitizeUrlForEvidence(request.url()),
+      resource_type: request.resourceType(),
+      error: redactText(request.failure()?.errorText || "", 200),
+    });
   });
   if (typeof context.routeWebSocket === "function") {
     await context.routeWebSocket("**/*", (webSocket) => {
@@ -460,6 +529,11 @@ export async function createIsolatedSession(
       } catch {
         allowed = false;
       }
+      recordSessionOperation(session, {
+        kind: allowed ? "websocket" : "request_failed",
+        url: sanitizeUrlForEvidence(url),
+        ...(allowed ? {} : { error: "blocked by Test Lens network policy" }),
+      });
       if (!allowed) {
         violations.push({
           url: sanitizeUrlForEvidence(url),
@@ -476,6 +550,20 @@ export async function createIsolatedSession(
     await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
   }
   const page = await context.newPage();
+  session.page = page;
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame()) return;
+    recordSessionOperation(session, {
+      kind: "navigation",
+      url: sanitizeUrlForEvidence(frame.url()),
+    });
+  });
+  page.on("pageerror", (error) => {
+    recordSessionOperation(session, {
+      kind: "page_error",
+      message: redactText(error?.message || String(error), 300),
+    });
+  });
   context.on("page", (popup) => {
     if (popup === page) return;
     violations.push({
@@ -485,7 +573,7 @@ export async function createIsolatedSession(
     });
     popup.close().catch(() => {});
   });
-  return { context, page, violations, proxy, networkState, handledViolations: 0, hosted };
+  return session;
 }
 
 export async function stopSession(session, tracePath = null) {
@@ -1482,7 +1570,7 @@ function hostedSensitivityStop(sensitivity, started) {
   };
 }
 
-export async function executeHostedAction(session, policy, usage, action) {
+async function _executeHostedAction(session, policy, usage, action) {
   const pendingViolation = takeSessionViolation(session);
   if (pendingViolation) {
     return { ...pendingViolation, durationMs: 0 };
@@ -1508,6 +1596,15 @@ export async function executeHostedAction(session, policy, usage, action) {
       locator = await locateHostedTarget(session.page, action.target);
     } catch (error) {
       const ambiguous = error?.code === "TARGET_AMBIGUOUS";
+      if (!ambiguous) {
+        const sensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+        if (
+          sensitivity &&
+          (!sensitivity.allowed || sensitivity.uncertain || sensitivity.sensitive)
+        ) {
+          return hostedSensitivityStop(sensitivity, started);
+        }
+      }
       return {
         ok: false,
         stop_reason: STOP_REASONS.EXECUTION_ERROR,
@@ -1544,8 +1641,13 @@ export async function executeHostedAction(session, policy, usage, action) {
       return await hostedActionResult(session, policy, result, started);
     } finally {
       await session.page
-        .locator(selector)
-        .evaluate((el) => el.removeAttribute("data-testlens-id"))
+        .evaluate((id) => {
+          for (const el of document.querySelectorAll("[data-testlens-id]")) {
+            if (el.getAttribute("data-testlens-id") === id) {
+              el.removeAttribute("data-testlens-id");
+            }
+          }
+        }, tempId)
         .catch(() => {});
     }
   }
@@ -1574,6 +1676,15 @@ export async function executeHostedAction(session, policy, usage, action) {
       locator = await locateHostedTarget(session.page, action.target);
     } catch (error) {
       const ambiguous = error?.code === "TARGET_AMBIGUOUS";
+      if (!ambiguous) {
+        const sensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+        if (
+          sensitivity &&
+          (!sensitivity.allowed || sensitivity.uncertain || sensitivity.sensitive)
+        ) {
+          return hostedSensitivityStop(sensitivity, started);
+        }
+      }
       return {
         ok: false,
         stop_reason: STOP_REASONS.EXECUTION_ERROR,
@@ -1614,6 +1725,37 @@ export async function executeHostedAction(session, policy, usage, action) {
     detail: `托管模式不接受动作类型: ${action.type}`,
     durationMs: performance.now() - started,
   };
+}
+
+function summarizeHostedAction(action, result) {
+  const summary = {
+    kind: "action",
+    action: typeof action?.type === "string" ? action.type : null,
+    target: action?.type === "open" ? { path: action.path } : (action?.target ?? null),
+    ok: result?.ok === true,
+    code: result?.code ?? null,
+    stop_reason: result?.stop_reason ?? null,
+    url: result?.url ?? null,
+    login_required: result?.login_required === true,
+    duration_ms:
+      typeof result?.durationMs === "number" ? Math.round(result.durationMs) : null,
+  };
+  if (typeof result?.detail === "string" && result.detail) {
+    summary.detail = redactText(result.detail, 300);
+  }
+  if (action?.type === "read" && typeof result?.text === "string") {
+    summary.text = redactText(result.text, 1000);
+  }
+  return summary;
+}
+
+export async function executeHostedAction(session, policy, usage, action) {
+  const started = Date.now();
+  const result = await _executeHostedAction(session, policy, usage, action);
+  const entry = summarizeHostedAction(action, result);
+  if (entry.duration_ms === null) entry.duration_ms = Date.now() - started;
+  recordSessionOperation(session, entry);
+  return result;
 }
 
 export async function captureScreenshot(page) {

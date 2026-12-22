@@ -171,6 +171,7 @@ export function networkAllowed(
 ) {
   const url = parseHttpUrl(raw);
   if (!url) return false;
+  if (policy.allowAllNetwork === true) return true;
   if (!policy.allowedOrigins.includes(url.origin)) return false;
   if (matchesPrefix(url.pathname, policy.networkDeniedPaths || ["/__admin"])) return false;
   const normalized = typeof method === "string" && method.trim() !== "" ? method.toUpperCase() : null;
@@ -205,11 +206,13 @@ export function authorizeAction(policy, usage, action) {
   if (action.type === "navigate") {
     const url = parseHttpUrl(action.url);
     if (!url) return denied("INVALID_URL", "跳转地址不是有效的 http/https 地址");
-    if (!policy.allowedOrigins.includes(url.origin)) {
-      return denied("OUT_OF_SCOPE_ORIGIN", `目标来源不在授权范围: ${url.origin}`);
-    }
-    if (pathDenied(policy, url)) {
-      return denied("DENIED_PATH", `目标路径不在授权范围: ${url.pathname}`);
+    if (policy.allowAllNetwork !== true) {
+      if (!policy.allowedOrigins.includes(url.origin)) {
+        return denied("OUT_OF_SCOPE_ORIGIN", `目标来源不在授权范围: ${url.origin}`);
+      }
+      if (pathDenied(policy, url)) {
+        return denied("DENIED_PATH", `目标路径不在授权范围: ${url.pathname}`);
+      }
     }
     return { allowed: true };
   }
@@ -219,17 +222,20 @@ export function authorizeAction(policy, usage, action) {
         return denied("GRANT_NOT_AUTHORIZED", "脚本授权不包含该动作");
       }
     }
+    if (policy.allowAllNetwork === true) return { allowed: true };
     if (action.href) {
       const url = parseHttpUrl(action.href);
       if (!url) return denied("DISALLOWED_LINK", "链接协议或地址不被允许");
       if (action.sensitive && action.grant === undefined) {
         return denied("SENSITIVE_ACTION_DENIED", "敏感链接需要明确的脚本授权");
       }
-      if (!policy.allowedOrigins.includes(url.origin)) {
-        return denied("OUT_OF_SCOPE_ORIGIN", `链接来源不在授权范围: ${url.origin}`);
-      }
-      if (pathDenied(policy, url)) {
-        return denied("DENIED_PATH", `链接路径不在授权范围: ${url.pathname}`);
+      if (policy.allowAllNetwork !== true) {
+        if (!policy.allowedOrigins.includes(url.origin)) {
+          return denied("OUT_OF_SCOPE_ORIGIN", `链接来源不在授权范围: ${url.origin}`);
+        }
+        if (pathDenied(policy, url)) {
+          return denied("DENIED_PATH", `链接路径不在授权范围: ${url.pathname}`);
+        }
       }
       return { allowed: true };
     }
@@ -440,8 +446,9 @@ function normalizeLoginIdentity(raw) {
     "account_selector",
   );
   const account = text(raw.account, "account", 200);
-  const workspaceSelectorRaw = raw.workspace_selector ?? raw.workspaceSelector;
-  const hasWorkspace = workspaceSelectorRaw !== undefined || raw.workspace !== undefined;
+  const workspaceSelectorRaw = raw.workspace_selector ?? raw.workspaceSelector ?? null;
+  const workspaceRaw = raw.workspace ?? null;
+  const hasWorkspace = workspaceSelectorRaw !== null || workspaceRaw !== null;
   if (!hasWorkspace) {
     return { account_selector: accountSelector, account, workspace_selector: null, workspace: null };
   }
@@ -600,6 +607,7 @@ export function normalizeHostedPolicy(raw) {
     entryPath: entry.pathname || "/",
     allowedOrigins,
     dependencyOrigins: Array.from(new Set(dependency)),
+    allowAllNetwork: true,
     deniedPaths,
     networkDeniedPaths: ["/__admin"],
     networkWriteRules: [],

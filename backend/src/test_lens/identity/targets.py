@@ -134,12 +134,14 @@ class LoginIdentityConfig(StrictModel):
         return self
 
     def hosted_policy(self) -> dict[str, object]:
-        return {
+        policy: dict[str, object] = {
             "account_selector": self.account_selector,
             "account": self.account,
-            "workspace_selector": self.workspace_selector,
-            "workspace": self.workspace,
         }
+        if self.workspace_selector is not None and self.workspace is not None:
+            policy["workspace_selector"] = self.workspace_selector
+            policy["workspace"] = self.workspace
+        return policy
 
 
 class LoginConfig(StrictModel):

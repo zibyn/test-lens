@@ -521,6 +521,14 @@ class BrowserEnvironment(TrialEnvironment):
         self.seq = 0
         self.stopped = False
         self.policy = policy
+        self.operations: list[dict[str, Any]] = []
+
+    def _capture_operations(self, response: Any) -> None:
+        if not isinstance(response, dict):
+            return
+        operations = response.get("operations")
+        if isinstance(operations, list):
+            self.operations = [item for item in operations if isinstance(item, dict)]
 
     def session_info(self) -> dict[str, Any]:
         return {
@@ -571,6 +579,7 @@ class BrowserEnvironment(TrialEnvironment):
         )
         self.seq += 1
         self.lease_until_ms = lease
+        self._capture_operations(response)
         result = response.get("result")
         if not isinstance(result, dict):
             raise StepFailure("PROTOCOL_ERROR")
@@ -583,6 +592,7 @@ class BrowserEnvironment(TrialEnvironment):
                     "LOGIN_REQUIRED" if login_required else _result_error_code(uses, result)
                 ),
                 media=_extract_hosted_media(result),
+                operations=list(self.operations),
                 login_required=login_required,
             )
         media = _extract_hosted_media(result)
@@ -592,18 +602,36 @@ class BrowserEnvironment(TrialEnvironment):
                 "OK",
                 {"url": url if isinstance(url, str) else ""},
                 media=media,
+                operations=list(self.operations),
                 login_required=login_required,
             )
         if uses == "browser.click@1":
-            return StepOutcome("OK", {"clicked": True}, media=media, login_required=login_required)
+            return StepOutcome(
+                "OK",
+                {"clicked": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
         text = result.get("text")
         if not isinstance(text, str):
             raise StepFailure("PROTOCOL_ERROR")
         if not text.strip():
             return StepOutcome(
-                "ERROR", {}, error_code="MISSING_TEXT", media=media, login_required=login_required
+                "ERROR",
+                {},
+                error_code="MISSING_TEXT",
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
             )
-        return StepOutcome("OK", {"text": text}, media=media, login_required=login_required)
+        return StepOutcome(
+            "OK",
+            {"text": text},
+            media=media,
+            operations=list(self.operations),
+            login_required=login_required,
+        )
 
     def resume(self) -> None:
         try:
@@ -628,6 +656,7 @@ class BrowserEnvironment(TrialEnvironment):
         )
         self.seq += 1
         self.lease_until_ms = lease
+        self._capture_operations(response)
         result = response.get("result")
         if not isinstance(result, dict) or result.get("ok") is not True:
             raise StepFailure("LOGIN_STILL_REQUIRED")

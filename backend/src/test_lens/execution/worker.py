@@ -263,6 +263,7 @@ class _LiveRunner:
         self.work_dir = work_dir
         self.facts: dict[str, Any] = {}
         self.trace_steps: list[dict[str, Any]] = []
+        self.browser_operations: list[dict[str, Any]] = []
         self.step_errors: list[tuple[str, str]] = []
         self.artifacts: list[PendingArtifact] = []
         self.evidence: list[dict[str, Any]] = []
@@ -636,6 +637,8 @@ class _LiveRunner:
                 raise ProtocolError("PROTOCOL_ERROR", "消息结构无效")
             if len(raw) > MAX_STANDARD_MESSAGE_BYTES:
                 media = payload.get("media")
+                if media is None and isinstance(payload.get("step_result"), dict):
+                    media = payload["step_result"].get("media")
                 has_media = (
                     isinstance(media, list)
                     and len(media) == 1
@@ -1173,6 +1176,7 @@ class _LiveRunner:
                     protocol_failed = True
                     await self._terminate()
                     break
+                self._update_browser_operations(result_payload)
                 if (
                     is_browser
                     and self._login_supported()
@@ -1279,6 +1283,7 @@ class _LiveRunner:
                         result_payload = retried
                         status = result_payload.get("status")
                         ended_wall = now_ms()
+                        self._update_browser_operations(result_payload)
                         if result_payload.get("login_required") is True or (
                             status == "ERROR"
                             and result_payload.get("error_code") == "LOGIN_REQUIRED"
@@ -1438,6 +1443,11 @@ class _LiveRunner:
                     reason = "cancelled"
                 await self._stop_browser_session(reason)
 
+    def _update_browser_operations(self, payload: dict[str, Any]) -> None:
+        operations = payload.get("operations")
+        if isinstance(operations, list):
+            self.browser_operations = [item for item in operations if isinstance(item, dict)]
+
     def _trace_step(
         self,
         step: dict[str, Any],
@@ -1469,6 +1479,7 @@ class _LiveRunner:
             "epoch": self.lease.epoch,
             "run_id": self.lease.run_id,
             "steps": self.trace_steps,
+            "operations": self.browser_operations,
         }
         body = canonical_json(trace).encode("utf-8")
         digest = hashlib.sha256(body).hexdigest()
