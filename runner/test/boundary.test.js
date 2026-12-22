@@ -833,3 +833,193 @@ test("hosted_renew_and_timeout_recycles", async (t) => {
   const nextStop = await post(next.json, "stop", {});
   assert.equal(nextStop.json.cleanup.temp_removed, true);
 });
+
+test("hosted_controls_snapshot_and_actions", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const service = await startExecutor(t);
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-controls",
+    epoch: 1,
+    policy: hostedPolicy(site.origin),
+    deadline_ms: Date.now() + 60_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const act = (action) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+  const observe = () =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/observe`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+    });
+  const readState = async () => {
+    const res = await act({ type: "read", target: { testid: "control-state" } });
+    assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+    return JSON.parse(res.json.result.text);
+  };
+
+  let res = await act({ type: "open", path: "/controls" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await observe();
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  const snapshot = res.json.result;
+  assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
+  const elements = snapshot.elements;
+  const city = elements.find((item) => item.target?.testid === "city-select");
+  assert.ok(city, "快照缺少下拉选择控件");
+  assert.equal(city.tag, "select");
+  assert.deepEqual(city.options, [
+    { value: "", label: "请选择" },
+    { value: "sh", label: "上海" },
+    { value: "bj", label: "北京" },
+    { value: "gz", label: "广州" },
+  ]);
+  const many = elements.find((item) => item.target?.testid === "many-options");
+  assert.ok(many, "快照缺少多选项下拉控件");
+  assert.ok(many.options.length > 0 && many.options.length <= 20, "选项数量应有上限");
+  assert.ok(many.options.every((item) => item.label.length <= 120 && item.value.length <= 120));
+  const agree = elements.find((item) => item.target?.testid === "agree-check");
+  assert.equal(agree.checked, false);
+  const newsletter = elements.find((item) => item.target?.testid === "newsletter-check");
+  assert.equal(newsletter.checked, true);
+  const basic = elements.find((item) => item.target?.testid === "level-basic");
+  assert.equal(basic.checked, false);
+  const pro = elements.find((item) => item.target?.testid === "level-pro");
+  assert.equal(pro.checked, true);
+  const serialized = JSON.stringify(snapshot);
+  assert.equal(serialized.includes("SNAP-SECRET-VALUE"), false, "快照不得回传输入框当前值");
+  assert.equal(serialized.includes("SECRET-OPTION"), false, "敏感选择不得回传选项值");
+
+  res = await act({ type: "select", target: { testid: "city-select" }, value: "bj" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  let state = await readState();
+  assert.equal(state.city, "bj");
+  let selectOperation = res.json.operations.find(
+    (entry) => entry.kind === "action" && entry.action === "select",
+  );
+  assert.ok(selectOperation, "操作记录缺少选择动作");
+  assert.deepEqual(selectOperation.target, { testid: "city-select" });
+  assert.equal(selectOperation.value, "bj");
+  assert.equal(selectOperation.ok, true);
+
+  res = await act({ type: "select", target: { label: "城市" }, label: "广州" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.equal((await readState()).city, "gz");
+  selectOperation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "select");
+  assert.deepEqual(selectOperation.target, { label: "城市" });
+  assert.equal(selectOperation.label, "广州");
+
+  res = await act({ type: "select", target: { label: "重复选择" }, label: "乙" });
+  assert.equal(res.json.result.ok, false);
+  assert.equal(res.json.result.code, "TARGET_AMBIGUOUS");
+  res = await act({
+    type: "select",
+    target: { label: "重复选择", nth: 1 },
+    label: "乙",
+  });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  state = await readState();
+  assert.equal(state.dup, "a,b");
+
+  res = await act({ type: "check", target: { testid: "agree-check" }, checked: true });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.equal((await readState()).agree, true);
+  const checkOperation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "check");
+  assert.deepEqual(checkOperation.target, { testid: "agree-check" });
+  assert.equal(checkOperation.checked, true);
+  res = await act({ type: "check", target: { testid: "newsletter-check" }, checked: false });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  state = await readState();
+  assert.equal(state.newsletter, false);
+  res = await act({ type: "check", target: { role: "radio", name: "基础" }, checked: true });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.equal((await readState()).level, "basic");
+
+  res = await act({ type: "hover", target: { testid: "hover-target" } });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  let read = await act({ type: "read", target: { testid: "hover-status" } });
+  assert.equal(read.json.result.text, "已悬停");
+  const hoverOperation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "hover");
+  assert.deepEqual(hoverOperation.target, { testid: "hover-target" });
+  assert.equal(hoverOperation.ok, true);
+
+  res = await act({ type: "click", target: { testid: "async-trigger" } });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act({ type: "wait", target: { testid: "async-region" } });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  read = await act({ type: "read", target: { testid: "async-result" } });
+  assert.equal(read.json.result.text, "加载完成");
+  const waitTargetOperation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "wait");
+  assert.deepEqual(waitTargetOperation.target, { testid: "async-region" });
+  assert.equal(waitTargetOperation.ok, true);
+
+  res = await act({ type: "click", target: { testid: "path-nav-delayed" } });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act({ type: "wait", path: "/async" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.match(res.json.result.url, /\/async$/);
+  const waitPathOperation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "wait");
+  assert.equal(waitPathOperation.ok, true);
+  assert.equal(waitPathOperation.target?.path, "/async");
+
+  res = await act({ type: "wait", path: "/never-reached" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, false, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.code, "WAIT_TIMEOUT");
+  const timeoutOperation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "wait");
+  assert.equal(timeoutOperation.ok, false);
+  assert.equal(timeoutOperation.code, "WAIT_TIMEOUT");
+
+  res = await act({ type: "open", path: "/controls" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act({ type: "select", target: { testid: "secret-select" }, value: "SECRET-OPTION" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.value, "[redacted]");
+  const secretOperation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "select");
+  assert.equal(secretOperation.value, "[redacted]");
+  assert.equal(JSON.stringify(res.json).includes("SECRET-OPTION"), false);
+
+  for (const invalid of [
+    { type: "select", target: { testid: "city-select" } },
+    { type: "select", target: { testid: "city-select" }, value: "a", label: "b" },
+    { type: "check", target: { testid: "agree-check" }, checked: "true" },
+    { type: "hover", target: { testid: "hover-target" }, extra: true },
+    { type: "wait" },
+    { type: "wait", path: "not-internal" },
+    { type: "wait", path: "/never", target: { testid: "async-region" } },
+  ]) {
+    const rejected = await act(invalid);
+    assert.equal(rejected.status, 400, JSON.stringify(invalid));
+    assert.equal(rejected.json.code, "INVALID_ACTION");
+  }
+  assert.deepEqual(site.writes, [], "选择、勾选、悬停和等待不应产生写入请求");
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${session.session_id}/stop`,
+    { task_id: session.task_id, epoch: session.epoch },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
+});

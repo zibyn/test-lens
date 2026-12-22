@@ -4018,7 +4018,11 @@
               "click",
               "read",
               "fill",
-              "press"
+              "press",
+              "select",
+              "check",
+              "hover",
+              "wait"
             ],
             "title": "Action",
             "default": ""
@@ -4110,6 +4114,26 @@
             "type": "string",
             "maxLength": 200,
             "title": "Key",
+            "default": ""
+          },
+          "optionType": {
+            "type": "string",
+            "enum": [
+              "",
+              "value",
+              "label"
+            ],
+            "title": "Optiontype",
+            "default": ""
+          },
+          "waitMode": {
+            "type": "string",
+            "enum": [
+              "",
+              "target",
+              "path"
+            ],
+            "title": "Waitmode",
             "default": ""
           },
           "observedText": {
@@ -6786,7 +6810,11 @@
               "click",
               "read",
               "fill",
-              "press"
+              "press",
+              "select",
+              "check",
+              "hover",
+              "wait"
             ],
             "title": "Action"
           },
@@ -6824,6 +6852,29 @@
               }
             ],
             "title": "Value"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked"
           },
           "key": {
             "anyOf": [

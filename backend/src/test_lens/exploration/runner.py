@@ -41,7 +41,11 @@ from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
-from test_lens.suites.registry import MAX_FILL_VALUE_LENGTH, valid_key_sequence
+from test_lens.suites.registry import (
+    MAX_FILL_VALUE_LENGTH,
+    MAX_OPTION_TEXT_LENGTH,
+    valid_key_sequence,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -661,11 +665,10 @@ class HostedExplorationRunner:
         step_no = len(self.evidence) + 1
         path = (self.current_path or "/")[:256]
         facts: dict[str, Any] = {"action": action_name, "path": self.current_path or "/"}
-        if action_name in ("click", "read", "fill"):
+        if locator is not None:
             facts["target"] = _clip(target_display, 200) or target_display
-            if locator is not None:
-                facts["locator"] = locator
-        elif action_name == "press":
+            facts["locator"] = locator
+        elif action_name in ("press", "wait"):
             facts["target"] = _clip(target_display, 200) or target_display
         else:
             facts["target"] = path
@@ -834,6 +837,38 @@ class HostedExplorationRunner:
             key = action.get("key")
             if isinstance(key, str):
                 action_facts["key"] = key
+        if action_name == "select":
+            if "value" in action:
+                raw_value = action.get("value")
+                result_value = result.get("value")
+                if isinstance(result_value, str):
+                    value = result_value
+                elif fill_sensitive:
+                    value = "[redacted]"
+                else:
+                    value = _clip(raw_value if isinstance(raw_value, str) else "", 200)
+                action_facts["value"] = value
+                if fill_sensitive or result.get("sensitive") is True:
+                    action_facts["value"] = "[redacted]"
+                    action_facts["sensitive"] = True
+            else:
+                raw_label = action.get("label")
+                result_label = result.get("label")
+                if isinstance(result_label, str):
+                    label_text = result_label
+                elif fill_sensitive:
+                    label_text = "[redacted]"
+                else:
+                    label_text = _clip(raw_label if isinstance(raw_label, str) else "", 200)
+                action_facts["label"] = label_text
+                if fill_sensitive or result.get("sensitive") is True:
+                    action_facts["label"] = "[redacted]"
+                    action_facts["sensitive"] = True
+        if action_name == "check":
+            action_facts["checked"] = action.get("checked") is True
+        if action_name == "wait":
+            if isinstance(action.get("path"), str):
+                action_facts["wait_path"] = _clip(action["path"], 1000)
         self._record_action(
             action_name=action_name,
             target_display=target_display,
@@ -845,7 +880,16 @@ class HostedExplorationRunner:
         self.steps_executed += 1
         self.last_action = action_name
         await self._persist_progress()
-        if action_name in ("open", "click", "fill", "press"):
+        if action_name in (
+            "open",
+            "click",
+            "fill",
+            "press",
+            "select",
+            "check",
+            "hover",
+            "wait",
+        ):
             # Give SPA state updates a brief settle before the next observation.
             await asyncio.sleep(0.15)
         return None
@@ -861,18 +905,28 @@ class HostedExplorationRunner:
         for element in page.get("elements", [])[:80]:
             if not isinstance(element, dict):
                 continue
-            elements.append(
-                {
-                    "index": element.get("index"),
-                    "tag": element.get("tag"),
-                    "type": element.get("type"),
-                    "label": element.get("label"),
-                    "placeholder": element.get("placeholder"),
-                    "href_path": element.get("href_path"),
-                    "disabled": bool(element.get("disabled")),
-                    "readonly": bool(element.get("readonly")),
-                }
-            )
+            entry: dict[str, Any] = {
+                "index": element.get("index"),
+                "tag": element.get("tag"),
+                "type": element.get("type"),
+                "label": element.get("label"),
+                "placeholder": element.get("placeholder"),
+                "href_path": element.get("href_path"),
+                "disabled": bool(element.get("disabled")),
+                "readonly": bool(element.get("readonly")),
+            }
+            if isinstance(element.get("options"), list):
+                entry["options"] = [
+                    {
+                        "value": option.get("value"),
+                        "label": option.get("label"),
+                    }
+                    for option in element["options"][:20]
+                    if isinstance(option, dict)
+                ]
+            if isinstance(element.get("checked"), bool):
+                entry["checked"] = element["checked"]
+            elements.append(entry)
         state = {
             "goal": self.request.goal,
             "authorized_origins": list(self.request.authorized_origins),
@@ -1133,7 +1187,41 @@ class HostedExplorationRunner:
                         return outcome
                     previous_feedback = f"已执行 press，当前页面 {self.current_path}"
                     continue
-                if action_name in ("click", "read", "fill"):
+                if action_name == "wait" and parsed.get("path") is not None:
+                    if parsed.get("index") is not None or parsed.get("element") is not None:
+                        previous_feedback = "等待动作只能在控件索引与站内路径中选择其一。"
+                        continue
+                    raw_path = parsed.get("path")
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        previous_feedback = "等待路径必须是当前站内路径，请重新选择。"
+                        continue
+                    try:
+                        wait_path = self._resolve_navigate_path({"path": raw_path})
+                    except _ResultStopped:
+                        previous_feedback = "等待路径必须是当前站内路径，请重新选择。"
+                        continue
+                    if self.steps_executed >= self.max_steps:
+                        return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
+                    await self._require_permission()
+                    outcome = await self._execute_action(
+                        {"type": "wait", "path": wait_path},
+                        action_name="wait",
+                        target_display=wait_path,
+                        locator=None,
+                    )
+                    if outcome is not None:
+                        return outcome
+                    previous_feedback = f"已执行 wait，当前页面 {self.current_path}"
+                    continue
+                if action_name in (
+                    "click",
+                    "read",
+                    "fill",
+                    "select",
+                    "check",
+                    "hover",
+                    "wait",
+                ):
                     action_kind: str = str(action_name)
                     raw_index = parsed.get("index", parsed.get("element"))
                     if type(raw_index) is not int:
@@ -1156,7 +1244,7 @@ class HostedExplorationRunner:
                         )
                         continue
                     action_payload: dict[str, Any] = {"type": action_kind, "target": target}
-                    fill_sensitive = False
+                    fill_sensitive = isinstance(element, dict) and element.get("sensitive") is True
                     if action_kind == "fill":
                         value = parsed.get("value")
                         if (
@@ -1167,9 +1255,30 @@ class HostedExplorationRunner:
                             previous_feedback = "填写值必须是有效文本且不能超过长度上限。"
                             continue
                         action_payload["value"] = value
-                        fill_sensitive = (
-                            isinstance(element, dict) and element.get("sensitive") is True
-                        )
+                    if action_kind == "select":
+                        has_value = "value" in parsed
+                        has_label = "label" in parsed
+                        if has_value == has_label:
+                            previous_feedback = "选择动作必须提供选项值或选项文本之一。"
+                            continue
+                        option_key = "value" if has_value else "label"
+                        option_value = parsed.get(option_key)
+                        if (
+                            not isinstance(option_value, str)
+                            or len(option_value) == 0
+                            or len(option_value) > MAX_OPTION_TEXT_LENGTH
+                            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in option_value)
+                            or (option_key == "label" and not option_value.strip())
+                        ):
+                            previous_feedback = "选择项无效或超出长度上限，请重新选择。"
+                            continue
+                        action_payload[option_key] = option_value
+                    if action_kind == "check":
+                        checked_value = parsed.get("checked")
+                        if type(checked_value) is not bool:
+                            previous_feedback = "勾选状态必须是 true 或 false。"
+                            continue
+                        action_payload["checked"] = checked_value
                     if self.steps_executed >= self.max_steps:
                         return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
                     await self._require_permission()
@@ -1194,8 +1303,8 @@ class HostedExplorationRunner:
                     previous_feedback = f"已执行 {action_kind}，当前页面 {self.current_path}"
                     continue
                 previous_feedback = (
-                    f"未知动作 {str(action_name)}，"
-                    "只允许 navigate、click、read、fill、press、finish。"
+                    f"未知动作 {str(action_name)}，只允许 navigate、click、read、fill、press、"
+                    "select、check、hover、wait、finish。"
                 )
             except _Cancelled:
                 return self._cancelled_outcome()

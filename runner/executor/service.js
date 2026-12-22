@@ -25,7 +25,11 @@
 //           {type:"click",target:{testid}|{role,name}|{label}|{placeholder},nth?} |
 //           {type:"read",target:{...}} |
 //           {type:"fill",target:{...},value} |
-//           {type:"press",key}}
+//           {type:"press",key} |
+//           {type:"select",target:{...},value|label} |
+//           {type:"check",target:{...},checked} |
+//           {type:"hover",target:{...}} |
+//           {type:"wait",target:{...}|path}}
 //     -> 200 {session_id, task_id, epoch, seq, result:{ok, ...},
 //             deadline_ms, lease_until_ms}
 //   POST /sessions/{session_id}/renew

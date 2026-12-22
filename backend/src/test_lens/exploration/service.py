@@ -91,7 +91,18 @@ def replay_safe_actions(
         step_no = step.get("step")
         if not isinstance(step_no, int) or step_no < 1:
             continue
-        if action not in ("open", "navigate", "click", "read", "fill", "press"):
+        if action not in (
+            "open",
+            "navigate",
+            "click",
+            "read",
+            "fill",
+            "press",
+            "select",
+            "check",
+            "hover",
+            "wait",
+        ):
             continue
         if action in ("open", "navigate"):
             path = facts.get("path")
@@ -112,6 +123,22 @@ def replay_safe_actions(
                 )
             )
             continue
+        if action == "wait":
+            wait_path = facts.get("wait_path")
+            if (
+                isinstance(wait_path, str)
+                and wait_path.startswith("/")
+                and not wait_path.startswith("//")
+                and "\n" not in wait_path
+                and "\\" not in wait_path
+                and len(wait_path) <= 2048
+            ):
+                actions.append(
+                    SafeAction.model_validate(
+                        {"step": step_no, "action": "wait", "path": wait_path, "locator": None}
+                    )
+                )
+                continue
         locator = facts.get("locator")
         if not isinstance(locator, dict):
             continue
@@ -145,6 +172,20 @@ def replay_safe_actions(
             if not isinstance(value, str):
                 value = ""
             payload["value"] = value
+        if action == "select":
+            value = facts.get("value")
+            label = facts.get("label")
+            if isinstance(value, str):
+                payload["value"] = value
+            elif isinstance(label, str):
+                payload["label"] = label
+            else:
+                continue
+        if action == "check":
+            checked = facts.get("checked")
+            if type(checked) is not bool:
+                continue
+            payload["checked"] = checked
         actions.append(SafeAction.model_validate(payload))
     return actions
 

@@ -61,7 +61,7 @@ verify-online-view: ## 在隔离全栈经真实代理验收只读实时观看与
 verify-online-login: ## 在隔离全栈验收同页手动登录、交还核验与超时回收
 	node runner/bin/verify-online-login.js
 
-verify-online-replay: ## 从脱敏探索记录发布只读回放并在关闭模型后完成失败、局部与全量复验
+verify-online-replay: ## 从脱敏探索记录发布浏览器步骤回放并在关闭模型后完成失败、局部与全量复验
 	node runner/bin/verify-online-replay.js
 
 verify-online-browser: ## 串行服务端交付验收（隔离入口、外部条件与人工记录分开标记）

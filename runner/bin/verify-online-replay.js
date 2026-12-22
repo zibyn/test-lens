@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Isolated end-to-end verification for publishing reviewed read-only
-// exploration steps and retesting with the model disabled. Starts from an
+// Isolated end-to-end verification for publishing reviewed exploration
+// steps and retesting with the model disabled. Starts from an
 // authorized, redacted exploration record (isolated-site fixture or a record
 // supplied with TEST_LENS_REPLAY_RECORD). Never touches deployed services.
 import assert from "node:assert/strict";
@@ -397,7 +397,7 @@ async function main() {
     await page.goto(`${root}explorations/${explorationId}`, {
       waitUntil: "domcontentloaded",
     });
-    await page.locator("#review-reason").fill("已核对展开后的三项状态只读路径");
+    await page.locator("#review-reason").fill("已核对界面操作与展开后的三项状态");
     await page.getByRole("button", { name: "确认并生成草稿", exact: true }).click();
     await page.locator("#draft-steps").waitFor();
     await page.getByLabel("测试集 ID").fill(SUITE_ID);
@@ -422,19 +422,39 @@ async function main() {
     });
     const publishedSpec = version.data.spec;
     assert.equal(publishedSpec.execution_binding, "steps");
-    assert.equal(publishedSpec.cases[0].steps.length, 5);
+    assert.equal(publishedSpec.cases[0].steps.length, 9);
     assert.equal(publishedSpec.cases[0].checks.length, 3);
     assert.equal(publishedSpec.cases[0].rows.length, 2);
     for (const check of publishedSpec.cases[0].checks) {
       assert.equal(check.expected, "正常", "发布期望必须来自用户确认");
     }
+    const publishedUses = new Set(publishedSpec.cases[0].steps.map((step) => step.uses));
+    for (const uses of [
+      "browser.open@1",
+      "browser.select@1",
+      "browser.check@1",
+      "browser.hover@1",
+      "browser.click@1",
+      "browser.wait@1",
+      "browser.read@1",
+    ]) {
+      assert.ok(publishedUses.has(uses), `发布步骤缺少 ${uses}`);
+    }
     assert.ok(
       publishedSpec.cases[0].steps.every((step) =>
-        ["browser.open@1", "browser.click@1", "browser.read@1"].includes(step.uses),
+        [
+          "browser.open@1",
+          "browser.click@1",
+          "browser.read@1",
+          "browser.select@1",
+          "browser.check@1",
+          "browser.hover@1",
+          "browser.wait@1",
+        ].includes(step.uses),
       ),
     );
     assert.ok(!JSON.stringify(publishedSpec).includes("observedText"));
-    console.log("[通过] 复核后经中文表单确认只读路径与独立期望，发布为不可变步骤版本并保留来源编号");
+    console.log("[通过] 复核后经中文表单确认界面操作路径与独立期望，发布为不可变步骤版本并保留来源编号");
 
     // Model endpoint is intentionally unset in the isolated platform: the
     // published replay must run without any model configuration.
@@ -452,6 +472,19 @@ async function main() {
       ["PASS", "PASS"],
     );
     const baselineSnapshot = await snapshotRun(api, baselineRunId);
+    const baselineDetail = baselineSnapshot.details.find((detail) => detail.trial.row_id === "row-1");
+    const traceArtifact = baselineDetail.artifacts.find((item) => item.step_id === "trace");
+    assert.ok(traceArtifact, "基线运行缺少 trace 操作记录");
+    const traceRes = await api.request("GET", `/api/v1/artifacts/${traceArtifact.id}`, {
+      expect: [200],
+    });
+    const trace = traceRes.data;
+    const actionNames = trace.operations
+      .filter((item) => item.kind === "action" && item.ok === true)
+      .map((item) => item.action);
+    for (const action of ["select", "check", "hover", "wait"]) {
+      assert.ok(actionNames.includes(action), `操作记录缺少 ${action} 动作`);
+    }
     await page.goto(`${root}runs/${baselineRunId}`, { waitUntil: "domcontentloaded" });
     await page.getByText("本次封存结论（单次报告）").waitFor();
     console.log("[通过] 关闭模型后从工作台执行已发布回放，两行基线均通过");

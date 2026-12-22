@@ -29,6 +29,10 @@ BROWSER_OPERATIONS = frozenset(
         "browser.read@1",
         "browser.fill@1",
         "browser.press@1",
+        "browser.select@1",
+        "browser.check@1",
+        "browser.hover@1",
+        "browser.wait@1",
     }
 )
 _DEFAULT_TIMEOUT_MS = 20_000
@@ -410,6 +414,7 @@ def _result_error_code(uses: str, result: dict[str, Any]) -> str:
         "UNCLASSIFIED_CONTROL_DENIED",
         "SENSITIVE_PAGE",
         "PAGE_NOT_ALLOWED",
+        "WAIT_TIMEOUT",
     }:
         return code
     return "STEP_ERROR"
@@ -558,7 +563,17 @@ class BrowserEnvironment(TrialEnvironment):
             raise StepFailure("INVALID_ARGS")
         if uses == "browser.open@1":
             action: dict[str, Any] = {"type": "open", "path": args["path"]}
-        elif uses in ("browser.click@1", "browser.read@1", "browser.fill@1"):
+        elif uses == "browser.wait@1" and "path" in args:
+            action = {"type": "wait", "path": args["path"]}
+        elif uses in (
+            "browser.click@1",
+            "browser.read@1",
+            "browser.fill@1",
+            "browser.select@1",
+            "browser.check@1",
+            "browser.hover@1",
+            "browser.wait@1",
+        ):
             if "testid" in args:
                 target: dict[str, Any] = {"testid": args["testid"]}
             elif "role" in args:
@@ -573,10 +588,21 @@ class BrowserEnvironment(TrialEnvironment):
                 "browser.click@1": "click",
                 "browser.read@1": "read",
                 "browser.fill@1": "fill",
+                "browser.select@1": "select",
+                "browser.check@1": "check",
+                "browser.hover@1": "hover",
+                "browser.wait@1": "wait",
             }[uses]
             action = {"type": action_kind, "target": target}
             if action_kind == "fill":
                 action["value"] = args["value"]
+            if action_kind == "select":
+                if "value" in args:
+                    action["value"] = args["value"]
+                else:
+                    action["label"] = args["option_label"]
+            if action_kind == "check":
+                action["checked"] = args["checked"]
         elif uses == "browser.press@1":
             action = {"type": "press", "key": args["key"]}
         else:
@@ -647,6 +673,38 @@ class BrowserEnvironment(TrialEnvironment):
             return StepOutcome(
                 "OK",
                 {"pressed": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.select@1":
+            return StepOutcome(
+                "OK",
+                {"selected": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.check@1":
+            return StepOutcome(
+                "OK",
+                {"checked": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.hover@1":
+            return StepOutcome(
+                "OK",
+                {"hovered": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.wait@1":
+            return StepOutcome(
+                "OK",
+                {"waited": True},
                 media=media,
                 operations=list(self.operations),
                 login_required=login_required,

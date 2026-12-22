@@ -1183,6 +1183,201 @@ async def test_hosted_exploration_fill_and_press_form(
     assert reviewed_actions[-1]["key"] == "Enter"
 
 
+async def test_hosted_exploration_select_check_hover_wait(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        "id": "controls-site",
+        "name": "控件测试站",
+        "allowed_users": ["usr_tester"],
+        "entry_url": f"{health_site.origin}/controls",
+        "allowed_origins": [health_site.origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    calls = [
+        "select_invalid",
+        "select_value",
+        "select_label",
+        "check_agree",
+        "check_newsletter",
+        "hover",
+        "wait_target",
+        "click_async",
+        "click_path",
+        "wait_path",
+        "read_final",
+        "finish",
+    ]
+    prompts: list[dict[str, Any]] = []
+
+    def controls_responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        prompts.append(state)
+        elements = state.get("page", {}).get("elements", [])
+
+        def by_label(label: str) -> dict[str, Any]:
+            return next(item for item in elements if item.get("label") == label)
+
+        step = calls.pop(0) if calls else "finish"
+        if step == "select_invalid":
+            action = {"action": "select", "index": by_label("城市")["index"]}
+        elif step == "select_value":
+            action = {
+                "action": "select",
+                "index": by_label("城市")["index"],
+                "value": "bj",
+            }
+        elif step == "select_label":
+            action = {
+                "action": "select",
+                "index": by_label("城市")["index"],
+                "label": "广州",
+            }
+        elif step == "check_agree":
+            action = {
+                "action": "check",
+                "index": by_label("同意条款")["index"],
+                "checked": True,
+            }
+        elif step == "check_newsletter":
+            action = {
+                "action": "check",
+                "index": by_label("订阅通知")["index"],
+                "checked": False,
+            }
+        elif step == "hover":
+            action = {"action": "hover", "index": by_label("悬停菜单")["index"]}
+        elif step == "wait_target":
+            action = {"action": "wait", "index": by_label("悬停菜单")["index"]}
+        elif step == "click_async":
+            action = {"action": "click", "index": by_label("异步显示")["index"]}
+        elif step == "click_path":
+            action = {"action": "click", "index": by_label("前往异步页")["index"]}
+        elif step == "wait_path":
+            action = {"action": "wait", "path": "/async"}
+        elif step == "read_final":
+            action = {"action": "read", "index": by_label("已到达异步页面")["index"]}
+        else:
+            action = {"action": "finish", "goal_reached": True, "basis": "控件与异步页面已核对"}
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = controls_responder
+    saved = await _save_request(
+        client,
+        "hosted-controls-exploration-001",
+        {
+            "url": f"{health_site.origin}/controls",
+            "goal": "选择城市、勾选、悬停并等待页面到达",
+            "authorized_origins": [health_site.origin],
+            "target_id": "controls-site",
+            "budget": {"max_steps": 16, "max_model_calls": 16, "max_duration_ms": 45_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail
+    assert calls == [], calls
+    assert prompts, "模型未收到页面快照"
+    first_elements = prompts[0]["page"]["elements"]
+    city = next(item for item in first_elements if item.get("label") == "城市")
+    assert city["options"] == [
+        {"value": "", "label": "请选择"},
+        {"value": "sh", "label": "上海"},
+        {"value": "bj", "label": "北京"},
+        {"value": "gz", "label": "广州"},
+    ]
+    agree = next(item for item in first_elements if item.get("label") == "同意条款")
+    assert agree["checked"] is False
+    newsletter = next(item for item in first_elements if item.get("label") == "订阅通知")
+    assert newsletter["checked"] is True
+    serialized_prompts = json.dumps(prompts, ensure_ascii=False)
+    assert "SNAP-SECRET-VALUE" not in serialized_prompts
+    assert "SECRET-OPTION" not in serialized_prompts
+
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    steps = exploration["steps"]
+    select_steps = [step for step in steps if step["facts"].get("action") == "select"]
+    assert len(select_steps) == 2
+    assert select_steps[0]["facts"]["value"] == "bj"
+    assert select_steps[0]["facts"]["locator"]["testid"] == "city-select"
+    assert select_steps[1]["facts"]["label"] == "广州"
+    check_steps = [step for step in steps if step["facts"].get("action") == "check"]
+    assert [
+        (item["facts"]["checked"], item["facts"]["locator"]["testid"]) for item in check_steps
+    ] == [
+        (True, "agree-check"),
+        (False, "newsletter-check"),
+    ]
+    hover_step = next(step for step in steps if step["facts"].get("action") == "hover")
+    assert hover_step["facts"]["locator"]["testid"] == "hover-target"
+    wait_steps = [step for step in steps if step["facts"].get("action") == "wait"]
+    assert len(wait_steps) == 2
+    assert wait_steps[0]["facts"]["locator"]["testid"] == "hover-target"
+    assert wait_steps[1]["facts"]["wait_path"] == "/async"
+    assert all(
+        step["attachment_ref"] is not None
+        for step in steps
+        if step["facts"].get("action") in ("select", "check", "hover", "wait")
+    )
+    system_prompt = model_server.requests[0]["messages"][0]["content"]
+    for word in ("select", "check", "hover", "wait"):
+        assert word in system_prompt
+    assert health_site.stats()["writes"] == []
+
+    review = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对选择、勾选、悬停与等待"},
+    )
+    assert review.status_code == 201, review.text
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    actions = reviewed["safe_actions"]
+    assert [item["action"] for item in actions] == [
+        "open",
+        "select",
+        "select",
+        "check",
+        "check",
+        "hover",
+        "wait",
+        "click",
+        "click",
+        "wait",
+        "read",
+    ]
+    assert actions[1]["value"] == "bj"
+    assert actions[2]["label"] == "广州"
+    assert actions[3]["checked"] is True
+    assert actions[4]["checked"] is False
+    assert actions[5]["locator"]["testid"] == "hover-target"
+    assert actions[6]["locator"]["testid"] == "hover-target"
+    assert actions[9]["path"] == "/async"
+
+
 async def test_model_not_configured_and_executor_offline(
     client: AsyncClient,
     model_server: _ModelServer,

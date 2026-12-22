@@ -454,3 +454,57 @@ test("托管登录身份核验接受省略或为空的独立工作空间字段",
     /workspace_selector/,
   );
 });
+
+test("托管动作接受选择、勾选、悬停与等待，并拒绝不合规参数", () => {
+  assert.deepEqual(
+    validateHostedAction({ type: "select", target: { testid: "city" }, value: "sh" }),
+    { ok: true, action: { type: "select", target: { testid: "city" }, value: "sh" } },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "select", target: { label: "城市" }, label: "上海" }),
+    { ok: true, action: { type: "select", target: { label: "城市" }, label: "上海" } },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "check", target: { role: "checkbox", name: "同意" }, checked: true }),
+    {
+      ok: true,
+      action: { type: "check", target: { role: "checkbox", name: "同意" }, checked: true },
+    },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "hover", target: { role: "menuitem", name: "更多" } }),
+    { ok: true, action: { type: "hover", target: { role: "menuitem", name: "更多" } } },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "wait", target: { testid: "async-region" } }),
+    { ok: true, action: { type: "wait", target: { testid: "async-region" } } },
+  );
+  assert.deepEqual(validateHostedAction({ type: "wait", path: "/async" }), {
+    ok: true,
+    action: { type: "wait", path: "/async" },
+  });
+  for (const bad of [
+    { type: "select", target: { testid: "city" } },
+    { type: "select", target: { testid: "city" }, value: "" },
+    { type: "select", target: { testid: "city" }, label: "  " },
+    { type: "select", target: { testid: "city" }, value: "x".repeat(201) },
+    { type: "select", target: { testid: "city" }, value: "sh", label: "上海" },
+    { type: "select", target: { testid: "city" }, value: "sh", extra: true },
+    { type: "select", target: { testid: "city" }, value: "a\u0000b" },
+    { type: "select", value: "sh" },
+    { type: "check", target: { testid: "agree" } },
+    { type: "check", target: { testid: "agree" }, checked: "true" },
+    { type: "check", target: { testid: "agree" }, checked: true, extra: true },
+    { type: "hover", target: { testid: "menu" }, extra: true },
+    { type: "hover" },
+    { type: "wait" },
+    { type: "wait", target: { testid: "region" }, path: "/async" },
+    { type: "wait", path: "async" },
+    { type: "wait", path: "//evil.test/" },
+    { type: "wait", path: "/ok\\secret" },
+    { type: "wait", path: "/" + "a".repeat(2048) },
+    { type: "wait", target: { testid: "region" }, extra: true },
+  ]) {
+    assert.equal(validateHostedAction(bad).ok, false, JSON.stringify(bad));
+  }
+});

@@ -29,6 +29,7 @@ PRESS_KEYS = frozenset(
     }
 )
 MAX_FILL_VALUE_LENGTH = 1000
+MAX_OPTION_TEXT_LENGTH = 200
 
 
 def valid_key_sequence(key: Any) -> bool:
@@ -131,6 +132,18 @@ class Registry:
 
     def uses(self) -> frozenset[str]:
         return frozenset(self._ops)
+
+
+_BROWSER_LOCATOR_VARIANTS = (
+    {"role": "str", "name": "str"},
+    {"testid": "str"},
+    {"label": "str"},
+    {"placeholder": "str"},
+    {"role": "str", "name": "str", "nth": "int"},
+    {"testid": "str", "nth": "int"},
+    {"label": "str", "nth": "int"},
+    {"placeholder": "str", "nth": "int"},
+)
 
 
 registry = Registry(
@@ -238,6 +251,56 @@ registry = Registry(
             read_only=False,
             pool="browser",
             max_timeout_ms=15_000,
+        ),
+        OpSpec(
+            name="browser.select",
+            version=1,
+            args={"role": "str", "name": "str", "value": "str"},
+            outputs={"selected": "bool"},
+            roles=frozenset({"reader"}),
+            read_only=False,
+            pool="browser",
+            max_timeout_ms=15_000,
+            arg_variants=tuple(
+                {**variant, option: "str"}
+                for variant in _BROWSER_LOCATOR_VARIANTS
+                for option in ("value", "option_label")
+            ),
+        ),
+        OpSpec(
+            name="browser.check",
+            version=1,
+            args={"role": "str", "name": "str", "checked": "bool"},
+            outputs={"checked": "bool"},
+            roles=frozenset({"reader"}),
+            read_only=False,
+            pool="browser",
+            max_timeout_ms=15_000,
+            arg_variants=tuple(
+                {**variant, "checked": "bool"} for variant in _BROWSER_LOCATOR_VARIANTS
+            ),
+        ),
+        OpSpec(
+            name="browser.hover",
+            version=1,
+            args={"role": "str", "name": "str"},
+            outputs={"hovered": "bool"},
+            roles=frozenset({"reader"}),
+            read_only=True,
+            pool="browser",
+            max_timeout_ms=15_000,
+            arg_variants=_BROWSER_LOCATOR_VARIANTS,
+        ),
+        OpSpec(
+            name="browser.wait",
+            version=1,
+            args={"role": "str", "name": "str"},
+            outputs={"waited": "bool"},
+            roles=frozenset({"reader"}),
+            read_only=True,
+            pool="browser",
+            max_timeout_ms=15_000,
+            arg_variants=_BROWSER_LOCATOR_VARIANTS + ({"path": "str"},),
         ),
     ]
 )

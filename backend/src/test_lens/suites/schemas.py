@@ -200,7 +200,9 @@ class DiscoveryCheckDraft(StrictModel):
 
 class DiscoveryStepDraft(StrictModel):
     id: ShortText = ""
-    action: Literal["", "open", "click", "read", "fill", "press"] = ""
+    action: Literal[
+        "", "open", "click", "read", "fill", "press", "select", "check", "hover", "wait"
+    ] = ""
     path: BoundedText = ""
     locatorMode: Literal["", "role", "testid", "label", "placeholder"] = ""
     role: ShortText = ""
@@ -217,6 +219,12 @@ class DiscoveryStepDraft(StrictModel):
     value: BoundedText = Field(default="", exclude_if=lambda value: value == "")
     valueRowKey: ShortText = Field(default="", exclude_if=lambda value: value == "")
     key: ShortText = Field(default="", exclude_if=lambda value: value == "")
+    optionType: Literal["", "value", "label"] = Field(
+        default="", exclude_if=lambda value: value == ""
+    )
+    waitMode: Literal["", "target", "path"] = Field(
+        default="", exclude_if=lambda value: value == ""
+    )
     observedText: BoundedText = ""
 
 

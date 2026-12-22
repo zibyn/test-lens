@@ -76,6 +76,92 @@ function formPage() {
 }
 
 
+function controlsPage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>控件测试页</title></head>
+<body>
+  <h1>控件测试页</h1>
+  <form id="controls-form" onsubmit="return false">
+    <label for="city">城市</label>
+    <select id="city" name="city" data-testid="city-select">
+      <option value="">请选择</option>
+      <option value="sh">上海</option>
+      <option value="bj">北京</option>
+      <option value="gz">广州</option>
+    </select>
+    <label for="dup-city-a">重复选择</label>
+    <select id="dup-city-a" name="dup-city" data-testid="dup-select-a">
+      <option value="a">甲</option>
+    </select>
+    <label for="dup-city-b">重复选择</label>
+    <select id="dup-city-b" name="dup-city" data-testid="dup-select-b">
+      <option value="b">乙</option>
+    </select>
+    <label for="secret-select">敏感选择</label>
+    <select id="secret-select" name="secret" data-testid="secret-select" data-policy="sensitive">
+      <option value="SECRET-OPTION">机密</option>
+    </select>
+    <label for="many-options">多选项</label>
+    <select id="many-options" name="many" data-testid="many-options">
+      ${Array.from({ length: 25 }, (_, index) => `<option value="v${index}">${"选项".repeat(80)}-${index}</option>`).join("")}
+    </select>
+    <label for="secret-input">敏感输入</label>
+    <input id="secret-input" name="secret-input" value="SNAP-SECRET-VALUE" data-policy="sensitive">
+    <label><input type="checkbox" name="agree" data-testid="agree-check"> 同意条款</label>
+    <label><input type="checkbox" name="newsletter" data-testid="newsletter-check" checked> 订阅通知</label>
+    <fieldset>
+      <legend>会员等级</legend>
+      <label><input type="radio" name="level" value="basic" data-testid="level-basic"> 基础</label>
+      <label><input type="radio" name="level" value="pro" data-testid="level-pro" checked> 专业</label>
+    </fieldset>
+    <button type="button" data-testid="hover-target"
+      onmouseenter="document.querySelector('[data-testid=hover-status]').textContent='已悬停'"
+      onmouseleave="document.querySelector('[data-testid=hover-status]').textContent='未悬停'">悬停菜单</button>
+    <p data-testid="hover-status">未悬停</p>
+    <button type="button" data-testid="async-trigger"
+      onclick="fetch('/expanded').then(() => setTimeout(() => { document.querySelector('[data-testid=async-region]').hidden = false; }, 300))">异步显示</button>
+    <div data-testid="async-region" hidden><span data-testid="async-result">加载完成</span></div>
+    <button type="button" data-testid="path-nav"
+      onclick="location.href = '/async'">前往异步页</button>
+    <button type="button" data-testid="path-nav-delayed"
+      onclick="setTimeout(() => { location.href = '/async'; }, 250)">延迟前往异步页</button>
+  </form>
+  <p data-testid="control-state"></p>
+  <script>
+    const form = document.getElementById("controls-form");
+    const update = () => {
+      const city = document.getElementById("city").value;
+      const agree = document.querySelector("[data-testid=agree-check]").checked;
+      const newsletter = document.querySelector("[data-testid=newsletter-check]").checked;
+      const levelEl = document.querySelector("input[name=level]:checked");
+      const dup = Array.from(document.querySelectorAll("select[name=dup-city]"))
+        .map((item) => item.value)
+        .join(",");
+      document.querySelector("[data-testid=control-state]").textContent = JSON.stringify({
+        city,
+        agree,
+        newsletter,
+        level: levelEl ? levelEl.value : "",
+        dup,
+      });
+    };
+    form.addEventListener("input", update);
+    form.addEventListener("change", update);
+    update();
+  </script>
+</body></html>`;
+}
+
+function asyncPage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>异步页面</title></head>
+<body>
+  <h1>异步页面</h1>
+  <p data-testid="async-marker">已到达异步页面</p>
+</body></html>`;
+}
+
+
 function healthPage({ mode = "normal" } = {}) {
   const status = (key, label) => {
     if (key === "storage" && mode === "missing") {
@@ -108,6 +194,16 @@ function healthPage({ mode = "normal" } = {}) {
   ${liveMarker}
   <h1>健康检查</h1>
   <p>只读自测视图，仅显示依赖状态。</p>
+  <label for="health-mode">检查模式</label>
+  <select id="health-mode" data-testid="health-mode">
+    <option value="standard">标准</option>
+    <option value="strict">严格</option>
+  </select>
+  <label><input type="checkbox" data-testid="health-ack"> 已核对</label>
+  <button type="button" data-testid="health-hover"
+    onmouseenter="document.querySelector('[data-testid=health-hover-status]').textContent='已悬停'"
+    onmouseleave="document.querySelector('[data-testid=health-hover-status]').textContent='未悬停'">帮助提示</button>
+  <p data-testid="health-hover-status">未悬停</p>
   <button type="button" onclick="${onClick}">展开</button>
   <div data-testid="health-checks" hidden>
     ${status("database", "PostgreSQL")}
@@ -359,6 +455,16 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     if (url.pathname === "/form") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(formPage());
+      return;
+    }
+    if (url.pathname === "/controls") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(controlsPage());
+      return;
+    }
+    if (url.pathname === "/async") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(asyncPage());
       return;
     }
     if (url.pathname === "/evidence") {

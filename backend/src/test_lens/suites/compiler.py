@@ -14,6 +14,7 @@ from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.errors import CompileError
 from test_lens.suites.registry import (
     MAX_FILL_VALUE_LENGTH,
+    MAX_OPTION_TEXT_LENGTH,
     USES_PATTERN,
     AdapterCapabilities,
     OpSpec,
@@ -161,9 +162,25 @@ def _validate_browser_args(uses: str, args: dict[str, Any], field_path: str) -> 
         "browser.click@1",
         "browser.read@1",
         "browser.fill@1",
+        "browser.select@1",
+        "browser.check@1",
+        "browser.hover@1",
+        "browser.wait@1",
     ):
         return
-    locator_keys = set(args) - {"nth", "value"}
+    if uses == "browser.wait@1" and set(args) == {"path"}:
+        path = args.get("path")
+        if isinstance(path, str) and not _valid_internal_path(path):
+            _fail("VALIDATION_ERROR", "等待路径必须是站内路径", f"{field_path}.path")
+        return
+    extra_keys = {"nth"}
+    if uses == "browser.fill@1":
+        extra_keys.add("value")
+    elif uses == "browser.select@1":
+        extra_keys |= {"value", "option_label"}
+    elif uses == "browser.check@1":
+        extra_keys |= {"checked"}
+    locator_keys = set(args) - extra_keys
     if locator_keys == {"testid"}:
         testid = args["testid"]
         if isinstance(testid, str) and TESTID_PATTERN.fullmatch(testid) is None:
@@ -196,6 +213,22 @@ def _validate_browser_args(uses: str, args: dict[str, Any], field_path: str) -> 
             or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
         ):
             _fail("VALIDATION_ERROR", "填写值无效或超出长度上限", f"{field_path}.value")
+    if uses == "browser.select@1":
+        for option_key in ("value", "option_label"):
+            if option_key not in args:
+                continue
+            option = args.get(option_key)
+            if isinstance(option, str) and (
+                len(option) == 0
+                or len(option) > MAX_OPTION_TEXT_LENGTH
+                or (option_key == "option_label" and not option.strip())
+                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in option)
+            ):
+                _fail(
+                    "VALIDATION_ERROR",
+                    "选择项无效或超出长度上限",
+                    f"{field_path}.{option_key}",
+                )
 
 
 @dataclass
@@ -401,6 +434,27 @@ def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> di
                                 "填写值无效或超出长度上限",
                                 f"{sfield}.args.value",
                             )
+            if uses == "browser.select@1":
+                for option_key in ("value", "option_label"):
+                    option_value = args.get(option_key)
+                    if not _is_var_ref(option_value):
+                        continue
+                    ref = option_value["$"]
+                    if isinstance(ref, str) and ref.startswith("row."):
+                        key = ref.split(".", 1)[1]
+                        for row in rows:
+                            row_value = row["values"][key]
+                            if isinstance(row_value, str) and (
+                                len(row_value) == 0
+                                or len(row_value) > MAX_OPTION_TEXT_LENGTH
+                                or (option_key == "option_label" and not row_value.strip())
+                                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in row_value)
+                            ):
+                                _fail(
+                                    "VALIDATION_ERROR",
+                                    "选择项无效或超出长度上限",
+                                    f"{sfield}.args.{option_key}",
+                                )
             if "when" in step and step["when"] is not None:
                 when = step["when"]
                 wfield = f"{sfield}.when.path"

@@ -247,7 +247,15 @@ export function authorizeAction(policy, usage, action) {
     }
     return { allowed: true };
   }
-  if (action.type === "fill" || action.type === "press" || action.type === "submit") {
+  if (
+    action.type === "fill" ||
+    action.type === "press" ||
+    action.type === "submit" ||
+    action.type === "select" ||
+    action.type === "check" ||
+    action.type === "hover" ||
+    action.type === "wait"
+  ) {
     if (policy.allowAllNetwork === true) return { allowed: true };
     if (action.grant === undefined) {
       return denied("SENSITIVE_ACTION_DENIED", "输入与提交需要明确的脚本授权");
@@ -340,6 +348,7 @@ export const HOSTED_ROLES = new Set([
 ]);
 export const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 export const MAX_FILL_VALUE_LENGTH = 1000;
+export const MAX_OPTION_TEXT_LENGTH = 200;
 const PRESS_MODIFIERS = new Set(["Control", "Shift", "Alt", "Meta"]);
 const PRESS_KEYS = new Set([
   "Enter",
@@ -794,6 +803,80 @@ export function validateHostedAction(action) {
       ok: true,
       action: { type: "fill", target: checked.target, value: action.value },
     };
+  }
+  if (action.type === "select") {
+    const keys = Object.keys(action).sort();
+    const valueMode = keys.join(",") === "target,type,value";
+    const labelMode = keys.join(",") === "label,target,type";
+    if (!valueMode && !labelMode) {
+      return invalidAction("选择动作只接受 type、target 与 value 或 label 之一");
+    }
+    const checked = validateHostedTarget(action.target);
+    if (!checked.ok) return invalidAction(checked.detail);
+    const option = valueMode ? action.value : action.label;
+    if (
+      typeof option !== "string" ||
+      (labelMode && option.trim().length === 0) ||
+      option.length === 0 ||
+      option.length > MAX_OPTION_TEXT_LENGTH ||
+      hasControlChars(option)
+    ) {
+      return invalidAction("选择项无效或超出长度上限");
+    }
+    return {
+      ok: true,
+      action: valueMode
+        ? { type: "select", target: checked.target, value: option }
+        : { type: "select", target: checked.target, label: option },
+    };
+  }
+  if (action.type === "check") {
+    const keys = Object.keys(action).sort();
+    if (keys.join(",") !== "checked,target,type") {
+      return invalidAction("勾选动作只接受 type、target 与 checked");
+    }
+    const checked = validateHostedTarget(action.target);
+    if (!checked.ok) return invalidAction(checked.detail);
+    if (typeof action.checked !== "boolean") {
+      return invalidAction("勾选状态必须是布尔值");
+    }
+    return {
+      ok: true,
+      action: { type: "check", target: checked.target, checked: action.checked },
+    };
+  }
+  if (action.type === "hover") {
+    const keys = Object.keys(action).sort();
+    if (keys.join(",") !== "target,type") {
+      return invalidAction("悬停动作只接受 type 与 target");
+    }
+    const checked = validateHostedTarget(action.target);
+    if (!checked.ok) return invalidAction(checked.detail);
+    return { ok: true, action: { type: "hover", target: checked.target } };
+  }
+  if (action.type === "wait") {
+    const keys = Object.keys(action).sort();
+    if (keys.join(",") === "path,type") {
+      const path = action.path;
+      if (
+        typeof path !== "string" ||
+        path.length === 0 ||
+        path.length > 2048 ||
+        !path.startsWith("/") ||
+        path.startsWith("//") ||
+        path.includes("\\") ||
+        hasControlChars(path)
+      ) {
+        return invalidAction("等待路径必须是站内绝对路径");
+      }
+      return { ok: true, action: { type: "wait", path } };
+    }
+    if (keys.join(",") === "target,type") {
+      const checked = validateHostedTarget(action.target);
+      if (!checked.ok) return invalidAction(checked.detail);
+      return { ok: true, action: { type: "wait", target: checked.target } };
+    }
+    return invalidAction("等待动作只接受 type 与 target 或 path 之一");
   }
   if (action.type === "press") {
     const keys = Object.keys(action).sort();

@@ -1837,11 +1837,23 @@ function describeBrowserOperation(operation: BrowserOperation): string {
         typeof operation.text === 'string' && operation.text ? ` 文本：${operation.text}` : ''
       const value =
         typeof operation.value === 'string' && operation.value
-          ? ` 填写值：${operation.value}`
+          ? ` ${action === 'select' ? '选项值' : '填写值'}：${operation.value}`
+          : ''
+      const optionLabel =
+        typeof operation.label === 'string' && operation.label
+          ? ` 选项文本：${operation.label}`
+          : ''
+      const checked =
+        typeof operation.checked === 'boolean'
+          ? ` 勾选：${operation.checked ? 'true' : 'false'}`
+          : ''
+      const waitPath =
+        typeof operation.path === 'string' && operation.path
+          ? ` 路径：${operation.path}`
           : ''
       const key =
         typeof operation.key === 'string' && operation.key ? ` 按键：${operation.key}` : ''
-      return `${action} ${target} ${outcome}${url}${text}${value}${key}`.trim()
+      return `${action} ${target} ${outcome}${url}${text}${value}${optionLabel}${checked}${waitPath}${key}`.trim()
     }
     case 'request':
     case 'response':

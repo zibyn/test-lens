@@ -357,7 +357,15 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
                       ? `key=${action.key}`
                       : action.action === 'fill'
                         ? `${target}${nth} value=${action.value ?? ''}`
-                        : `${target}${nth}`)
+                        : action.action === 'select'
+                          ? `${target}${nth} ${
+                              action.label !== null && action.label !== undefined
+                                ? `option_label=${action.label}`
+                                : `value=${action.value ?? ''}`
+                            }`
+                          : action.action === 'check'
+                            ? `${target}${nth} checked=${action.checked === true ? 'true' : 'false'}`
+                            : `${target}${nth}`)
                   return (
                     <TableRow key={`${action.step}:${action.action}`}>
                       <TableCell className="tabular-nums">{action.step}</TableCell>

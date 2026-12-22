@@ -136,10 +136,12 @@ class SafeLocator(StrictModel):
 
 class SafeAction(StrictModel):
     step: int = Field(ge=1)
-    action: Literal["open", "click", "read", "fill", "press"]
+    action: Literal["open", "click", "read", "fill", "press", "select", "check", "hover", "wait"]
     path: str | None = Field(default=None, min_length=1, max_length=2048)
     locator: SafeLocator | None = None
     value: str | None = Field(default=None, max_length=1000, exclude_if=lambda value: value is None)
+    label: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
+    checked: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     key: str | None = Field(default=None, max_length=32, exclude_if=lambda value: value is None)
 
 

@@ -1173,7 +1173,7 @@ export interface components {
              * @default
              * @enum {string}
              */
-            action: "" | "open" | "click" | "read" | "fill" | "press";
+            action: "" | "open" | "click" | "read" | "fill" | "press" | "select" | "check" | "hover" | "wait";
             /**
              * Path
              * @default
@@ -1233,6 +1233,18 @@ export interface components {
              * @default
              */
             key: string;
+            /**
+             * Optiontype
+             * @default
+             * @enum {string}
+             */
+            optionType: "" | "value" | "label";
+            /**
+             * Waitmode
+             * @default
+             * @enum {string}
+             */
+            waitMode: "" | "target" | "path";
             /**
              * Observedtext
              * @default
@@ -2014,12 +2026,16 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "open" | "click" | "read" | "fill" | "press";
+            action: "open" | "click" | "read" | "fill" | "press" | "select" | "check" | "hover" | "wait";
             /** Path */
             path?: string | null;
             locator?: components["schemas"]["SafeLocator"] | null;
             /** Value */
             value?: string | null;
+            /** Label */
+            label?: string | null;
+            /** Checked */
+            checked?: boolean | null;
             /** Key */
             key?: string | null;
         };

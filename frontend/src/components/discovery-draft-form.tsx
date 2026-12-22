@@ -50,10 +50,12 @@ import {
   type FillValueMode,
   type InputFieldDraft,
   type LocatorMode,
+  type OptionType,
   type RowDraft,
   type StepAction,
   type StepDraft,
   type ValueType,
+  type WaitMode,
 } from '@/lib/discovery-draft'
 import {
   FACT_ID_PATTERN,
@@ -108,6 +110,8 @@ const PRESS_KEYS = new Set([
   'PageDown',
   ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
 ])
+
+const MAX_OPTION_TEXT_LENGTH = 200
 
 function validKeySequence(key: string): boolean {
   if (!key || key.length > 32 || /[\u0000-\u001f\u007f\s]/.test(key)) return false
@@ -627,6 +631,40 @@ function DiscoveryDraftFormContent({
           })
           return
         }
+        if (step.action === 'wait') {
+          const hasLocator = Boolean(
+            step.locatorMode.trim() ||
+              step.role.trim() ||
+              step.name.trim() ||
+              step.testid.trim() ||
+              step.label.trim() ||
+              step.placeholder.trim(),
+          )
+          const waitMode: WaitMode = step.waitMode || (step.path.trim() && !hasLocator ? 'path' : 'target')
+          if (waitMode === 'path') {
+            const path = step.path.trim()
+            if (!path) {
+              errors.steps = `${label}缺少等待站内路径`
+            } else if (
+              !path.startsWith('/') ||
+              path.startsWith('//') ||
+              path.includes('\\') ||
+              path.includes('://') ||
+              /[\u0000-\u001f\u007f]/.test(path) ||
+              path.length > 2048
+            ) {
+              errors.steps = `${label}只允许站内路径，禁止任意网址`
+            }
+            builtSteps.push({
+              id: stepId,
+              uses: 'browser.wait@1',
+              role: 'reader',
+              args: { path },
+              timeout_ms: 15000,
+            })
+            return
+          }
+        }
         const role = step.role.trim()
         const stepName = step.name.trim()
         const testid = step.testid.trim()
@@ -717,13 +755,71 @@ function DiscoveryDraftFormContent({
             args.value = step.value
           }
         }
+        if (step.action === 'select') {
+          const optionType = step.optionType || 'value'
+          const optionName = optionType === 'label' ? '选项文本' : '选项值'
+          const valueMode = step.valueMode || (step.valueRowKey.trim() && !step.value ? 'row' : 'literal')
+          const argName = optionType === 'label' ? 'option_label' : 'value'
+          if (valueMode === 'row') {
+            const key = step.valueRowKey.trim()
+            if (!key || !rowKeys.includes(key)) {
+              errors.steps = `${label}${optionName}需选择输入列`
+            } else {
+              builtRows.forEach((row, rowIndex) => {
+                const rowValue = row.values[key]
+                if (!(key in row.values)) {
+                  errors.rows = `第 ${rowIndex + 1} 行（${row.id}）缺少${optionName}列 ${key}`
+                } else if (typeof rowValue !== 'string') {
+                  errors.rows = `第 ${rowIndex + 1} 行（${row.id}）${optionName}列 ${key} 必须是文本`
+                } else if (
+                  rowValue.length === 0 ||
+                  rowValue.length > MAX_OPTION_TEXT_LENGTH ||
+                  /[\u0000-\u001f\u007f]/.test(rowValue) ||
+                  (optionType === 'label' && !rowValue.trim())
+                ) {
+                  errors.rows = `第 ${rowIndex + 1} 行（${row.id}）${optionName}列 ${key} 无效或超过长度上限`
+                }
+              })
+              args[argName] = { $: `row.${key}` }
+            }
+          } else {
+            if (
+              step.value.length === 0 ||
+              step.value.length > MAX_OPTION_TEXT_LENGTH ||
+              /[\u0000-\u001f\u007f]/.test(step.value) ||
+              (optionType === 'label' && !step.value.trim())
+            ) {
+              errors.steps = `${label}${optionName}无效或超过长度上限`
+            }
+            args[argName] = step.value
+          }
+        }
+        if (step.action === 'check') {
+          const valueMode = step.valueMode || (step.valueRowKey.trim() && !step.value ? 'row' : 'literal')
+          if (valueMode === 'row') {
+            const key = step.valueRowKey.trim()
+            if (!key || !rowKeys.includes(key)) {
+              errors.steps = `${label}勾选值需选择输入列`
+            } else {
+              builtRows.forEach((row, rowIndex) => {
+                if (!(key in row.values)) {
+                  errors.rows = `第 ${rowIndex + 1} 行（${row.id}）缺少勾选列 ${key}`
+                } else if (typeof row.values[key] !== 'boolean') {
+                  errors.rows = `第 ${rowIndex + 1} 行（${row.id}）勾选列 ${key} 必须是布尔值`
+                }
+              })
+              args.checked = { $: `row.${key}` }
+            }
+          } else {
+            const checked = step.value.trim()
+            if (checked !== 'true' && checked !== 'false') {
+              errors.steps = `${label}勾选值只能是 true 或 false`
+            }
+            args.checked = checked === 'true'
+          }
+        }
         if (step.action === 'read') readStepIds.add(stepId)
-        const uses =
-          step.action === 'click'
-            ? 'browser.click@1'
-            : step.action === 'fill'
-              ? 'browser.fill@1'
-              : 'browser.read@1'
+        const uses = `browser.${step.action}@1` as components['schemas']['Step']['uses']
         builtSteps.push({
           id: stepId,
           uses,
@@ -975,7 +1071,33 @@ function DiscoveryDraftFormContent({
       if (step.action === 'press' && !validKeySequence(step.key.trim())) {
         replayMissing.push(`${label}按键必须是受支持的固定键名或组合键`)
       }
-      if (step.action === 'click' || step.action === 'read' || step.action === 'fill') {
+      if (step.action === 'wait') {
+        const hasLocator = Boolean(
+          step.locatorMode.trim() ||
+            step.role.trim() ||
+            step.name.trim() ||
+            step.testid.trim() ||
+            step.label.trim() ||
+            step.placeholder.trim(),
+        )
+        const waitMode: WaitMode = step.waitMode || (step.path.trim() && !hasLocator ? 'path' : 'target')
+        if (waitMode === 'path' && !step.path.trim()) {
+          replayMissing.push(`${label}缺少等待站内路径`)
+        }
+      }
+      const waitsForTarget =
+        step.action === 'wait'
+          ? (step.waitMode || (step.path.trim() && !step.locatorMode && !step.role.trim() && !step.name.trim() && !step.testid.trim() && !step.label.trim() && !step.placeholder.trim() ? 'path' : 'target')) !== 'path'
+          : false
+      if (
+        step.action === 'click' ||
+        step.action === 'read' ||
+        step.action === 'fill' ||
+        step.action === 'select' ||
+        step.action === 'check' ||
+        step.action === 'hover' ||
+        (step.action === 'wait' && waitsForTarget)
+      ) {
         const mode = step.locatorMode
           ? step.locatorMode
           : step.testid.trim() &&
@@ -1007,6 +1129,30 @@ function DiscoveryDraftFormContent({
           }
           if (step.valueMode !== 'row' && step.value.length > 1000) {
             replayMissing.push(`${label}填写值超过长度上限`)
+          }
+        }
+        if (step.action === 'select') {
+          const optionName = step.optionType === 'label' ? '选项文本' : '选项值'
+          if (step.valueMode === 'row' && !step.valueRowKey.trim()) {
+            replayMissing.push(`${label}${optionName}需选择输入列`)
+          }
+          if (
+            step.valueMode !== 'row' &&
+            (step.value.length === 0 || step.value.length > MAX_OPTION_TEXT_LENGTH)
+          ) {
+            replayMissing.push(`${label}${optionName}无效或超过长度上限`)
+          }
+        }
+        if (step.action === 'check') {
+          if (step.valueMode === 'row' && !step.valueRowKey.trim()) {
+            replayMissing.push(`${label}勾选值需选择输入列`)
+          }
+          if (
+            step.valueMode !== 'row' &&
+            step.value.trim() !== 'true' &&
+            step.value.trim() !== 'false'
+          ) {
+            replayMissing.push(`${label}勾选值只能是 true 或 false`)
           }
         }
       }
@@ -1216,7 +1362,7 @@ function DiscoveryDraftFormContent({
             </ToggleGroup>
             <FieldDescription>
               {binding === 'steps'
-                ? '只回放经人工确认的站内打开、点击、读取、填写和按键操作，不记录或回放登录动作，也不执行模型输出。'
+                ? '只回放经人工确认的站内打开、点击、读取、填写、按键、选择、勾选、悬停和等待操作，不记录或回放登录动作，也不执行模型输出。'
                 : '首版发现草稿只绑定由项目侧可信执行器采集并导入的事实来源；模型输出不会变成脚本。'}
             </FieldDescription>
             <FieldError>{fieldErrors.binding}</FieldError>
@@ -1274,6 +1420,42 @@ function DiscoveryDraftFormContent({
                     type="button"
                     variant="outline"
                     size="sm"
+                    onClick={() => addStep('select')}
+                  >
+                    <PlusIcon />
+                    添加选择步骤
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addStep('check')}
+                  >
+                    <PlusIcon />
+                    添加勾选步骤
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addStep('hover')}
+                  >
+                    <PlusIcon />
+                    添加悬停步骤
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addStep('wait')}
+                  >
+                    <PlusIcon />
+                    添加等待步骤
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => addStep('read')}
                   >
                     <PlusIcon />
@@ -1298,13 +1480,30 @@ function DiscoveryDraftFormContent({
                 <EmptyState
                   compact
                   title="还没有浏览器步骤"
-                  description="从已确认探索选择可回放路径，或添加打开、点击、填写、按键、读取步骤。"
+                  description="从已确认探索选择可回放路径，或添加打开、点击、填写、按键、选择、勾选、悬停、等待、读取步骤。"
                 />
               )}
               {steps.map((step, stepIndex) => {
                 const label = `第 ${stepIndex + 1} 步`
+                const hasLocatorFields = Boolean(
+                  step.locatorMode ||
+                    step.role.trim() ||
+                    step.name.trim() ||
+                    step.testid.trim() ||
+                    step.label.trim() ||
+                    step.placeholder.trim(),
+                )
+                const waitPath =
+                  step.action === 'wait' &&
+                  (step.waitMode || (step.path.trim() && !hasLocatorFields ? 'path' : 'target')) ===
+                    'path'
+                const hasLocatorPanel =
+                  !waitPath &&
+                  ['click', 'read', 'fill', 'select', 'check', 'hover', 'wait'].includes(
+                    step.action,
+                  )
                 const mode: LocatorMode =
-                  step.action === 'open' || step.action === 'press'
+                  step.action === 'open' || step.action === 'press' || waitPath
                     ? ''
                     : step.locatorMode
                       ? step.locatorMode
@@ -1342,26 +1541,37 @@ function DiscoveryDraftFormContent({
                           onChange={(event) => {
                             const action = event.target.value as StepAction
                             const needsLocator =
-                              action === 'click' || action === 'read' || action === 'fill'
+                              action === 'click' ||
+                              action === 'read' ||
+                              action === 'fill' ||
+                              action === 'select' ||
+                              action === 'check' ||
+                              action === 'hover' ||
+                              action === 'wait'
+                            const valueAction =
+                              action === 'fill' || action === 'select' || action === 'check'
                             updateStep(stepIndex, {
                               action,
                               locatorMode:
-                                action === 'click' || action === 'fill'
-                                  ? 'role'
-                                  : action === 'read'
-                                    ? 'testid'
+                                action === 'read'
+                                  ? 'testid'
+                                  : needsLocator
+                                    ? 'role'
                                     : '',
-                              path: action === 'open' ? step.path : '',
+                              path: action === 'open' || action === 'wait' ? step.path : '',
                               role: needsLocator ? step.role : '',
                               name: needsLocator ? step.name : '',
                               testid: needsLocator ? step.testid : '',
                               label: needsLocator ? step.label : '',
                               placeholder: needsLocator ? step.placeholder : '',
                               nth: needsLocator ? step.nth : null,
-                              valueMode: action === 'fill' ? step.valueMode || 'literal' : '',
-                              value: action === 'fill' ? step.value : '',
-                              valueRowKey: action === 'fill' ? step.valueRowKey : '',
+                              valueMode: valueAction ? step.valueMode || 'literal' : '',
+                              value: valueAction ? step.value : '',
+                              valueRowKey: valueAction ? step.valueRowKey : '',
                               key: action === 'press' ? step.key : '',
+                              optionType:
+                                action === 'select' ? step.optionType || 'value' : '',
+                              waitMode: action === 'wait' ? step.waitMode || 'target' : '',
                             })
                           }}
                         >
@@ -1377,6 +1587,18 @@ function DiscoveryDraftFormContent({
                           </NativeSelectOption>
                           <NativeSelectOption value="press">
                             {ACTION_LABELS.press}
+                          </NativeSelectOption>
+                          <NativeSelectOption value="select">
+                            {ACTION_LABELS.select}
+                          </NativeSelectOption>
+                          <NativeSelectOption value="check">
+                            {ACTION_LABELS.check}
+                          </NativeSelectOption>
+                          <NativeSelectOption value="hover">
+                            {ACTION_LABELS.hover}
+                          </NativeSelectOption>
+                          <NativeSelectOption value="wait">
+                            {ACTION_LABELS.wait}
                           </NativeSelectOption>
                           <NativeSelectOption value="read">
                             {ACTION_LABELS.read}
@@ -1441,9 +1663,47 @@ function DiscoveryDraftFormContent({
                         </FieldDescription>
                       </Field>
                     )}
-                    {(step.action === 'click' ||
-                      step.action === 'read' ||
-                      step.action === 'fill') && (
+                    {step.action === 'wait' && (
+                      <div className="flex flex-wrap items-end gap-3">
+                        <Field className="w-48">
+                          <FieldLabel htmlFor={`draft-step-${stepIndex}-wait-mode`}>
+                            等待方式
+                          </FieldLabel>
+                          <NativeSelect
+                            id={`draft-step-${stepIndex}-wait-mode`}
+                            aria-label={`${label}等待方式`}
+                            className="w-full"
+                            value={waitPath ? 'path' : 'target'}
+                            onChange={(event) =>
+                              updateStep(stepIndex, {
+                                waitMode: event.target.value as WaitMode,
+                              })
+                            }
+                          >
+                            <NativeSelectOption value="target">等待目标可见</NativeSelectOption>
+                            <NativeSelectOption value="path">等待站内路径到达</NativeSelectOption>
+                          </NativeSelect>
+                        </Field>
+                        {waitPath && (
+                          <Field className="min-w-40 flex-1">
+                            <FieldLabel htmlFor={`draft-step-${stepIndex}-wait-path`}>
+                              等待站内路径
+                            </FieldLabel>
+                            <Input
+                              id={`draft-step-${stepIndex}-wait-path`}
+                              aria-label={`${label}等待路径`}
+                              placeholder="/async"
+                              value={step.path}
+                              onChange={(event) =>
+                                updateStep(stepIndex, { path: event.target.value })
+                              }
+                            />
+                            <FieldDescription>仅允许站内绝对路径，不能填写完整网址。</FieldDescription>
+                          </Field>
+                        )}
+                      </div>
+                    )}
+                    {hasLocatorPanel && (
                       <div className="flex flex-col gap-3">
                         <div className="flex flex-wrap items-end gap-3">
                           <Field className="w-40">
@@ -1635,7 +1895,150 @@ function DiscoveryDraftFormContent({
                             )}
                           </div>
                         )}
-                        {step.action !== 'fill' && (
+                        {step.action === 'select' && (
+                          <div className="flex flex-wrap items-end gap-3">
+                            <Field className="w-40">
+                              <FieldLabel htmlFor={`draft-step-${stepIndex}-option-type`}>
+                                选项匹配方式
+                              </FieldLabel>
+                              <NativeSelect
+                                id={`draft-step-${stepIndex}-option-type`}
+                                aria-label={`${label}选项匹配方式`}
+                                className="w-full"
+                                value={step.optionType || 'value'}
+                                onChange={(event) =>
+                                  updateStep(stepIndex, {
+                                    optionType: event.target.value as OptionType,
+                                  })
+                                }
+                              >
+                                <NativeSelectOption value="value">选项值</NativeSelectOption>
+                                <NativeSelectOption value="label">选项文本</NativeSelectOption>
+                              </NativeSelect>
+                            </Field>
+                            <Field className="w-40">
+                              <FieldLabel htmlFor={`draft-step-${stepIndex}-value-mode`}>
+                                选项来源
+                              </FieldLabel>
+                              <NativeSelect
+                                id={`draft-step-${stepIndex}-value-mode`}
+                                aria-label={`${label}选项值来源`}
+                                className="w-full"
+                                value={step.valueMode || 'literal'}
+                                onChange={(event) =>
+                                  updateStep(stepIndex, {
+                                    valueMode: event.target.value as FillValueMode,
+                                  })
+                                }
+                              >
+                                <NativeSelectOption value="literal">固定值</NativeSelectOption>
+                                <NativeSelectOption value="row">引用输入列</NativeSelectOption>
+                              </NativeSelect>
+                            </Field>
+                            {(step.valueMode || 'literal') === 'row' ? (
+                              <Field className="min-w-40 flex-1">
+                                <FieldLabel htmlFor={`draft-step-${stepIndex}-value-row`}>
+                                  选项值输入列
+                                </FieldLabel>
+                                <NativeSelect
+                                  id={`draft-step-${stepIndex}-value-row`}
+                                  aria-label={`${label}选项值输入列`}
+                                  className="w-full"
+                                  value={step.valueRowKey}
+                                  onChange={(event) =>
+                                    updateStep(stepIndex, { valueRowKey: event.target.value })
+                                  }
+                                >
+                                  <NativeSelectOption value="">请选择输入列</NativeSelectOption>
+                                  {rowKeys.map((key) => (
+                                    <NativeSelectOption key={key} value={key}>
+                                      {key}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              </Field>
+                            ) : (
+                              <Field className="min-w-40 flex-1">
+                                <FieldLabel htmlFor={`draft-step-${stepIndex}-value`}>
+                                  {step.optionType === 'label' ? '选项文本' : '选项值'}
+                                </FieldLabel>
+                                <Input
+                                  id={`draft-step-${stepIndex}-value`}
+                                  aria-label={`${label}选项值`}
+                                  value={step.value}
+                                  onChange={(event) =>
+                                    updateStep(stepIndex, { value: event.target.value })
+                                  }
+                                />
+                              </Field>
+                            )}
+                          </div>
+                        )}
+                        {step.action === 'check' && (
+                          <div className="flex flex-wrap items-end gap-3">
+                            <Field className="w-40">
+                              <FieldLabel htmlFor={`draft-step-${stepIndex}-value-mode`}>
+                                勾选值来源
+                              </FieldLabel>
+                              <NativeSelect
+                                id={`draft-step-${stepIndex}-value-mode`}
+                                aria-label={`${label}勾选值来源`}
+                                className="w-full"
+                                value={step.valueMode || 'literal'}
+                                onChange={(event) =>
+                                  updateStep(stepIndex, {
+                                    valueMode: event.target.value as FillValueMode,
+                                  })
+                                }
+                              >
+                                <NativeSelectOption value="literal">固定值</NativeSelectOption>
+                                <NativeSelectOption value="row">引用输入列</NativeSelectOption>
+                              </NativeSelect>
+                            </Field>
+                            {(step.valueMode || 'literal') === 'row' ? (
+                              <Field className="min-w-40 flex-1">
+                                <FieldLabel htmlFor={`draft-step-${stepIndex}-value-row`}>
+                                  勾选值输入列
+                                </FieldLabel>
+                                <NativeSelect
+                                  id={`draft-step-${stepIndex}-value-row`}
+                                  aria-label={`${label}勾选值输入列`}
+                                  className="w-full"
+                                  value={step.valueRowKey}
+                                  onChange={(event) =>
+                                    updateStep(stepIndex, { valueRowKey: event.target.value })
+                                  }
+                                >
+                                  <NativeSelectOption value="">请选择输入列</NativeSelectOption>
+                                  {rowKeys.map((key) => (
+                                    <NativeSelectOption key={key} value={key}>
+                                      {key}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              </Field>
+                            ) : (
+                              <Field className="w-40">
+                                <FieldLabel htmlFor={`draft-step-${stepIndex}-value`}>
+                                  勾选状态
+                                </FieldLabel>
+                                <NativeSelect
+                                  id={`draft-step-${stepIndex}-value`}
+                                  aria-label={`${label}勾选状态`}
+                                  className="w-full"
+                                  value={step.value === 'false' ? 'false' : 'true'}
+                                  onChange={(event) =>
+                                    updateStep(stepIndex, { value: event.target.value })
+                                  }
+                                >
+                                  <NativeSelectOption value="true">勾选 true</NativeSelectOption>
+                                  <NativeSelectOption value="false">取消勾选 false</NativeSelectOption>
+                                </NativeSelect>
+                              </Field>
+                            )}
+                          </div>
+                        )}
+                        {step.action === 'read' && (
                           <p className="text-xs text-muted-foreground">
                             观察值（仅供参考，不会自动填为期望）：
                             <span className="font-mono" data-testid={`observed-${stepIndex}`}>
@@ -2163,36 +2566,62 @@ function DiscoveryDraftFormContent({
                       ? step.path || '（缺少路径）'
                       : step.action === 'press'
                         ? `key=${step.key || '（缺少）'}`
-                        : step.action === 'read' ||
-                            step.action === 'click' ||
-                            step.action === 'fill'
-                          ? `${
-                              step.locatorMode === 'testid' ||
+                        : step.action === 'wait' &&
+                            (step.waitMode ||
                               (!step.locatorMode &&
-                                step.testid &&
                                 !step.role &&
                                 !step.name &&
+                                !step.testid &&
                                 !step.label &&
-                                !step.placeholder)
-                                ? `testid=${step.testid || '（缺少）'}`
-                                : step.locatorMode === 'label' ||
-                                    (!step.locatorMode && step.label && !step.role && !step.name)
-                                  ? `label=${step.label || '（缺少）'}`
-                                  : step.locatorMode === 'placeholder' ||
-                                      (!step.locatorMode &&
-                                        step.placeholder &&
-                                        !step.role &&
-                                        !step.name)
-                                    ? `placeholder=${step.placeholder || '（缺少）'}`
-                                    : `role=${step.role || '（缺少）'} name=${step.name || '（缺少）'}`
-                            }${step.nth !== null ? ` nth=${step.nth}` : ''}${
-                              step.action === 'fill'
-                                ? step.valueMode === 'row'
-                                  ? ` value=row.${step.valueRowKey || '（缺少）'}`
-                                  : ` value=${step.value || '（空）'}`
-                                : ''
-                            }`
-                          : '—'}
+                                !step.placeholder &&
+                                step.path)) === 'path'
+                          ? `path=${step.path || '（缺少）'}`
+                          : step.action === 'read' ||
+                              step.action === 'click' ||
+                              step.action === 'fill' ||
+                              step.action === 'select' ||
+                              step.action === 'check' ||
+                              step.action === 'hover' ||
+                              step.action === 'wait'
+                            ? `${
+                                step.locatorMode === 'testid' ||
+                                (!step.locatorMode &&
+                                  step.testid &&
+                                  !step.role &&
+                                  !step.name &&
+                                  !step.label &&
+                                  !step.placeholder)
+                                  ? `testid=${step.testid || '（缺少）'}`
+                                  : step.locatorMode === 'label' ||
+                                      (!step.locatorMode && step.label && !step.role && !step.name)
+                                    ? `label=${step.label || '（缺少）'}`
+                                    : step.locatorMode === 'placeholder' ||
+                                        (!step.locatorMode &&
+                                          step.placeholder &&
+                                          !step.role &&
+                                          !step.name)
+                                      ? `placeholder=${step.placeholder || '（缺少）'}`
+                                      : `role=${step.role || '（缺少）'} name=${step.name || '（缺少）'}`
+                              }${step.nth !== null ? ` nth=${step.nth}` : ''}${
+                                step.action === 'fill'
+                                  ? step.valueMode === 'row'
+                                    ? ` value=row.${step.valueRowKey || '（缺少）'}`
+                                    : ` value=${step.value || '（空）'}`
+                                  : step.action === 'select'
+                                    ? ` ${step.optionType === 'label' ? 'option_label' : 'value'}=${
+                                        step.valueMode === 'row'
+                                          ? `row.${step.valueRowKey || '（缺少）'}`
+                                          : step.value || '（空）'
+                                      }`
+                                    : step.action === 'check'
+                                      ? ` checked=${
+                                          step.valueMode === 'row'
+                                            ? `row.${step.valueRowKey || '（缺少）'}`
+                                            : step.value || 'false'
+                                        }`
+                                      : ''
+                              }`
+                            : '—'}
                     {step.action === 'read' && step.observedText
                       ? `（观察值参考：${step.observedText}）`
                       : ''}

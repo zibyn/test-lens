@@ -48,7 +48,7 @@ flowchart LR
 1. `POST /api/v1/runs` 校验幂等键与请求摘要，加载被测系统、构建、环境与测试集版本，校验选择范围、父运行兼容性与环境适配器能力，冻结清单并在 PostgreSQL 事务内写入 `runs` 和全部 `READY` 试验；提交后 `execute_run.kiq()` 仅作为唤醒提示（Redis 不可用不影响 DB 轮询领取）。
 2. 导入评测走独立入口 `POST /api/v1/runs/import`：不需要环境或 Worker，在单个事务内写入运行、试验、观测、判定、汇总、门禁结论与报告并直接封存。
 3. 探索请求 `POST /api/v1/explorations` 保存后可由网页显式启动，与外部交付互斥；服务端 Worker 通过租约执行，模型只返回受限动作，页面文字与模型输出均视为不可信。结果按唯一探索编号封存，复核确认后的浏览器步骤可经草稿发布为不可变步骤测试集版本。
-4. 服务器浏览器环境在创建运行与派发前核对账号是否在站点 `allowed_users` 中、构建与站点绑定、执行器就绪；Worker 通过私有控制协议启动每任务独立浏览器会话，登记派发标记后执行 `browser.open@1`、`browser.click@1`、`browser.read@1`、`browser.fill@1`、`browser.press@1`，按站点 `capture` 生成脱敏截图。托管浏览器放行授权站点上的界面操作（含填写、按键与任意可见控件点击）以及页面发出的全部 HTTP/HTTPS/WebSocket 请求（含方法、路径与跨来源请求），并在试验的 `trace` 附件中记录所有浏览器操作：结构化动作、目标、脱敏填写值、按键、页面导航、网络请求与响应、页面错误及登录接管输入（敏感字段与登录文本脱敏）。站点撤销、账号禁用、租约丢失或取消会停止动作并拒绝过期写入。
+4. 服务器浏览器环境在创建运行与派发前核对账号是否在站点 `allowed_users` 中、构建与站点绑定、执行器就绪；Worker 通过私有控制协议启动每任务独立浏览器会话，登记派发标记后执行 `browser.open@1`、`browser.click@1`、`browser.read@1`、`browser.fill@1`、`browser.press@1`、`browser.select@1`、`browser.check@1`、`browser.hover@1`、`browser.wait@1`，页面快照返回输入类型、标签、占位符、禁用和只读状态、下拉选项与勾选状态，按站点 `capture` 生成脱敏截图。托管浏览器放行授权站点上的界面操作（含填写、按键、选择、勾选、悬停、等待与任意可见控件点击）以及页面发出的全部 HTTP/HTTPS/WebSocket 请求（含方法、路径与跨来源请求），并在试验的 `trace` 附件中记录所有浏览器操作：结构化动作、目标、脱敏填写值、按键、选择项、勾选状态、等待路径与结果、页面导航、网络请求与响应、页面错误及登录接管输入（敏感字段与登录文本脱敏）。站点撤销、账号禁用、租约丢失或取消会停止动作并拒绝过期写入。
 5. 登录页触发手动登录等待：自动化、模型、取证与普通直播暂停，只有本人单个连接临时获得输入权；断线后短时等待原用户重连并换代，交还前按站点 `identity` 信号核验账号与项目空间，不匹配或过期则保持暂停/停止并回收名额。
 6. 实时观看与登录控制经同源受鉴权 WebSocket 传输；输入与画面绑定会话、执行代次和归属用户，会话结束、退出、禁用与站点撤权都会关闭相应访问。
 7. Taskiq worker 主进程（`--workers 1`）每 500ms 按租约领取试验，最多 4 个槽位（browser 池 1 个），每 10s 续租并刷新心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。
@@ -59,9 +59,9 @@ flowchart LR
 
 `make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。项目侧执行器通过前端的同源代理访问 API。它登记系统、构建和[测试集版本](../selftest/suite.json)，运行[浏览器脚本](../selftest/regression.mjs)，再调用 `POST /api/v1/runs/import`。平台按测试集规则判定每一行并封存报告。自测核对试验详情中的证据、页面门禁、报告终态与接口结果。此流程无需 Worker 或模型。
 
-服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目验证执行器与沙箱，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布复验，`make verify-online-exploration` 使用获授权兼容模型端点验证智能探索。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。
+服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目验证执行器与沙箱，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布浏览器步骤复验，`make verify-online-exploration` 使用获授权兼容模型端点验证智能探索。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。
 
-只读回归无需重置数据；涉及写操作时应使用可恢复的测试环境。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。
+不执行写操作的回归无需重置数据；涉及写操作时应使用可恢复的测试环境。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。
 
 自测分两步。先验证测试集各行和封存结果，再从运行列表打开该次运行，按构建证据所在行核对来源、对象和本地附件引用。隔离模式另跑一次只选构建行的局部复测，验证列表和详情的复测提示。页面核对失败会让命令失败，但不会改写已经封存的单次结论。自测能证明的范围见[多维测评设计](evaluation.md)。
 

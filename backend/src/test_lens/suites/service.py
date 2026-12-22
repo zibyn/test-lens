@@ -21,7 +21,11 @@ from test_lens.shared.ids import new_id
 from test_lens.shared.schemas import ID_PATTERN
 from test_lens.suites.compiler import validate_suite
 from test_lens.suites.models import SuiteDraftModel, SuiteModel, SuiteVersionModel
-from test_lens.suites.registry import MAX_FILL_VALUE_LENGTH, valid_key_sequence
+from test_lens.suites.registry import (
+    MAX_FILL_VALUE_LENGTH,
+    MAX_OPTION_TEXT_LENGTH,
+    valid_key_sequence,
+)
 from test_lens.suites.schemas import (
     ChecklistDraftContent,
     ChecklistSuiteDraft,
@@ -466,6 +470,10 @@ STEP_TIMEOUT_MS = {
     "read": 15_000,
     "fill": 15_000,
     "press": 15_000,
+    "select": 15_000,
+    "check": 15_000,
+    "hover": 15_000,
+    "wait": 15_000,
 }
 
 
@@ -762,6 +770,100 @@ def _fill_value_arg(
     raise _invalid(field, f"第 {step_index + 1} 步（{label}）填写值来源无效")
 
 
+def _select_option_arg(
+    step,
+    step_index: int,
+    built_rows: list[dict[str, Any]],
+    row_keys: set[str],
+    option_type: str,
+) -> Any:
+    label = step.id.strip() or f"第 {step_index + 1} 步"
+    field = f"content.steps[{step_index}]"
+    option_name = "选项值" if option_type == "value" else "选项文本"
+    mode = step.valueMode
+    if not mode:
+        mode = "row" if step.valueRowKey.strip() and not step.value.strip() else "literal"
+    if mode == "row":
+        key = step.valueRowKey.strip()
+        if not key or key not in row_keys:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）{option_name}需选择输入列")
+        for row_index, row in enumerate(built_rows):
+            if key not in row["values"]:
+                raise _invalid(
+                    "content.rows",
+                    f"第 {row_index + 1} 行（{row['id']}）缺少{option_name}列 {key}",
+                )
+            value = row["values"][key]
+            if type(value) is not str:
+                raise _invalid(
+                    "content.rows",
+                    f"第 {row_index + 1} 行（{row['id']}）{option_name}列 {key} 必须是文本",
+                )
+            if (
+                len(value) == 0
+                or len(value) > MAX_OPTION_TEXT_LENGTH
+                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+                or (option_type == "label" and not value.strip())
+            ):
+                raise _invalid(
+                    "content.rows",
+                    f"第 {row_index + 1} 行（{row['id']}）{option_name}列 {key} 无效或超过长度上限",
+                )
+        return {"$": f"row.{key}"}
+    if mode == "literal":
+        value = step.value
+        if (
+            len(value) == 0
+            or len(value) > MAX_OPTION_TEXT_LENGTH
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+            or (option_type == "label" and not value.strip())
+        ):
+            raise _invalid(
+                field,
+                f"第 {step_index + 1} 步（{label}）{option_name}无效或超过长度上限",
+            )
+        return value
+    raise _invalid(field, f"第 {step_index + 1} 步（{label}）{option_name}来源无效")
+
+
+def _check_value_arg(
+    step,
+    step_index: int,
+    built_rows: list[dict[str, Any]],
+    row_keys: set[str],
+) -> Any:
+    label = step.id.strip() or f"第 {step_index + 1} 步"
+    field = f"content.steps[{step_index}]"
+    mode = step.valueMode
+    if not mode:
+        mode = "row" if step.valueRowKey.strip() and not step.value.strip() else "literal"
+    if mode == "row":
+        key = step.valueRowKey.strip()
+        if not key or key not in row_keys:
+            raise _invalid(field, f"第 {step_index + 1} 步（{label}）勾选值需选择输入列")
+        for row_index, row in enumerate(built_rows):
+            if key not in row["values"]:
+                raise _invalid(
+                    "content.rows",
+                    f"第 {row_index + 1} 行（{row['id']}）缺少勾选列 {key}",
+                )
+            if type(row["values"][key]) is not bool:
+                raise _invalid(
+                    "content.rows",
+                    f"第 {row_index + 1} 行（{row['id']}）勾选列 {key} 必须是布尔值",
+                )
+        return {"$": f"row.{key}"}
+    if mode == "literal":
+        value = step.value.strip()
+        if value not in ("true", "false"):
+            raise _invalid(
+                field,
+                f"第 {step_index + 1} 步（{label}）勾选值只能是 true 或 false",
+            )
+        return value == "true"
+    raise _invalid(field, f"第 {step_index + 1} 步（{label}）勾选值来源无效")
+
+
 def _compile_steps_discovery_draft(
     content: DiscoveryDraftContent,
 ) -> tuple[SuiteDefinition, dict[str, Any]]:
@@ -786,7 +888,17 @@ def _compile_steps_discovery_draft(
             raise _invalid(field, f"重复的步骤 ID：{step_id}")
         seen_step_ids.add(step_id)
         action = step.action
-        if action not in ("open", "click", "read", "fill", "press"):
+        if action not in (
+            "open",
+            "click",
+            "read",
+            "fill",
+            "press",
+            "select",
+            "check",
+            "hover",
+            "wait",
+        ):
             raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）缺少动作类型")
         if step_index == 0 and action != "open":
             raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）必须先打开站内路径")
@@ -829,9 +941,49 @@ def _compile_steps_discovery_draft(
                 }
             )
             continue
+        if action == "wait":
+            wait_mode = step.waitMode
+            if not wait_mode:
+                has_locator = bool(
+                    step.locatorMode.strip()
+                    or step.role.strip()
+                    or step.name.strip()
+                    or step.testid.strip()
+                    or step.label.strip()
+                    or step.placeholder.strip()
+                )
+                wait_mode = "path" if step.path.strip() and not has_locator else "target"
+            if wait_mode == "path":
+                path = step.path.strip()
+                if not path:
+                    raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）缺少等待站内路径")
+                if not _valid_internal_path(path):
+                    raise _invalid(
+                        field,
+                        f"第 {step_index + 1} 步（{step_id}）只允许站内路径，禁止任意网址",
+                    )
+                built_steps.append(
+                    {
+                        "id": step_id,
+                        "uses": "browser.wait@1",
+                        "role": "reader",
+                        "args": {"path": path},
+                        "timeout_ms": STEP_TIMEOUT_MS["wait"],
+                    }
+                )
+                continue
         args = _step_locator(step, step_index)
         if action == "fill":
             args["value"] = _fill_value_arg(step, step_index, built_rows, row_keys)
+        if action == "select":
+            option_type = step.optionType or "value"
+            if option_type not in ("value", "label"):
+                raise _invalid(field, f"第 {step_index + 1} 步（{step_id}）选项类型无效")
+            args["value" if option_type == "value" else "option_label"] = _select_option_arg(
+                step, step_index, built_rows, row_keys, option_type
+            )
+        if action == "check":
+            args["checked"] = _check_value_arg(step, step_index, built_rows, row_keys)
         if action == "read":
             read_steps.add(step_id)
         built_steps.append(
