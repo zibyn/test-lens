@@ -2118,6 +2118,252 @@
           }
         }
       }
+    },
+    "/api/v1/findings": {
+      "post": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Create Finding",
+        "operationId": "create_finding_api_v1_findings_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "List Findings",
+        "operationId": "list_findings_api_v1_findings_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/findings/{finding_id}": {
+      "get": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Get Finding",
+        "operationId": "get_finding_api_v1_findings__finding_id__get",
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Finding Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/findings/{finding_id}/retests": {
+      "post": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Associate Retest",
+        "operationId": "associate_retest_api_v1_findings__finding_id__retests_post",
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Finding Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingRetestCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingRetest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3799,6 +4045,620 @@
         ],
         "title": "ExplorationReview"
       },
+      "Finding": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "review_note": {
+            "type": "string",
+            "title": "Review Note"
+          },
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FindingState"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/FindingOrigin"
+          },
+          "retests": {
+            "items": {
+              "$ref": "#/components/schemas/FindingRetest"
+            },
+            "type": "array",
+            "title": "Retests"
+          },
+          "full_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FullGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Next Actions"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "review_note",
+          "assignee",
+          "state",
+          "origin",
+          "retests",
+          "full_gate",
+          "next_actions",
+          "created_ms"
+        ],
+        "title": "Finding"
+      },
+      "FindingCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "UNKNOWN",
+              "SCORED",
+              "UNSCORED"
+            ],
+            "title": "Status"
+          },
+          "actual": {
+            "title": "Actual"
+          },
+          "expected": {
+            "title": "Expected"
+          },
+          "block": {
+            "type": "boolean",
+            "title": "Block"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "actual",
+          "expected",
+          "block",
+          "reason"
+        ],
+        "title": "FindingCheck"
+      },
+      "FindingCreate": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "trial_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Trial Id"
+          },
+          "check_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Check Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "review_note": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Review Note",
+            "default": ""
+          },
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "trial_id",
+          "check_id",
+          "title"
+        ],
+        "title": "FindingCreate"
+      },
+      "FindingList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "FindingList"
+      },
+      "FindingOrigin": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "trial_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Trial Id"
+          },
+          "check_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Check Id"
+          },
+          "case_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Case Id"
+          },
+          "row_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Row Id"
+          },
+          "rep": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Rep"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "system_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "System Id"
+          },
+          "build_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Build Id"
+          },
+          "build": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Build"
+          },
+          "build_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Commit"
+          },
+          "suite_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Suite Id"
+          },
+          "suite_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Suite Version"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "live",
+              "imported"
+            ],
+            "title": "Source"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          },
+          "repeats": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeats"
+          },
+          "conditions": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Conditions"
+          },
+          "check": {
+            "$ref": "#/components/schemas/FindingCheck"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/FindingCheck"
+            },
+            "type": "array",
+            "title": "Checks"
+          },
+          "facts": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Facts"
+          },
+          "row_values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Row Values"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "artifact_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+            },
+            "type": "array",
+            "title": "Artifact Ids"
+          },
+          "gate_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "trial_id",
+          "check_id",
+          "case_id",
+          "row_id",
+          "rep",
+          "verdict",
+          "system_id",
+          "build_id",
+          "build",
+          "build_commit",
+          "suite_id",
+          "suite_version",
+          "source",
+          "source_label",
+          "repeats",
+          "conditions",
+          "check",
+          "checks",
+          "facts",
+          "row_values",
+          "source_id",
+          "sources",
+          "evidence",
+          "artifact_ids",
+          "gate_decision",
+          "created_ms"
+        ],
+        "title": "FindingOrigin"
+      },
+      "FindingRetest": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "finding_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Finding Id"
+          },
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FindingState"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "all",
+              "selected",
+              "failed"
+            ],
+            "title": "Scope"
+          },
+          "build_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Build Id"
+          },
+          "build": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Build"
+          },
+          "build_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Commit"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "live",
+              "imported"
+            ],
+            "title": "Source"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          },
+          "repeats": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeats"
+          },
+          "trials": {
+            "items": {
+              "$ref": "#/components/schemas/RetestTrial"
+            },
+            "type": "array",
+            "title": "Trials"
+          },
+          "gate_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gate_policy_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gate Policy Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "finding_id",
+          "run_id",
+          "created_ms",
+          "state",
+          "scope",
+          "build_id",
+          "build",
+          "build_commit",
+          "source",
+          "source_label",
+          "repeats",
+          "trials",
+          "gate_decision",
+          "gate_policy_version"
+        ],
+        "title": "FindingRetest"
+      },
+      "FindingRetestCreate": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "title": "FindingRetestCreate"
+      },
+      "FindingState": {
+        "type": "string",
+        "enum": [
+          "OPEN",
+          "STILL_REPRODUCING",
+          "INSUFFICIENT_EVIDENCE",
+          "PARTIAL_NOT_REPRODUCED",
+          "FULL_VERIFIED"
+        ],
+        "title": "FindingState"
+      },
+      "FullGate": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/GateConclusion"
+          },
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version"
+          },
+          "passed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Passed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unknown"
+          },
+          "blocked": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Blocked"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "decision",
+          "policy_version",
+          "passed",
+          "failed",
+          "unknown",
+          "blocked"
+        ],
+        "title": "FullGate"
+      },
       "GateConclusion": {
         "type": "string",
         "enum": [
@@ -4193,6 +5053,107 @@
           "blocked"
         ],
         "title": "Result"
+      },
+      "RetestTrial": {
+        "properties": {
+          "trial_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Trial Id"
+          },
+          "rep": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Rep"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Verdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/FindingCheck"
+            },
+            "type": "array",
+            "title": "Checks"
+          },
+          "facts": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Facts"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "artifact_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+            },
+            "type": "array",
+            "title": "Artifact Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "trial_id",
+          "rep",
+          "state",
+          "verdict",
+          "reason",
+          "checks",
+          "facts",
+          "source_id",
+          "sources",
+          "evidence",
+          "artifact_ids"
+        ],
+        "title": "RetestTrial"
       },
       "ReviewDecision": {
         "type": "string",

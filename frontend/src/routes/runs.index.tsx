@@ -6,6 +6,7 @@ import type { components } from '@/api/schema'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { useRegressionExport } from '@/components/regression-request'
+import { RunLink } from '@/components/run-link'
 import { RunTable } from '@/components/run-table'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -56,6 +57,14 @@ type RunSearch = {
   state?: RunState
   page?: number
   view?: 'history'
+  findingId?: string
+  systemId?: string
+  buildId?: string
+  repeats?: number
+  selectionKind?: SelectionKind
+  caseId?: string
+  rowId?: string
+  sourceKind?: 'live' | 'imported'
 }
 
 type SelectionKind = RunSelection['kind']
@@ -90,11 +99,42 @@ const FIELD_IDS: Record<RunField, string> = {
 }
 
 export const Route = createFileRoute('/runs/')({
-  validateSearch: ({ suiteId, suiteVersion, state, page, view }): RunSearch => {
+  validateSearch: ({
+    suiteId,
+    suiteVersion,
+    state,
+    page,
+    view,
+    findingId,
+    systemId,
+    buildId,
+    repeats,
+    selectionKind,
+    caseId,
+    rowId,
+    sourceKind,
+  }): RunSearch => {
     const list: RunSearch = {}
     if (view === 'history') list.view = view
     if (typeof state === 'string' && Object.hasOwn(runStateMeta, state)) list.state = state as RunState
     if (typeof page === 'number' && Number.isSafeInteger(page) && page > 1) list.page = page
+    if (typeof findingId === 'string' && ID_PATTERN.test(findingId)) list.findingId = findingId
+    if (typeof systemId === 'string' && ID_PATTERN.test(systemId)) list.systemId = systemId
+    if (typeof buildId === 'string' && ID_PATTERN.test(buildId)) list.buildId = buildId
+    if (
+      typeof repeats === 'number' &&
+      Number.isSafeInteger(repeats) &&
+      repeats >= 1 &&
+      repeats <= 10
+    ) {
+      list.repeats = repeats
+    }
+    if (selectionKind === 'all' || selectionKind === 'selected' || selectionKind === 'failed') {
+      list.selectionKind = selectionKind
+    }
+    if (typeof caseId === 'string' && ID_PATTERN.test(caseId)) list.caseId = caseId
+    if (typeof rowId === 'string' && ID_PATTERN.test(rowId)) list.rowId = rowId
+    if (sourceKind === 'live' || sourceKind === 'imported') list.sourceKind = sourceKind
     if (suiteId === undefined && suiteVersion === undefined) return list
     if (
       typeof suiteId === 'string' &&
@@ -107,7 +147,19 @@ export const Route = createFileRoute('/runs/')({
     }
     return { ...list, invalidSuite: true }
   },
-  remountDeps: ({ search }) => [search.suiteId, search.suiteVersion, search.invalidSuite],
+  remountDeps: ({ search }) => [
+    search.suiteId,
+    search.suiteVersion,
+    search.invalidSuite,
+    search.findingId,
+    search.systemId,
+    search.buildId,
+    search.repeats,
+    search.selectionKind,
+    search.caseId,
+    search.rowId,
+    search.sourceKind,
+  ],
   component: RunsPage,
 })
 
@@ -147,14 +199,20 @@ function RunsPage() {
   const search = Route.useSearch()
   const regression = useRegressionExport('导出回归请求')
 
-  const [systemId, setSystemId] = useState('')
-  const [buildId, setBuildId] = useState('')
+  const [systemId, setSystemId] = useState(search.systemId ?? '')
+  const [buildId, setBuildId] = useState(search.buildId ?? '')
   const [environmentId, setEnvironmentId] = useState('')
   const [suiteId, setSuiteId] = useState(search.suiteId ?? '')
   const [suiteVersion, setSuiteVersion] = useState(String(search.suiteVersion ?? ''))
-  const [repeats, setRepeats] = useState('1')
-  const [selectionKind, setSelectionKind] = useState<SelectionKind>('all')
-  const [selectionKeys, setSelectionKeys] = useState<string[]>([])
+  const [repeats, setRepeats] = useState(search.repeats ? String(search.repeats) : '1')
+  const [selectionKind, setSelectionKind] = useState<SelectionKind>(
+    search.selectionKind ?? 'all',
+  )
+  const [selectionKeys, setSelectionKeys] = useState<string[]>(
+    search.selectionKind === 'selected' && search.caseId && search.rowId
+      ? [`${search.caseId}/${search.rowId}`]
+      : [],
+  )
   const [parentRunId, setParentRunId] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RunField, string>>>({})
   const [formError, setFormError] = useState<string | null>(null)
@@ -262,6 +320,18 @@ function RunsPage() {
     : suiteRows
   const external = selectionKind !== 'failed' && selectedRows.some((row) => row.external)
   const mixed = external && selectedRows.some((row) => !row.external)
+
+  const prefillFinding = useQuery({
+    queryKey: ['findings', 'prefill', search.findingId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/findings/{finding_id}', {
+          params: { path: { finding_id: search.findingId ?? '' } },
+        }),
+      ),
+    enabled: Boolean(search.findingId),
+    retry: false,
+  })
 
   const runs = useQuery({
     queryKey: ['runs', { offset, state: stateFilter }],
@@ -479,6 +549,22 @@ function RunsPage() {
           </>
         }
       />
+
+      {search.findingId && (
+        <Alert>
+          <AlertTitle>从问题预填复测条件</AlertTitle>
+          <AlertDescription>
+            {prefillFinding.data && (
+              <>
+                来源问题：{prefillFinding.data.title}（原运行{' '}
+                <RunLink runId={prefillFinding.data.origin.run_id} short />
+                ）。{' '}
+              </>
+            )}
+            已保留被测系统、测试集版本、目标样例行、来源、重复数与可比执行条件；请选择修复构建后提交。
+          </AlertDescription>
+        </Alert>
+      )}
 
       <Card className={search.view === 'history' ? 'hidden' : undefined}>
         <CardHeader>

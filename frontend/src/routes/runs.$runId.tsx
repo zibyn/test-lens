@@ -13,6 +13,7 @@ import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { FindingCreateForm, FindingPanel } from '@/components/finding-panel'
 import { PageHeader } from '@/components/page-header'
 import { RetestRequest } from '@/components/retest-request'
 import { ReturnToRuns, RunLink } from '@/components/run-link'
@@ -452,6 +453,8 @@ function RunDetailPage({ runId }: { runId: string }) {
           </Card>
 
           {terminal && <BaselineComparison run={run} />}
+
+          {terminal && <FindingPanel run={run} />}
 
           <Card>
             <CardHeader>
@@ -1687,6 +1690,7 @@ function TrialContent({ trialId, active = false }: { trialId: string; active?: b
 
 function TrialDetailSections({ detail }: { detail: TrialDetail }) {
   const { row, result, evidence = [], attempts, artifacts } = detail
+  const [findingCheckId, setFindingCheckId] = useState<string | null>(null)
 
   return (
     <div className="flex flex-col gap-6">
@@ -1739,6 +1743,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                     <TableHead>预期</TableHead>
                     <TableHead>阻断</TableHead>
                     <TableHead>原因</TableHead>
+                    <TableHead>操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1758,10 +1763,33 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                       <TableCell className="whitespace-normal text-xs text-muted-foreground">
                         {check.reason ?? '—'}
                       </TableCell>
+                      <TableCell className="text-xs whitespace-normal">
+                        {check.status === 'FAIL' ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => setFindingCheckId(check.id)}
+                          >
+                            建立问题
+                          </Button>
+                        ) : check.status === 'UNKNOWN' ? (
+                          <span className="text-warning">缺证项，请先补证</span>
+                        ) : (
+                          '—'
+                        )}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+            )}
+            {findingCheckId && (
+              <FindingCreateForm
+                runId={detail.trial.run_id}
+                trialId={detail.trial.id}
+                checkId={findingCheckId}
+              />
             )}
             <details>
               <summary className="cursor-pointer text-xs text-muted-foreground">
