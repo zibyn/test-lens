@@ -206,8 +206,10 @@ function DiscoveryDraftFormContent({
   const { suiteId, name, goal, caseId, caseName, binding, rows, sources, checks } = draft
   const [discardOpen, setDiscardOpen] = useState(false)
   const [checkingVersion, setCheckingVersion] = useState(false)
+  const [checkingBase, setCheckingBase] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [versionConflict, setVersionConflict] = useState(false)
   const [published, setPublished] = useState<{ id: string; version: number } | null>(null)
   const pendingPublishRef = useRef<{
     fingerprint: string
@@ -283,6 +285,35 @@ function DiscoveryDraftFormContent({
   function edit(patch: Partial<DiscoveryDraft>) {
     setDraft((prev) => ({ ...prev, ...patch }))
     setFormError(null)
+    if (patch.suiteId !== undefined) setVersionConflict(false)
+  }
+
+  async function recheckBaseVersion() {
+    const trimmed = draft.suiteId.trim()
+    if (!ID_PATTERN.test(trimmed)) {
+      setFormError('请先填写有效的测试集 ID，再重新核对基准版本。')
+      return
+    }
+    setCheckingBase(true)
+    setFormError(null)
+    try {
+      const suite = await unwrap(
+        await api.GET('/api/v1/suites/{suite_id}', {
+          params: { path: { suite_id: trimmed } },
+        }),
+      )
+      setBaseVersion(suite.latest_version)
+      setVersionConflict(false)
+    } catch (error) {
+      if (isApiError(error) && error.status === 404) {
+        setBaseVersion(0)
+        setVersionConflict(false)
+      } else {
+        setFormError(`重新核对基准版本失败：${formatApiError(error)}`)
+      }
+    } finally {
+      setCheckingBase(false)
+    }
   }
 
   function setRows(update: (rows: RowDraft[]) => RowDraft[]) {
@@ -362,7 +393,8 @@ function DiscoveryDraftFormContent({
       }
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
         pendingPublishRef.current = null
-        setFormError('任务版本已被更新，本次未创建版本。请刷新后重新提交。')
+        setFormError(null)
+        setVersionConflict(true)
         void queryClient.invalidateQueries({ queryKey: ['suites', draft.suiteId.trim()] })
         return
       }
@@ -1274,12 +1306,46 @@ function DiscoveryDraftFormContent({
             </Table>
           </section>
 
+          {versionConflict && (
+            <ErrorAlert
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={checkingBase}
+                  onClick={() => void recheckBaseVersion()}
+                >
+                  {checkingBase ? '核对中…' : '重新核对基准版本'}
+                </Button>
+              }
+            >
+              任务版本已被更新，本次未创建版本。请重新核对基准版本后重新提交；当前输入已保留。
+            </ErrorAlert>
+          )}
           {formError && <ErrorAlert>{formError}</ErrorAlert>}
+          <div className="flex flex-col gap-1">
+            <p className="text-xs text-muted-foreground">当前基准版本：v{baseVersion}</p>
+            <p className="text-xs text-muted-foreground">
+              重新核对会读取测试集最新版本并更新草稿基准，不会修改当前输入。
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" id="draft-submit" disabled={publishing}>
               {publishing && <Spinner data-icon="inline-start" />}
               {publishing ? '发布中…' : '发布任务版本'}
             </Button>
+            {!versionConflict && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={publishing || checkingBase}
+                onClick={() => void recheckBaseVersion()}
+              >
+                {checkingBase && <Spinner data-icon="inline-start" />}
+                {checkingBase ? '核对中…' : '重新核对基准版本'}
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={onCancel} disabled={blocked}>
               收起草稿
             </Button>

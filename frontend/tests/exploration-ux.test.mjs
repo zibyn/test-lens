@@ -404,4 +404,116 @@ test('探索请求和复核草稿', async (t) => {
     await page.reload()
     assert.equal(await suiteId.inputValue(), 'retry-test')
   })
+
+  await t.test('版本冲突保留输入，显式重新核对基准后发布', async () => {
+    const conflictRecord = await api.submitExploration(
+      {
+        url: root,
+        goal: '冲突恢复核对',
+        stop_reason: 'GOAL_REACHED',
+        missing_evidence: [],
+        steps: [
+          {
+            source: 'ui',
+            step: 1,
+            object: 'page',
+            observed_at_ms: Date.now(),
+            facts: { title: '见微' },
+            missing_reason: null,
+          },
+        ],
+      },
+      'ux-explore-conflict',
+    )
+    const listDrafts = async () =>
+      (
+        await api.request(
+          'GET',
+          `/api/v1/suite-drafts?kind=discovery&source_exploration_id=${conflictRecord.id}&limit=100`,
+        )
+      ).data.items
+    const waitForDraft = async (predicate) => {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const draft = (await listDrafts()).find(
+          (item) => item.kind === 'discovery' && item.published === null,
+        )
+        if (draft && predicate(draft)) return draft
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      throw new Error('草稿未按预期保存')
+    }
+
+    await page.goto(root + 'explorations/' + conflictRecord.id)
+    await page.locator('#review-reason').fill('核对冲突恢复')
+    await button('确认并生成草稿').click()
+    await suiteId.waitFor()
+    await suiteId.fill('conflict-suite')
+    await name.fill('冲突恢复检查')
+    await input.fill('保留输入')
+    await expected.fill('见微')
+    await page.locator('#draft-binding').click()
+    await page.getByLabel('验收条件 1 事实字段').selectOption('facts.ui.title')
+    const draftBefore = await waitForDraft(
+      (draft) =>
+        draft.target_suite_id === 'conflict-suite' &&
+        draft.content.name === '冲突恢复检查' &&
+        draft.content.binding === 'external_sources' &&
+        draft.content.rows[0]?.fields[0]?.value === '保留输入' &&
+        draft.content.checks[0]?.expectedLiteral === '见微',
+    )
+    assert.equal(draftBefore.base_version, 0)
+
+    await api.saveSuiteVersion(
+      'conflict-suite',
+      {
+        name: '其他会话发布的任务',
+        goal: '占用测试集 v1',
+        execution_binding: 'external_sources',
+        cases: [
+          {
+            id: 'case-1',
+            name: '已有用例',
+            rows: [{ id: 'row-1', values: { title: '既有输入' } }],
+            sources: { ui: { title: 'str' } },
+            checks: [
+              {
+                id: 'check-1',
+                actual: 'facts.ui.title',
+                op: 'eq',
+                expected: '既有输入',
+                block: true,
+              },
+            ],
+          },
+        ],
+      },
+      0,
+    )
+
+    await button('发布任务版本').click()
+    await page.getByText(/任务版本已被更新，本次未创建版本/).waitFor()
+    assert.equal(await input.inputValue(), '保留输入')
+    assert.equal(await expected.inputValue(), '见微')
+    assert.equal(await name.inputValue(), '冲突恢复检查')
+    assert.equal((await waitForDraft((draft) => draft.base_version === 0)).base_version, 0)
+
+    const recheck = button('重新核对基准版本')
+    await recheck.waitFor()
+    await recheck.click()
+    await page.getByText('当前基准版本：v1', { exact: true }).waitFor()
+    const adoptedDraft = await waitForDraft((draft) => draft.base_version === 1)
+    assert.equal(adoptedDraft.target_suite_id, 'conflict-suite')
+    assert.equal(adoptedDraft.content.name, '冲突恢复检查')
+    assert.equal(adoptedDraft.content.rows[0].fields[0].key, 'title')
+    assert.equal(adoptedDraft.content.rows[0].fields[0].value, '保留输入')
+    assert.equal(adoptedDraft.content.checks[0].expectedLiteral, '见微')
+
+    await button('发布任务版本').click()
+    await page.getByText('任务版本已发布', { exact: true }).waitFor()
+    assert.equal((await api.getSuite('conflict-suite')).data.latest_version, 2)
+    const published = await api.getSuiteVersion('conflict-suite', 2)
+    assert.equal(published.data.spec.name, '冲突恢复检查')
+    assert.equal(published.data.spec.cases[0].rows[0].values.title, '保留输入')
+    assert.equal(published.data.spec.cases[0].checks[0].expected, '见微')
+  })
 })
