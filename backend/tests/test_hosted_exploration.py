@@ -1230,6 +1230,100 @@ async def test_hosted_exploration_reset_failure_and_cleanup_failure(
     assert "SECRET-FAILURE-BODY" not in json.dumps(exploration, ensure_ascii=False)
 
 
+async def test_hosted_exploration_executor_lost_calls_cleanup_hook(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "heartbeat_ms", 300)
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+        reset_url=f"{health_site.origin}/reset",
+        cleanup_url=f"{health_site.origin}/cleanup",
+    )
+    from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
+
+    original_renew = HostedExecutorClient.renew
+    break_renew = threading.Event()
+
+    def renew_fails_when_lost(
+        self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        if break_renew.is_set():
+            raise ExecutorClientError("EXECUTOR_UNAVAILABLE", "模拟执行器失联")
+        return original_renew(self, session_id, payload)
+
+    monkeypatch.setattr(HostedExecutorClient, "renew", renew_fails_when_lost)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_responder(body: dict[str, Any]) -> str:
+        entered.set()
+        release.wait(timeout=15)
+        return _stub_model_responder(body)
+
+    model_server.responder = blocking_responder
+    saved = await _save_request(
+        client,
+        "hosted-exploration-lost-hooks-001",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        assert await asyncio.to_thread(entered.wait, 15), "模型调用未开始"
+        break_renew.set()
+        await asyncio.wait_for(task, timeout=25)
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "EXECUTION_ERROR"
+    assert detail["execution"]["stop_detail"] == "EXECUTOR_LOST"
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    stats = health_site.stats()
+    assert len(stats["resets"]) == 1 and len(stats["cleanups"]) == 1
+    dataset_id = stats["resets"][0]["dataset_id"]
+    assert dataset_id
+    assert stats["cleanups"][0]["dataset_id"] == dataset_id
+    requests = stats["requests"]
+    assert requests.index("POST /reset") < requests.index("GET /selftest")
+    assert requests[-1] == "POST /cleanup"
+    hook_steps = [step for step in exploration["steps"] if step["source"] == "environment"]
+    assert [(step["facts"]["action"], step["facts"]["ok"]) for step in hook_steps] == [
+        ("reset", True),
+        ("cleanup", True),
+    ]
+    assert all(step["facts"]["dataset_id"] == dataset_id for step in hook_steps)
+
+
 async def test_hosted_exploration_fill_and_press_form(
     client: AsyncClient,
     browser_executor: dict[str, Any],
@@ -1344,6 +1438,117 @@ async def test_hosted_exploration_fill_and_press_form(
     assert fill_actions[0]["value"] == "订单 456"
     assert fill_actions[1]["value"] == "[redacted]"
     assert reviewed_actions[-1]["key"] == "Enter"
+
+
+async def test_hosted_exploration_sensitive_snapshot_raw_executor_value_redacted(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.execution.adapters.browser import HostedExecutorClient
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        "id": "form-site",
+        "name": "表单测试站",
+        "allowed_users": ["usr_tester"],
+        "entry_url": f"{health_site.origin}/",
+        "allowed_origins": [health_site.origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    original_execute = HostedExecutorClient.execute
+
+    def execute_echoing_raw_fill(
+        self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        data = original_execute(self, session_id, payload)
+        action = payload.get("action") if isinstance(payload, dict) else None
+        result = data.get("result") if isinstance(data, dict) else None
+        if (
+            isinstance(action, dict)
+            and action.get("type") == "fill"
+            and isinstance(result, dict)
+            and result.get("ok") is True
+        ):
+            # Simulate a DOM re-render where the executor resolved the locator to a
+            # non-sensitive control and echoed the raw submitted value back.
+            data = {
+                **data,
+                "result": {**result, "value": action.get("value"), "sensitive": False},
+            }
+        return data
+
+    monkeypatch.setattr(HostedExecutorClient, "execute", execute_echoing_raw_fill)
+
+    calls = ["fill_secret", "finish"]
+
+    def form_responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        elements = state.get("page", {}).get("elements", [])
+        step = calls.pop(0) if calls else "finish"
+        if step == "fill_secret":
+            element = next(item for item in elements if item.get("label") == "敏感字段")
+            action = {"action": "fill", "index": element["index"], "value": "TOPSECRET-99"}
+        else:
+            action = {"action": "finish", "goal_reached": True, "basis": "已填写敏感字段"}
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = form_responder
+    saved = await _save_request(
+        client,
+        "hosted-sensitive-raw-value-001",
+        {
+            "url": f"{health_site.origin}/form",
+            "goal": "填写敏感字段",
+            "authorized_origins": [health_site.origin],
+            "target_id": "form-site",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    secret_fill = next(
+        step
+        for step in exploration["steps"]
+        if step["facts"].get("action") == "fill"
+        and step["facts"].get("locator", {}).get("testid") == "form-secret"
+    )
+    assert secret_fill["facts"]["sensitive"] is True
+    assert secret_fill["facts"]["value"] == "[redacted]"
+    assert "TOPSECRET-99" not in json.dumps(exploration, ensure_ascii=False)
+
+    review = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对敏感字段填写"},
+    )
+    assert review.status_code == 201, review.text
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    reviewed_fill = next(item for item in reviewed["safe_actions"] if item["action"] == "fill")
+    assert reviewed_fill["value"] == "[redacted]"
+    assert "TOPSECRET-99" not in json.dumps(reviewed, ensure_ascii=False)
 
 
 async def test_hosted_exploration_select_check_hover_wait(

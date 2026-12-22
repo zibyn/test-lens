@@ -842,6 +842,7 @@ class HostedExplorationRunner:
                 value = _clip(raw_value if isinstance(raw_value, str) else "", 1000)
             action_facts["value"] = value
             if fill_sensitive or result.get("sensitive") is True:
+                action_facts["value"] = "[redacted]"
                 action_facts["sensitive"] = True
         if action_name == "press":
             key = action.get("key")
