@@ -3,6 +3,7 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { ChevronRightIcon, XIcon } from 'lucide-react'
 import {
   Fragment,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -99,20 +100,23 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
     enabled: suite !== undefined,
   })
 
-  const defaultBase =
-    latestSpecQuery.data && suite
-      ? {
-          sourceVersion: latestSpecQuery.data.version,
+  useEffect(() => {
+    const latestSpec = latestSpecQuery.data
+    if (!suite || !latestSpec) return
+    if (latestSpec.version !== suite.latest_version) return
+    setEditorBase(
+      (prev) =>
+        prev ?? {
+          sourceVersion: latestSpec.version,
           expectedVersion: suite.latest_version,
-          spec: latestSpecQuery.data.spec,
-          mode: parseChecklistTemplate(latestSpecQuery.data.spec)
-            ? ('checklist' as const)
-            : ('json' as const),
+          spec: latestSpec.spec,
+          mode: parseChecklistTemplate(latestSpec.spec) ? 'checklist' : 'json',
           nonce: 1,
           draft: null,
-        }
-      : null
-  const activeBase = editorBase ?? defaultBase
+        },
+    )
+  }, [suite, latestSpecQuery.data])
+  const activeBase = editorBase
 
   const previewQuery = useQuery({
     queryKey: ['suites', suiteId, 'versions', selectedVersion],

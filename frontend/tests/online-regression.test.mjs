@@ -342,7 +342,16 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   assert.match(await versionDetail.innerText(), new RegExp(good.id))
   assert.match(await versionDetail.innerText(), /v-expected/)
 
+  const oldExpectedInput = await page.getByLabel('期望的版本号').nth(1).elementHandle()
+  const reloadV1 = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      response.url().endsWith(`/api/v1/suites/${SUITE_ID}/versions/1`) &&
+      response.status() === 200,
+  )
   await v1Row.getByRole('button', { name: '用于新版本' }).click()
+  await reloadV1
+  await page.waitForFunction((element) => !element.isConnected, oldExpectedInput)
   await page.getByRole('button', { name: '发布新版本 v2' }).waitFor()
   await page.getByLabel('期望的版本号').nth(1).fill('v-expected-2')
   await page.getByRole('button', { name: '发布新版本 v2' }).click()
@@ -587,4 +596,78 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
   }, '最新编辑未保存')
   await orderPage.getByText(/草稿已保存/).waitFor()
   await orderPage.close()
+})
+
+test('默认编辑器固定预览基准版本，外部发布后提交冲突并保留输入', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'online_regression_base_freeze' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  const refetchAfterExternalPublish = async (suiteId) => {
+    const suiteResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        response.url().endsWith(`/api/v1/suites/${suiteId}`) &&
+        response.status() === 200,
+    )
+    const latestV2Response = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        response.url().endsWith(`/api/v1/suites/${suiteId}/versions/2`) &&
+        response.status() === 200,
+    )
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+    await suiteResponse
+    await latestV2Response
+    await page.getByText('最新版本 v2', { exact: true }).waitFor()
+  }
+
+  const checklistSpec = JSON.parse(
+    await readFile(
+      path.resolve(import.meta.dirname, '../../backend/tests/fixtures/catalog-lookup.json'),
+      'utf8',
+    ),
+  )
+  await api.saveSuiteVersion('frozen-checklist', checklistSpec)
+  await page.goto(`${root}suites/frozen-checklist`)
+  await page.getByRole('button', { name: '发布新版本 v2' }).waitFor()
+  const expectedInput = page.getByLabel('期望的版本号')
+  await expectedInput.fill('v-local-edit')
+  await page.getByText(/草稿已保存/).waitFor()
+  const externalChecklist = structuredClone(checklistSpec)
+  externalChecklist.cases[0].rows[0].values.expected_build = 'v-external'
+  await api.saveSuiteVersion('frozen-checklist', externalChecklist, 1)
+  await refetchAfterExternalPublish('frozen-checklist')
+  assert.equal(await expectedInput.inputValue(), 'v-local-edit')
+  await page.getByRole('button', { name: '发布新版本 v2' }).click()
+  await page.getByText(/测试集版本已被更新，本次未创建版本/).waitFor()
+  assert.equal(await expectedInput.inputValue(), 'v-local-edit')
+  assert.equal((await api.getSuiteVersion('frozen-checklist', 3)).status, 404)
+
+  const advancedSpec = JSON.parse(
+    await readFile(path.resolve(import.meta.dirname, '../../backend/tests/fixtures/build-suite.json'), 'utf8'),
+  )
+  await api.saveSuiteVersion('frozen-json', advancedSpec)
+  await page.goto(`${root}suites/frozen-json`)
+  await page.getByRole('button', { name: '保存新版本' }).waitFor()
+  const specJson = page.getByLabel('定义 JSON')
+  const editedJson = (await specJson.inputValue()).replace('构建登记信息', '本地编辑定义')
+  await specJson.fill(editedJson)
+  const externalJson = structuredClone(advancedSpec)
+  externalJson.name = '外部发布定义'
+  await api.saveSuiteVersion('frozen-json', externalJson, 1)
+  await refetchAfterExternalPublish('frozen-json')
+  assert.equal(await specJson.inputValue(), editedJson)
+  await page.getByRole('button', { name: '保存新版本' }).click()
+  await page.getByText(/测试集版本已被更新，本次未创建版本/).waitFor()
+  assert.equal(await specJson.inputValue(), editedJson)
+  assert.equal((await api.getSuiteVersion('frozen-json', 3)).status, 404)
 })
