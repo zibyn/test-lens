@@ -11,6 +11,7 @@ from test_lens.config import settings
 from test_lens.evaluation import models as evaluation_models  # noqa: F401
 from test_lens.execution import models as execution_models  # noqa: F401
 from test_lens.exploration import models as exploration_models  # noqa: F401
+from test_lens.identity import models as identity_models  # noqa: F401
 from test_lens.reporting import models as reporting_models  # noqa: F401
 from test_lens.shared.db import Base
 from test_lens.suites import models as suites_models  # noqa: F401

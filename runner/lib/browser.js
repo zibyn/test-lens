@@ -1,15 +1,33 @@
 // Isolated Playwright browser sessions: network allowlist, snapshots and bounded actions.
-import { accessSync, constants, existsSync, readdirSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync } from "node:fs";
+import { lookup } from "node:dns/promises";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
+import tls from "node:tls";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
 import { chromium } from "playwright";
 
-import { redactText, sanitizeUrlForEvidence } from "./evidence.js";
-import { authorizeAction, networkAllowed, originAllowed, STOP_REASONS } from "./policy.js";
+import {
+  missingScreenshot,
+  packageScreenshot,
+  redactText,
+  sanitizeUrlForEvidence,
+} from "./evidence.js";
+import {
+  authorizeAction,
+  HOSTED_ROLES,
+  loginPathAllowed,
+  networkAllowed,
+  originAllowed,
+  resolvedAddressAllowed,
+  STOP_REASONS,
+  TESTID_PATTERN,
+  validateHostedTarget,
+} from "./policy.js";
 
 const require = createRequire(import.meta.url);
 export const PLAYWRIGHT_VERSION = require("playwright/package.json").version;
@@ -46,26 +64,60 @@ export function resolveChromeExecutable(env = process.env) {
   return null;
 }
 
-export async function launchChromium({ env = process.env } = {}) {
+const COMMON_LAUNCH_ARGS = [
+  "--disable-dev-shm-usage",
+  "--disable-background-networking",
+  "--disable-component-update",
+  "--disable-sync",
+  "--disable-default-apps",
+  "--disable-domain-reliability",
+  "--disable-client-side-phishing-detection",
+  "--no-first-run",
+  "--disable-features=AutofillServerCommunication,OptimizationHints,MediaRouter,Translate,InterestFeedContentSuggestions,CalculateNativeWinOcclusion,PrivacySandboxSettings4",
+];
+
+export function resolveHostedChromiumExecutable() {
+  const candidate = chromium.executablePath();
+  return isExecutable(candidate) ? candidate : null;
+}
+
+export async function launchChromium({ env = process.env, hosted = false, sessionDir = null } = {}) {
+  if (hosted) {
+    // Hosted sessions must use the Chromium paired with the lockfile Playwright
+    // and keep the Chromium sandbox enabled. Never inherit the CLI --no-sandbox.
+    const executablePath = resolveHostedChromiumExecutable();
+    if (!executablePath) {
+      throw new Error("缺少与已锁定 Playwright 版本配套的 Chromium，托管浏览器不可用");
+    }
+    const options = {
+      headless: true,
+      chromiumSandbox: true,
+      executablePath,
+      args: [...COMMON_LAUNCH_ARGS],
+    };
+    if (sessionDir) {
+      const configDir = path.join(sessionDir, "config");
+      const cacheDir = path.join(sessionDir, "cache");
+      mkdirSync(configDir, { recursive: true });
+      mkdirSync(cacheDir, { recursive: true });
+      options.env = {
+        ...env,
+        HOME: sessionDir,
+        XDG_CONFIG_HOME: configDir,
+        XDG_CACHE_HOME: cacheDir,
+      };
+    }
+    const browser = await chromium.launch(options);
+    return { browser, executablePath, sandboxed: true };
+  }
   const executablePath = resolveChromeExecutable(env);
   const options = {
     headless: true,
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      "--disable-background-networking",
-      "--disable-component-update",
-      "--disable-sync",
-      "--disable-default-apps",
-      "--disable-domain-reliability",
-      "--disable-client-side-phishing-detection",
-      "--no-first-run",
-      "--disable-features=AutofillServerCommunication,OptimizationHints,MediaRouter,Translate,InterestFeedContentSuggestions,CalculateNativeWinOcclusion,PrivacySandboxSettings4",
-    ],
+    args: ["--no-sandbox", ...COMMON_LAUNCH_ARGS],
   };
   if (executablePath) options.executablePath = executablePath;
   const browser = await chromium.launch(options);
-  return { browser, executablePath: executablePath || "(playwright default)" };
+  return { browser, executablePath: executablePath || "(playwright default)", sandboxed: false };
 }
 
 export function executorInfo(browser) {
@@ -77,22 +129,50 @@ export function executorInfo(browser) {
   };
 }
 
+function stripBrackets(hostname) {
+  return hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+}
+
 function originHostPort(origin) {
   const url = new URL(origin);
   const port = url.port ? Number(url.port) : url.protocol === "https:" ? 443 : 80;
-  return { hostname: url.hostname, port, protocol: url.protocol };
+  return { hostname: stripBrackets(url.hostname), port, protocol: url.protocol };
 }
 
 function connectAllowed(policy, hostname, port) {
+  const host = stripBrackets(hostname);
   return policy.allowedOrigins.some((origin) => {
     const allowed = originHostPort(origin);
-    return allowed.hostname === hostname && allowed.port === port;
+    return allowed.hostname === host && allowed.port === port;
   });
 }
 
-function createAllowlistProxy(policy, violations, pageRequestOrigins, networkState) {
+async function resolveTargetAddress(hostname, port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("目标端口无效");
+  }
+  const host = stripBrackets(hostname);
+  if (net.isIP(host)) {
+    if (!resolvedAddressAllowed(host)) throw new Error("目标地址被隔离策略禁止");
+    return { address: host, family: net.isIP(host) };
+  }
+  let results;
+  try {
+    results = await lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error("目标域名解析失败");
+  }
+  for (const item of results) {
+    if (resolvedAddressAllowed(item.address)) {
+      return { address: item.address, family: item.family };
+    }
+  }
+  throw new Error("目标解析地址被隔离策略禁止");
+}
+
+function createAllowlistProxy(policy, violations, pageRequestOrigins, networkState, hosted = false) {
   const sockets = new Set();
-  const recordBlocked = (url, method, resourceType) => {
+  const recordBlocked = (url, method, resourceType, force = false) => {
     let origin = null;
     try {
       origin = new URL(url).origin;
@@ -101,52 +181,88 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
     }
     // Chromium background traffic (not initiated by the page) is blocked
     // silently; only page-initiated requests are reported as violations.
-    if (origin && pageRequestOrigins && !pageRequestOrigins.has(origin)) return;
+    if (!force && origin && pageRequestOrigins && !pageRequestOrigins.has(origin)) return;
     violations.push({
       url: sanitizeUrlForEvidence(url),
       method,
       resource_type: resourceType,
     });
   };
-  const server = http.createServer((req, res) => {
+  const upstreamHeaders = (target, headers) => {
+    const result = { ...headers, host: target.host };
+    delete result["proxy-connection"];
+    return result;
+  };
+  const handleHttp = async (req, res) => {
     let parsed = null;
     try {
       parsed = new URL(req.url || "", "http://127.0.0.1");
     } catch {
       parsed = null;
     }
+    const method = req.method || "GET";
     if (
       !parsed ||
-      !networkAllowed(policy, parsed.href, req.method || "GET", {
+      !networkAllowed(policy, parsed.href, method, {
         granted: Boolean(networkState?.writeGrantActive),
+        login: Boolean(networkState?.loginActive),
       })
     ) {
-      recordBlocked(parsed ? parsed.href : "[invalid-url]", req.method || "GET", "proxy");
+      recordBlocked(parsed ? parsed.href : "[invalid-url]", method, "proxy");
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("blocked by Test Lens network policy");
       return;
     }
-    const target = new URL(parsed.href);
-    const upstream = http.request(
-      {
-        hostname: target.hostname,
-        port: target.port || (target.protocol === "https:" ? 443 : 80),
-        path: `${target.pathname}${target.search}`,
-        method: req.method,
-        headers: { ...req.headers, host: target.host },
-      },
-      (upstreamRes) => {
-        res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
-        upstreamRes.pipe(res);
-      },
-    );
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      recordBlocked(parsed.href, method, "proxy");
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("blocked by Test Lens network policy");
+      return;
+    }
+    const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+    let resolved;
+    try {
+      resolved = await resolveTargetAddress(parsed.hostname, port);
+    } catch {
+      recordBlocked(parsed.href, method, "proxy-address");
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("blocked by Test Lens network policy");
+      return;
+    }
+    const client = parsed.protocol === "https:" ? https : http;
+    const upstreamOptions = {
+      hostname: resolved.address,
+      family: resolved.family,
+      port,
+      path: `${parsed.pathname}${parsed.search}`,
+      method,
+      headers: upstreamHeaders(parsed, req.headers),
+    };
+    if (parsed.protocol === "https:") {
+      upstreamOptions.servername = stripBrackets(parsed.hostname);
+    }
+    const upstream = client.request(upstreamOptions, (upstreamRes) => {
+      res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+      upstreamRes.pipe(res);
+    });
     upstream.on("error", () => {
-      if (!res.headersSent) res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+      if (!res.headersSent) {
+        res.writeHead(502, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "X-Test-Lens-Upstream-Error": "1",
+        });
+      }
       res.end("upstream error");
     });
     req.pipe(upstream);
+  };
+  const server = http.createServer((req, res) => {
+    handleHttp(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("upstream error");
+    });
   });
-  server.on("connect", (req, clientSocket, head) => {
+  server.on("connect", async (req, clientSocket, head) => {
     const hostHeader = String(req.url || "");
     let hostname = hostHeader;
     let port = 443;
@@ -164,13 +280,83 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
       }
     }
     if (!Number.isInteger(port) || !connectAllowed(policy, hostname, port)) {
-      recordBlocked(`https://${hostname}:${port}/`, "CONNECT", "proxy-connect");
+      recordBlocked(`https://${stripBrackets(hostname)}:${port}/`, "CONNECT", "proxy-connect");
       clientSocket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       clientSocket.destroy();
       return;
     }
-    const upstream = net.connect(port, hostname, () => {
+    let resolved;
+    try {
+      resolved = await resolveTargetAddress(hostname, port);
+    } catch {
+      recordBlocked(`https://${stripBrackets(hostname)}:${port}/`, "CONNECT", "proxy-connect");
+      clientSocket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      clientSocket.destroy();
+      return;
+    }
+    const upstream = net.connect({ host: resolved.address, family: resolved.family, port }, () => {
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head && head.length) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    upstream.on("error", () => clientSocket.destroy());
+    clientSocket.on("error", () => upstream.destroy());
+    sockets.add(clientSocket);
+    sockets.add(upstream);
+    const cleanup = () => {
+      sockets.delete(clientSocket);
+      sockets.delete(upstream);
+    };
+    clientSocket.on("close", cleanup);
+    upstream.on("close", cleanup);
+  });
+  server.on("upgrade", async (req, clientSocket, head) => {
+    let target = null;
+    try {
+      const raw = String(req.url || "");
+      if (/^https?:\/\//i.test(raw)) target = new URL(raw);
+      else if (/^wss?:\/\//i.test(raw)) {
+        const converted = raw.replace(/^ws/i, "http");
+        target = new URL(converted);
+      } else {
+        const host = req.headers.host || "";
+        const scheme = req.socket.encrypted ? "https:" : "http:";
+        target = new URL(raw, `${scheme}//${host}`);
+      }
+    } catch {
+      target = null;
+    }
+    const method = req.method || "GET";
+    if (!target || !networkAllowed(policy, target.href, "GET", { granted: false })) {
+      recordBlocked(target ? target.href : "[invalid-url]", "WEBSOCKET", "websocket", true);
+      clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      clientSocket.destroy();
+      return;
+    }
+    const port = target.port ? Number(target.port) : target.protocol === "https:" ? 443 : 80;
+    let resolved;
+    try {
+      resolved = await resolveTargetAddress(target.hostname, port);
+    } catch {
+      recordBlocked(target.href, "WEBSOCKET", "websocket", true);
+      clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      clientSocket.destroy();
+      return;
+    }
+    const requestLines = [`${method} ${target.pathname}${target.search} HTTP/1.1`];
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (key === "proxy-connection") continue;
+      const values = Array.isArray(value) ? value : [value];
+      for (const item of values) {
+        requestLines.push(`${key === "host" ? "Host" : key}: ${key === "host" ? target.host : item}`);
+      }
+    }
+    const connectOptions = { host: resolved.address, family: resolved.family, port };
+    if (target.protocol === "https:") connectOptions.servername = stripBrackets(target.hostname);
+    const upstream = target.protocol === "https:" ? tls.connect(connectOptions) : net.connect(connectOptions);
+    upstream.on(target.protocol === "https:" ? "secureConnect" : "connect", () => {
+      upstream.write(`${requestLines.join("\r\n")}\r\n\r\n`);
       if (head && head.length) upstream.write(head);
       upstream.pipe(clientSocket);
       clientSocket.pipe(upstream);
@@ -212,11 +398,15 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
   });
 }
 
-export async function createIsolatedSession(browser, policy, { viewport = { width: 1280, height: 720 } } = {}) {
+export async function createIsolatedSession(
+  browser,
+  policy,
+  { viewport = { width: 1280, height: 720 }, hosted = false } = {},
+) {
   const violations = [];
   const pageRequestOrigins = new Set();
-  const networkState = { writeGrantActive: false };
-  const proxy = await createAllowlistProxy(policy, violations, pageRequestOrigins, networkState);
+  const networkState = { writeGrantActive: false, loginActive: false };
+  const proxy = await createAllowlistProxy(policy, violations, pageRequestOrigins, networkState, hosted);
   const context = await browser.newContext({
     viewport,
     locale: "zh-CN",
@@ -237,7 +427,12 @@ export async function createIsolatedSession(browser, policy, { viewport = { widt
       await route.continue().catch(() => {});
       return;
     }
-    if (networkAllowed(policy, url, request.method(), { granted: networkState.writeGrantActive })) {
+    if (
+      networkAllowed(policy, url, request.method(), {
+        granted: networkState.writeGrantActive,
+        login: networkState.loginActive,
+      })
+    ) {
       await route.continue().catch(() => {});
       return;
     }
@@ -255,7 +450,31 @@ export async function createIsolatedSession(browser, policy, { viewport = { widt
       // ignore non-http request urls
     }
   });
-  await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
+  if (typeof context.routeWebSocket === "function") {
+    await context.routeWebSocket("**/*", (webSocket) => {
+      const url = webSocket.url();
+      let allowed = false;
+      try {
+        const converted = url.replace(/^ws:/i, "http:").replace(/^wss:/i, "https:");
+        allowed = networkAllowed(policy, converted, "GET", { granted: false });
+      } catch {
+        allowed = false;
+      }
+      if (!allowed) {
+        violations.push({
+          url: sanitizeUrlForEvidence(url),
+          method: "WEBSOCKET",
+          resource_type: "websocket",
+        });
+        webSocket.close({ code: 1008, reason: "blocked by Test Lens network policy" }).catch(() => {});
+        return;
+      }
+      webSocket.connectToServer();
+    });
+  }
+  if (!hosted) {
+    await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
+  }
   const page = await context.newPage();
   context.on("page", (popup) => {
     if (popup === page) return;
@@ -266,15 +485,17 @@ export async function createIsolatedSession(browser, policy, { viewport = { widt
     });
     popup.close().catch(() => {});
   });
-  return { context, page, violations, proxy, networkState, handledViolations: 0 };
+  return { context, page, violations, proxy, networkState, handledViolations: 0, hosted };
 }
 
 export async function stopSession(session, tracePath = null) {
-  try {
-    if (tracePath) await session.context.tracing.stop({ path: tracePath });
-    else await session.context.tracing.stop();
-  } catch {
-    // tracing stop failure must not hide the browser result
+  if (!session.hosted) {
+    try {
+      if (tracePath) await session.context.tracing.stop({ path: tracePath });
+      else await session.context.tracing.stop();
+    } catch {
+      // tracing stop failure must not hide the browser result
+    }
   }
   await session.context.close().catch(() => {});
   if (session.proxy) await session.proxy.close().catch(() => {});
@@ -306,6 +527,45 @@ function classifyControl(element) {
     viewSafe = true;
   }
   return { sensitive: false, viewSafe };
+}
+
+const HOSTED_LOGIN_PATH_PATTERN = /(^|\/)(login|signin|sign-in|auth)(\/|$)/i;
+
+export async function pageSensitivity(page) {
+  let current = "";
+  try {
+    current = page.url();
+  } catch {
+    current = "";
+  }
+  let pathname = "/";
+  try {
+    pathname = current ? new URL(current).pathname || "/" : "/";
+  } catch {
+    pathname = "/";
+  }
+  let hasPassword = false;
+  let uncertain = false;
+  try {
+    hasPassword = await page.evaluate(() => {
+      const visible = (el) => {
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") return false;
+        if (Number(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+      return Array.from(
+        document.querySelectorAll('input[type="password"], input[autocomplete="current-password"]'),
+      ).some(visible);
+    });
+  } catch {
+    uncertain = true;
+  }
+  if (hasPassword || HOSTED_LOGIN_PATH_PATTERN.test(pathname)) {
+    return { sensitive: true, code: "SENSITIVE_PAGE", reason: "疑似登录或敏感页面" };
+  }
+  return { sensitive: false, uncertain };
 }
 
 export async function snapshotPage(page) {
@@ -391,10 +651,17 @@ export async function snapshotPage(page) {
       }
     }
     const classification = classifyControl(element);
+    let role = null;
+    if (element.tag === "a" && element.href) role = "link";
+    else if (element.tag === "button") role = "button";
+    else if (element.tag === "summary") role = "summary";
+    else if (element.tag === "input" && element.input_type === "checkbox") role = "checkbox";
+    else if (element.tag === "input" && element.input_type === "radio") role = "radio";
     return {
       index,
       selector: `[data-testlens-id="${element.id}"]`,
       tag: element.tag,
+      role,
       input_type: element.input_type,
       label: element.label,
       href: element.href,
@@ -465,7 +732,13 @@ export async function executeAction(session, policy, usage, action) {
   if (grantActive && session.networkState) session.networkState.writeGrantActive = true;
   try {
     if (action.type === "navigate") {
-      await page.goto(action.url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+      const response = await page.goto(action.url, {
+        waitUntil: "domcontentloaded",
+        timeout: 15_000,
+      });
+      if (response && response.headers()["x-test-lens-upstream-error"] === "1") {
+        throw new Error("目标站点不可达");
+      }
     } else if (action.type === "click" || action.type === "submit") {
       const locator = page.locator(action.selector).first();
       await locator.waitFor({ state: "visible", timeout: 5_000 });
@@ -536,6 +809,810 @@ export async function executeAction(session, policy, usage, action) {
     ok: true,
     durationMs,
     url: currentUrl ? sanitizeUrlForEvidence(currentUrl) : null,
+  };
+}
+
+function hostedEntryPathAllowed(entryPath, pathname) {
+  const entry = entryPath || "/";
+  if (entry === "/") return true;
+  if (entry.endsWith("/")) return pathname.startsWith(entry);
+  return pathname === entry || pathname.startsWith(`${entry}/`);
+}
+
+export function hostedOpenUrl(policy, rawPath) {
+  if (!policy || !policy.entryOrigin || typeof rawPath !== "string") return null;
+  let url;
+  try {
+    url = new URL(rawPath, `${policy.entryOrigin}/`);
+  } catch {
+    return null;
+  }
+  if (url.origin !== policy.entryOrigin) return null;
+  if (!hostedEntryPathAllowed(policy.entryPath, url.pathname)) return null;
+  return url.href;
+}
+
+async function visibleHostedMatches(locator) {
+  let count = 0;
+  try {
+    count = await locator.count();
+  } catch {
+    return [];
+  }
+  const visible = [];
+  for (let index = 0; index < count; index += 1) {
+    const candidate = locator.nth(index);
+    if (await candidate.isVisible().catch(() => false)) visible.push(candidate);
+  }
+  return visible;
+}
+
+async function locateHostedTarget(page, target) {
+  const locator = target.testid
+    ? page.getByTestId(target.testid)
+    : page.getByRole(target.role, { name: target.name, exact: true });
+  const deadline = Date.now() + 5000;
+  let visible = [];
+  for (;;) {
+    visible = await visibleHostedMatches(locator);
+    if (visible.length > 0 || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (visible.length === 0) {
+    const error = new Error("未找到可见的目标控件");
+    error.code = "TARGET_NOT_FOUND";
+    throw error;
+  }
+  if (visible.length > 1) {
+    const error = new Error(`匹配到 ${visible.length} 个可见控件，定位不唯一`);
+    error.code = "TARGET_AMBIGUOUS";
+    throw error;
+  }
+  return visible[0];
+}
+
+async function describeHostedElement(locator) {
+  return locator.evaluate((el) => {
+    const tag = el.tagName.toLowerCase();
+    const inputType = tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : null;
+    let href = null;
+    const rawHref = el.getAttribute("href");
+    if (rawHref) {
+      try {
+        href = new URL(rawHref, location.href).href;
+      } catch {
+        href = rawHref;
+      }
+    }
+    const label = (el.getAttribute("aria-label") || el.innerText || el.textContent || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120);
+    return {
+      tag,
+      input_type: inputType,
+      label,
+      href,
+      policy: el.dataset.policy || null,
+      sensitive_attr: el.hasAttribute("data-sensitive"),
+      type_attr: el.getAttribute("type"),
+      in_form: Boolean(el.form),
+    };
+  });
+}
+
+// Executes only structured read-only hosted actions. The server resolves the
+// target control, reclassifies it from the live DOM and enforces policy.
+const HOSTED_MASK_SELECTOR = [
+  '[data-policy="sensitive"]',
+  "[data-sensitive]",
+  'input[type="password"]',
+  'input[type="text"]',
+  'input[type="email"]',
+  'input[type="number"]',
+  'input[type="search"]',
+  'input[type="tel"]',
+  'input[type="url"]',
+  "textarea",
+  '[contenteditable="true"]',
+].join(", ");
+const LOGIN_PATH_PATTERN = /(^|\/)(login|signin|sign-in|auth)(\/|$)/i;
+
+export async function hostedPageSensitivity(page, policy) {
+  const current = page.url();
+  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+    return { allowed: false, sensitive: false, pathname: null, uncertain: false, login: false };
+  }
+  let pageState;
+  try {
+    pageState = await page.evaluate(
+      ({ sensitiveSelectors, loginSelectors }) => {
+        const visible = (el) => {
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+          if (Number(style.opacity) === 0) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
+        const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(
+          visible,
+        );
+        const hasConfigured = sensitiveSelectors.some((selector) =>
+          Array.from(document.querySelectorAll(selector)).some(visible),
+        );
+        const hasLoginSelector = loginSelectors.some((selector) =>
+          Array.from(document.querySelectorAll(selector)).some(visible),
+        );
+        return { pathname: location.pathname, hasPassword, hasConfigured, hasLoginSelector };
+      },
+      {
+        sensitiveSelectors: policy?.capture?.sensitive_page_selectors || [],
+        loginSelectors: policy?.login?.page_selectors || [],
+      },
+    );
+  } catch {
+    return {
+      allowed: true,
+      sensitive: false,
+      pathname: null,
+      uncertain: true,
+      login: false,
+    };
+  }
+  let pathname = pageState.pathname || "/";
+  try {
+    pathname = new URL(current).pathname || "/";
+  } catch {
+    return { allowed: false, sensitive: false, pathname: null, uncertain: false, login: false };
+  }
+  const loginMatch =
+    Boolean(policy?.login) &&
+    (pageState.hasLoginSelector || loginPathAllowed(policy, pathname));
+  if (loginMatch) {
+    return {
+      allowed: true,
+      sensitive: true,
+      pathname,
+      uncertain: false,
+      login: true,
+      code: "LOGIN_REQUIRED",
+      reason: "需要手动登录，未保存页面内容或截图",
+    };
+  }
+  if (pageState.hasPassword || pageState.hasConfigured || LOGIN_PATH_PATTERN.test(pathname)) {
+    return {
+      allowed: true,
+      sensitive: true,
+      pathname,
+      uncertain: false,
+      login: false,
+      code: "SENSITIVE_PAGE",
+      reason: "疑似登录或敏感页面，未保存截图",
+    };
+  }
+  return { allowed: true, sensitive: false, pathname, uncertain: false, login: false };
+}
+
+export async function snapshotHostedPage(page, policy) {
+  const current = page.url();
+  if (!current || current === "about:blank") {
+    return { ok: false, code: "NOT_OPENED", reason: "页面尚未打开" };
+  }
+  if (!networkAllowed(policy, current, "GET")) {
+    return {
+      ok: false,
+      code: originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      reason: `当前页面不在授权范围: ${sanitizeUrlForEvidence(current)}`,
+    };
+  }
+  const sensitivity = await hostedPageSensitivity(page, policy);
+  if (!sensitivity.allowed) {
+    return { ok: false, code: "PAGE_NOT_ALLOWED", reason: "当前页面不在授权采集范围" };
+  }
+  if (sensitivity.sensitive) {
+    return {
+      ok: true,
+      sensitive: true,
+      login_required: sensitivity.login === true,
+      code: sensitivity.login ? "LOGIN_REQUIRED" : "SENSITIVE_PAGE",
+      reason: sensitivity.login
+        ? "需要手动登录，未采集页面内容"
+        : "疑似登录或敏感页面，未采集页面内容",
+    };
+  }
+  let raw;
+  try {
+    raw = await page.evaluate(() => {
+      const selector =
+        'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [data-testid]';
+      const nodes = Array.from(document.querySelectorAll(selector));
+      const elements = [];
+      for (const el of nodes) {
+        if (elements.length >= 80) break;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (style.display === "none" || style.visibility === "hidden") continue;
+        if (el.closest("[hidden]")) continue;
+        const tag = el.tagName.toLowerCase();
+        const inputType =
+          tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : null;
+        let label = el.getAttribute("aria-label") || "";
+        if (!label) {
+          if (tag === "input" && ["submit", "button", "reset"].includes(inputType)) {
+            label = el.value || "";
+          } else if (tag === "input" || tag === "textarea" || tag === "select") {
+            label = el.getAttribute("placeholder") || el.getAttribute("name") || inputType || "";
+          } else {
+            label = (el.innerText || el.textContent || "").trim();
+          }
+        }
+        label = label.replace(/\s+/g, " ").trim().slice(0, 120);
+        let href = null;
+        const rawHref = el.getAttribute("href");
+        if (rawHref) {
+          try {
+            href = new URL(rawHref, location.href).href;
+          } catch {
+            href = rawHref;
+          }
+        }
+        elements.push({
+          tag,
+          role: el.getAttribute("role"),
+          type_attr: el.getAttribute("type"),
+          input_type: inputType,
+          label,
+          href,
+          disabled: Boolean(el.disabled) || el.getAttribute("aria-disabled") === "true",
+          policy: el.dataset.policy || null,
+          sensitive_attr: el.hasAttribute("data-sensitive"),
+          in_form: Boolean(el.form),
+          testid: el.dataset.testid || el.getAttribute("data-testid") || null,
+        });
+      }
+      return {
+        path: location.pathname,
+        title: document.title || "",
+        text: document.body ? document.body.innerText || "" : "",
+        elements,
+      };
+    });
+  } catch {
+    return { ok: false, code: "SNAPSHOT_FAILED", reason: "无法读取页面内容" };
+  }
+  const elements = [];
+  for (const element of raw.elements) {
+    let hrefPath = null;
+    if (element.href) {
+      try {
+        const parsed = new URL(element.href);
+        hrefPath = `${parsed.pathname}${parsed.search ? "?[redacted]" : ""}`;
+      } catch {
+        hrefPath = null;
+      }
+    }
+    let role = element.role && HOSTED_ROLES.has(element.role) ? element.role : null;
+    if (!role) {
+      if (element.tag === "a" && element.href) role = "link";
+      else if (element.tag === "button") role = "button";
+      else if (element.tag === "summary") role = "summary";
+      else if (element.tag === "input" && element.input_type === "checkbox") role = "checkbox";
+      else if (element.tag === "input" && element.input_type === "radio") role = "radio";
+    }
+    let target = null;
+    if (typeof element.testid === "string" && TESTID_PATTERN.test(element.testid)) {
+      target = { testid: element.testid };
+    } else if (role) {
+      const checked = validateHostedTarget({ role, name: element.label });
+      if (checked.ok) target = checked.target;
+    }
+    if (!target) continue;
+    const classification = classifyControl(element);
+    elements.push({
+      index: elements.length,
+      tag: element.tag,
+      type: element.input_type,
+      label: redactText(element.label, 120),
+      href_path: hrefPath,
+      disabled: element.disabled,
+      target,
+      view_safe: classification.viewSafe,
+      sensitive: classification.sensitive,
+    });
+  }
+  return {
+    ok: true,
+    sensitive: false,
+    path: raw.path || "/",
+    title: redactText(raw.title, 200),
+    text: redactText(raw.text, 2400),
+    elements,
+  };
+}
+
+const MAX_VIEW_FRAME_BYTES = 512 * 1024;
+const VIEW_JPEG_QUALITY = 45;
+
+// Captures one transient, masked page frame in memory for read-only live view.
+// It evaluates page scope and sensitivity before capturing and again afterwards,
+// discarding the frame if the page navigated to or became a sensitive page.
+export async function captureViewFrame(page, policy) {
+  let viewport;
+  try {
+    viewport = page.viewportSize() || { width: 1280, height: 720 };
+  } catch {
+    viewport = { width: 1280, height: 720 };
+  }
+  let current = "";
+  try {
+    current = page.url();
+  } catch {
+    current = "";
+  }
+  if (!current || current === "about:blank") {
+    return { state: "starting", viewport };
+  }
+  if (!networkAllowed(policy, current, "GET")) {
+    return { state: "unavailable", viewport };
+  }
+  let sensitivity;
+  try {
+    sensitivity = await hostedPageSensitivity(page, policy);
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  if (!sensitivity.allowed || sensitivity.uncertain) {
+    return { state: "unavailable", viewport };
+  }
+  if (sensitivity.sensitive) {
+    return { state: "waiting_login", viewport, login_required: sensitivity.login === true };
+  }
+  const maskSelectors = [
+    HOSTED_MASK_SELECTOR,
+    ...((policy?.capture && policy.capture.mask_selectors) || []),
+  ].join(", ");
+  let buffer;
+  try {
+    buffer = await page.screenshot({
+      type: "jpeg",
+      quality: VIEW_JPEG_QUALITY,
+      fullPage: false,
+      animations: "disabled",
+      caret: "hide",
+      mask: [page.locator(maskSelectors)],
+      maskColor: "#9ca3af",
+      timeout: 1500,
+    });
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  let after = "";
+  try {
+    after = page.url();
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  if (after !== current) {
+    return { state: "unavailable", viewport };
+  }
+  let verified;
+  try {
+    verified = await hostedPageSensitivity(page, policy);
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  if (!verified.allowed || verified.uncertain) {
+    return { state: "unavailable", viewport };
+  }
+  if (verified.sensitive) {
+    return { state: "waiting_login", viewport, login_required: verified.login === true };
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_VIEW_FRAME_BYTES) {
+    return { state: "unavailable", viewport };
+  }
+  return {
+    state: "live",
+    viewport,
+    media_type: "image/jpeg",
+    data_base64: buffer.toString("base64"),
+    bytes: buffer.length,
+  };
+}
+
+export async function captureHostedScreenshot(page, policy) {
+  const current = page.url();
+  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+    return missingScreenshot("PAGE_NOT_ALLOWED", "当前页面不在授权采集范围，未保存截图");
+  }
+  const sensitivity = await hostedPageSensitivity(page, policy);
+  if (sensitivity.uncertain) {
+    return missingScreenshot("CAPTURE_FAILED", "无法确认页面安全状态，未保存截图");
+  }
+  if (!sensitivity.allowed) {
+    return missingScreenshot("PAGE_NOT_ALLOWED", "当前页面不在授权采集范围，未保存截图");
+  }
+  if (sensitivity.sensitive) {
+    return missingScreenshot("SENSITIVE_PAGE", "疑似登录或敏感页面，未保存截图");
+  }
+  const capture = policy?.capture;
+  if (!capture || typeof capture.region !== "string" || !capture.region) {
+    return missingScreenshot("CAPTURE_NOT_CONFIGURED", "站点未配置可采集区域，未保存截图");
+  }
+  const locator = page.locator(capture.region).first();
+  try {
+    await locator.waitFor({ state: "visible", timeout: 2000 });
+  } catch {
+    return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "未找到可见的可采集区域，未保存截图");
+  }
+  let box;
+  try {
+    await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    box = await locator.boundingBox();
+  } catch {
+    return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "未找到可见的可采集区域，未保存截图");
+  }
+  if (!box || box.width < 1 || box.height < 1) {
+    return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "未找到可见的可采集区域，未保存截图");
+  }
+  const viewport = page.viewportSize() || { width: 1280, height: 720 };
+  const x = Math.max(0, Math.floor(box.x));
+  const y = Math.max(0, Math.floor(box.y));
+  const right = Math.min(viewport.width, Math.floor(box.x + box.width));
+  const bottom = Math.min(viewport.height, Math.floor(box.y + box.height));
+  const width = right - x;
+  const height = bottom - y;
+  if (width < 1 || height < 1) {
+    return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "可采集区域不在可见范围内，未保存截图");
+  }
+  const maskSelector = [HOSTED_MASK_SELECTOR, ...(capture.mask_selectors || [])].join(", ");
+  let buffer;
+  try {
+    buffer = await page.screenshot({
+      type: "png",
+      fullPage: false,
+      animations: "disabled",
+      caret: "hide",
+      mask: [page.locator(maskSelector)],
+      maskColor: "#9ca3af",
+      timeout: 8000,
+      clip: { x, y, width, height },
+    });
+  } catch {
+    return missingScreenshot("CAPTURE_FAILED", "无法完成脱敏截图，未保存截图");
+  }
+  try {
+    return packageScreenshot(buffer, { region: { x, y, width, height } });
+  } catch {
+    return missingScreenshot("CAPTURE_FAILED", "截图超过大小上限或格式无效，未保存截图");
+  }
+}
+
+async function withHostedScreenshot(session, policy, result) {
+  if (!result.ok) {
+    return {
+      ...result,
+      screenshot: missingScreenshot("ACTION_NOT_OK", "动作未成功完成，未保存截图"),
+    };
+  }
+  const screenshot = await captureHostedScreenshot(session.page, policy);
+  return { ...result, screenshot };
+}
+
+async function hostedActionResult(session, policy, result, started) {
+  if (!result.ok) {
+    return {
+      ...result,
+      screenshot: missingScreenshot("ACTION_NOT_OK", "动作未成功完成，未保存截图"),
+    };
+  }
+  const current = session.page.url();
+  if (!current || current === "about:blank") {
+    return withHostedScreenshot(session, policy, result);
+  }
+  let sensitivity;
+  try {
+    sensitivity = await hostedPageSensitivity(session.page, policy);
+  } catch {
+    sensitivity = { allowed: true, sensitive: false, login: false, uncertain: true };
+  }
+  if (sensitivity.login === true && policy?.login) {
+    return {
+      ok: true,
+      login_required: true,
+      durationMs: performance.now() - started ?? result.durationMs,
+      url: sanitizeUrlForEvidence(current),
+      screenshot: missingScreenshot("LOGIN_REQUIRED", "需要手动登录，未保存截图"),
+    };
+  }
+  return withHostedScreenshot(session, policy, result);
+}
+
+const MAX_LOGIN_FRAME_BYTES = 512 * 1024;
+
+export async function captureLoginFrame(page, policy) {
+  let viewport;
+  try {
+    viewport = page.viewportSize() || { width: 1280, height: 720 };
+  } catch {
+    viewport = { width: 1280, height: 720 };
+  }
+  let current = "";
+  try {
+    current = page.url();
+  } catch {
+    current = "";
+  }
+  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+    return { state: "unavailable", viewport };
+  }
+  let buffer;
+  try {
+    buffer = await page.screenshot({
+      type: "jpeg",
+      quality: 45,
+      fullPage: false,
+      animations: "disabled",
+      caret: "hide",
+      timeout: 1500,
+    });
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_LOGIN_FRAME_BYTES) {
+    return { state: "unavailable", viewport };
+  }
+  return {
+    state: "controlling",
+    viewport,
+    media_type: "image/jpeg",
+    data_base64: buffer.toString("base64"),
+    bytes: buffer.length,
+  };
+}
+
+export async function applyLoginInput(session, policy, input) {
+  const page = session.page;
+  const timeout = 5000;
+  const started = performance.now();
+  if (input.kind === "click") {
+    await page.mouse.click(input.x, input.y, { timeout });
+  } else if (input.kind === "scroll") {
+    await page.mouse.move(input.x, input.y);
+    await page.mouse.wheel(0, input.delta_y);
+  } else if (input.kind === "key") {
+    await page.keyboard.press(input.key, { timeout });
+  } else if (input.kind === "text") {
+    await page.keyboard.type(input.text, { timeout, delay: 5 });
+  } else {
+    throw new Error("不支持的输入");
+  }
+  await page.waitForLoadState("domcontentloaded", { timeout: 1500 }).catch(() => {});
+  const violation = takeSessionViolation(session);
+  if (violation) {
+    return { ok: false, code: violation.code, detail: violation.detail };
+  }
+  const current = page.url();
+  if (current && current !== "about:blank" && !networkAllowed(policy, current, "GET")) {
+    return {
+      ok: false,
+      code: originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      detail: "登录后页面不在授权来源内",
+    };
+  }
+  return { ok: true, durationMs: performance.now() - started };
+}
+
+export async function verifyLoginIdentity(session, policy) {
+  const login = policy?.login;
+  if (!login) return { ok: false, code: "LOGIN_POLICY_MISSING" };
+  const page = session.page;
+  const current = page.url();
+  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+    return { ok: false, code: "SITE_NOT_ALLOWED" };
+  }
+  const violation = takeSessionViolation(session);
+  if (violation) return { ok: false, code: violation.code };
+  let identity;
+  try {
+    identity = await page.evaluate((identityPolicy) => {
+      const visibleText = (selector) => {
+        if (!selector) return null;
+        const el = document.querySelector(selector);
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") return null;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        return (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      };
+      return {
+        account: visibleText(identityPolicy.account_selector),
+        workspace: identityPolicy.workspace_selector
+          ? visibleText(identityPolicy.workspace_selector)
+          : null,
+      };
+    }, login.identity);
+  } catch {
+    return { ok: false, code: "IDENTITY_UNVERIFIABLE" };
+  }
+  const sensitivity = await hostedPageSensitivity(page, policy).catch(() => null);
+  if (sensitivity?.login === true) {
+    return { ok: false, code: "LOGIN_INCOMPLETE" };
+  }
+  if (identity.account !== login.identity.account) {
+    return { ok: false, code: "IDENTITY_MISMATCH" };
+  }
+  if (
+    login.identity.workspace_selector &&
+    identity.workspace !== login.identity.workspace
+  ) {
+    return { ok: false, code: "WORKSPACE_MISMATCH" };
+  }
+  return { ok: true, verified: true };
+}
+
+function hostedSensitivityStop(sensitivity, started) {
+  const login = sensitivity?.login === true;
+  const code = login
+    ? sensitivity.code || "LOGIN_REQUIRED"
+    : sensitivity?.sensitive || sensitivity?.uncertain || !sensitivity
+      ? "SENSITIVE_PAGE"
+      : "PAGE_NOT_ALLOWED";
+  const detail = login
+    ? sensitivity.reason || "需要手动登录，未采集页面内容"
+    : sensitivity?.sensitive
+      ? sensitivity.reason || "疑似登录或敏感页面，未采集页面内容"
+      : sensitivity?.uncertain || !sensitivity
+        ? "无法确认页面安全状态，未采集页面内容"
+        : "当前页面不在授权范围";
+  const reason = login
+    ? "需要手动登录，未保存截图"
+    : sensitivity?.sensitive
+      ? "疑似登录或敏感页面，未保存截图"
+      : "页面不允许读取，未保存截图";
+  return {
+    ok: false,
+    stop_reason: login ? STOP_REASONS.LOGIN_REQUIRED : STOP_REASONS.AUTHORIZATION_DENIED,
+    code,
+    detail,
+    login_required: login,
+    durationMs: performance.now() - started,
+    screenshot: missingScreenshot(code, reason),
+  };
+}
+
+export async function executeHostedAction(session, policy, usage, action) {
+  const pendingViolation = takeSessionViolation(session);
+  if (pendingViolation) {
+    return { ...pendingViolation, durationMs: 0 };
+  }
+  const started = performance.now();
+  const denied = (code, detail) => ({
+    ok: false,
+    stop_reason: STOP_REASONS.AUTHORIZATION_DENIED,
+    code,
+    detail,
+    durationMs: performance.now() - started,
+    screenshot: missingScreenshot("ACTION_NOT_OK", "动作未成功完成，未保存截图"),
+  });
+  if (action.type === "open") {
+    const href = hostedOpenUrl(policy, action.path);
+    if (!href) return denied("DENIED_PATH", "打开路径不在授权站点入口范围内");
+    const result = await executeAction(session, policy, usage, { type: "navigate", url: href });
+    return hostedActionResult(session, policy, result, started);
+  }
+  if (action.type === "click") {
+    let locator;
+    try {
+      locator = await locateHostedTarget(session.page, action.target);
+    } catch (error) {
+      const ambiguous = error?.code === "TARGET_AMBIGUOUS";
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: ambiguous ? "TARGET_AMBIGUOUS" : "TARGET_NOT_FOUND",
+        detail: ambiguous ? "匹配到多个可见控件，定位不唯一，拒绝猜测点击" : "未找到可见的目标控件",
+        durationMs: performance.now() - started,
+      };
+    }
+    let described;
+    try {
+      described = await describeHostedElement(locator);
+    } catch (error) {
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: "ACTION_FAILED",
+        detail: redactText(error.message || String(error), 300),
+        durationMs: performance.now() - started,
+      };
+    }
+    const classification = classifyControl(described);
+    const tempId = `hosted-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const selector = `[data-testlens-id="${tempId}"]`;
+    try {
+      await locator.evaluate((el, id) => el.setAttribute("data-testlens-id", id), tempId);
+      const result = await executeAction(session, policy, usage, {
+        type: "click",
+        selector,
+        label: described.label,
+        href: described.href,
+        viewSafe: classification.viewSafe,
+        sensitive: classification.sensitive,
+      });
+      return await hostedActionResult(session, policy, result, started);
+    } finally {
+      await session.page
+        .locator(selector)
+        .evaluate((el) => el.removeAttribute("data-testlens-id"))
+        .catch(() => {});
+    }
+  }
+  if (action.type === "read") {
+    const current = session.page.url();
+    if (!current || current === "about:blank") {
+      return denied("NOT_OPENED", "页面尚未打开");
+    }
+    if (!networkAllowed(policy, current, "GET")) {
+      return denied(
+        originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+        `当前页面不在授权范围: ${sanitizeUrlForEvidence(current)}`,
+      );
+    }
+    const beforeSensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+    if (
+      !beforeSensitivity ||
+      !beforeSensitivity.allowed ||
+      beforeSensitivity.uncertain ||
+      beforeSensitivity.sensitive
+    ) {
+      return hostedSensitivityStop(beforeSensitivity, started);
+    }
+    let locator;
+    try {
+      locator = await locateHostedTarget(session.page, action.target);
+    } catch (error) {
+      const ambiguous = error?.code === "TARGET_AMBIGUOUS";
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: ambiguous ? "TARGET_AMBIGUOUS" : "TARGET_NOT_FOUND",
+        detail: ambiguous ? "匹配到多个可见内容，定位不唯一" : "未找到可见的目标内容",
+        durationMs: performance.now() - started,
+      };
+    }
+    let text;
+    try {
+      text = await locator.innerText();
+    } catch {
+      text = await locator.textContent().catch(() => "");
+    }
+    const after = takeSessionViolation(session);
+    if (after) return { ...after, durationMs: performance.now() - started };
+    const afterSensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+    if (
+      !afterSensitivity ||
+      !afterSensitivity.allowed ||
+      afterSensitivity.uncertain ||
+      afterSensitivity.sensitive
+    ) {
+      return hostedSensitivityStop(afterSensitivity, started);
+    }
+    usage.steps = Number(usage.steps || 0) + 1;
+    return withHostedScreenshot(session, policy, {
+      ok: true,
+      durationMs: performance.now() - started,
+      url: sanitizeUrlForEvidence(current),
+      text: redactText(String(text ?? ""), 4000),
+    });
+  }
+  return {
+    ok: false,
+    stop_reason: STOP_REASONS.AUTHORIZATION_DENIED,
+    code: "INVALID_ACTION",
+    detail: `托管模式不接受动作类型: ${action.type}`,
+    durationMs: performance.now() - started,
   };
 }
 

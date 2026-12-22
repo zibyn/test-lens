@@ -20,10 +20,14 @@ class OpSpec:
     read_only: bool
     pool: str = "standard"
     max_timeout_ms: int = 120_000
+    arg_variants: tuple[dict[str, str], ...] = ()
 
     @property
     def uses(self) -> str:
         return f"{self.name}@{self.version}"
+
+    def variants(self) -> tuple[dict[str, str], ...]:
+        return self.arg_variants or (self.args,)
 
 
 @dataclass(frozen=True)
@@ -55,9 +59,12 @@ def value_matches(field_type: str, value: Any) -> bool:
 
 
 def args_match(spec: OpSpec, args: dict[str, Any]) -> bool:
-    if set(args) != set(spec.args):
-        return False
-    return all(_value_matches(t, args[key]) for key, t in spec.args.items())
+    for variant in spec.variants():
+        if set(args) == set(variant) and all(
+            _value_matches(t, args[key]) for key, t in variant.items()
+        ):
+            return True
+    return False
 
 
 def validate_output(spec: OpSpec, facts: Any) -> tuple[bool, dict[str, Any]]:
@@ -111,6 +118,44 @@ registry = Registry(
             outputs={"found": "bool", "build": "scalar", "query": "json"},
             roles=frozenset({"reader"}),
             read_only=True,
+        ),
+        OpSpec(
+            name="browser.open",
+            version=1,
+            args={"path": "str"},
+            outputs={"url": "str"},
+            roles=frozenset({"reader"}),
+            read_only=True,
+            pool="browser",
+            max_timeout_ms=30_000,
+        ),
+        OpSpec(
+            name="browser.click",
+            version=1,
+            args={"role": "str", "name": "str"},
+            outputs={"clicked": "bool"},
+            roles=frozenset({"reader"}),
+            read_only=True,
+            pool="browser",
+            max_timeout_ms=15_000,
+            arg_variants=(
+                {"role": "str", "name": "str"},
+                {"testid": "str"},
+            ),
+        ),
+        OpSpec(
+            name="browser.read",
+            version=1,
+            args={"testid": "str"},
+            outputs={"text": "str"},
+            roles=frozenset({"reader"}),
+            read_only=True,
+            pool="browser",
+            max_timeout_ms=15_000,
+            arg_variants=(
+                {"testid": "str"},
+                {"role": "str", "name": "str"},
+            ),
         ),
     ]
 )

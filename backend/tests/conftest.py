@@ -27,6 +27,7 @@ _redis_prefix, _, _ = settings.redis_url.rpartition("/")
 settings.redis_url = f"{_redis_prefix}/15"
 
 from test_lens.execution.heartbeat import HEARTBEAT_KEY  # noqa: E402
+from test_lens.identity import service as identity_service  # noqa: E402
 from test_lens.main import app  # noqa: E402
 from test_lens.shared.clock import now_ms  # noqa: E402
 from test_lens.shared.db import engine  # noqa: E402
@@ -59,9 +60,12 @@ async def _clean_state() -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "TRUNCATE TABLE finding_retests, findings, reports, comparisons, summaries, "
-                "trial_results, observations, artifacts, attempts, trials, runs, suite_drafts, "
-                "suite_versions, suites, environments, builds, systems, exploration_requests, "
+                "TRUNCATE TABLE sessions, users, finding_retests, findings, reports, "
+                "comparisons, summaries, trial_results, observations, artifacts, "
+                "browser_login_sessions, browser_sessions, attempts, trials, runs, "
+                "suite_drafts, suite_versions, suites, environments, builds, systems, "
+                "exploration_browser_sessions, "
+                "exploration_artifacts, exploration_executions, exploration_requests, "
                 "explorations RESTART IDENTITY CASCADE"
             )
         )
@@ -73,10 +77,42 @@ async def _clean_state() -> AsyncIterator[None]:
 
 
 @pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
+async def anonymous_client() -> AsyncIterator[AsyncClient]:
     async with LifespanManager(app):
         transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as http:
+        async with AsyncClient(transport=transport, base_url="https://test") as http:
+            http.headers["Origin"] = "https://test"
+            yield http
+
+
+@pytest.fixture
+async def client_factory(anonymous_client: AsyncClient):
+    clients: list[AsyncClient] = []
+
+    def make() -> AsyncClient:
+        http = AsyncClient(transport=ASGITransport(app=app), base_url="https://test")
+        http.headers["Origin"] = "https://test"
+        clients.append(http)
+        return http
+
+    yield make
+    for http in clients:
+        await http.aclose()
+
+
+@pytest.fixture
+async def client(_clean_state) -> AsyncIterator[AsyncClient]:
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="https://test") as http:
+            http.headers["Origin"] = "https://test"
+            await identity_service.create_user("tester", "tester-password-1", "usr_tester")
+            login = await http.post(
+                "/api/v1/session",
+                json={"username": "tester", "password": "tester-password-1"},
+            )
+            assert login.status_code == 200, login.text
+            http.headers["X-CSRF-Token"] = login.json()["csrf_token"]
             yield http
 
 

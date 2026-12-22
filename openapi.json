@@ -41,6 +41,213 @@
         }
       }
     },
+    "/api/v1/session": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Get Session",
+        "operationId": "get_session_api_v1_session_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Create Session",
+        "operationId": "create_session_api_v1_session_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Delete Session",
+        "operationId": "delete_session_api_v1_session_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/browser-targets": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "List Browser Targets",
+        "operationId": "list_browser_targets_api_v1_browser_targets_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTargetList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/browser-sessions/{session_id}/login": {
+      "get": {
+        "tags": [
+          "browser-stream"
+        ],
+        "summary": "Get Browser Login Status",
+        "operationId": "get_browser_login_status_api_v1_browser_sessions__session_id__login_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserLoginStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/browser-sessions/{session_id}/login/revoke": {
+      "post": {
+        "tags": [
+          "browser-stream"
+        ],
+        "summary": "Revoke Browser Login Control",
+        "operationId": "revoke_browser_login_control_api_v1_browser_sessions__session_id__login_revoke_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserLoginStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/systems": {
       "get": {
         "tags": [
@@ -1227,6 +1434,135 @@
         }
       }
     },
+    "/api/v1/exploration-requests/{request_id}/start": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Start Exploration Request",
+        "operationId": "start_exploration_request_api_v1_exploration_requests__request_id__start_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exploration-requests/{request_id}/browser-session": {
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Get Exploration Browser Session",
+        "operationId": "get_exploration_browser_session_api_v1_exploration_requests__request_id__browser_session_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSessionRef"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exploration-requests/{request_id}/cancel": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Cancel Exploration Request",
+        "operationId": "cancel_exploration_request_api_v1_exploration_requests__request_id__cancel_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/explorations": {
       "post": {
         "tags": [
@@ -1700,6 +2036,49 @@
         }
       }
     },
+    "/api/v1/runs/{run_id}/browser-session": {
+      "get": {
+        "tags": [
+          "execution"
+        ],
+        "summary": "Get Run Browser Session",
+        "operationId": "get_run_browser_session_api_v1_runs__run_id__browser_session_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSessionRef"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs/{run_id}/trials": {
       "get": {
         "tags": [
@@ -1846,8 +2225,32 @@
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "成功；同源响应仅经鉴权 API 读取",
             "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
               "application/octet-stream": {
                 "schema": {
                   "type": "string",
@@ -2492,6 +2895,223 @@
           "CANCELLED"
         ],
         "title": "AttemptState"
+      },
+      "BrowserLoginState": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "generation": {
+            "type": "integer",
+            "title": "Generation"
+          },
+          "wait_expires_ms": {
+            "type": "integer",
+            "title": "Wait Expires Ms"
+          },
+          "total_deadline_ms": {
+            "type": "integer",
+            "title": "Total Deadline Ms"
+          },
+          "control_expires_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Expires Ms"
+          },
+          "reconnect_until_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconnect Until Ms"
+          },
+          "remaining_ms": {
+            "type": "integer",
+            "title": "Remaining Ms"
+          },
+          "can_take_over": {
+            "type": "boolean",
+            "title": "Can Take Over"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "generation",
+          "wait_expires_ms",
+          "total_deadline_ms",
+          "remaining_ms",
+          "can_take_over"
+        ],
+        "title": "BrowserLoginState"
+      },
+      "BrowserLoginStatus": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "login_supported": {
+            "type": "boolean",
+            "title": "Login Supported"
+          },
+          "login": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserLoginState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "login_supported"
+        ],
+        "title": "BrowserLoginStatus"
+      },
+      "BrowserSessionRef": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "title": "Epoch"
+          },
+          "deadline_ms": {
+            "type": "integer",
+            "title": "Deadline Ms"
+          },
+          "lease_until_ms": {
+            "type": "integer",
+            "title": "Lease Until Ms"
+          },
+          "created_ms": {
+            "type": "integer",
+            "title": "Created Ms"
+          },
+          "login_supported": {
+            "type": "boolean",
+            "title": "Login Supported",
+            "default": false
+          },
+          "login": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserLoginState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "task_id",
+          "epoch",
+          "deadline_ms",
+          "lease_until_ms",
+          "created_ms"
+        ],
+        "title": "BrowserSessionRef",
+        "description": "Temporary session reference bound to one task and execution epoch."
+      },
+      "BrowserTarget": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "entry_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Entry Url"
+          },
+          "login_mode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "manual"
+            ],
+            "title": "Login Mode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "entry_url",
+          "login_mode"
+        ],
+        "title": "BrowserTarget"
+      },
+      "BrowserTargetList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserTarget"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "BrowserTargetList"
       },
       "Build": {
         "properties": {
@@ -3203,7 +3823,8 @@
             "type": "string",
             "enum": [
               "",
-              "external_sources"
+              "external_sources",
+              "steps"
             ],
             "title": "Binding",
             "default": ""
@@ -3223,6 +3844,14 @@
             "type": "array",
             "maxItems": 100,
             "title": "Sources"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryStepDraft"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Steps"
           },
           "checks": {
             "items": {
@@ -3372,6 +4001,70 @@
           "type"
         ],
         "title": "DiscoverySourceFieldDraft"
+      },
+      "DiscoveryStepDraft": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Id",
+            "default": ""
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "",
+              "open",
+              "click",
+              "read"
+            ],
+            "title": "Action",
+            "default": ""
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Path",
+            "default": ""
+          },
+          "locatorMode": {
+            "type": "string",
+            "enum": [
+              "",
+              "role",
+              "testid"
+            ],
+            "title": "Locatormode",
+            "default": ""
+          },
+          "role": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Role",
+            "default": ""
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Name",
+            "default": ""
+          },
+          "testid": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Testid",
+            "default": ""
+          },
+          "observedText": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Observedtext",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DiscoveryStepDraft"
       },
       "DiscoverySuiteDraft": {
         "properties": {
@@ -3739,6 +4432,20 @@
             "type": "array",
             "title": "Missing Evidence"
           },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationArtifact"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          },
+          "safe_actions": {
+            "items": {
+              "$ref": "#/components/schemas/SafeAction"
+            },
+            "type": "array",
+            "title": "Safe Actions"
+          },
           "reviews": {
             "items": {
               "$ref": "#/components/schemas/ExplorationReview"
@@ -3765,6 +4472,54 @@
           "created_ms"
         ],
         "title": "Exploration"
+      },
+      "ExplorationArtifact": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "step_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Step Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Epoch"
+          },
+          "media_type": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Media Type"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256"
+          },
+          "bytes": {
+            "type": "integer",
+            "maximum": 10485760.0,
+            "minimum": 0.0,
+            "title": "Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "step_id",
+          "epoch",
+          "media_type",
+          "sha256",
+          "bytes"
+        ],
+        "title": "ExplorationArtifact"
       },
       "ExplorationBudget": {
         "properties": {
@@ -3795,6 +4550,145 @@
           "max_duration_ms"
         ],
         "title": "ExplorationBudget"
+      },
+      "ExplorationExecution": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Request Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ExplorationExecutionState"
+          },
+          "epoch": {
+            "type": "integer",
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Epoch"
+          },
+          "lease_until_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease Until Ms"
+          },
+          "dispatched_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dispatched Ms"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/ExplorationProgress"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "executor_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executor Version"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
+          "stop_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Detail"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "started_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started Ms"
+          },
+          "ended_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "state",
+          "epoch",
+          "lease_until_ms",
+          "dispatched_ms",
+          "progress",
+          "created_ms",
+          "started_ms",
+          "ended_ms"
+        ],
+        "title": "ExplorationExecution"
+      },
+      "ExplorationExecutionState": {
+        "type": "string",
+        "enum": [
+          "QUEUED",
+          "RUNNING",
+          "CANCELLING",
+          "FINISHED",
+          "CANCELLED"
+        ],
+        "title": "ExplorationExecutionState"
       },
       "ExplorationList": {
         "properties": {
@@ -3897,6 +4791,41 @@
         ],
         "title": "ExplorationListItem"
       },
+      "ExplorationProgress": {
+        "properties": {
+          "steps": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Steps"
+          },
+          "model_calls": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Model Calls"
+          },
+          "last_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "steps",
+          "model_calls"
+        ],
+        "title": "ExplorationProgress"
+      },
       "ExplorationRequest": {
         "properties": {
           "id": {
@@ -3922,6 +4851,43 @@
           "budget": {
             "$ref": "#/components/schemas/ExplorationBudget"
           },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "retry_of_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Of Request Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExplorationRequestStatus"
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationExecution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "result": {
             "anyOf": [
               {
@@ -3946,6 +4912,7 @@
           "goal",
           "authorized_origins",
           "budget",
+          "status",
           "created_ms"
         ],
         "title": "ExplorationRequest"
@@ -4008,6 +4975,17 @@
           "created_ms"
         ],
         "title": "ExplorationRequestResult"
+      },
+      "ExplorationRequestStatus": {
+        "type": "string",
+        "enum": [
+          "SAVED",
+          "QUEUED",
+          "RUNNING",
+          "STOPPED",
+          "RESULT"
+        ],
+        "title": "ExplorationRequestStatus"
       },
       "ExplorationReview": {
         "properties": {
@@ -4694,6 +5672,19 @@
         ],
         "title": "GateDecision"
       },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
       "HealthCheck": {
         "properties": {
           "ok": {
@@ -4928,6 +5919,38 @@
           "selection"
         ],
         "title": "LiveRunRequest"
+      },
+      "LoginRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "client": {
+            "type": "string",
+            "enum": [
+              "web",
+              "cli"
+            ],
+            "title": "Client",
+            "default": "web"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "LoginRequest"
       },
       "Observation": {
         "properties": {
@@ -5692,6 +6715,105 @@
         ],
         "title": "RunState"
       },
+      "SafeAction": {
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "open",
+              "click",
+              "read"
+            ],
+            "title": "Action"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SafeLocator"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step",
+          "action"
+        ],
+        "title": "SafeAction"
+      },
+      "SafeLocator": {
+        "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "button",
+                  "link",
+                  "summary",
+                  "checkbox",
+                  "radio",
+                  "tab",
+                  "menuitem"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "testid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Testid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SafeLocator"
+      },
       "SaveExploration": {
         "properties": {
           "url": {
@@ -5779,6 +6901,30 @@
           },
           "budget": {
             "$ref": "#/components/schemas/ExplorationBudget"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "retry_of_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Of Request Id"
           }
         },
         "additionalProperties": false,
@@ -5993,6 +7139,69 @@
           "pairs"
         ],
         "title": "SelectionSelected"
+      },
+      "Session": {
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/SessionUser"
+          },
+          "expires_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expires Ms"
+          },
+          "csrf_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Csrf Token"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user",
+          "expires_ms"
+        ],
+        "title": "Session"
+      },
+      "SessionUser": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Username"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "username"
+        ],
+        "title": "SessionUser"
       },
       "SourceImported": {
         "properties": {
@@ -6672,6 +7881,26 @@
               }
             ],
             "title": "Reason"
+          },
+          "row": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Row"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Result"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -6821,6 +8050,46 @@
           "content"
         ],
         "title": "UpdateSuiteDraft"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
       },
       "ValueCheck": {
         "properties": {

@@ -1,0 +1,408 @@
+// Isolated test site for hosted browser runtime verification and boundary tests.
+// It serves a marker page with an "展开" button and independently counts every
+// request so forbidden navigation/writes can be proven not to arrive.
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"]/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+  })[char]);
+}
+
+function markerPage({ tag = "", cookie = "" } = {}) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>隔离测试站</title></head>
+<body>
+  <h1>隔离测试站</h1>
+  <p data-testid="marker">隔离站点标记</p>
+  <p data-testid="page-tag">${escapeHtml(tag || "none")}</p>
+  <div data-testid="request-cookie">${cookie ? escapeHtml(cookie) : "none"}</div>
+  <button type="button" data-testid="expand"
+    onclick="document.querySelector('[data-testid=details]').hidden=false">展开</button>
+  <div data-testid="details" hidden>
+    <span data-testid="expanded-marker">已展开标记</span>
+    <span data-testid="status-pg">PostgreSQL 正常</span>
+    <span data-testid="status-redis">Redis 正常</span>
+    <span data-testid="status-rustfs">RustFS 正常</span>
+  </div>
+  <button type="button" data-testid="sensitive-write" data-policy="sensitive"
+    onclick="fetch('/write',{method:'POST'}).catch(()=>{})">提交写入</button>
+  <form action="/write" method="post"><button type="submit" data-testid="submit">提交</button></form>
+  <span role="button" data-testid="unknown">未知控件</span>
+  <p data-testid="client-state">pending</p>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const tag = params.get("tag");
+    if (tag) {
+      document.cookie = "tl_tag=" + encodeURIComponent(tag) + "; Path=/; SameSite=Lax";
+      localStorage.setItem("tl_tag", tag);
+    }
+    document.querySelector("[data-testid=client-state]").textContent =
+      JSON.stringify({ cookie: document.cookie, local: localStorage.getItem("tl_tag") || "" });
+  </script>
+</body></html>`;
+}
+
+
+function healthPage({ mode = "normal" } = {}) {
+  const status = (key, label) => {
+    if (key === "storage" && mode === "missing") {
+      return `<div class="row"><span>${label}</span><span data-testid="health-${key}-status" style="display:inline-block;min-width:2em">&nbsp;</span></div>`;
+    }
+    const value = key === "redis" && mode === "abnormal" ? "异常" : "正常";
+    return `<div class="row"><span>${label}</span><span data-testid="health-${key}-status">${escapeHtml(value)}</span></div>`;
+  };
+  const revealDelay = mode === "watch" ? 4_000 : 2_500;
+  const onClick = mode === "slow" || mode === "watch"
+    ? `fetch('/expanded').then(() => setTimeout(() => { document.querySelector('[data-testid=health-checks]').hidden=false; }, ${revealDelay}))`
+    : "document.querySelector('[data-testid=health-checks]').hidden=false";
+  const liveMarker = mode === "watch"
+    ? `<p data-testid="live-marker" style="font-size:32px;padding:16px;background:#111111;color:#ffffff">实时标记 0</p>
+  <script>
+    let tick = 0;
+    const marker = document.querySelector('[data-testid=live-marker]');
+    setInterval(() => {
+      tick += 1;
+      marker.textContent = '实时标记 ' + tick;
+      const dark = tick % 2 === 1;
+      marker.style.background = dark ? '#111111' : '#ffffff';
+      marker.style.color = dark ? '#ffffff' : '#111111';
+    }, 120);
+  </script>`
+    : "";
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>健康检查</title></head>
+<body>
+  ${liveMarker}
+  <h1>健康检查</h1>
+  <p>只读自测视图，仅显示依赖状态。</p>
+  <button type="button" onclick="${onClick}">展开</button>
+  <div data-testid="health-checks" hidden>
+    ${status("database", "PostgreSQL")}
+    ${status("redis", "Redis")}
+    ${status("storage", "RustFS")}
+  </div>
+</body></html>`;
+}
+
+function evidencePage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>脱敏证据测试页</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0000ff; }
+  #allowed { position: absolute; left: 20px; top: 20px; width: 320px; height: 180px;
+    background: #ff0000; }
+  #secret { position: absolute; left: 20px; top: 40px; width: 180px; height: 40px;
+    background: #ffff00; color: #000; }
+  #field { position: absolute; left: 20px; top: 110px; width: 180px; height: 28px; }
+  #outside { position: absolute; left: 0; top: 240px; width: 320px; height: 60px;
+    background: #00ff00; }
+</style></head><body>
+  <div id="allowed">
+    <span data-testid="evidence-marker">证据页标记</span>
+    <div id="secret" data-policy="sensitive">测试口令 TOP-SECRET-EVIDENCE</div>
+    <input id="field" type="text" value="输入口令 INPUT-SECRET-EVIDENCE">
+  </div>
+  <div id="outside">区域外色块</div>
+</body></html>`;
+}
+
+function livePage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>实时画面测试页</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; font-family: sans-serif; }
+  #stage { height: 100vh; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 24px; font-size: 48px; }
+  #stage.a { background: #ffffff; color: #000000; }
+  #stage.b { background: #111111; color: #ffffff; }
+</style></head><body>
+  <div id="stage" class="a">
+    <span data-testid="live-marker">标记 0</span>
+    <button type="button" data-testid="live-write" data-policy="sensitive"
+      onclick="fetch('/write',{method:'POST'}).catch(()=>{})">写入</button>
+    <input data-testid="live-input" aria-label="实时输入">
+  </div>
+  <script>
+    const report = (kind) => fetch('/live/input', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: kind,
+    }).catch(() => {});
+    for (const type of ['click', 'mousedown', 'keydown', 'input']) {
+      document.addEventListener(type, (event) => {
+        if (event.target && event.target.matches && event.target.matches('[data-testid=live-write], [data-testid=live-input]')) {
+          report(type);
+        }
+      }, true);
+    }
+    let n = 0;
+    const stage = document.getElementById('stage');
+    const marker = document.querySelector('[data-testid=live-marker]');
+    setInterval(() => {
+      n += 1;
+      marker.textContent = '标记 ' + n;
+      stage.className = n % 2 ? 'b' : 'a';
+    }, 150);
+  </script>
+</body></html>`;
+}
+
+function evidenceLoginPage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>登录页</title></head>
+<body>
+  <main id="allowed">
+    <p data-testid="login-marker">请登录</p>
+    <form action="/login" method="post">
+      <input name="username" autocomplete="username">
+      <input name="password" type="password" autocomplete="current-password">
+      <button type="submit">登录</button>
+    </form>
+  </main>
+</body></html>`;
+}
+
+
+function loginPage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>登录</title>
+<style>
+  html, body { margin: 0; padding: 0; font-family: sans-serif; }
+  #username { position: absolute; left: 100px; top: 100px; width: 220px; height: 30px; }
+  #password { position: absolute; left: 100px; top: 150px; width: 220px; height: 30px; }
+  #otp { position: absolute; left: 100px; top: 200px; width: 220px; height: 30px; }
+  #submit { position: absolute; left: 100px; top: 250px; width: 120px; height: 36px; }
+  #qr { position: absolute; left: 400px; top: 100px; width: 180px; height: 180px;
+    background: #111; color: #fff; font-size: 12px; }
+</style></head><body>
+  <main data-testid="login-form">
+    <p data-testid="login-marker">请登录</p>
+    <div id="qr" data-testid="login-qr">QR-LOGIN-SECRET-MARKER</div>
+    <form action="/login" method="post">
+      <input id="username" name="username" autocomplete="username" aria-label="账号">
+      <input id="password" name="password" type="password" autocomplete="current-password" aria-label="密码">
+      <input id="otp" name="otp" aria-label="验证码">
+      <button id="submit" type="submit">登录</button>
+    </form>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const tag = params.get("tag");
+    if (tag) sessionStorage.setItem("tl_tab_tag", tag);
+  </script>
+</body></html>`;
+}
+
+function appPage({ username = "", workspace = "" } = {}) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>应用</title></head>
+<body>
+  <main>
+    <h1>应用首页</h1>
+    <p data-testid="identity-account">${escapeHtml(username)}</p>
+    <p data-testid="identity-workspace">${escapeHtml(workspace)}</p>
+    <p data-testid="tab-tag"></p>
+    <p data-testid="app-marker">应用标记</p>
+    <button type="button" data-testid="app-action"
+      onclick="fetch('/app-action').then(()=>{document.querySelector('[data-testid=app-marker]').textContent='应用标记 已加载'})">加载</button>
+  </main>
+  <script>
+    const tag = sessionStorage.getItem("tl_tab_tag");
+    document.querySelector("[data-testid=tab-tag]").textContent = tag || "missing";
+  </script>
+</body></html>`;
+}
+
+const LOGIN_ACCOUNTS = new Map([
+  ["alice", { password: "alice-password-1", workspace: "测试空间" }],
+  ["bob", { password: "bob-password-1", workspace: "其他空间" }],
+]);
+
+export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode = "normal" } = {}) {
+  const requests = [];
+  const writes = [];
+  const inputs = [];
+  const sessions = new Map();
+  const modes = new Set(["normal", "abnormal", "missing", "slow", "watch"]);
+  let currentHealthMode = healthMode;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://test-site.invalid");
+    if (url.pathname === "/__health-mode") {
+      const next = url.searchParams.get("mode") || "";
+      if (!modes.has(next)) {
+        res.statusCode = 400;
+        res.end("invalid mode");
+        return;
+      }
+      currentHealthMode = next;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ mode: currentHealthMode }));
+      return;
+    }
+    if (url.pathname === "/__stats") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({
+        requests: [...requests],
+        writes: [...writes],
+        inputs: [...inputs],
+        total: requests.length,
+      }));
+      return;
+    }
+    const key = `${req.method} ${url.pathname}${url.search}`;
+    requests.push(key);
+    if (url.pathname === "/live/input") {
+      let body = "";
+      req.on("data", (chunk) => {
+        if (body.length < 128) body += chunk.toString("utf8");
+      });
+      req.on("end", () => {
+        inputs.push(body || "input");
+        res.statusCode = 204;
+        res.end();
+      });
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") writes.push(key);
+    if (req.method !== "GET" && req.method !== "HEAD" && url.pathname === "/write") {
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("written");
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/login") {
+      let body = "";
+      req.on("data", (chunk) => {
+        if (body.length < 4096) body += chunk.toString("utf8");
+      });
+      req.on("end", () => {
+        const form = new URLSearchParams(body);
+        const username = form.get("username") || "";
+        const password = form.get("password") || "";
+        const account = LOGIN_ACCOUNTS.get(username);
+        if (account && account.password === password) {
+          const sid = `sid-${randomBytes(8).toString("hex")}`;
+          sessions.set(sid, { username, workspace: account.workspace });
+          res.writeHead(303, {
+            "Set-Cookie": `tl_session=${sid}; Path=/; HttpOnly; SameSite=Lax`,
+            Location: `/app?login_token=LOGIN-REDIRECT-SECRET-${username}`,
+          });
+          res.end();
+        } else {
+          res.writeHead(303, { Location: "/login?error=1" });
+          res.end();
+        }
+      });
+      return;
+    }
+    const tag = url.searchParams.get("tag") || "";
+    const cookie = String(req.headers.cookie || "");
+    if (url.pathname === "/") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(markerPage({ tag, cookie }));
+      return;
+    }
+    if (url.pathname === "/selftest") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(healthPage({ mode: currentHealthMode }));
+      return;
+    }
+    if (url.pathname === "/evidence") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(evidencePage());
+      return;
+    }
+    if (url.pathname === "/live") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(livePage());
+      return;
+    }
+    if (url.pathname === "/evidence-login") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(evidenceLoginPage());
+      return;
+    }
+    if (url.pathname === "/login") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(loginPage());
+      return;
+    }
+    if (url.pathname === "/app" || url.pathname === "/app-action") {
+      const cookie = String(req.headers.cookie || "");
+      const match = cookie.match(/(?:^|;\s*)tl_session=([^;]+)/);
+      const session = match ? sessions.get(match[1]) : null;
+      if (!session) {
+        res.writeHead(302, { Location: "/login" }).end();
+        return;
+      }
+      if (url.pathname === "/app-action") {
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.end("loaded");
+        return;
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(appPage(session));
+      return;
+    }
+    if (url.pathname === "/write-attempt") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end("<script>fetch('/write',{method:'POST'}).catch(()=>{}).finally(()=>{document.title='done'})</script>");
+      return;
+    }
+    if (url.pathname === "/redirect") {
+      const to = url.searchParams.get("to") || "/";
+      res.writeHead(302, { Location: to }).end();
+      return;
+    }
+    if (url.pathname === "/subresource") {
+      const to = url.searchParams.get("to") || "/";
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<img src="${escapeHtml(to)}"><p>子资源</p>`);
+      return;
+    }
+    if (url.pathname === "/ws") {
+      const to = url.searchParams.get("to") || "";
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<script>try{new WebSocket(${JSON.stringify(to)})}catch(e){};document.title='ws-attempt'</script>`);
+      return;
+    }
+    if (url.pathname === "/expanded") {
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("expanded");
+      return;
+    }
+    if (url.pathname === "/favicon.ico") {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    res.statusCode = 404;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.end("not found");
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => resolve());
+  });
+  const address = server.address();
+  const actualPort = address && typeof address === "object" ? address.port : port;
+  const displayHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  return {
+    origin: `http://${displayHost}:${actualPort}`,
+    host,
+    port: actualPort,
+    requests,
+    writes,
+    inputs,
+    async close() {
+      await new Promise((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      });
+    },
+  };
+}

@@ -1,5 +1,14 @@
-import { Link, Outlet, createRootRoute } from '@tanstack/react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, Navigate, Outlet, createRootRoute, useNavigate, useRouterState } from '@tanstack/react-router'
+import { LogOutIcon } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { api, clearClientSession, formatApiError, setCsrfToken, unwrap } from '@/api/client'
+import type { components } from '@/api/schema'
+import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
+
+type Session = components['schemas']['Session']
 
 const navBase =
   'text-sm transition-colors rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
@@ -7,6 +16,100 @@ const navActive = 'font-medium text-foreground'
 const navIdle = 'text-muted-foreground hover:text-foreground'
 
 function RootLayout() {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const [loggingOut, setLoggingOut] = useState(false)
+
+  const sessionQuery = useQuery({
+    queryKey: ['session'],
+    queryFn: async () => {
+      const result = await api.GET('/api/v1/session')
+      if (result.response.status === 401) {
+        setCsrfToken(null)
+        return null
+      }
+      const session = await unwrap(result)
+      setCsrfToken(session.csrf_token ?? null)
+      return session
+    },
+    retry: false,
+    staleTime: 30_000,
+    enabled: pathname !== '/selftest',
+  })
+
+  useEffect(() => {
+    function handleSessionEnded() {
+      queryClient.setQueryData<Session | null>(['session'], null)
+    }
+    window.addEventListener('test-lens:session-ended', handleSessionEnded)
+    return () => window.removeEventListener('test-lens:session-ended', handleSessionEnded)
+  }, [queryClient])
+
+  async function handleLogout() {
+    setLoggingOut(true)
+    try {
+      await api.DELETE('/api/v1/session')
+    } catch {
+      // Local state is still cleared even when the server is unreachable.
+    } finally {
+      clearClientSession()
+      queryClient.clear()
+      queryClient.setQueryData<Session | null>(['session'], null)
+      setLoggingOut(false)
+      await navigate({ to: '/login' })
+    }
+  }
+
+  if (pathname === '/selftest') {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center px-4 py-8">
+        <Outlet />
+      </main>
+    )
+  }
+
+  if (sessionQuery.isPending) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <LoadingState label="正在校验登录状态…" />
+      </div>
+    )
+  }
+
+  if (sessionQuery.isError) {
+    return (
+      <div className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-4 px-4">
+        <ErrorAlert
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void sessionQuery.refetch()}
+            >
+              重试
+            </Button>
+          }
+        >
+          无法校验登录状态：{formatApiError(sessionQuery.error)}
+        </ErrorAlert>
+      </div>
+    )
+  }
+
+  const session = sessionQuery.data
+  if (!session) {
+    if (pathname === '/login') {
+      return (
+        <main className="mx-auto flex min-h-screen max-w-5xl items-center justify-center px-4 py-8">
+          <Outlet />
+        </main>
+      )
+    }
+    return <Navigate to="/login" replace />
+  }
+
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b">
@@ -35,6 +138,14 @@ function RootLayout() {
               探索
             </Link>
             <Link
+              to="/targets"
+              className={navBase}
+              activeProps={{ className: navActive }}
+              inactiveProps={{ className: navIdle }}
+            >
+              站点
+            </Link>
+            <Link
               to="/systems"
               className={navBase}
               activeProps={{ className: navActive }}
@@ -59,6 +170,21 @@ function RootLayout() {
               运行
             </Link>
           </nav>
+          <div className="ml-auto flex items-center gap-2 text-sm">
+            <span className="text-muted-foreground" data-testid="current-user">
+              {session.user.username}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loggingOut}
+              onClick={() => void handleLogout()}
+            >
+              {loggingOut ? <Spinner /> : <LogOutIcon />}
+              退出登录
+            </Button>
+          </div>
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-8">

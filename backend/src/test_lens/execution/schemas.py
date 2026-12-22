@@ -160,6 +160,8 @@ class Trial(StrictModel):
     state: TrialState
     verdict: Verdict | None
     reason: str | None
+    row: Row | None = None
+    result: Result | None = None
 
 
 class TrialList(StrictModel):

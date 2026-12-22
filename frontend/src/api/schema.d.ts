@@ -21,6 +21,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Session */
+        get: operations["get_session_api_v1_session_get"];
+        put?: never;
+        /** Create Session */
+        post: operations["create_session_api_v1_session_post"];
+        /** Delete Session */
+        delete: operations["delete_session_api_v1_session_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Browser Targets */
+        get: operations["list_browser_targets_api_v1_browser_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-sessions/{session_id}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Browser Login Status */
+        get: operations["get_browser_login_status_api_v1_browser_sessions__session_id__login_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-sessions/{session_id}/login/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Browser Login Control */
+        post: operations["revoke_browser_login_control_api_v1_browser_sessions__session_id__login_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/systems": {
         parameters: {
             query?: never;
@@ -250,6 +320,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/exploration-requests/{request_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Exploration Request */
+        post: operations["start_exploration_request_api_v1_exploration_requests__request_id__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exploration-requests/{request_id}/browser-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Exploration Browser Session */
+        get: operations["get_exploration_browser_session_api_v1_exploration_requests__request_id__browser_session_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exploration-requests/{request_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Exploration Request */
+        post: operations["cancel_exploration_request_api_v1_exploration_requests__request_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/explorations": {
         parameters: {
             query?: never;
@@ -348,6 +469,23 @@ export interface paths {
         put?: never;
         /** Cancel Run */
         post: operations["cancel_run_api_v1_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/browser-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run Browser Session */
+        get: operations["get_run_browser_session_api_v1_runs__run_id__browser_session_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -582,6 +720,80 @@ export interface components {
          * @enum {string}
          */
         AttemptState: "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED";
+        /** BrowserLoginState */
+        BrowserLoginState: {
+            /** State */
+            state: string;
+            /** Generation */
+            generation: number;
+            /** Wait Expires Ms */
+            wait_expires_ms: number;
+            /** Total Deadline Ms */
+            total_deadline_ms: number;
+            /** Control Expires Ms */
+            control_expires_ms?: number | null;
+            /** Reconnect Until Ms */
+            reconnect_until_ms?: number | null;
+            /** Remaining Ms */
+            remaining_ms: number;
+            /** Can Take Over */
+            can_take_over: boolean;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** BrowserLoginStatus */
+        BrowserLoginStatus: {
+            /** Session Id */
+            session_id: string;
+            /** Login Supported */
+            login_supported: boolean;
+            login?: components["schemas"]["BrowserLoginState"] | null;
+        };
+        /**
+         * BrowserSessionRef
+         * @description Temporary session reference bound to one task and execution epoch.
+         */
+        BrowserSessionRef: {
+            /** Session Id */
+            session_id: string;
+            /** Task Id */
+            task_id: string;
+            /** Epoch */
+            epoch: number;
+            /** Deadline Ms */
+            deadline_ms: number;
+            /** Lease Until Ms */
+            lease_until_ms: number;
+            /** Created Ms */
+            created_ms: number;
+            /**
+             * Login Supported
+             * @default false
+             */
+            login_supported: boolean;
+            login?: components["schemas"]["BrowserLoginState"] | null;
+        };
+        /** BrowserTarget */
+        BrowserTarget: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Entry Url */
+            entry_url: string;
+            /**
+             * Login Mode
+             * @enum {string}
+             */
+            login_mode: "none" | "manual";
+        };
+        /** BrowserTargetList */
+        BrowserTargetList: {
+            /** Items */
+            items: components["schemas"]["BrowserTarget"][];
+            /** Total */
+            total: number;
+        };
         /** Build */
         Build: {
             /** Id */
@@ -868,11 +1080,13 @@ export interface components {
              * @default
              * @enum {string}
              */
-            binding: "" | "external_sources";
+            binding: "" | "external_sources" | "steps";
             /** Rows */
             rows?: components["schemas"]["DiscoveryRowDraft"][];
             /** Sources */
             sources?: components["schemas"]["DiscoverySourceDraft"][];
+            /** Steps */
+            steps?: components["schemas"]["DiscoveryStepDraft"][];
             /** Checks */
             checks?: components["schemas"]["DiscoveryCheckDraft"][];
         };
@@ -946,6 +1160,51 @@ export interface components {
              * @enum {string}
              */
             type: "int" | "str" | "bool" | "number" | "scalar" | "json";
+        };
+        /** DiscoveryStepDraft */
+        DiscoveryStepDraft: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Action
+             * @default
+             * @enum {string}
+             */
+            action: "" | "open" | "click" | "read";
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /**
+             * Locatormode
+             * @default
+             * @enum {string}
+             */
+            locatorMode: "" | "role" | "testid";
+            /**
+             * Role
+             * @default
+             */
+            role: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Testid
+             * @default
+             */
+            testid: string;
+            /**
+             * Observedtext
+             * @default
+             */
+            observedText: string;
         };
         /** DiscoverySuiteDraft */
         DiscoverySuiteDraft: {
@@ -1072,10 +1331,29 @@ export interface components {
             steps: components["schemas"]["Evidence"][];
             /** Missing Evidence */
             missing_evidence: string[];
+            /** Artifacts */
+            artifacts?: components["schemas"]["ExplorationArtifact"][];
+            /** Safe Actions */
+            safe_actions?: components["schemas"]["SafeAction"][];
             /** Reviews */
             reviews?: components["schemas"]["ExplorationReview"][];
             /** Created Ms */
             created_ms: number;
+        };
+        /** ExplorationArtifact */
+        ExplorationArtifact: {
+            /** Id */
+            id: string;
+            /** Step Id */
+            step_id: string;
+            /** Epoch */
+            epoch: number;
+            /** Media Type */
+            media_type: string;
+            /** Sha256 */
+            sha256: string;
+            /** Bytes */
+            bytes: number;
         };
         /** ExplorationBudget */
         ExplorationBudget: {
@@ -1086,6 +1364,38 @@ export interface components {
             /** Max Duration Ms */
             max_duration_ms: number;
         };
+        /** ExplorationExecution */
+        ExplorationExecution: {
+            /** Request Id */
+            request_id: string;
+            state: components["schemas"]["ExplorationExecutionState"];
+            /** Epoch */
+            epoch: number;
+            /** Lease Until Ms */
+            lease_until_ms: number | null;
+            /** Dispatched Ms */
+            dispatched_ms: number | null;
+            progress: components["schemas"]["ExplorationProgress"];
+            /** Model Version */
+            model_version?: string | null;
+            /** Executor Version */
+            executor_version?: string | null;
+            /** Stop Reason */
+            stop_reason?: string | null;
+            /** Stop Detail */
+            stop_detail?: string | null;
+            /** Created Ms */
+            created_ms: number;
+            /** Started Ms */
+            started_ms: number | null;
+            /** Ended Ms */
+            ended_ms: number | null;
+        };
+        /**
+         * ExplorationExecutionState
+         * @enum {string}
+         */
+        ExplorationExecutionState: "QUEUED" | "RUNNING" | "CANCELLING" | "FINISHED" | "CANCELLED";
         /** ExplorationList */
         ExplorationList: {
             /** Items */
@@ -1115,6 +1425,15 @@ export interface components {
             /** Created Ms */
             created_ms: number;
         };
+        /** ExplorationProgress */
+        ExplorationProgress: {
+            /** Steps */
+            steps: number;
+            /** Model Calls */
+            model_calls: number;
+            /** Last Action */
+            last_action?: string | null;
+        };
         /** ExplorationRequest */
         ExplorationRequest: {
             /** Id */
@@ -1126,6 +1445,12 @@ export interface components {
             /** Authorized Origins */
             authorized_origins: string[];
             budget: components["schemas"]["ExplorationBudget"];
+            /** Target Id */
+            target_id?: string | null;
+            /** Retry Of Request Id */
+            retry_of_request_id?: string | null;
+            status: components["schemas"]["ExplorationRequestStatus"];
+            execution?: components["schemas"]["ExplorationExecution"] | null;
             result?: components["schemas"]["ExplorationRequestResult"] | null;
             /** Created Ms */
             created_ms: number;
@@ -1147,6 +1472,11 @@ export interface components {
             /** Created Ms */
             created_ms: number;
         };
+        /**
+         * ExplorationRequestStatus
+         * @enum {string}
+         */
+        ExplorationRequestStatus: "SAVED" | "QUEUED" | "RUNNING" | "STOPPED" | "RESULT";
         /** ExplorationReview */
         ExplorationReview: {
             /** Id */
@@ -1361,6 +1691,11 @@ export interface components {
             policy_version: string;
             decision: components["schemas"]["GateConclusion"];
         };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
         /** HealthCheck */
         HealthCheck: {
             /** Ok */
@@ -1417,6 +1752,19 @@ export interface components {
             device?: string | null;
             /** Data Seed */
             data_seed?: number | string | null;
+        };
+        /** LoginRequest */
+        LoginRequest: {
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+            /**
+             * Client
+             * @default web
+             * @enum {string}
+             */
+            client: "web" | "cli";
         };
         /** Observation */
         Observation: {
@@ -1625,6 +1973,28 @@ export interface components {
          * @enum {string}
          */
         RunState: "QUEUED" | "RUNNING" | "CANCELLING" | "FINISHED" | "CANCELLED";
+        /** SafeAction */
+        SafeAction: {
+            /** Step */
+            step: number;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "open" | "click" | "read";
+            /** Path */
+            path?: string | null;
+            locator?: components["schemas"]["SafeLocator"] | null;
+        };
+        /** SafeLocator */
+        SafeLocator: {
+            /** Role */
+            role?: ("button" | "link" | "summary" | "checkbox" | "radio" | "tab" | "menuitem") | null;
+            /** Name */
+            name?: string | null;
+            /** Testid */
+            testid?: string | null;
+        };
         /** SaveExploration */
         SaveExploration: {
             /** Url */
@@ -1649,6 +2019,10 @@ export interface components {
             /** Authorized Origins */
             authorized_origins: string[];
             budget: components["schemas"]["ExplorationBudget"];
+            /** Target Id */
+            target_id?: string | null;
+            /** Retry Of Request Id */
+            retry_of_request_id?: string | null;
         };
         /** SaveExplorationReview */
         SaveExplorationReview: {
@@ -1722,6 +2096,23 @@ export interface components {
             kind: "selected";
             /** Pairs */
             pairs: components["schemas"]["SelectionPair"][];
+        };
+        /** Session */
+        Session: {
+            user: components["schemas"]["SessionUser"];
+            /** Expires Ms */
+            expires_ms: number;
+            /** Csrf Token */
+            csrf_token?: string | null;
+            /** Token */
+            token?: string | null;
+        };
+        /** SessionUser */
+        SessionUser: {
+            /** Id */
+            id: string;
+            /** Username */
+            username: string;
         };
         /** SourceImported */
         SourceImported: {
@@ -1935,6 +2326,8 @@ export interface components {
             verdict: components["schemas"]["Verdict"] | null;
             /** Reason */
             reason: string | null;
+            row?: components["schemas"]["Row"] | null;
+            result?: components["schemas"]["Result"] | null;
         };
         /** TrialDetail */
         TrialDetail: {
@@ -1977,6 +2370,19 @@ export interface components {
             /** Content */
             content: components["schemas"]["ChecklistDraftContent"] | components["schemas"]["DiscoveryDraftContent"];
             source?: components["schemas"]["VersionSource"] | null;
+        };
+        /** ValidationError */
+        ValidationError: {
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+            /** Input */
+            input?: unknown;
+            /** Context */
+            ctx?: Record<string, never>;
         };
         /** ValueCheck */
         ValueCheck: {
@@ -2052,6 +2458,186 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    get_session_api_v1_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_session_api_v1_session_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_session_api_v1_session_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_browser_targets_api_v1_browser_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserTargetList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_browser_login_status_api_v1_browser_sessions__session_id__login_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserLoginStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_browser_login_control_api_v1_browser_sessions__session_id__login_revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserLoginStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2751,6 +3337,99 @@ export interface operations {
             };
         };
     };
+    start_exploration_request_api_v1_exploration_requests__request_id__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_exploration_browser_session_api_v1_exploration_requests__request_id__browser_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSessionRef"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    cancel_exploration_request_api_v1_exploration_requests__request_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     list_explorations_api_v1_explorations_get: {
         parameters: {
             query?: {
@@ -3018,6 +3697,37 @@ export interface operations {
             };
         };
     };
+    get_run_browser_session_api_v1_runs__run_id__browser_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSessionRef"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     list_trials_api_v1_runs__run_id__trials_get: {
         parameters: {
             query?: {
@@ -3095,12 +3805,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 成功 */
+            /** @description 成功；同源响应仅经鉴权 API 读取 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    "image/png": string;
+                    "image/jpeg": string;
+                    "application/json": string;
+                    "text/plain": string;
                     "application/octet-stream": string;
                 };
             };

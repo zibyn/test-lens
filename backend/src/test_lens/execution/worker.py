@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import sys
@@ -15,11 +16,15 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
+from test_lens.browser_handoff import end_login, fetch_login, open_login_wait
 from test_lens.config import settings
 from test_lens.evaluation.results import evaluate, minimal_result
+from test_lens.execution import service as execution_service
+from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
 from test_lens.execution.heartbeat import heartbeat
 from test_lens.execution.models import RunModel, TrialModel
 from test_lens.execution.scheduler import (
@@ -35,12 +40,20 @@ from test_lens.execution.scheduler import (
     release_undispatched,
     renew_lease,
 )
+from test_lens.exploration.access import ExplorationAccessError, authorize_execution_target
+from test_lens.exploration.execution import (
+    ExplorationLease,
+    claim_next_exploration,
+    reap_expired_explorations,
+)
+from test_lens.exploration.runner import process_exploration_lease
 from test_lens.reporting import service as reporting_service
 from test_lens.shared import storage
 from test_lens.shared.canonical import canonical_json
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 from test_lens.shared.errors import ProtocolError
+from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
 from test_lens.suites.compiler import resolve_path
 from test_lens.suites.models import SuiteVersionModel
@@ -49,6 +62,8 @@ from test_lens.suites.registry import registry, validate_output
 logger = logging.getLogger(__name__)
 
 ALLOWED_MEDIA_TYPES = frozenset({"application/json", "text/plain", "image/png", "image/jpeg"})
+MAX_STANDARD_MESSAGE_BYTES = 64 * 1024
+MAX_EVIDENCE_MESSAGE_BYTES = 9 * 1024 * 1024
 SECRET_KEYS = frozenset(
     {
         "password",
@@ -166,6 +181,22 @@ async def _publish_artifact(artifact: PendingArtifact, body: bytes) -> None:
     await storage.put_bytes(artifact.object_key, body, artifact.media_type)
 
 
+def _bounded_reason(value: Any, fallback: str) -> str:
+    text = value if isinstance(value, str) else fallback
+    text = "".join(ch for ch in text if ord(ch) >= 0x20 and ord(ch) != 0x7F).strip()
+    return text[:300] or fallback
+
+
+def _capture_code(value: Any) -> str:
+    if isinstance(value, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", value):
+        return value
+    return "CAPTURE_MISSING"
+
+
+def _validated_evidence(entry: dict[str, Any]) -> dict[str, Any]:
+    return Evidence.model_validate(entry).model_dump(mode="json")
+
+
 def _uncovered_errors(
     case: dict[str, Any], step_errors: list[tuple[str, str]], extra: list[str]
 ) -> tuple[str, ...]:
@@ -234,6 +265,7 @@ class _LiveRunner:
         self.trace_steps: list[dict[str, Any]] = []
         self.step_errors: list[tuple[str, str]] = []
         self.artifacts: list[PendingArtifact] = []
+        self.evidence: list[dict[str, Any]] = []
         self.staged_keys: list[str] = []
         self.write_blocked = False
         self.out_seq = 0
@@ -244,6 +276,17 @@ class _LiveRunner:
         self.done_event = asyncio.Event()
         self.monitor_task: asyncio.Task[None] | None = None
         self.trial_deadline = time.monotonic() + settings.trial_timeout_ms / 1000
+        self.target_task_id = f"{lease.run_id}:{lease.trial_id}"
+        self.target_deadline_ms: int | None = None
+        self.target_lease_until_ms: int | None = None
+        self.browser_session: dict[str, Any] | None = None
+        self.browser_session_stopped = False
+        self.session_deadline_ms: int | None = None
+        self.session_lease_until_ms: int | None = None
+        self.session_seq = 0
+        self.executor_lost = False
+        self.db_lease_lost = False
+        self.dispatched = False
 
     def _send(self, msg_type: str, payload: dict[str, Any]) -> None:
         assert self.proc is not None and self.proc.stdin is not None
@@ -267,6 +310,219 @@ class _LiveRunner:
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise _ProcessExited() from exc
 
+    def _browser_client(self, timeout_ms: int = 5_000) -> HostedExecutorClient:
+        return HostedExecutorClient(
+            settings.browser_executor_url, settings.browser_executor_token, timeout_ms=timeout_ms
+        )
+
+    async def _mark_browser_session_ended(self, reason: str) -> None:
+        session = self.browser_session
+        if session is None:
+            return
+        await execution_service.close_browser_session(
+            session["session_id"], session["epoch"], now_ms(), reason
+        )
+
+    async def _browser_target_denied_code(self) -> str | None:
+        if self.environment["adapter"] != "browser":
+            return None
+        frozen = self.run_record.manifest.get("target")
+        if not isinstance(frozen, dict):
+            return "TARGET_NOT_CONFIGURED"
+        policy = frozen.get("policy")
+        if not isinstance(policy, dict):
+            return "TARGET_NOT_CONFIGURED"
+        entry_url = policy.get("entry_url")
+        raw_origins = policy.get("allowed_origins")
+        if not isinstance(entry_url, str) or not isinstance(raw_origins, list):
+            return "TARGET_NOT_CONFIGURED"
+        origins = [item for item in raw_origins if isinstance(item, str)]
+        target_id = frozen.get("id")
+        try:
+            await authorize_execution_target(
+                self.run_record.owner_user_id,
+                url=entry_url,
+                authorized_origins=origins,
+                target_id=target_id if isinstance(target_id, str) else None,
+            )
+        except ExplorationAccessError as exc:
+            return exc.code
+        return None
+
+    async def _stop_browser_session(self, reason: str) -> None:
+        session = self.browser_session
+        if session is None:
+            return
+        if self.browser_session_stopped:
+            await self._mark_browser_session_ended(reason)
+            return
+        self.browser_session_stopped = True
+        session_id = session["session_id"]
+
+        def _do_stop() -> None:
+            try:
+                self._browser_client(5_000).stop(
+                    session_id,
+                    {"task_id": session["task_id"], "epoch": session["epoch"]},
+                )
+            except ExecutorClientError:
+                pass
+
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(_do_stop)
+        await self._mark_browser_session_ended(reason)
+
+    async def _renew_browser_session(self) -> bool:
+        session = self.browser_session
+        deadline = self.session_deadline_ms
+        if session is None or self.browser_session_stopped or deadline is None:
+            return True
+        now_wall = now_ms()
+        if now_wall >= deadline:
+            self.executor_lost = True
+            self.browser_session_stopped = True
+            await self._mark_browser_session_ended("lost")
+            return False
+        lease_until = min(now_wall + settings.lease_ms, deadline)
+        session_id = session["session_id"]
+
+        def _do_renew() -> dict[str, Any]:
+            return self._browser_client(5_000).renew(
+                session_id,
+                {
+                    "task_id": session["task_id"],
+                    "epoch": session["epoch"],
+                    "deadline_ms": deadline,
+                    "lease_until_ms": lease_until,
+                },
+            )
+
+        try:
+            data = await asyncio.to_thread(_do_renew)
+        except ExecutorClientError as exc:
+            logger.warning("browser session renew failed for %s: %s", session_id, exc.code)
+            self.executor_lost = True
+            self.browser_session_stopped = True
+            await self._mark_browser_session_ended("lost")
+            return False
+        if (
+            not isinstance(data, dict)
+            or data.get("session_id") != session_id
+            or data.get("task_id") != session["task_id"]
+            or data.get("epoch") != session["epoch"]
+            or not isinstance(data.get("seq"), int)
+            or data["seq"] < self.session_seq
+            or data.get("deadline_ms") != deadline
+            or data.get("lease_until_ms") != lease_until
+        ):
+            logger.warning("browser session renew reply mismatch for %s", session_id)
+            self.executor_lost = True
+            self.browser_session_stopped = True
+            await self._mark_browser_session_ended("lost")
+            return False
+        self.session_seq = data["seq"]
+        self.session_lease_until_ms = lease_until
+        await execution_service.touch_browser_session(
+            session_id, session["epoch"], deadline, lease_until, now_wall
+        )
+        return True
+
+    async def _request_cancel(self) -> None:
+        if self.cancel_event.is_set():
+            return
+        self.cancel_event.set()
+        await self._stop_browser_session("cancelled")
+
+    async def _refresh_cancel_intent(self) -> bool:
+        if self.cancel_event.is_set():
+            return True
+        async with async_session_factory() as session:
+            state = await session.scalar(
+                text("SELECT state FROM runs WHERE id = :run_id"),
+                {"run_id": self.lease.run_id},
+            )
+        if state in ("CANCELLING", "CANCELLED"):
+            await self._request_cancel()
+            return True
+        return False
+
+    def _login_supported(self) -> bool:
+        target = self.run_record.manifest.get("target")
+        if not isinstance(target, dict):
+            return False
+        policy = target.get("policy")
+        return isinstance(policy, dict) and isinstance(policy.get("login"), dict)
+
+    async def _handle_login_wait(self) -> tuple[str, str | None]:
+        session = self.browser_session
+        if session is None or self.session_deadline_ms is None:
+            return ("login_error", "LOGIN_REQUIRED")
+        session_id = session["session_id"]
+        now_wall = now_ms()
+        deadline = self.session_deadline_ms
+        wait_expires = min(
+            now_wall + settings.browser_login_wait_timeout_ms,
+            max(now_wall + 1, deadline - 1),
+        )
+        await open_login_wait(
+            session_id=session_id,
+            task_id=session["task_id"],
+            kind="run",
+            owner_user_id=self.run_record.owner_user_id,
+            epoch=self.lease.epoch,
+            deadline_ms=deadline,
+            wait_expires_ms=wait_expires,
+            now=now_wall,
+        )
+        target = self.run_record.manifest.get("target")
+        target = target if isinstance(target, dict) else {}
+        raw_policy = target.get("policy")
+        policy = raw_policy if isinstance(raw_policy, dict) else {}
+        raw_entry = policy.get("entry_url")
+        entry_url = raw_entry if isinstance(raw_entry, str) else ""
+        entry_parts = urlsplit(entry_url)
+        entry_origin = f"{entry_parts.scheme}://{entry_parts.netloc}" if entry_parts.netloc else ""
+        target_id = target.get("id") if isinstance(target.get("id"), str) else None
+        last_permission = 0.0
+        while True:
+            if self.cancel_event.is_set():
+                await end_login(session_id, "cancelled", "CANCELLED", now_ms())
+                return ("cancelled", None)
+            if self.lost_event.is_set():
+                reason = "EXECUTOR_LOST" if self.executor_lost else "LEASE_LOST"
+                await end_login(session_id, "cancelled", reason, now_ms())
+                return ("executor_lost" if self.executor_lost else "lease_lost", None)
+            row = await fetch_login(session_id)
+            if row is None:
+                return ("login_error", "LOGIN_STATE_LOST")
+            if row.state == "verified":
+                return ("verified", None)
+            if row.state == "cancelled":
+                if row.reason == "AUTHORIZATION_DENIED":
+                    return ("login_error", "TARGET_NOT_AUTHORIZED")
+                return ("cancelled", None)
+            if row.state == "expired":
+                return ("login_error", row.reason or "LOGIN_REQUIRED")
+            current = now_ms()
+            if current >= row.wait_expires_ms:
+                await end_login(session_id, "expired", "LOGIN_TIMEOUT", current)
+                await self._stop_browser_session("login_timeout")
+                return ("login_error", "LOGIN_TIMEOUT")
+            if time.monotonic() - last_permission >= 0.5:
+                last_permission = time.monotonic()
+                try:
+                    await authorize_execution_target(
+                        self.run_record.owner_user_id,
+                        url=entry_url or f"{entry_origin}/",
+                        authorized_origins=[entry_origin] if entry_origin else [],
+                        target_id=target_id,
+                    )
+                except ExplorationAccessError as exc:
+                    await end_login(session_id, "cancelled", exc.code, current)
+                    await self._stop_browser_session("authorization_denied")
+                    return ("login_error", exc.code)
+            await asyncio.sleep(0.08)
+
     async def _monitor(self) -> None:
         next_heartbeat = time.monotonic() + settings.heartbeat_ms / 1000
         while not self.done_event.is_set():
@@ -275,9 +531,19 @@ class _LiveRunner:
             now_mono = time.monotonic()
             if now_mono >= next_heartbeat:
                 if not await renew_lease(self.lease, now_wall):
+                    self.db_lease_lost = True
                     self.lost_event.set()
+                    await self._stop_browser_session("lease_lost")
                     return
-                next_heartbeat = time.monotonic() + settings.heartbeat_ms / 1000
+                if (
+                    self.browser_session is not None
+                    and not self.cancel_event.is_set()
+                    and not self.browser_session_stopped
+                ):
+                    if not await self._renew_browser_session():
+                        self.lost_event.set()
+                        return
+                next_heartbeat = now_mono + settings.heartbeat_ms / 1000
             if not self.cancel_event.is_set():
                 async with async_session_factory() as session:
                     state = await session.scalar(
@@ -285,7 +551,7 @@ class _LiveRunner:
                         {"run_id": self.lease.run_id},
                     )
                 if state in ("CANCELLING", "CANCELLED"):
-                    self.cancel_event.set()
+                    await self._request_cancel()
 
     def start_monitor(self) -> None:
         self.monitor_task = asyncio.create_task(self._monitor())
@@ -368,6 +634,16 @@ class _LiveRunner:
                 or not isinstance(payload, dict)
             ):
                 raise ProtocolError("PROTOCOL_ERROR", "消息结构无效")
+            if len(raw) > MAX_STANDARD_MESSAGE_BYTES:
+                media = payload.get("media")
+                has_media = (
+                    isinstance(media, list)
+                    and len(media) == 1
+                    and isinstance(media[0], dict)
+                    and media[0].get("status") == "AVAILABLE"
+                )
+                if not has_media or len(raw) > MAX_EVIDENCE_MESSAGE_BYTES:
+                    raise ProtocolError("PROTOCOL_ERROR", "JSON Lines 消息超出读取上限")
             if seq == self.last_in_seq:
                 continue
             if seq != self.last_in_seq + 1:
@@ -405,7 +681,7 @@ class _LiveRunner:
         with contextlib.suppress(Exception):
             await self._send_and_drain("STOP", {})
         try:
-            await asyncio.wait_for(proc.wait(), timeout=1.0)
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
         except TimeoutError:
             await self._terminate()
 
@@ -415,6 +691,10 @@ class _LiveRunner:
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
         }
+        if settings.browser_executor_url:
+            env["BROWSER_EXECUTOR_URL"] = settings.browser_executor_url
+        if settings.browser_executor_token:
+            env["BROWSER_EXECUTOR_TOKEN"] = settings.browser_executor_token
         return await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
@@ -427,6 +707,191 @@ class _LiveRunner:
             cwd=str(self.work_dir),
             env=env,
             start_new_session=True,
+            limit=MAX_EVIDENCE_MESSAGE_BYTES,
+        )
+
+    def _missing_step_evidence(
+        self,
+        step: dict[str, Any],
+        step_index: int,
+        ended_wall: int,
+        reason: str,
+        capture_code: str | None = None,
+    ) -> dict[str, Any]:
+        facts: dict[str, Any] = {"uses": step["uses"], "status": "MISSING"}
+        if capture_code is not None:
+            facts["capture_code"] = capture_code
+        return _validated_evidence(
+            {
+                "source": "browser",
+                "step": step_index,
+                "object": step["id"],
+                "observed_at_ms": ended_wall,
+                "facts": facts,
+                "attachment_ref": None,
+                "missing_reason": _bounded_reason(reason, "未保存截图"),
+            }
+        )
+
+    async def _stage_step_evidence(
+        self,
+        step: dict[str, Any],
+        step_index: int,
+        media_items: Any,
+        ended_wall: int,
+        default_missing_reason: str = "未收到截图证据，未保存",
+    ) -> dict[str, Any]:
+        if not isinstance(media_items, list) or len(media_items) > 1:
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                "截图证据格式无效，未保存",
+                "CAPTURE_INVALID",
+            )
+        if not media_items:
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                default_missing_reason,
+                "CAPTURE_MISSING",
+            )
+        shot = media_items[0]
+        if isinstance(shot, dict) and shot.get("status") == "MISSING":
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                _bounded_reason(shot.get("reason"), "未保存截图"),
+                _capture_code(shot.get("code")),
+            )
+        try:
+            media_type, data, digest, description = storage.decode_evidence_media(shot)
+        except ValueError:
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                "截图证据校验失败，未保存",
+                "CAPTURE_INVALID",
+            )
+        artifact_id = new_id("art")
+        artifact = PendingArtifact(
+            id=artifact_id,
+            step_id=step["id"],
+            epoch=self.lease.epoch,
+            media_type=media_type,
+            object_key=(
+                f"artifacts/{self.lease.run_id}/{self.lease.trial_id}/"
+                f"{self.lease.epoch}/{artifact_id}"
+            ),
+            sha256=digest,
+            bytes=len(data),
+            created_ms=now_ms(),
+        )
+        try:
+            await _publish_artifact(artifact, data)
+        except Exception:  # noqa: BLE001 - evidence upload failure keeps the step fact
+            logger.warning(
+                "evidence media upload failed for %s/%s",
+                self.lease.trial_id,
+                step["id"],
+            )
+            return self._missing_step_evidence(
+                step,
+                step_index,
+                ended_wall,
+                "截图证据上传失败，未保存",
+                "CAPTURE_UPLOAD_FAILED",
+            )
+        self.artifacts.append(artifact)
+        self.staged_keys.append(artifact.object_key)
+        return _validated_evidence(
+            {
+                "source": "browser",
+                "step": step_index,
+                "object": step["id"],
+                "observed_at_ms": ended_wall,
+                "facts": {
+                    "uses": step["uses"],
+                    "status": "AVAILABLE",
+                    "media_note": description,
+                    "redacted": True,
+                },
+                "attachment_ref": artifact.id,
+                "missing_reason": None,
+            }
+        )
+
+    def _session_handshake_error(self, session: Any) -> str | None:
+        if not isinstance(session, dict):
+            return "PROTOCOL_ERROR"
+        session_id = session.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            return "PROTOCOL_ERROR"
+        if (
+            session.get("task_id") != self.target_task_id
+            or session.get("epoch") != self.lease.epoch
+            or session.get("seq") != 0
+            or session.get("deadline_ms") != self.target_deadline_ms
+            or session.get("lease_until_ms") != self.target_lease_until_ms
+        ):
+            return "PROTOCOL_ERROR"
+        return None
+
+    def _cancelled_outcome(self, *, killed_in_write: bool, extra_errors: list[str]) -> TrialOutcome:
+        required = _uncovered_errors(self.case, self.step_errors, extra_errors)
+        verdict, _, result = evaluate(
+            self.case, self.row, self.facts, source_id=None, required_errors=required
+        )
+        if verdict == "FAIL":
+            return TrialOutcome(
+                state="DONE",
+                verdict="FAIL",
+                reason="ASSERTION_FAILED",
+                result=result,
+                attempt_state="CANCELLED",
+                error_code="CANCELLED",
+                artifacts=self.artifacts,
+                evidence=list(self.evidence),
+            )
+        reason = "EFFECT_UNKNOWN" if killed_in_write else "CANCELLED"
+        return TrialOutcome(
+            state="CANCELLED",
+            verdict="UNKNOWN",
+            reason=reason,
+            result=minimal_result(self.facts),
+            attempt_state="CANCELLED",
+            error_code=reason,
+            artifacts=self.artifacts,
+            evidence=list(self.evidence),
+        )
+
+    def _executor_lost_outcome(self) -> TrialOutcome:
+        verdict, _, result = evaluate(
+            self.case, self.row, self.facts, source_id=None, required_errors=("EFFECT_UNKNOWN",)
+        )
+        if verdict == "FAIL":
+            return TrialOutcome(
+                state="DONE",
+                verdict="FAIL",
+                reason="ASSERTION_FAILED",
+                result=result,
+                attempt_state="EXPIRED",
+                error_code="EFFECT_UNKNOWN",
+                artifacts=self.artifacts,
+                evidence=list(self.evidence),
+            )
+        return TrialOutcome(
+            state="DONE",
+            verdict="UNKNOWN",
+            reason="EFFECT_UNKNOWN",
+            result=result,
+            attempt_state="EXPIRED",
+            error_code="EFFECT_UNKNOWN",
+            artifacts=self.artifacts,
+            evidence=list(self.evidence),
         )
 
     async def run(self) -> tuple[TrialOutcome | None, bool]:
@@ -442,6 +907,25 @@ class _LiveRunner:
             if resolved is None:
                 return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
             target = resolved.wire()
+        elif self.environment["adapter"] == "browser":
+            frozen = self.run_record.manifest.get("target")
+            if not isinstance(frozen, dict) or not isinstance(frozen.get("policy"), dict):
+                return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
+            denied_code = await self._browser_target_denied_code()
+            if denied_code is not None:
+                return _outcome_before_dispatch(denied_code), False
+            now_wall = now_ms()
+            budget_ms = min(settings.trial_timeout_ms, 290_000)
+            self.target_deadline_ms = now_wall + budget_ms
+            self.target_lease_until_ms = min(now_wall + settings.lease_ms, self.target_deadline_ms)
+            self.trial_deadline = time.monotonic() + budget_ms / 1000
+            target = {
+                **frozen,
+                "task_id": self.target_task_id,
+                "epoch": self.lease.epoch,
+                "deadline_ms": self.target_deadline_ms,
+                "lease_until_ms": self.target_lease_until_ms,
+            }
         context_path = self.work_dir / "context.json"
         context = {
             "run_id": self.lease.run_id,
@@ -457,7 +941,11 @@ class _LiveRunner:
                 "rep": self.trial.rep,
             },
             "work_dir": str(self.work_dir),
-            "deadline_ms": now_ms() + settings.trial_timeout_ms,
+            "deadline_ms": (
+                self.target_deadline_ms
+                if self.target_deadline_ms is not None
+                else now_ms() + settings.trial_timeout_ms
+            ),
             "allowed_connections": self.allowed_connections,
         }
         if target is not None:
@@ -471,7 +959,7 @@ class _LiveRunner:
             # Initialisation phase: local preparation only, no external calls yet.
             init_timeout = min(10.0, settings.trial_timeout_ms / 1000)
             try:
-                await self._read_message("READY", init_timeout, cancel_grace=False)
+                ready_payload = await self._read_message("READY", init_timeout, cancel_grace=False)
             except _StepTimeout:
                 await self._terminate()
                 return _outcome_before_dispatch("START_FAILED"), False
@@ -483,9 +971,46 @@ class _LiveRunner:
                 await self._terminate()
                 return None, False
 
+            if self.environment["adapter"] == "browser":
+                session = ready_payload.get("session")
+                handshake_error = self._session_handshake_error(session)
+                if handshake_error is not None:
+                    if isinstance(session, dict) and isinstance(session.get("session_id"), str):
+                        self.browser_session = {
+                            "session_id": session["session_id"],
+                            "task_id": self.target_task_id,
+                            "epoch": self.lease.epoch,
+                        }
+                        await self._stop_browser_session("protocol_error")
+                    await self._terminate()
+                    return _outcome_before_dispatch(handshake_error), False
+                assert isinstance(session, dict)
+                self.browser_session = session
+                self.session_deadline_ms = session["deadline_ms"]
+                self.session_lease_until_ms = session["lease_until_ms"]
+                self.session_seq = 0
+
             if not await mark_dispatched(self.lease, now_ms()):
+                await self._stop_browser_session("cancelled")
                 await self._terminate()
                 return None, False
+            self.dispatched = True
+            if (
+                self.browser_session is not None
+                and self.session_deadline_ms is not None
+                and self.session_lease_until_ms is not None
+            ):
+                await execution_service.open_browser_session(
+                    session_id=self.browser_session["session_id"],
+                    task_id=self.browser_session["task_id"],
+                    run_id=self.lease.run_id,
+                    trial_id=self.lease.trial_id,
+                    owner_user_id=self.run_record.owner_user_id,
+                    epoch=self.lease.epoch,
+                    deadline_ms=self.session_deadline_ms,
+                    lease_until_ms=self.session_lease_until_ms,
+                    created_ms=now_ms(),
+                )
             try:
                 await self._send_and_drain("START", {})
             except _ProcessExited:
@@ -495,12 +1020,26 @@ class _LiveRunner:
             protocol_failed = False
             killed_in_write = False
             extra_errors: list[str] = []
-            for step in self.case["steps"]:
-                if self.cancel_event.is_set():
+            is_browser = self.environment["adapter"] == "browser"
+            for step_index, step in enumerate(self.case["steps"], start=1):
+                if await self._refresh_cancel_intent() or self.cancel_event.is_set():
                     cancelled_mid = True
                     break
-                op = registry.get(step["uses"])
+                if self.lost_event.is_set():
+                    await self._terminate()
+                    if self.executor_lost:
+                        return self._executor_lost_outcome(), True
+                    return None, True
                 started_wall = now_ms()
+                if is_browser:
+                    denied_code = await self._browser_target_denied_code()
+                    if denied_code is not None:
+                        self._trace_step(step, "ERROR", started_wall, denied_code)
+                        self.step_errors.append((step["id"], denied_code))
+                        extra_errors.append(denied_code)
+                        self.write_blocked = True
+                        break
+                op = registry.get(step["uses"])
                 if op is None:
                     # A frozen run may predate removal of an operation.
                     self._trace_step(step, "ERROR", started_wall, "UNKNOWN_OPERATOR")
@@ -557,6 +1096,12 @@ class _LiveRunner:
                         "STEP_RESULT", timeout_ms / 1000, cancel_grace=True
                     )
                 except _StepTimeout:
+                    if self.cancel_event.is_set():
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
                     self._trace_step(step, "ERROR", started_wall, "TIMEOUT")
                     self.step_errors.append((step["id"], "TIMEOUT"))
                     self.write_blocked = True
@@ -570,9 +1115,23 @@ class _LiveRunner:
                     await self._terminate()
                     break
                 except _LeaseLost:
+                    if self.cancel_event.is_set():
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
                     await self._terminate()
+                    if self.executor_lost:
+                        return self._executor_lost_outcome(), True
                     return None, True
                 except ProtocolError as exc:
+                    if self.cancel_event.is_set():
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
                     self._trace_step(step, "ERROR", started_wall, exc.code)
                     self.step_errors.append((step["id"], exc.code))
                     self.write_blocked = True
@@ -580,10 +1139,22 @@ class _LiveRunner:
                     await self._terminate()
                     break
                 except _ProcessExited:
+                    if self.cancel_event.is_set():
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
                     self._trace_step(step, "ERROR", started_wall, "EFFECT_UNKNOWN")
                     extra_errors.append("EFFECT_UNKNOWN")
                     self.write_blocked = True
                     protocol_failed = True
+                    await self._terminate()
+                    break
+                if await self._refresh_cancel_intent() or self.cancel_event.is_set():
+                    cancelled_mid = True
+                    killed_in_write = not op.read_only
+                    self.write_blocked = True
                     await self._terminate()
                     break
                 ended_wall = now_ms()
@@ -602,6 +1173,123 @@ class _LiveRunner:
                     protocol_failed = True
                     await self._terminate()
                     break
+                if (
+                    is_browser
+                    and self._login_supported()
+                    and (
+                        result_payload.get("login_required") is True
+                        or (
+                            status == "ERROR"
+                            and result_payload.get("error_code") == "LOGIN_REQUIRED"
+                        )
+                    )
+                ):
+                    wait_kind, wait_code = await self._handle_login_wait()
+                    if wait_kind == "cancelled":
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
+                    if wait_kind in ("lease_lost", "executor_lost"):
+                        await self._terminate()
+                        if self.executor_lost or wait_kind == "executor_lost":
+                            return self._executor_lost_outcome(), True
+                        return None, True
+                    if wait_kind == "login_error":
+                        code = wait_code or "LOGIN_REQUIRED"
+                        self._trace_step(step, "ERROR", started_wall, code)
+                        self.step_errors.append((step["id"], code))
+                        extra_errors.append(code)
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
+                    try:
+                        await self._send_and_drain("RESUME", {})
+                        remaining_wait = max(1.0, self.trial_deadline - time.monotonic())
+                        resume_timeout = max(1.0, min(step["timeout_ms"] / 1000, remaining_wait))
+                        resumed = await self._read_message(
+                            "RESUMED", resume_timeout, cancel_grace=True
+                        )
+                    except _StepTimeout:
+                        if self.cancel_event.is_set():
+                            cancelled_mid = True
+                            killed_in_write = not op.read_only
+                            self.write_blocked = True
+                            await self._terminate()
+                            break
+                        self._trace_step(step, "ERROR", started_wall, "TIMEOUT")
+                        self.step_errors.append((step["id"], "TIMEOUT"))
+                        self.write_blocked = True
+                        protocol_failed = True
+                        await self._terminate()
+                        break
+                    except _TrialCancelled:
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
+                    except _LeaseLost:
+                        if self.cancel_event.is_set():
+                            cancelled_mid = True
+                            killed_in_write = not op.read_only
+                            self.write_blocked = True
+                            await self._terminate()
+                            break
+                        await self._terminate()
+                        if self.executor_lost:
+                            return self._executor_lost_outcome(), True
+                        return None, True
+                    except (ProtocolError, _ProcessExited) as exc:
+                        if self.cancel_event.is_set():
+                            cancelled_mid = True
+                            killed_in_write = not op.read_only
+                            self.write_blocked = True
+                            await self._terminate()
+                            break
+                        code = exc.code if isinstance(exc, ProtocolError) else "EFFECT_UNKNOWN"
+                        self._trace_step(step, "ERROR", started_wall, code)
+                        self.step_errors.append((step["id"], code))
+                        extra_errors.append(code)
+                        self.write_blocked = True
+                        protocol_failed = True
+                        await self._terminate()
+                        break
+                    if resumed.get("ok") is not True:
+                        code = str(resumed.get("error_code") or "LOGIN_REQUIRED")
+                        self._trace_step(step, "ERROR", started_wall, code)
+                        self.step_errors.append((step["id"], code))
+                        extra_errors.append(code)
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
+                    retried = resumed.get("step_result")
+                    if isinstance(retried, dict):
+                        if retried.get("step_id") != step["id"] or retried.get("status") not in (
+                            "OK",
+                            "ERROR",
+                        ):
+                            self._trace_step(step, "ERROR", started_wall, "PROTOCOL_ERROR")
+                            self.step_errors.append((step["id"], "PROTOCOL_ERROR"))
+                            self.write_blocked = True
+                            protocol_failed = True
+                            await self._terminate()
+                            break
+                        result_payload = retried
+                        status = result_payload.get("status")
+                        ended_wall = now_ms()
+                        if result_payload.get("login_required") is True or (
+                            status == "ERROR"
+                            and result_payload.get("error_code") == "LOGIN_REQUIRED"
+                        ):
+                            code = "LOGIN_REQUIRED"
+                            self._trace_step(step, "ERROR", started_wall, code)
+                            self.step_errors.append((step["id"], code))
+                            extra_errors.append(code)
+                            self.write_blocked = True
+                            await self._terminate()
+                            break
                 diagnostics = _safe_diagnostics(result_payload.get("diagnostics"))
                 if status == "OK":
                     valid, out_facts = validate_output(op, result_payload.get("facts"))
@@ -633,8 +1321,27 @@ class _LiveRunner:
                         self._trace_step(step, "ERROR", started_wall, code)
                         self.step_errors.append((step["id"], code))
                         self.write_blocked = True
+                        if is_browser:
+                            self.evidence.append(
+                                self._missing_step_evidence(
+                                    step,
+                                    step_index,
+                                    ended_wall,
+                                    "步骤产物校验失败，未保存截图",
+                                    _capture_code(code),
+                                )
+                            )
                         continue
                     self.facts[step["id"]] = out_facts
+                    if is_browser:
+                        self.evidence.append(
+                            await self._stage_step_evidence(
+                                step,
+                                step_index,
+                                result_payload.get("media"),
+                                ended_wall,
+                            )
+                        )
                     self._trace_step(
                         step,
                         "OK",
@@ -649,6 +1356,27 @@ class _LiveRunner:
                     self._trace_step(step, "ERROR", started_wall, code, diagnostics=diagnostics)
                     self.step_errors.append((step["id"], code))
                     self.write_blocked = True
+                    if is_browser:
+                        self.evidence.append(
+                            await self._stage_step_evidence(
+                                step,
+                                step_index,
+                                result_payload.get("media"),
+                                ended_wall,
+                                f"步骤未成功完成（{code}），未保存截图",
+                            )
+                        )
+
+            if (
+                not protocol_failed
+                and not cancelled_mid
+                and not self.lost_event.is_set()
+                and await self._refresh_cancel_intent()
+            ):
+                cancelled_mid = True
+
+            if cancelled_mid:
+                await self._stop_browser_session("cancelled")
 
             if not protocol_failed and not cancelled_mid and not self.lost_event.is_set():
                 await self._stop_gracefully()
@@ -656,6 +1384,8 @@ class _LiveRunner:
                 await self._terminate()
 
             if self.lost_event.is_set():
+                if self.executor_lost and not self.cancel_event.is_set():
+                    return self._executor_lost_outcome(), True
                 return None, True
 
             trace_artifact = await self._upload_trace()
@@ -664,31 +1394,9 @@ class _LiveRunner:
                 self.staged_keys.append(trace_artifact.object_key)
 
             if cancelled_mid:
-                required = _uncovered_errors(self.case, self.step_errors, extra_errors)
-                verdict, _, result = evaluate(
-                    self.case, self.row, self.facts, source_id=None, required_errors=required
-                )
-                if verdict == "FAIL":
-                    return (
-                        TrialOutcome(
-                            state="DONE",
-                            verdict="FAIL",
-                            reason="ASSERTION_FAILED",
-                            result=result,
-                            artifacts=self.artifacts,
-                        ),
-                        True,
-                    )
-                reason = "EFFECT_UNKNOWN" if killed_in_write else "CANCELLED"
                 return (
-                    TrialOutcome(
-                        state="CANCELLED",
-                        verdict="UNKNOWN",
-                        reason=reason,
-                        result=minimal_result(self.facts),
-                        attempt_state="CANCELLED",
-                        error_code=reason,
-                        artifacts=self.artifacts,
+                    self._cancelled_outcome(
+                        killed_in_write=killed_in_write, extra_errors=extra_errors
                     ),
                     True,
                 )
@@ -710,12 +1418,25 @@ class _LiveRunner:
                     reason=reason,
                     result=result,
                     artifacts=self.artifacts,
+                    evidence=list(self.evidence),
                 ),
                 True,
             )
         finally:
             await self.stop_monitor()
             await self._terminate()
+            if self.browser_session is not None:
+                if self.executor_lost:
+                    reason = "lost"
+                elif self.db_lease_lost:
+                    reason = "lease_lost"
+                elif self.cancel_event.is_set():
+                    reason = "cancelled"
+                elif self.dispatched:
+                    reason = "completed"
+                else:
+                    reason = "cancelled"
+                await self._stop_browser_session(reason)
 
     def _trace_step(
         self,
@@ -789,8 +1510,22 @@ def _outcome_after_dispatch_unknown(case: dict[str, Any], row: dict[str, Any]) -
         case, row, {}, source_id=None, required_errors=("EFFECT_UNKNOWN",)
     )
     if verdict == "FAIL":
-        return TrialOutcome(state="DONE", verdict="FAIL", reason="ASSERTION_FAILED", result=result)
-    return TrialOutcome(state="DONE", verdict="UNKNOWN", reason="EFFECT_UNKNOWN", result=result)
+        return TrialOutcome(
+            state="DONE",
+            verdict="FAIL",
+            reason="ASSERTION_FAILED",
+            result=result,
+            attempt_state="EXPIRED",
+            error_code="EFFECT_UNKNOWN",
+        )
+    return TrialOutcome(
+        state="DONE",
+        verdict="UNKNOWN",
+        reason="EFFECT_UNKNOWN",
+        result=result,
+        attempt_state="EXPIRED",
+        error_code="EFFECT_UNKNOWN",
+    )
 
 
 async def _cleanup_artifacts(keys: list[str]) -> None:
@@ -812,9 +1547,11 @@ async def _execute_live_trial(lease: Lease) -> None:
         suite = await session.get(SuiteVersionModel, (run.suite_id, run.suite_version))
         if suite is None:
             await release_undispatched(lease, now_ms(), "START_FAILED")
+            await reporting_service.finalize_run(lease.run_id, now_ms())
             return
         if run.state in ("CANCELLING", "CANCELLED"):
             await release_undispatched(lease, now_ms(), "CANCELLED")
+            await reporting_service.finalize_run(lease.run_id, now_ms())
             return
     base_tmp = Path(settings.data_dir)
     tmp_root = base_tmp if base_tmp.is_dir() and os.access(base_tmp, os.W_OK) else None
@@ -833,12 +1570,20 @@ async def _execute_live_trial(lease: Lease) -> None:
         if not dispatched:
             code = outcome.reason if outcome is not None else "CANCELLED"
             await release_undispatched(lease, now_ms(), code or "START_FAILED")
+            await reporting_service.finalize_run(lease.run_id, now_ms())
             outcome = None
         if outcome is not None:
             committed = await commit_trial(lease, outcome, now_ms())
+            if not committed and outcome.attempt_state != "CANCELLED":
+                cancelled = runner._cancelled_outcome(  # noqa: SLF001
+                    killed_in_write=False, extra_errors=[]
+                )
+                if await commit_trial(lease, cancelled, now_ms()):
+                    committed = True
+                    outcome = cancelled
             if committed:
-                await reporting_service.finalize_run(lease.run_id, now_ms())
                 runner.staged_keys.clear()
+                await reporting_service.finalize_run(lease.run_id, now_ms())
             else:
                 await _cleanup_artifacts(runner.staged_keys)
         elif dispatched:
@@ -883,6 +1628,7 @@ class Supervisor:
     def __init__(self, worker_id: str | None = None) -> None:
         self.worker_id = worker_id or f"worker-{os.getpid()}"
         self.inflight: dict[str, asyncio.Task[None]] = {}
+        self.exploration_inflight: dict[str, asyncio.Task[None]] = {}
         self.browser_inflight = 0
         self.stop_event = asyncio.Event()
         self.wake_event = asyncio.Event()
@@ -902,9 +1648,10 @@ class Supervisor:
             self.task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.task
-        for task in list(self.inflight.values()):
+        tasks = list(self.inflight.values()) + list(self.exploration_inflight.values())
+        for task in tasks:
             task.cancel()
-        for task in list(self.inflight.values()):
+        for task in tasks:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
@@ -921,39 +1668,69 @@ class Supervisor:
         if browser:
             self.browser_inflight -= 1
 
+    def _finish_exploration(self, request_id: str) -> None:
+        self.exploration_inflight.pop(f"exp:{request_id}", None)
+        self.browser_inflight -= 1
+
     async def _run_trial(self, lease: Lease, browser: bool) -> None:
         try:
             await process_lease(lease)
         finally:
             self._finish(lease.trial_id, browser)
 
+    async def _run_exploration(self, lease: ExplorationLease) -> None:
+        try:
+            await process_exploration_lease(lease)
+        finally:
+            self._finish_exploration(lease.request_id)
+
     async def tick(self) -> None:
         now_wall = now_ms()
         mono = time.monotonic()
         if mono - self._last_heartbeat >= settings.heartbeat_ms / 1000:
-            await heartbeat()
+            try:
+                await heartbeat()
+            except Exception:  # noqa: BLE001 - Redis liveness must not stop DB recovery
+                logger.warning("worker heartbeat failed; continuing database recovery")
             self._last_heartbeat = mono
         if mono - self._last_recovery >= 5.0:
             try:
                 await reap_expired(now_wall)
+                await reap_expired_explorations(now_wall)
                 await finalize_pending(now_wall)
             except Exception:  # noqa: BLE001
                 logger.exception("recovery tick failed")
             self._last_recovery = mono
-        while len(self.inflight) < settings.worker_slots:
+        while len(self.inflight) + len(self.exploration_inflight) < settings.worker_slots:
             lease = await claim_next(self.worker_id, now_ms(), accept=self._accept)
-            if lease is None:
-                break
-            # Determine browser pool from the trial's case pools for accounting.
-            browser = await self._needs_browser(lease)
-            try:
-                task = asyncio.create_task(self._run_trial(lease, browser))
-                self.inflight[lease.trial_id] = task
-                if browser:
-                    self.browser_inflight += 1
-            except Exception:  # noqa: BLE001
-                logger.exception("failed to schedule trial %s", lease.trial_id)
-                break
+            if lease is not None:
+                # Determine browser pool from the trial's case pools for accounting.
+                browser = await self._needs_browser(lease)
+                try:
+                    task = asyncio.create_task(self._run_trial(lease, browser))
+                    self.inflight[lease.trial_id] = task
+                    if browser:
+                        self.browser_inflight += 1
+                except Exception:  # noqa: BLE001
+                    logger.exception("failed to schedule trial %s", lease.trial_id)
+                    break
+                continue
+            # Exploration shares the single browser slot with browser trials.
+            if self.browser_inflight < 1:
+                exploration_lease = await claim_next_exploration(self.worker_id, now_ms())
+                if exploration_lease is not None:
+                    key = f"exp:{exploration_lease.request_id}"
+                    try:
+                        task = asyncio.create_task(self._run_exploration(exploration_lease))
+                        self.exploration_inflight[key] = task
+                        self.browser_inflight += 1
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "failed to schedule exploration %s", exploration_lease.request_id
+                        )
+                        break
+                    continue
+            break
 
     async def _needs_browser(self, lease: Lease) -> bool:
         async with async_session_factory() as session:

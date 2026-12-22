@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +21,15 @@ from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialRes
 from test_lens.evaluation.results import minimal_result
 from test_lens.evaluation.schemas import ImportRunRequest
 from test_lens.execution.adapters import get_adapter
+from test_lens.execution.adapters.browser import ExecutorClientError, check_executor_ready
 from test_lens.execution.heartbeat import worker_online
-from test_lens.execution.models import ArtifactModel, AttemptModel, RunModel, TrialModel
+from test_lens.execution.models import (
+    ArtifactModel,
+    AttemptModel,
+    BrowserSessionModel,
+    RunModel,
+    TrialModel,
+)
 from test_lens.execution.schemas import (
     TERMINAL_RUN_STATES,
     Artifact,
@@ -39,6 +47,9 @@ from test_lens.execution.schemas import (
     TrialDetail,
     TrialList,
 )
+from test_lens.identity.ownership import require_personal, visible_clause, visible_to
+from test_lens.identity.principal import Principal
+from test_lens.identity.targets import TargetConfigError, parse_targets
 from test_lens.reporting.comparison import compare_conditions
 from test_lens.reporting.models import ReportModel
 from test_lens.shared import storage
@@ -63,6 +74,20 @@ from test_lens.suites.models import SuiteVersionModel
 from test_lens.suites.schemas import Row
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ActiveBrowserSession:
+    """Owner-checked active browser session reference for live viewing."""
+
+    session_id: str
+    task_id: str
+    run_id: str
+    trial_id: str
+    epoch: int
+    deadline_ms: int
+    lease_until_ms: int
+    created_ms: int
 
 
 def _translate_compile_error(exc: CompileError) -> ApiError:
@@ -95,6 +120,7 @@ async def _load_plan_inputs(
     suite_version: int,
     selection: Any,
     source_kind: str,
+    user_id: str,
 ) -> tuple[
     SystemSnapshot,
     BuildSnapshot,
@@ -145,6 +171,8 @@ async def _load_plan_inputs(
     parent_info: ParentInfo | None = None
     if isinstance(selection, SelectionFailed):
         parent_row = await session.get(RunModel, selection.parent_run_id)
+        if parent_row is not None and not visible_to(parent_row.owner_user_id, user_id):
+            parent_row = None
         if parent_row is not None:
             failed_rows = list(
                 (
@@ -243,7 +271,7 @@ def _run_fields(run: RunModel, settled: int) -> dict[str, Any]:
 
 
 async def _replay_or_conflict(
-    request_key: str, request_sha: str, run_id: str | None = None
+    request_key: str, request_sha: str, user_id: str, run_id: str | None = None
 ) -> Run | None:
     async with async_session_factory() as session:
         conditions = [RunModel.request_key == request_key]
@@ -252,7 +280,7 @@ async def _replay_or_conflict(
         run = (await session.execute(select(RunModel).where(*conditions))).scalar_one_or_none()
         if run is None:
             return None
-        if run.request_sha != request_sha:
+        if not visible_to(run.owner_user_id, user_id) or run.request_sha != request_sha:
             raise ApiError(
                 409,
                 "IDEMPOTENCY_CONFLICT",
@@ -260,6 +288,228 @@ async def _replay_or_conflict(
                 "Idempotency-Key",
             )
         return await _run_response(session, run)
+
+
+async def open_browser_session(
+    *,
+    session_id: str,
+    task_id: str,
+    run_id: str,
+    trial_id: str,
+    owner_user_id: str | None,
+    epoch: int,
+    deadline_ms: int,
+    lease_until_ms: int,
+    created_ms: int,
+) -> None:
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO browser_sessions
+                            (session_id, task_id, run_id, trial_id, owner_user_id,
+                             epoch, deadline_ms, lease_until_ms, created_ms)
+                        VALUES (:session_id, :task_id, :run_id, :trial_id, :owner_user_id,
+                                :epoch, :deadline_ms, :lease_until_ms, :created_ms)
+                        """
+                    ),
+                    {
+                        "session_id": session_id,
+                        "task_id": task_id,
+                        "run_id": run_id,
+                        "trial_id": trial_id,
+                        "owner_user_id": owner_user_id,
+                        "epoch": epoch,
+                        "deadline_ms": deadline_ms,
+                        "lease_until_ms": lease_until_ms,
+                        "created_ms": created_ms,
+                    },
+                )
+    except (IntegrityError, DBAPIError) as exc:
+        logger.warning("register browser session failed for %s: %s", session_id, exc)
+
+
+async def touch_browser_session(
+    session_id: str, epoch: int, deadline_ms: int, lease_until_ms: int, now_ms_value: int
+) -> bool:
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE browser_sessions
+                        SET deadline_ms = :deadline_ms, lease_until_ms = :lease_until_ms
+                        WHERE session_id = :session_id AND epoch = :epoch
+                          AND ended_ms IS NULL
+                        """
+                    ),
+                    {
+                        "deadline_ms": deadline_ms,
+                        "lease_until_ms": lease_until_ms,
+                        "session_id": session_id,
+                        "epoch": epoch,
+                    },
+                )
+                return getattr(result, "rowcount", 0) == 1
+    except DBAPIError as exc:
+        logger.warning("touch browser session failed for %s: %s", session_id, exc)
+        return False
+
+
+async def close_browser_session(
+    session_id: str, epoch: int, now_ms_value: int, reason: str
+) -> None:
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                await session.execute(
+                    text(
+                        """
+                        UPDATE browser_sessions
+                        SET ended_ms = :now, end_reason = :reason
+                        WHERE session_id = :session_id AND epoch = :epoch
+                          AND ended_ms IS NULL
+                        """
+                    ),
+                    {
+                        "now": now_ms_value,
+                        "reason": reason,
+                        "session_id": session_id,
+                        "epoch": epoch,
+                    },
+                )
+    except DBAPIError as exc:
+        logger.warning("close browser session failed for %s: %s", session_id, exc)
+
+
+async def get_active_browser_session(session_id: str, principal: Principal) -> ActiveBrowserSession:
+    """Owner-checked lookup of an active browser session; never exposes executor secrets."""
+    current = now_ms()
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(BrowserSessionModel, RunModel, TrialModel)
+                .join(RunModel, RunModel.id == BrowserSessionModel.run_id)
+                .join(TrialModel, TrialModel.id == BrowserSessionModel.trial_id)
+                .where(BrowserSessionModel.session_id == session_id)
+            )
+        ).first()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    record, run, trial = row
+    if (
+        record.owner_user_id != principal.user_id
+        or record.ended_ms is not None
+        or record.lease_until_ms <= current
+        or record.deadline_ms <= current
+        or run.state not in ("QUEUED", "RUNNING")
+        or trial.state != "RUNNING"
+        or trial.epoch != record.epoch
+        or record.task_id != f"{run.id}:{trial.id}"
+    ):
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    return ActiveBrowserSession(
+        session_id=record.session_id,
+        task_id=record.task_id,
+        run_id=record.run_id,
+        trial_id=record.trial_id,
+        epoch=record.epoch,
+        deadline_ms=record.deadline_ms,
+        lease_until_ms=record.lease_until_ms,
+        created_ms=record.created_ms,
+    )
+
+
+async def get_active_browser_session_for_trial(
+    trial_id: str, principal: Principal
+) -> ActiveBrowserSession:
+    """Owner-checked lookup of the active browser session for a running trial."""
+    current = now_ms()
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(BrowserSessionModel, RunModel, TrialModel)
+                .join(RunModel, RunModel.id == BrowserSessionModel.run_id)
+                .join(TrialModel, TrialModel.id == BrowserSessionModel.trial_id)
+                .where(
+                    BrowserSessionModel.trial_id == trial_id,
+                    BrowserSessionModel.ended_ms.is_(None),
+                    BrowserSessionModel.lease_until_ms > current,
+                    BrowserSessionModel.deadline_ms > current,
+                )
+                .order_by(BrowserSessionModel.created_ms.desc())
+            )
+        ).first()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    record, run, trial = row
+    if (
+        record.owner_user_id != principal.user_id
+        or run.state not in ("QUEUED", "RUNNING")
+        or trial.state != "RUNNING"
+        or trial.epoch != record.epoch
+        or record.task_id != f"{run.id}:{trial.id}"
+    ):
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    return ActiveBrowserSession(
+        session_id=record.session_id,
+        task_id=record.task_id,
+        run_id=record.run_id,
+        trial_id=record.trial_id,
+        epoch=record.epoch,
+        deadline_ms=record.deadline_ms,
+        lease_until_ms=record.lease_until_ms,
+        created_ms=record.created_ms,
+    )
+
+
+async def get_active_browser_session_for_run(
+    run_id: str, principal: Principal
+) -> ActiveBrowserSession:
+    """Owner-checked lookup of the active browser session for a running run."""
+    current = now_ms()
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(BrowserSessionModel, RunModel, TrialModel)
+                .join(RunModel, RunModel.id == BrowserSessionModel.run_id)
+                .join(TrialModel, TrialModel.id == BrowserSessionModel.trial_id)
+                .where(
+                    BrowserSessionModel.run_id == run_id,
+                    BrowserSessionModel.ended_ms.is_(None),
+                    BrowserSessionModel.lease_until_ms > current,
+                    BrowserSessionModel.deadline_ms > current,
+                )
+                .order_by(BrowserSessionModel.created_ms.desc())
+            )
+        ).first()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    record, run, trial = row
+    if (
+        record.owner_user_id != principal.user_id
+        or run.state not in ("QUEUED", "RUNNING")
+        or trial.state != "RUNNING"
+        or trial.epoch != record.epoch
+        or record.task_id != f"{run.id}:{trial.id}"
+    ):
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    return ActiveBrowserSession(
+        session_id=record.session_id,
+        task_id=record.task_id,
+        run_id=record.run_id,
+        trial_id=record.trial_id,
+        epoch=record.epoch,
+        deadline_ms=record.deadline_ms,
+        lease_until_ms=record.lease_until_ms,
+        created_ms=record.created_ms,
+    )
 
 
 async def _check_storage_space() -> None:
@@ -281,6 +531,7 @@ async def _insert_run_and_trials(
     run_id: str,
     request_key: str,
     request_sha: str,
+    owner_user_id: str | None,
     system_id: str,
     build_id: str,
     environment_id: str | None,
@@ -306,6 +557,7 @@ async def _insert_run_and_trials(
             id=run_id,
             request_key=request_key,
             request_sha=request_sha,
+            owner_user_id=owner_user_id,
             system_id=system_id,
             build_id=build_id,
             environment_id=environment_id,
@@ -341,10 +593,44 @@ async def _insert_run_and_trials(
     await session.flush()
 
 
-async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
+async def _resolve_browser_target(
+    build: BuildSnapshot, config: dict[str, Any], principal: Principal
+) -> dict[str, Any]:
+    target_id = config.get("target_id") if isinstance(config, dict) else None
+    try:
+        targets = parse_targets(settings.browser_targets)
+    except TargetConfigError as exc:
+        raise ApiError(503, "CONFIGURATION_ERROR", "站点配置无效", "environment_id") from exc
+    target = next((item for item in targets if item.id == target_id), None)
+    if target is None:
+        raise ApiError(422, "TARGET_NOT_CONFIGURED", "浏览器环境关联的站点未配置", "environment_id")
+    if principal.user_id not in target.allowed_users:
+        raise ApiError(403, "TARGET_NOT_AUTHORIZED", "无权访问该站点", "environment_id")
+    if (target.system_id is not None and build.system_id != target.system_id) or (
+        target.build_id is not None and build.id != target.build_id
+    ):
+        raise ApiError(422, "BUILD_TARGET_MISMATCH", "已登记构建与站点不符", "build_id")
+    try:
+        versions = await asyncio.to_thread(check_executor_ready)
+    except ExecutorClientError as exc:
+        raise ApiError(
+            503, "EXECUTOR_NOT_READY", exc.message, "environment_id", retryable=True
+        ) from exc
+    return {
+        "id": target.id,
+        "policy_version": target.policy_version(),
+        "policy": target.hosted_policy(),
+        "executor_version": versions["executor_version"],
+        "browser_version": versions["browser_version"],
+    }
+
+
+async def create_live_run(
+    request: LiveRunRequest, idempotency_key: str, principal: Principal
+) -> Run:
     payload = _request_payload(request)
     request_sha = canonical_sha(payload)
-    existing = await _replay_or_conflict(idempotency_key, request_sha)
+    existing = await _replay_or_conflict(idempotency_key, request_sha, principal.user_id)
     if existing is not None:
         return existing
 
@@ -365,7 +651,11 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
             suite_version=request.suite.version,
             selection=request.selection,
             source_kind="live",
+            user_id=principal.user_id,
         )
+    target_snapshot: dict[str, Any] | None = None
+    if environment is not None and environment.adapter == "browser":
+        target_snapshot = await _resolve_browser_target(build, environment.config, principal)
     try:
         compiled = compile_run(
             system=system,
@@ -382,6 +672,8 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
                 device=request.device,
                 data_seed=request.data_seed,
             ),
+            target=target_snapshot,
+            owner_user_id=principal.user_id,
         )
     except CompileError as exc:
         raise _translate_compile_error(exc) from exc
@@ -420,7 +712,10 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
                     )
                 ).scalar_one_or_none()
                 if raced is not None:
-                    if raced.request_sha != request_sha:
+                    if (
+                        not visible_to(raced.owner_user_id, principal.user_id)
+                        or raced.request_sha != request_sha
+                    ):
                         raise ApiError(
                             409,
                             "IDEMPOTENCY_CONFLICT",
@@ -436,6 +731,7 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
                         run_id=run_id,
                         request_key=idempotency_key,
                         request_sha=request_sha,
+                        owner_user_id=principal.user_id,
                         system_id=request.system_id,
                         build_id=request.build_id,
                         environment_id=request.environment_id,
@@ -452,7 +748,7 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
                         created_ms=created,
                     )
     except IntegrityError:
-        replayed = await _replay_or_conflict(idempotency_key, request_sha)
+        replayed = await _replay_or_conflict(idempotency_key, request_sha, principal.user_id)
         if replayed is not None:
             return replayed
         raise
@@ -461,7 +757,7 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
             raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
         raise
 
-    replayed = await _replay_or_conflict(idempotency_key, request_sha, run_id)
+    replayed = await _replay_or_conflict(idempotency_key, request_sha, principal.user_id, run_id)
     assert replayed is not None
     if local_run:
         try:
@@ -473,10 +769,12 @@ async def create_live_run(request: LiveRunRequest, idempotency_key: str) -> Run:
     return replayed
 
 
-async def create_import_run(request: ImportRunRequest, idempotency_key: str) -> Run:
+async def create_import_run(
+    request: ImportRunRequest, idempotency_key: str, principal: Principal
+) -> Run:
     payload = _request_payload(request)
     request_sha = canonical_sha(payload)
-    existing = await _replay_or_conflict(idempotency_key, request_sha)
+    existing = await _replay_or_conflict(idempotency_key, request_sha, principal.user_id)
     if existing is not None:
         return existing
 
@@ -497,6 +795,7 @@ async def create_import_run(request: ImportRunRequest, idempotency_key: str) -> 
             suite_version=request.suite.version,
             selection=request.selection,
             source_kind="imported",
+            user_id=principal.user_id,
         )
     try:
         compiled = compile_run(
@@ -514,6 +813,7 @@ async def create_import_run(request: ImportRunRequest, idempotency_key: str) -> 
                 device=request.device,
                 data_seed=request.data_seed,
             ),
+            owner_user_id=principal.user_id,
         )
     except CompileError as exc:
         raise _translate_compile_error(exc) from exc
@@ -544,7 +844,10 @@ async def create_import_run(request: ImportRunRequest, idempotency_key: str) -> 
                     )
                 ).scalar_one_or_none()
                 if raced is not None:
-                    if raced.request_sha != request_sha:
+                    if (
+                        not visible_to(raced.owner_user_id, principal.user_id)
+                        or raced.request_sha != request_sha
+                    ):
                         raise ApiError(
                             409,
                             "IDEMPOTENCY_CONFLICT",
@@ -558,6 +861,7 @@ async def create_import_run(request: ImportRunRequest, idempotency_key: str) -> 
                         run_id=run_id,
                         request_key=idempotency_key,
                         request_sha=request_sha,
+                        owner_user_id=principal.user_id,
                         system_id=request.system_id,
                         build_id=request.build_id,
                         environment_id=None,
@@ -595,7 +899,7 @@ async def create_import_run(request: ImportRunRequest, idempotency_key: str) -> 
 
                     await reporting_service.seal_import_run(session, run_id, now_ms())
     except IntegrityError:
-        replayed = await _replay_or_conflict(idempotency_key, request_sha)
+        replayed = await _replay_or_conflict(idempotency_key, request_sha, principal.user_id)
         if replayed is not None:
             return replayed
         raise
@@ -604,7 +908,7 @@ async def create_import_run(request: ImportRunRequest, idempotency_key: str) -> 
             raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
         raise
 
-    replayed = await _replay_or_conflict(idempotency_key, request_sha, run_id)
+    replayed = await _replay_or_conflict(idempotency_key, request_sha, principal.user_id, run_id)
     assert replayed is not None
     return replayed
 
@@ -629,9 +933,11 @@ async def list_runs(
     suite_id: str | None,
     state: str | None,
     baseline_for: str | None = None,
+    *,
+    principal: Principal,
 ) -> RunList:
     async with async_session_factory() as session:
-        filters = []
+        filters = [visible_clause(RunModel.owner_user_id, principal.user_id)]
         if suite_id is not None:
             filters.append(RunModel.suite_id == suite_id)
         if state is not None:
@@ -639,7 +945,7 @@ async def list_runs(
         candidate = None
         if baseline_for is not None:
             candidate = await session.get(RunModel, baseline_for)
-            if candidate is None:
+            if candidate is None or not visible_to(candidate.owner_user_id, principal.user_id):
                 raise ApiError(404, "NOT_FOUND", "候选运行不存在", "baseline_for")
             if candidate.state not in TERMINAL_RUN_STATES:
                 raise ApiError(409, "REPORT_PENDING", "候选运行尚未封存", retryable=True)
@@ -685,15 +991,15 @@ async def list_runs(
     return RunList(items=items, total=int(total or 0))
 
 
-async def get_run(run_id: str) -> Run:
+async def get_run(run_id: str, principal: Principal) -> Run:
     async with async_session_factory() as session:
         run = await session.get(RunModel, run_id)
-        if run is None:
+        if run is None or not visible_to(run.owner_user_id, principal.user_id):
             raise ApiError(404, "NOT_FOUND", "运行不存在")
         return await _run_response(session, run)
 
 
-async def cancel_run(run_id: str) -> Run:
+async def cancel_run(run_id: str, principal: Principal) -> Run:
     try:
         async with async_session_factory() as session:
             async with session.begin():
@@ -705,6 +1011,7 @@ async def cancel_run(run_id: str) -> Run:
                 ).scalar_one_or_none()
                 if run is None:
                     raise ApiError(404, "NOT_FOUND", "运行不存在")
+                require_personal(run.owner_user_id, principal.user_id, "运行不存在")
                 if run.state in ("QUEUED", "RUNNING"):
                     run.state = "CANCELLING"
                     ready_ids = list(
@@ -737,13 +1044,19 @@ async def cancel_run(run_id: str) -> Run:
         if is_lock_error(exc):
             raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
         raise
+    from test_lens.reporting import service as reporting_service
+
+    try:
+        await reporting_service.finalize_run(run_id, now_ms())
+    except Exception:  # noqa: BLE001 - worker will retry finalization
+        logger.warning("cancel finalize failed for %s", run_id)
     try:
         from test_lens.tasks import execute_run
 
         await execute_run.kiq(run_id)
     except Exception:  # noqa: BLE001
         pass
-    return await get_run(run_id)
+    return await get_run(run_id, principal)
 
 
 async def list_trials(
@@ -751,11 +1064,18 @@ async def list_trials(
     offset: int,
     limit: int,
     verdict: str | None,
+    principal: Principal,
 ) -> TrialList:
     async with async_session_factory() as session:
         run = await session.get(RunModel, run_id)
-        if run is None:
+        if run is None or not visible_to(run.owner_user_id, principal.user_id):
             raise ApiError(404, "NOT_FOUND", "运行不存在")
+        suite = await session.get(SuiteVersionModel, (run.suite_id, run.suite_version))
+        row_map: dict[tuple[str, str], dict[str, Any]] = {}
+        if suite is not None:
+            for test_case in suite.spec.get("cases", []):
+                for row in test_case.get("rows", []):
+                    row_map[(test_case["id"], row["id"])] = row
         base = (
             select(TrialModel, TrialResultModel)
             .outerjoin(TrialResultModel, TrialResultModel.trial_id == TrialModel.id)
@@ -794,6 +1114,17 @@ async def list_trials(
                     "state": trial.state,
                     "verdict": result.verdict if result is not None else None,
                     "reason": result.reason if result is not None else None,
+                    "row": row_map.get((trial.case_id, trial.row_id)),
+                    "result": (
+                        {
+                            "facts": result.facts,
+                            "checks": result.checks,
+                            "source_id": result.source_id,
+                            "blocked": result.blocked,
+                        }
+                        if result is not None
+                        else None
+                    ),
                 }
             )
             for trial, result in rows
@@ -801,14 +1132,14 @@ async def list_trials(
     return TrialList(items=items, total=int(total or 0))
 
 
-async def get_trial(trial_id: str) -> TrialDetail:
+async def get_trial(trial_id: str, principal: Principal) -> TrialDetail:
     async with async_session_factory() as session:
         trial = await session.get(TrialModel, trial_id)
         if trial is None:
             raise ApiError(404, "NOT_FOUND", "试验不存在")
         run = await session.get(RunModel, trial.run_id)
-        if run is None:
-            raise ApiError(404, "NOT_FOUND", "运行不存在")
+        if run is None or not visible_to(run.owner_user_id, principal.user_id):
+            raise ApiError(404, "NOT_FOUND", "试验不存在")
         suite = await session.get(SuiteVersionModel, (run.suite_id, run.suite_version))
         row_data: dict[str, Any] = {"id": trial.row_id, "values": {}}
         if suite is not None:
@@ -856,6 +1187,7 @@ async def get_trial(trial_id: str) -> TrialDetail:
             if result_row is not None
             else None
         )
+        parsed_row = Row.model_validate(row_data)
         return TrialDetail(
             trial=Trial.model_validate(
                 {
@@ -868,9 +1200,11 @@ async def get_trial(trial_id: str) -> TrialDetail:
                     "state": trial.state,
                     "verdict": result_row.verdict if result_row is not None else None,
                     "reason": result_row.reason if result_row is not None else None,
+                    "row": parsed_row,
+                    "result": result.model_dump() if result is not None else None,
                 }
             ),
-            row=Row.model_validate(row_data),
+            row=parsed_row,
             result=result,
             evidence=evidence,
             attempts=[
@@ -903,17 +1237,58 @@ async def get_trial(trial_id: str) -> TrialDetail:
         )
 
 
-async def get_artifact(artifact_id: str) -> bytes:
+@dataclass(frozen=True)
+class ArtifactContent:
+    body: bytes
+    media_type: str
+    filename: str
+
+
+async def get_artifact_content(artifact_id: str, principal: Principal) -> ArtifactContent:
+    from test_lens.exploration.models import ExplorationArtifactModel, ExplorationRequestModel
+
     async with async_session_factory() as session:
         artifact = await session.get(ArtifactModel, artifact_id)
+        if artifact is not None:
+            trial = await session.get(TrialModel, artifact.trial_id)
+            run = await session.get(RunModel, trial.run_id) if trial is not None else None
+            if run is None or not visible_to(run.owner_user_id, principal.user_id):
+                artifact = None
+        if artifact is None:
+            exploration_artifact = await session.get(ExplorationArtifactModel, artifact_id)
+            if exploration_artifact is not None:
+                request = await session.get(
+                    ExplorationRequestModel, exploration_artifact.request_id
+                )
+                if request is None or not visible_to(request.owner_user_id, principal.user_id):
+                    exploration_artifact = None
+                else:
+                    artifact = exploration_artifact
     if artifact is None:
         raise ApiError(404, "NOT_FOUND", "附件不存在")
+    retention_ms = max(0, settings.evidence_retention_days) * 24 * 60 * 60 * 1000
+    if retention_ms and now_ms() - artifact.created_ms > retention_ms:
+        raise ApiError(410, "EVIDENCE_EXPIRED", "附件已超过部署保留期限，无法回读")
     try:
         body = await storage.get_bytes(artifact.object_key)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("artifact fetch failed for %s: %s", artifact_id, exc)
-        raise ApiError(404, "NOT_FOUND", "附件不存在或不可复核") from exc
+        logger.warning("artifact fetch failed for %s: %s", artifact_id, type(exc).__name__)
+        raise ApiError(410, "EVIDENCE_EXPIRED", "附件已过期或已被清理，无法回读") from exc
     digest = hashlib.sha256(body).hexdigest()
     if len(body) != artifact.bytes or digest != artifact.sha256:
         raise ApiError(409, "EVIDENCE_CORRUPT", "附件摘要不匹配，证据不可复核")
-    return body
+    extension = {
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "application/json": "json",
+        "text/plain": "txt",
+    }.get(artifact.media_type, "bin")
+    return ArtifactContent(
+        body=body,
+        media_type=artifact.media_type,
+        filename=f"{artifact.id}.{extension}",
+    )
+
+
+async def get_artifact(artifact_id: str, principal: Principal) -> bytes:
+    return (await get_artifact_content(artifact_id, principal)).body

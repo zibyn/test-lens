@@ -1,0 +1,1232 @@
+"""Reviewed read-only exploration replay: steps drafts, runtime and retest."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import create_build, create_environment, create_system, save_suite
+from httpx import AsyncClient
+
+from test_lens.config import settings
+from test_lens.execution.worker import drain_run
+
+
+def _exploration_steps() -> list[dict[str, Any]]:
+    return [
+        {
+            "source": "ui",
+            "step": 1,
+            "object": "/selftest",
+            "observed_at_ms": 1760000000000,
+            "facts": {"action": "open", "path": "/selftest"},
+            "attachment_ref": None,
+            "missing_reason": None,
+        },
+        {
+            "source": "ui",
+            "step": 2,
+            "object": "/selftest",
+            "observed_at_ms": 1760000000001,
+            "facts": {
+                "action": "click",
+                "path": "/selftest",
+                "target": "展开",
+                "locator": {"role": "button", "name": "展开"},
+            },
+            "attachment_ref": None,
+            "missing_reason": None,
+        },
+        {
+            "source": "ui",
+            "step": 3,
+            "object": "/selftest",
+            "observed_at_ms": 1760000000002,
+            "facts": {
+                "action": "read",
+                "path": "/selftest",
+                "target": "Redis",
+                "locator": {"testid": "health-redis-status"},
+                "text": "正常",
+            },
+            "attachment_ref": None,
+            "missing_reason": None,
+        },
+    ]
+
+
+async def _create_exploration(
+    client: AsyncClient, key: str = "replay-exploration-01"
+) -> dict[str, Any]:
+    res = await client.post(
+        "/api/v1/explorations",
+        json={
+            "url": "http://127.0.0.1:9/selftest",
+            "goal": "展开健康检查并核对 Redis 状态",
+            "stop_reason": "GOAL_REACHED",
+            "steps": _exploration_steps(),
+            "missing_evidence": [],
+        },
+        headers={"Idempotency-Key": key},
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+async def _review(
+    client: AsyncClient,
+    exploration_id: str,
+    decision: str,
+    key: str,
+) -> dict[str, Any]:
+    res = await client.post(
+        f"/api/v1/explorations/{exploration_id}/reviews",
+        json={"decision": decision, "reason": "核对只读路径"},
+        headers={"Idempotency-Key": key},
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def _replay_content(**overrides: Any) -> dict[str, Any]:
+    content: dict[str, Any] = {
+        "suiteId": "replay-health",
+        "name": "回放健康检查",
+        "goal": "展开健康检查并核对 Redis 状态",
+        "caseId": "health",
+        "caseName": "只读回放",
+        "binding": "steps",
+        "rows": [{"id": "sample-1", "fields": []}],
+        "sources": [],
+        "steps": [
+            {
+                "id": "open",
+                "action": "open",
+                "path": "/selftest",
+                "locatorMode": "",
+                "role": "",
+                "name": "",
+                "testid": "",
+                "observedText": "",
+            },
+            {
+                "id": "expand",
+                "action": "click",
+                "path": "",
+                "locatorMode": "role",
+                "role": "button",
+                "name": "展开",
+                "testid": "",
+                "observedText": "",
+            },
+            {
+                "id": "status",
+                "action": "read",
+                "path": "",
+                "locatorMode": "testid",
+                "role": "",
+                "name": "",
+                "testid": "health-redis-status",
+                "observedText": "正常",
+            },
+        ],
+        "checks": [
+            {
+                "id": "redis_text",
+                "actual": "facts.status.text",
+                "op": "eq",
+                "expectedMode": "literal",
+                "expectedLiteral": "正常",
+                "expectedType": "text",
+                "expectedRowKey": "",
+                "block": True,
+            }
+        ],
+    }
+    content.update(overrides)
+    return content
+
+
+async def test_only_confirmed_steps_publish(client: AsyncClient) -> None:
+    exploration = await _create_exploration(client)
+    rejected = await _review(client, exploration["id"], "REJECTED", "replay-reject-01")
+    rejected_source = {"exploration_id": exploration["id"], "review_id": rejected["id"]}
+    denied = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-health",
+            "base_version": 0,
+            "source": rejected_source,
+            "content": _replay_content(),
+        },
+    )
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["code"] == "REVIEW_NOT_CONFIRMED"
+
+    needs = await _review(client, exploration["id"], "NEEDS_EVIDENCE", "replay-needs-01")
+    needs_source = {"exploration_id": exploration["id"], "review_id": needs["id"]}
+    denied_needs = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-health",
+            "base_version": 0,
+            "source": needs_source,
+            "content": _replay_content(),
+        },
+    )
+    assert denied_needs.status_code == 409, denied_needs.text
+    assert denied_needs.json()["code"] == "REVIEW_NOT_CONFIRMED"
+
+    # Existing external-fact discovery drafts keep their original save behavior.
+    external = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "external-still",
+            "base_version": 0,
+            "source": rejected_source,
+            "content": {
+                "suiteId": "external-still",
+                "name": "",
+                "goal": "",
+                "caseId": "",
+                "caseName": "",
+                "binding": "",
+                "rows": [],
+                "sources": [],
+                "checks": [],
+            },
+        },
+    )
+    assert external.status_code == 201, external.text
+
+    confirmed = await _review(client, exploration["id"], "CONFIRMED", "replay-confirm-01")
+    source = {"exploration_id": exploration["id"], "review_id": confirmed["id"]}
+    created_res = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-health",
+            "base_version": 0,
+            "source": source,
+            "content": _replay_content(),
+        },
+    )
+    assert created_res.status_code == 201, created_res.text
+    created = created_res.json()
+    assert created["kind"] == "discovery"
+    assert created["source"] == source
+    assert created["content"]["binding"] == "steps"
+    assert created["content"]["steps"][1]["name"] == "展开"
+
+    # Incomplete replay drafts save, refresh and can be completed before publish.
+    incomplete = _replay_content(
+        steps=[
+            {
+                "id": "open",
+                "action": "open",
+                "path": "/selftest",
+                "locatorMode": "",
+                "role": "",
+                "name": "",
+                "testid": "",
+                "observedText": "",
+            }
+        ],
+        checks=[],
+    )
+    updated = await client.put(
+        f"/api/v1/suite-drafts/{created['id']}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "replay-health",
+            "base_version": 0,
+            "source": source,
+            "content": incomplete,
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["revision"] == 2
+    restored = (await client.get(f"/api/v1/suite-drafts/{created['id']}")).json()
+    assert restored["content"]["steps"] == incomplete["steps"]
+
+    completed = await client.put(
+        f"/api/v1/suite-drafts/{created['id']}",
+        json={
+            "expected_revision": 2,
+            "target_suite_id": "replay-health",
+            "base_version": 0,
+            "source": source,
+            "content": _replay_content(),
+        },
+    )
+    assert completed.status_code == 200, completed.text
+    published = await client.post(
+        f"/api/v1/suite-drafts/{created['id']}/publish",
+        json={"expected_revision": 3, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-publish-01"},
+    )
+    assert published.status_code == 201, published.text
+    assert published.json() == {"id": "replay-health", "version": 1}
+    replayed = await client.post(
+        f"/api/v1/suite-drafts/{created['id']}/publish",
+        json={"expected_revision": 3, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-publish-01"},
+    )
+    assert replayed.status_code == 201, replayed.text
+    assert replayed.json() == published.json()
+
+    version = (await client.get("/api/v1/suites/replay-health/versions/1")).json()
+    assert version["source"] == source
+    spec = version["spec"]
+    assert spec["execution_binding"] == "steps"
+    assert spec["name"] == "回放健康检查"
+    case = spec["cases"][0]
+    assert case["id"] == "health"
+    assert "sources" not in case
+    assert case["rows"] == [{"id": "sample-1", "values": {}}]
+    assert case["steps"] == [
+        {
+            "id": "open",
+            "uses": "browser.open@1",
+            "role": "reader",
+            "args": {"path": "/selftest"},
+            "timeout_ms": 30000,
+        },
+        {
+            "id": "expand",
+            "uses": "browser.click@1",
+            "role": "reader",
+            "args": {"role": "button", "name": "展开"},
+            "timeout_ms": 15000,
+        },
+        {
+            "id": "status",
+            "uses": "browser.read@1",
+            "role": "reader",
+            "args": {"testid": "health-redis-status"},
+            "timeout_ms": 15000,
+        },
+    ]
+    assert case["checks"] == [
+        {
+            "id": "redis_text",
+            "actual": "facts.status.text",
+            "op": "eq",
+            "expected": "正常",
+            "block": True,
+        }
+    ]
+    original = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    assert [item["decision"] for item in original["reviews"]] == [
+        "REJECTED",
+        "NEEDS_EVIDENCE",
+        "CONFIRMED",
+    ]
+    assert original["safe_actions"][0]["action"] == "open"
+
+
+async def test_replay_requires_confirmed_expected_value(client: AsyncClient) -> None:
+    exploration = await _create_exploration(client, key="replay-expected-exploration-01")
+    review = await _review(client, exploration["id"], "CONFIRMED", "replay-expected-confirm-01")
+    source = {"exploration_id": exploration["id"], "review_id": review["id"]}
+
+    checked = _replay_content()
+    checked["checks"][0]["expectedLiteral"] = ""
+    unchecked = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-expected",
+            "base_version": 0,
+            "source": source,
+            "content": checked,
+        },
+    )
+    assert unchecked.status_code == 201, unchecked.text
+    draft = unchecked.json()
+    assert draft["content"]["steps"][2]["observedText"] == "正常"
+    rejected = await client.post(
+        f"/api/v1/suite-drafts/{draft['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-expected-publish-01"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["code"] == "VALIDATION_ERROR"
+    assert rejected.json()["field"] == "content.checks"
+    assert "第 1 项验收条件" in rejected.json()["message"]
+    assert "观察值" in rejected.json()["message"]
+    assert (await client.get("/api/v1/suites/replay-expected")).status_code == 404
+    assert (await client.get(f"/api/v1/suite-drafts/{draft['id']}")).json()["published"] is None
+
+    # An observed value alone is never used as the independent expectation.
+    blank = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-observed",
+            "base_version": 0,
+            "source": source,
+            "content": _replay_content(
+                checks=[
+                    {
+                        "id": "redis_text",
+                        "actual": "facts.status.text",
+                        "op": "eq",
+                        "expectedMode": "observed",
+                        "expectedLiteral": "",
+                        "expectedType": "text",
+                        "expectedRowKey": "",
+                        "block": True,
+                    }
+                ]
+            ),
+        },
+    )
+    assert blank.status_code == 422, blank.text
+
+    # Row-based expectations require a non-empty independent value for every row.
+    row_checked = _replay_content(
+        rows=[
+            {"id": "row-1", "fields": [{"key": "expected", "type": "text", "value": "正常"}]},
+            {"id": "row-2", "fields": [{"key": "expected", "type": "text", "value": ""}]},
+        ],
+        checks=[
+            {
+                "id": "redis_text",
+                "actual": "facts.status.text",
+                "op": "eq",
+                "expectedMode": "row",
+                "expectedLiteral": "",
+                "expectedType": "text",
+                "expectedRowKey": "expected",
+                "block": True,
+            }
+        ],
+    )
+    row_draft_res = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-row-expected",
+            "base_version": 0,
+            "source": source,
+            "content": row_checked,
+        },
+    )
+    assert row_draft_res.status_code == 201, row_draft_res.text
+    row_rejected = await client.post(
+        f"/api/v1/suite-drafts/{row_draft_res.json()['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-row-publish-01"},
+    )
+    assert row_rejected.status_code == 422, row_rejected.text
+    assert row_rejected.json()["code"] == "VALIDATION_ERROR"
+    assert row_rejected.json()["field"] == "content.rows"
+    assert "第 2 行" in row_rejected.json()["message"]
+    assert "缺少独立期望值" in row_rejected.json()["message"]
+
+    # Confirming a literal expectation publishes exactly that independent value.
+    confirmed_draft = await client.put(
+        f"/api/v1/suite-drafts/{draft['id']}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "replay-expected",
+            "base_version": 0,
+            "source": source,
+            "content": _replay_content(),
+        },
+    )
+    assert confirmed_draft.status_code == 200, confirmed_draft.text
+    published = await client.post(
+        f"/api/v1/suite-drafts/{draft['id']}/publish",
+        json={"expected_revision": 2, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-expected-publish-02"},
+    )
+    assert published.status_code == 201, published.text
+    version = (await client.get("/api/v1/suites/replay-expected/versions/1")).json()
+    check = version["spec"]["cases"][0]["checks"][0]
+    assert check["expected"] == "正常"
+    assert "observedText" not in version["spec"]["cases"][0]["steps"][2]
+
+
+async def test_replay_locator_variants(client: AsyncClient) -> None:
+    exploration = await _create_exploration(client, key="replay-variants-exploration-01")
+    review = await _review(client, exploration["id"], "CONFIRMED", "replay-variants-confirm-01")
+    source = {"exploration_id": exploration["id"], "review_id": review["id"]}
+    content = _replay_content(
+        steps=[
+            {
+                "id": "open",
+                "action": "open",
+                "path": "/selftest",
+                "locatorMode": "",
+                "role": "",
+                "name": "",
+                "testid": "",
+                "observedText": "",
+            },
+            {
+                "id": "expand",
+                "action": "click",
+                "path": "",
+                "locatorMode": "testid",
+                "role": "",
+                "name": "",
+                "testid": "expand",
+                "observedText": "",
+            },
+            {
+                "id": "label",
+                "action": "read",
+                "path": "",
+                "locatorMode": "role",
+                "role": "button",
+                "name": "展开",
+                "testid": "",
+                "observedText": "展开",
+            },
+        ],
+        checks=[
+            {
+                "id": "label_text",
+                "actual": "facts.label.text",
+                "op": "eq",
+                "expectedMode": "literal",
+                "expectedLiteral": "展开",
+                "expectedType": "text",
+                "expectedRowKey": "",
+                "block": True,
+            }
+        ],
+    )
+    created = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-variants",
+            "base_version": 0,
+            "source": source,
+            "content": content,
+        },
+    )
+    assert created.status_code == 201, created.text
+    published = await client.post(
+        f"/api/v1/suite-drafts/{created.json()['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-variants-publish-01"},
+    )
+    assert published.status_code == 201, published.text
+    spec = (await client.get("/api/v1/suites/replay-variants/versions/1")).json()["spec"]
+    assert spec["cases"][0]["steps"][1]["args"] == {"testid": "expand"}
+    assert spec["cases"][0]["steps"][2]["args"] == {"role": "button", "name": "展开"}
+
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER_DIR = ROOT / "runner"
+EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run"
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _fetch_json(url: str, *, token: str | None = None, timeout: float = 2.0) -> tuple[int, Any]:
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8")
+            return response.status, json.loads(body) if body else None
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8")
+        try:
+            payload = json.loads(body) if body else None
+        except json.JSONDecodeError:
+            payload = body
+        return exc.code, payload
+
+
+@pytest.fixture(scope="session")
+def browser_executor() -> Any:
+    build = subprocess.run(
+        [
+            "docker",
+            "build",
+            "-q",
+            "-f",
+            str(RUNNER_DIR / "executor" / "Dockerfile"),
+            "--target",
+            "executor",
+            "-t",
+            EXECUTOR_IMAGE,
+            str(RUNNER_DIR),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    if build.returncode != 0:
+        raise RuntimeError(f"隔离浏览器执行器镜像构建失败: {build.stderr[-1000:]}")
+    token = secrets.token_hex(16)
+    port = _free_port()
+    name = f"tl-replay-exec-{os.getpid()}-{secrets.token_hex(3)}"
+    created = subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            name,
+            "--network",
+            "host",
+            "--user",
+            "10001:10001",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:size=128m,mode=1777,nosuid,nodev",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges:true",
+            "--security-opt",
+            "seccomp=unconfined",
+            "--pids-limit",
+            "256",
+            "--memory",
+            "1g",
+            "--cpus",
+            "1",
+            "--init",
+            "-e",
+            f"BROWSER_EXECUTOR_TOKEN={token}",
+            "-e",
+            "BROWSER_EXECUTOR_BIND=127.0.0.1",
+            "-e",
+            f"BROWSER_EXECUTOR_PORT={port}",
+            EXECUTOR_IMAGE,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if created.returncode != 0:
+        raise RuntimeError(f"隔离浏览器执行器启动失败: {created.stderr[-1000:]}")
+    url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 30
+    ready: dict[str, Any] | None = None
+    last: str = "尚未响应"
+    try:
+        while time.monotonic() < deadline:
+            try:
+                status, payload = _fetch_json(f"{url}/internal/browser/v1/ready", token=token)
+                if status == 200 and isinstance(payload, dict) and payload.get("ready"):
+                    ready = payload
+                    break
+                last = f"HTTP {status}: {payload}"
+                if status == 503 and isinstance(payload, dict) and payload.get("starting") is False:
+                    break
+            except (urllib.error.URLError, OSError) as exc:
+                last = str(exc)
+            time.sleep(0.2)
+        if ready is None:
+            logs = subprocess.run(
+                ["docker", "logs", name], capture_output=True, text=True, timeout=10
+            )
+            raise RuntimeError(f"隔离浏览器执行器未就绪: {last}\n{logs.stdout}{logs.stderr}")
+        yield {
+            "url": url,
+            "token": token,
+            "executor_version": ready["executor"]["version"],
+            "browser_version": ready["browser_version"],
+        }
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, timeout=30)
+
+
+class _ReplaySite:
+    def __init__(self) -> None:
+        self.port = _free_port()
+        self.origin = f"http://127.0.0.1:{self.port}"
+        env = {
+            **os.environ,
+            "BROWSER_TESTSITE_HOST": "127.0.0.1",
+            "BROWSER_TESTSITE_PORT": str(self.port),
+        }
+        self.proc = subprocess.Popen(
+            ["node", str(RUNNER_DIR / "testsite" / "server.mjs"), "normal"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                out, err = self.proc.communicate(timeout=1)
+                raise RuntimeError(f"目标测试页启动失败: {out}{err}")
+            try:
+                status, _payload = _fetch_json(f"{self.origin}/__stats")
+                if status == 200:
+                    return
+            except urllib.error.URLError, OSError:
+                pass
+            time.sleep(0.05)
+        self.close()
+        raise RuntimeError("目标测试页启动超时")
+
+    def set_health_mode(self, mode: str) -> None:
+        with urllib.request.urlopen(f"{self.origin}/__health-mode?mode={mode}", timeout=5) as res:
+            assert res.status == 200
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+
+
+@pytest.fixture
+def replay_site() -> Any:
+    site = _ReplaySite()
+    yield site
+    site.close()
+
+
+@pytest.fixture
+def replay_runtime(browser_executor: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    return browser_executor
+
+
+def _configure_replay_target(
+    monkeypatch: pytest.MonkeyPatch,
+    site_origin: str,
+    *,
+    capture_region: str = "body",
+    allowed_users: list[str] | None = None,
+) -> None:
+    target = {
+        "id": "health",
+        "name": "回放健康检查",
+        "allowed_users": allowed_users or ["usr_tester"],
+        "entry_url": f"{site_origin}/selftest",
+        "allowed_origins": [site_origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "system_id": "replay-sys",
+        "capture": {
+            "region": capture_region,
+            "mask_selectors": [],
+            "sensitive_page_selectors": [],
+        },
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+
+def _replay_suite(*, rows: int = 1, name: str = "回放健康检查") -> dict[str, Any]:
+    return {
+        "name": name,
+        "goal": "展开健康检查并核对三项依赖状态",
+        "execution_binding": "steps",
+        "cases": [
+            {
+                "id": "health",
+                "name": "只读回放",
+                "rows": [
+                    {"id": f"row-{index}", "values": {"expected": "正常"}}
+                    for index in range(1, rows + 1)
+                ],
+                "steps": [
+                    {
+                        "id": "open",
+                        "uses": "browser.open@1",
+                        "role": "reader",
+                        "args": {"path": "/selftest"},
+                        "timeout_ms": 30000,
+                    },
+                    {
+                        "id": "expand",
+                        "uses": "browser.click@1",
+                        "role": "reader",
+                        "args": {"role": "button", "name": "展开"},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "database",
+                        "uses": "browser.read@1",
+                        "role": "reader",
+                        "args": {"testid": "health-database-status"},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "redis",
+                        "uses": "browser.read@1",
+                        "role": "reader",
+                        "args": {"testid": "health-redis-status"},
+                        "timeout_ms": 15000,
+                    },
+                    {
+                        "id": "storage",
+                        "uses": "browser.read@1",
+                        "role": "reader",
+                        "args": {"testid": "health-storage-status"},
+                        "timeout_ms": 15000,
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": "database_text",
+                        "actual": "facts.database.text",
+                        "op": "eq",
+                        "expected": {"$": "row.expected"},
+                        "block": True,
+                    },
+                    {
+                        "id": "redis_text",
+                        "actual": "facts.redis.text",
+                        "op": "eq",
+                        "expected": {"$": "row.expected"},
+                        "block": True,
+                    },
+                    {
+                        "id": "storage_text",
+                        "actual": "facts.storage.text",
+                        "op": "eq",
+                        "expected": {"$": "row.expected"},
+                        "block": True,
+                    },
+                ],
+            }
+        ],
+    }
+
+
+async def _seed_replay(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    site_origin: str,
+    *,
+    rows: int = 1,
+) -> dict[str, str]:
+    await create_system(client, "replay-sys")
+    builds = {
+        label: await create_build(client, "replay-sys", label) for label in ("v1", "v2", "v3")
+    }
+    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await save_suite(client, "replay-health", _replay_suite(rows=rows))
+    _configure_replay_target(monkeypatch, site_origin)
+    return {label: item["id"] for label, item in builds.items()}
+
+
+async def _start_replay_run(
+    client: AsyncClient,
+    build_id: str,
+    key: str,
+    *,
+    selection: dict[str, Any] | None = None,
+    suite_version: int = 1,
+) -> dict[str, Any]:
+    res = await client.post(
+        "/api/v1/runs",
+        json={
+            "system_id": "replay-sys",
+            "build_id": build_id,
+            "environment_id": "browser",
+            "suite": {"id": "replay-health", "version": suite_version},
+            "repeats": 1,
+            "selection": selection or {"kind": "all"},
+        },
+        headers={"Idempotency-Key": key},
+    )
+    assert res.status_code == 202, res.text
+    run = res.json()
+    await drain_run(run["id"])
+    return run
+
+
+async def _run_trials(
+    client: AsyncClient, run_id: str
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    return run, trials
+
+
+async def test_replay_comparison_conditions(
+    client: AsyncClient,
+    replay_runtime: dict[str, Any],
+    replay_site: _ReplaySite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.execution import service as execution_service
+
+    builds = await _seed_replay(client, monkeypatch, replay_site.origin, rows=1)
+    baseline_run = await _start_replay_run(client, builds["v1"], "replay-compare-baseline-01")
+    baseline_state, baseline_trials = await _run_trials(client, baseline_run["id"])
+    assert baseline_state["state"] == "FINISHED"
+    assert [trial["verdict"] for trial in baseline_trials] == ["PASS"]
+
+    replay_site.set_health_mode("abnormal")
+    candidate_run = await _start_replay_run(client, builds["v2"], "replay-compare-candidate-01")
+    candidate_state, candidate_trials = await _run_trials(client, candidate_run["id"])
+    assert candidate_state["state"] == "FINISHED"
+    assert [trial["verdict"] for trial in candidate_trials] == ["FAIL"]
+    failed_detail = (await client.get(f"/api/v1/trials/{candidate_trials[0]['id']}")).json()
+    redis_check = next(
+        item for item in failed_detail["result"]["checks"] if item["id"] == "redis_text"
+    )
+    assert (redis_check["status"], redis_check["actual"], redis_check["expected"]) == (
+        "FAIL",
+        "异常",
+        "正常",
+    )
+    assert any(artifact["media_type"] == "image/png" for artifact in failed_detail["artifacts"])
+
+    compared = await client.post(
+        f"/api/v1/runs/{candidate_run['id']}/comparisons",
+        json={"basis_run_id": baseline_run["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    result = compared.json()
+    changes = result["comparison"]["changes"]
+    assert [(item["row_id"], item["before"], item["after"]) for item in changes] == [
+        ("row-1", "STABLE", "UNSTABLE")
+    ]
+    evidence = result["comparison"]["rule_evidence"]
+    candidate_evidence = next(
+        item
+        for item in evidence
+        if item["side"] == "candidate" and item["check_id"] == "redis_text"
+    )
+    assert candidate_evidence["row_id"] == "row-1"
+    assert candidate_evidence["status"] == "FAIL"
+    assert candidate_evidence["actual"] == "异常"
+    assert candidate_evidence["expected"] == "正常"
+    assert candidate_evidence["blocking"] is True
+    assert candidate_evidence["trial_id"] == candidate_trials[0]["id"]
+    assert candidate_evidence["artifact_ids"]
+    assert "browser" in candidate_evidence["sources"]
+    assert result["sealed_decision"]["decision"] == "BLOCKED"
+
+    # A new suite version is not comparable with the original baseline.
+    await save_suite(
+        client, "replay-health", _replay_suite(name="回放健康检查 v2"), expected_version=1
+    )
+    replay_site.set_health_mode("normal")
+    version_run = await _start_replay_run(
+        client, builds["v2"], "replay-compare-version-02", suite_version=2
+    )
+    version_state, version_trials = await _run_trials(client, version_run["id"])
+    assert version_state["state"] == "FINISHED"
+    assert [trial["verdict"] for trial in version_trials] == ["PASS"]
+    version_mismatch = await client.post(
+        f"/api/v1/runs/{version_run['id']}/comparisons",
+        json={"basis_run_id": baseline_run["id"]},
+    )
+    assert version_mismatch.status_code == 422, version_mismatch.text
+    assert version_mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert "任务版本" in version_mismatch.json()["message"]
+    assert "suite_version" in version_mismatch.json()["message"]
+
+    # A changed executor version is not comparable.
+    original_ready = execution_service.check_executor_ready
+    try:
+        monkeypatch.setattr(
+            execution_service,
+            "check_executor_ready",
+            lambda: {
+                "executor_version": "playwright 0.0.0",
+                "browser_version": replay_runtime["browser_version"],
+            },
+        )
+        executor_run = await _start_replay_run(client, builds["v2"], "replay-compare-executor-01")
+    finally:
+        monkeypatch.setattr(execution_service, "check_executor_ready", original_ready)
+    await _run_trials(client, executor_run["id"])
+    executor_mismatch = await client.post(
+        f"/api/v1/runs/{executor_run['id']}/comparisons",
+        json={"basis_run_id": baseline_run["id"]},
+    )
+    assert executor_mismatch.status_code == 422, executor_mismatch.text
+    assert executor_mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert "执行器版本" in executor_mismatch.json()["message"]
+    assert "executor_version" in executor_mismatch.json()["message"]
+
+    # A key target policy change is not comparable.
+    _configure_replay_target(monkeypatch, replay_site.origin, capture_region="#health-checks")
+    policy_run = await _start_replay_run(client, builds["v2"], "replay-compare-policy-01")
+    policy_state, policy_trials = await _run_trials(client, policy_run["id"])
+    assert policy_state["state"] == "FINISHED"
+    assert [trial["verdict"] for trial in policy_trials] == ["PASS"]
+    policy_mismatch = await client.post(
+        f"/api/v1/runs/{policy_run['id']}/comparisons",
+        json={"basis_run_id": baseline_run["id"]},
+    )
+    assert policy_mismatch.status_code == 422, policy_mismatch.text
+    assert policy_mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert "站点授权策略" in policy_mismatch.json()["message"]
+    assert "target_policy_version" in policy_mismatch.json()["message"]
+
+
+async def _snapshot_run(client: AsyncClient, run_id: str) -> dict[str, Any]:
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials", params={"limit": 100})).json()
+    details = [
+        (await client.get(f"/api/v1/trials/{trial['id']}")).json() for trial in trials["items"]
+    ]
+    return {
+        "run": (await client.get(f"/api/v1/runs/{run_id}")).json(),
+        "trials": trials,
+        "details": details,
+        "summary": (await client.get(f"/api/v1/runs/{run_id}/summary")).json(),
+        "gate": (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json(),
+        "test_report": (await client.get(f"/api/v1/runs/{run_id}/reports/test")).text,
+        "analysis_report": (await client.get(f"/api/v1/runs/{run_id}/reports/analysis")).text,
+    }
+
+
+async def test_retest_keeps_original_report(
+    client: AsyncClient,
+    replay_runtime: dict[str, Any],
+    replay_site: _ReplaySite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    builds = await _seed_replay(client, monkeypatch, replay_site.origin, rows=2)
+    replay_site.set_health_mode("abnormal")
+    original_run = await _start_replay_run(client, builds["v1"], "replay-retest-original-01")
+    original_state, original_trials = await _run_trials(client, original_run["id"])
+    assert original_state["state"] == "FINISHED"
+    assert [trial["verdict"] for trial in original_trials] == ["FAIL", "FAIL"]
+    failed_trial = next(trial for trial in original_trials if trial["row_id"] == "row-1")
+    original_before = await _snapshot_run(client, original_run["id"])
+    assert original_before["gate"]["decision"] == "BLOCKED"
+    failed_check = next(
+        item
+        for item in original_before["details"][0]["result"]["checks"]
+        if item["id"] == "redis_text"
+    )
+    assert (failed_check["status"], failed_check["actual"]) == ("FAIL", "异常")
+
+    finding_res = await client.post(
+        "/api/v1/findings",
+        json={
+            "run_id": original_run["id"],
+            "trial_id": failed_trial["id"],
+            "check_id": "redis_text",
+            "title": "Redis 状态显示异常",
+            "review_note": "修复后先复测目标行再跑全量",
+        },
+    )
+    assert finding_res.status_code == 201, finding_res.text
+    finding_id = finding_res.json()["id"]
+    assert finding_res.json()["state"] == "OPEN"
+    assert finding_res.json()["origin"]["check"]["actual"] == "异常"
+
+    replay_site.set_health_mode("normal")
+    selected_run = await _start_replay_run(
+        client,
+        builds["v2"],
+        "replay-retest-selected-01",
+        selection={"kind": "selected", "pairs": [{"case_id": "health", "row_id": "row-1"}]},
+    )
+    selected_state, selected_trials = await _run_trials(client, selected_run["id"])
+    assert selected_state["state"] == "FINISHED"
+    assert [trial["verdict"] for trial in selected_trials] == ["PASS"]
+    selected_before = await _snapshot_run(client, selected_run["id"])
+
+    selected_assoc = await client.post(
+        f"/api/v1/findings/{finding_id}/retests",
+        json={"run_id": selected_run["id"]},
+    )
+    assert selected_assoc.status_code == 201, selected_assoc.text
+    partial = selected_assoc.json()
+    assert partial["scope"] == "selected"
+    assert partial["state"] == "PARTIAL_NOT_REPRODUCED"
+    partial_finding = (await client.get(f"/api/v1/findings/{finding_id}")).json()
+    assert partial_finding["state"] == "PARTIAL_NOT_REPRODUCED"
+    assert any("全量" in action for action in partial_finding["next_actions"])
+    assert partial_finding["full_gate"] is None
+    assert await _snapshot_run(client, original_run["id"]) == original_before
+    assert await _snapshot_run(client, selected_run["id"]) == selected_before
+
+    full_run = await _start_replay_run(client, builds["v2"], "replay-retest-full-01")
+    full_state, full_trials = await _run_trials(client, full_run["id"])
+    assert full_state["state"] == "FINISHED"
+    assert [trial["verdict"] for trial in full_trials] == ["PASS", "PASS"]
+    full_before = await _snapshot_run(client, full_run["id"])
+    assert full_run["id"] not in {original_run["id"], selected_run["id"]}
+
+    full_assoc = await client.post(
+        f"/api/v1/findings/{finding_id}/retests",
+        json={"run_id": full_run["id"]},
+    )
+    assert full_assoc.status_code == 201, full_assoc.text
+    verified = full_assoc.json()
+    assert verified["scope"] == "all"
+    assert verified["state"] == "FULL_VERIFIED"
+    final_finding = (await client.get(f"/api/v1/findings/{finding_id}")).json()
+    assert final_finding["state"] == "FULL_VERIFIED"
+    assert final_finding["full_gate"]["run_id"] == full_run["id"]
+    assert final_finding["full_gate"]["decision"] == "CLEAR"
+    assert final_finding["full_gate"]["passed"] == 2
+    assert [item["state"] for item in final_finding["retests"]] == [
+        "PARTIAL_NOT_REPRODUCED",
+        "FULL_VERIFIED",
+    ]
+    assert await _snapshot_run(client, original_run["id"]) == original_before
+    assert await _snapshot_run(client, selected_run["id"]) == selected_before
+    assert await _snapshot_run(client, full_run["id"]) == full_before
+
+    compared = await client.post(
+        f"/api/v1/runs/{full_run['id']}/comparisons",
+        json={"basis_run_id": original_run["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    assert compared.json()["comparison_decision"]["decision"] == "CLEAR"
+    assert await _snapshot_run(client, original_run["id"]) == original_before
+
+
+async def test_replay_rejects_unexecutable_steps(client: AsyncClient) -> None:
+    exploration = await _create_exploration(client, key="replay-unsafe-exploration-01")
+    review = await _review(client, exploration["id"], "CONFIRMED", "replay-unsafe-confirm-01")
+    source = {"exploration_id": exploration["id"], "review_id": review["id"]}
+
+    def draft(content: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "kind": "discovery",
+            "target_suite_id": "replay-unsafe",
+            "base_version": 0,
+            "source": source,
+            "content": content,
+        }
+
+    for extra in (
+        {"action": "navigate"},
+        {"action": "fill"},
+    ):
+        steps = _replay_content()["steps"]
+        steps[1] = {**steps[1], **extra}
+        res = await client.post("/api/v1/suite-drafts", json=draft(_replay_content(steps=steps)))
+        assert res.status_code == 422, res.text
+
+    dangerous = _replay_content()
+    dangerous["steps"][1]["selector"] = "#tmp-3"
+    res = await client.post("/api/v1/suite-drafts", json=draft(dangerous))
+    assert res.status_code == 422, res.text
+    scripted = _replay_content()
+    scripted["steps"][1]["script"] = "document.cookie"
+    res = await client.post("/api/v1/suite-drafts", json=draft(scripted))
+    assert res.status_code == 422, res.text
+    indexed = _replay_content()
+    indexed["steps"][1]["role"] = "div"
+    indexed["steps"][1]["name"] = "第 3 个控件"
+    res = await client.post("/api/v1/suite-drafts", json=draft(indexed))
+    assert res.status_code == 201, res.text
+    rejected = await client.post(
+        f"/api/v1/suite-drafts/{res.json()['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-unsafe-publish-01"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["field"] == "content.steps[1]"
+    assert "角色不受支持" in rejected.json()["message"]
+
+    absolute = _replay_content()
+    absolute["steps"][0]["path"] = "https://evil.example/selftest"
+    res = await client.post("/api/v1/suite-drafts", json=draft(absolute))
+    assert res.status_code == 201, res.text
+    rejected = await client.post(
+        f"/api/v1/suite-drafts/{res.json()['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-unsafe-publish-02"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["field"] == "content.steps[0]"
+    assert "站内路径" in rejected.json()["message"]
+
+    missing_open = _replay_content()
+    missing_open["steps"] = missing_open["steps"][1:]
+    res = await client.post("/api/v1/suite-drafts", json=draft(missing_open))
+    assert res.status_code == 201, res.text
+    rejected = await client.post(
+        f"/api/v1/suite-drafts/{res.json()['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-unsafe-publish-03"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["field"] == "content.steps[0]"
+    assert "必须先打开" in rejected.json()["message"]
+
+    no_reads = _replay_content(
+        steps=_replay_content()["steps"][:2],
+        checks=[],
+    )
+    res = await client.post("/api/v1/suite-drafts", json=draft(no_reads))
+    assert res.status_code == 201, res.text
+    rejected = await client.post(
+        f"/api/v1/suite-drafts/{res.json()['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-unsafe-publish-04"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["field"] in ("content.checks", "content.steps")
+    assert "文本读取步骤" in rejected.json()["message"]
+
+    empty_exploration_res = await client.post(
+        "/api/v1/explorations",
+        json={
+            "url": "http://127.0.0.1:9/selftest",
+            "goal": "只有说明没有可回放动作",
+            "stop_reason": "GOAL_NOT_REACHED",
+            "steps": [
+                {
+                    "source": "agent",
+                    "step": 1,
+                    "object": "/selftest",
+                    "observed_at_ms": 1760000000000,
+                    "facts": {"action": "finish", "goal_reached": False},
+                }
+            ],
+            "missing_evidence": [],
+        },
+        headers={"Idempotency-Key": "replay-empty-exploration-01"},
+    )
+    assert empty_exploration_res.status_code == 201, empty_exploration_res.text
+    empty_exploration = empty_exploration_res.json()
+    empty_review = await _review(
+        client, empty_exploration["id"], "CONFIRMED", "replay-empty-confirm-01"
+    )
+    unverifiable = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-empty",
+            "base_version": 0,
+            "source": {
+                "exploration_id": empty_exploration["id"],
+                "review_id": empty_review["id"],
+            },
+            "content": _replay_content(),
+        },
+    )
+    assert unverifiable.status_code == 409, unverifiable.text
+    assert unverifiable.json()["code"] == "REPLAY_SOURCE_UNVERIFIABLE"

@@ -1,4 +1,5 @@
 import copy
+import json
 from typing import Any
 
 from conftest import save_suite
@@ -592,3 +593,137 @@ async def test_stale_source_rejected(client: AsyncClient) -> None:
         "REJECTED",
         "CONFIRMED",
     ]
+
+
+async def test_legacy_ownerless_draft_can_be_edited_published_and_deleted(
+    client: AsyncClient,
+    client_factory: Any,
+) -> None:
+    from sqlalchemy import text
+
+    from test_lens.identity import service as identity_service
+    from test_lens.shared.db import engine
+
+    exploration_id = "exp_legacy_drafts01"
+    review_id = "rev_legacy_drafts01"
+    editable_id = "draft_legacy_a01"
+    deletable_id = "draft_legacy_b01"
+    source = {"exploration_id": exploration_id, "review_id": review_id}
+    await identity_service.create_user("bob", "bob-password-1", "usr_bob")
+    bob = client_factory()
+    login = await bob.post(
+        "/api/v1/session", json={"username": "bob", "password": "bob-password-1"}
+    )
+    assert login.status_code == 200, login.text
+    bob.headers["X-CSRF-Token"] = login.json()["csrf_token"]
+
+    # 升级前遗留的无主草稿与无主来源（owner_user_id 均为 NULL）是团队历史。
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO explorations (id, url, goal, stop_reason, steps, "
+                "missing_evidence, created_ms) VALUES (:id, :url, :goal, :stop, "
+                "CAST(:steps AS jsonb), CAST('[]' AS jsonb), :created_ms)"
+            ),
+            {
+                "id": exploration_id,
+                "url": "http://127.0.0.1:9/suites",
+                "goal": "核对团队历史外部事实",
+                "stop": "GOAL_NOT_REACHED",
+                "steps": "[]",
+                "created_ms": 1760000000000,
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO exploration_reviews (id, exploration_id, decision, reason, "
+                "created_ms) VALUES (:id, :exploration_id, 'CONFIRMED', :reason, :created_ms)"
+            ),
+            {
+                "id": review_id,
+                "exploration_id": exploration_id,
+                "reason": "确认团队历史外部事实",
+                "created_ms": 1760000000001,
+            },
+        )
+        for draft_id, target, name, created_ms in (
+            (editable_id, "legacy-external-facts", "团队历史草稿", 1760000000002),
+            (deletable_id, "legacy-delete-me", "待删除团队历史", 1760000000003),
+        ):
+            await conn.execute(
+                text(
+                    "INSERT INTO suite_drafts (id, kind, content, target_suite_id, "
+                    "base_version, revision, source_exploration_id, source_review_id, "
+                    "created_ms, updated_ms) VALUES (:id, 'discovery', CAST(:content AS jsonb), "
+                    ":target, 0, 1, :exploration_id, :review_id, :created_ms, :created_ms)"
+                ),
+                {
+                    "id": draft_id,
+                    "content": json.dumps(
+                        _discovery_content(suiteId=target, name=name), ensure_ascii=False
+                    ),
+                    "target": target,
+                    "exploration_id": exploration_id,
+                    "review_id": review_id,
+                    "created_ms": created_ms,
+                },
+            )
+
+    assert (await bob.get(f"/api/v1/suite-drafts/{editable_id}")).status_code == 200
+    updated_content = _discovery_content(name="团队历史草稿已更新")
+    updated = await bob.put(
+        f"/api/v1/suite-drafts/{editable_id}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "legacy-external-facts",
+            "base_version": 0,
+            "source": source,
+            "content": updated_content,
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["revision"] == 2
+    assert updated.json()["content"] == updated_content
+
+    # 编辑不改变归属：另一名团队成员仍可发布这份团队历史草稿。
+    published = await client.post(
+        f"/api/v1/suite-drafts/{editable_id}/publish",
+        json={"expected_revision": 2, "expected_version": 0},
+        headers={"Idempotency-Key": "legacy-draft-publish-01"},
+    )
+    assert published.status_code == 201, published.text
+    assert published.json() == {"id": "legacy-external-facts", "version": 1}
+    version = (await client.get("/api/v1/suites/legacy-external-facts/versions/1")).json()
+    assert version["source"] == source
+    assert version["spec"]["name"] == "团队历史草稿已更新"
+
+    deleted = await bob.delete(f"/api/v1/suite-drafts/{deletable_id}")
+    assert deleted.status_code == 204, deleted.text
+    assert (await bob.get(f"/api/v1/suite-drafts/{deletable_id}")).status_code == 404
+
+    # 有主的个人草稿仍然只允许本人修改、发布和删除。
+    personal = await _create_checklist_draft(
+        client, target_suite_id="personal-draft", content=_checklist_content(name="个人草稿")
+    )
+    assert (await bob.get(f"/api/v1/suite-drafts/{personal['id']}")).status_code == 404
+    personal_update = await bob.put(
+        f"/api/v1/suite-drafts/{personal['id']}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "personal-draft",
+            "base_version": 0,
+            "content": _checklist_content(name="越权修改"),
+        },
+    )
+    assert personal_update.status_code == 404, personal_update.text
+    assert personal_update.json()["code"] == "NOT_FOUND"
+    personal_delete = await bob.delete(f"/api/v1/suite-drafts/{personal['id']}")
+    assert personal_delete.status_code == 404, personal_delete.text
+    personal_publish = await bob.post(
+        f"/api/v1/suite-drafts/{personal['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "personal-draft-publish-01"},
+    )
+    assert personal_publish.status_code == 404, personal_publish.text
+    assert personal_publish.json()["code"] == "NOT_FOUND"
+    assert (await client.get(f"/api/v1/suite-drafts/{personal['id']}")).json()["revision"] == 1

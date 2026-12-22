@@ -1,4 +1,5 @@
 // Action authorization and budget policy. Pure functions only: no I/O, clock or browser.
+import net from "node:net";
 export const STOP_REASONS = Object.freeze({
   GOAL_REACHED: "GOAL_REACHED",
   GOAL_NOT_REACHED: "GOAL_NOT_REACHED",
@@ -8,6 +9,7 @@ export const STOP_REASONS = Object.freeze({
   MODEL_ERROR: "MODEL_ERROR",
   EVIDENCE_SOURCE_UNAVAILABLE: "EVIDENCE_SOURCE_UNAVAILABLE",
   CANCELLED: "CANCELLED",
+  LOGIN_REQUIRED: "LOGIN_REQUIRED",
   EXECUTION_ERROR: "EXECUTION_ERROR",
 });
 
@@ -131,7 +133,42 @@ function pathDenied(policy, url) {
   return matchesPrefix(url.pathname, policy.deniedPaths || []);
 }
 
-export function networkAllowed(policy, raw, method = "GET", { granted = false } = {}) {
+export function loginRequestAllowed(policy, raw, method = "GET") {
+  const login = policy.login;
+  if (!login) return false;
+  const url = parseHttpUrl(raw);
+  if (!url) return false;
+  const origins = login.allowed_origins?.length ? login.allowed_origins : policy.allowedOrigins;
+  if (!origins.includes(url.origin)) return false;
+  if (matchesPrefix(url.pathname, policy.networkDeniedPaths || ["/__admin"])) return false;
+  const normalized = typeof method === "string" && method.trim() !== "" ? method.toUpperCase() : null;
+  if (!normalized) return false;
+  if (SAFE_NETWORK_METHODS.has(normalized)) return true;
+  return (login.allowed_requests || []).some(
+    (rule) => rule.method === normalized && loginPathMatches(url.pathname, [rule.path]),
+  );
+}
+
+function loginPathMatches(pathname, rules) {
+  for (const rule of rules || []) {
+    if (rule === pathname) return true;
+    if (rule.endsWith("/*") && (pathname === rule.slice(0, -2) || pathname.startsWith(rule.slice(0, -1)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function loginPathAllowed(policy, pathname) {
+  return loginPathMatches(pathname, policy.login?.page_paths || []);
+}
+
+export function networkAllowed(
+  policy,
+  raw,
+  method = "GET",
+  { granted = false, login = false } = {},
+) {
   const url = parseHttpUrl(raw);
   if (!url) return false;
   if (!policy.allowedOrigins.includes(url.origin)) return false;
@@ -139,7 +176,8 @@ export function networkAllowed(policy, raw, method = "GET", { granted = false } 
   const normalized = typeof method === "string" && method.trim() !== "" ? method.toUpperCase() : null;
   if (!normalized) return false;
   if (SAFE_NETWORK_METHODS.has(normalized)) return true;
-  if (granted === true) return true;
+  if (login === true && loginRequestAllowed(policy, raw, normalized)) return true;
+  if (granted === true && login !== true) return true;
   const rules = policy.networkWriteRules || [];
   return rules.some((rule) => rule.method === normalized && rule.path === url.pathname);
 }
@@ -216,4 +254,455 @@ export function authorizeAction(policy, usage, action) {
     return { allowed: true };
   }
   return denied("INVALID_ACTION", `未知动作类型: ${action.type}`);
+}
+
+const HOSTED_POLICY_KEYS = new Set([
+  "entry_url",
+  "entryUrl",
+  "allowed_origins",
+  "allowedOrigins",
+  "dependency_origins",
+  "dependencyOrigins",
+  "denied_paths",
+  "deniedPaths",
+  "capture",
+  "login",
+]);
+
+function normalizeSelectorList(raw, label, maxItems = 20) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > maxItems) {
+    throw new Error(`${label} 必须是不超过 ${maxItems} 项的数组`);
+  }
+  return raw.map((item) => {
+    if (
+      typeof item !== "string" ||
+      item.trim().length === 0 ||
+      item.length > 300 ||
+      hasControlChars(item)
+    ) {
+      throw new Error(`${label} 包含无效的 CSS 选择器`);
+    }
+    return item.trim();
+  });
+}
+
+function normalizeCapturePolicy(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("采集范围配置必须是对象");
+  }
+  const keys = new Set([
+    "region",
+    "mask_selectors",
+    "maskSelectors",
+    "sensitive_page_selectors",
+    "sensitivePageSelectors",
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!keys.has(key)) throw new Error(`采集范围配置包含未知字段: ${key}`);
+  }
+  const region = raw.region;
+  if (
+    typeof region !== "string" ||
+    region.trim().length === 0 ||
+    region.length > 300 ||
+    hasControlChars(region)
+  ) {
+    throw new Error("采集范围配置必须包含有效的可采集区域选择器");
+  }
+  return {
+    region: region.trim(),
+    mask_selectors: normalizeSelectorList(raw.mask_selectors ?? raw.maskSelectors, "mask_selectors"),
+    sensitive_page_selectors: normalizeSelectorList(
+      raw.sensitive_page_selectors ?? raw.sensitivePageSelectors,
+      "sensitive_page_selectors",
+    ),
+  };
+}
+
+export const HOSTED_ROLES = new Set(["button", "link", "summary", "checkbox", "radio", "tab", "menuitem"]);
+export const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+function normalizeOriginList(raw, label) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error(`${label} 必须是数组`);
+  return raw.map((origin) => {
+    if (typeof origin !== "string") throw new Error(`${label} 必须是字符串`);
+    return normalizeOrigin(origin);
+  });
+}
+
+function normalizePathList(raw, fallback) {
+  if (raw === undefined) return [...fallback];
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string" || !item.startsWith("/"))) {
+    throw new Error("denied_paths 必须是以 / 开头的路径数组");
+  }
+  return [...raw];
+}
+
+const LOGIN_POLICY_KEYS = new Set([
+  "page_paths",
+  "pagePaths",
+  "page_selectors",
+  "pageSelectors",
+  "allowed_origins",
+  "allowedOrigins",
+  "allowed_requests",
+  "allowedRequests",
+  "identity",
+]);
+
+function normalizeLoginPathList(raw, label, fallback = []) {
+  if (raw === undefined || raw === null) return [...fallback];
+  if (!Array.isArray(raw) || raw.length > 20) {
+    throw new Error(`${label} 必须是不超过 20 项的数组`);
+  }
+  return raw.map((item) => {
+    if (
+      typeof item !== "string" ||
+      !item.startsWith("/") ||
+      item.length > 2048 ||
+      item.includes("\\") ||
+      hasControlChars(item)
+    ) {
+      throw new Error(`${label} 包含无效路径`);
+    }
+    if (item !== "/*" && !item.endsWith("/*") && item.includes("*")) {
+      throw new Error(`${label} 路径只支持精确路径或 /* 前缀`);
+    }
+    return item;
+  });
+}
+
+function normalizeLoginRequests(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > 20) {
+    throw new Error("登录允许请求必须是不超过 20 项的数组");
+  }
+  return raw.map((rule) => {
+    if (
+      !rule ||
+      typeof rule !== "object" ||
+      Array.isArray(rule) ||
+      Object.keys(rule).sort().join(",") !== "method,path"
+    ) {
+      throw new Error("登录允许请求项必须包含 method 与 path");
+    }
+    if (typeof rule.method !== "string" || !/^[A-Za-z]{1,10}$/.test(rule.method)) {
+      throw new Error("登录允许请求的方法无效");
+    }
+    const method = rule.method.toUpperCase();
+    if (typeof rule.path !== "string" || !rule.path.startsWith("/") || rule.path.length > 2048) {
+      throw new Error("登录允许请求的路径无效");
+    }
+    if (hasControlChars(rule.path) || rule.path.includes("\\")) {
+      throw new Error("登录允许请求的路径无效");
+    }
+    return { method, path: rule.path };
+  });
+}
+
+function normalizeLoginIdentity(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("登录身份核验配置必须是对象");
+  }
+  const allowed = new Set([
+    "account_selector",
+    "accountSelector",
+    "account",
+    "workspace_selector",
+    "workspaceSelector",
+    "workspace",
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new Error(`登录身份核验配置包含未知字段: ${key}`);
+  }
+  const selector = (value, label) => {
+    if (
+      typeof value !== "string" ||
+      value.trim().length === 0 ||
+      value.length > 300 ||
+      hasControlChars(value)
+    ) {
+      throw new Error(`${label} 必须是有效的 CSS 选择器`);
+    }
+    return value.trim();
+  };
+  const text = (value, label, max) => {
+    if (typeof value !== "string" || value.trim().length === 0 || value.length > max) {
+      throw new Error(`${label} 无效`);
+    }
+    return value.trim();
+  };
+  const accountSelector = selector(
+    raw.account_selector ?? raw.accountSelector,
+    "account_selector",
+  );
+  const account = text(raw.account, "account", 200);
+  const workspaceSelectorRaw = raw.workspace_selector ?? raw.workspaceSelector;
+  const hasWorkspace = workspaceSelectorRaw !== undefined || raw.workspace !== undefined;
+  if (!hasWorkspace) {
+    return { account_selector: accountSelector, account, workspace_selector: null, workspace: null };
+  }
+  return {
+    account_selector: accountSelector,
+    account,
+    workspace_selector: selector(workspaceSelectorRaw, "workspace_selector"),
+    workspace: text(raw.workspace, "workspace", 200),
+  };
+}
+
+function normalizeLoginPolicy(raw, allowedOrigins) {
+  if (raw === undefined || raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("登录策略必须是对象");
+  }
+  for (const key of Object.keys(raw)) {
+    if (!LOGIN_POLICY_KEYS.has(key)) throw new Error(`登录策略包含未知字段: ${key}`);
+  }
+  const pagePaths = normalizeLoginPathList(raw.page_paths ?? raw.pagePaths, "page_paths");
+  const pageSelectors = normalizeSelectorList(
+    raw.page_selectors ?? raw.pageSelectors,
+    "page_selectors",
+  );
+  if (pagePaths.length === 0 && pageSelectors.length === 0) {
+    throw new Error("登录策略必须配置登录页路径或页面选择器");
+  }
+  const allowedRaw = normalizeOriginList(
+    raw.allowed_origins ?? raw.allowedOrigins,
+    "allowed_origins",
+  );
+  const loginOrigins = Array.from(new Set(allowedRaw.length > 0 ? allowedRaw : allowedOrigins));
+  for (const origin of loginOrigins) {
+    if (!allowedOrigins.includes(origin)) {
+      throw new Error("登录策略来源必须在站点授权来源内");
+    }
+  }
+  return {
+    page_paths: pagePaths,
+    page_selectors: pageSelectors,
+    allowed_origins: loginOrigins,
+    allowed_requests: normalizeLoginRequests(raw.allowed_requests ?? raw.allowedRequests),
+    identity: normalizeLoginIdentity(raw.identity),
+  };
+}
+
+export const LOGIN_KEYS = new Set([
+  "Enter",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "Space",
+]);
+
+export function validateLoginInput(input, viewport) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { ok: false, detail: "输入格式无效" };
+  }
+  const width = viewport?.width;
+  const height = viewport?.height;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return { ok: false, detail: "视口无效" };
+  }
+  const keys = Object.keys(input).sort();
+  const validPoint = (x, y) =>
+    Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < width && y < height;
+  if (input.kind === "click") {
+    if (keys.join(",") !== "kind,x,y" || !validPoint(input.x, input.y)) {
+      return { ok: false, detail: "点击坐标无效" };
+    }
+    return { ok: true, input: { kind: "click", x: input.x, y: input.y } };
+  }
+  if (input.kind === "scroll") {
+    if (
+      keys.join(",") !== "delta_y,kind,x,y" ||
+      !validPoint(input.x, input.y) ||
+      !Number.isInteger(input.delta_y) ||
+      Math.abs(input.delta_y) > 4000
+    ) {
+      return { ok: false, detail: "滚动输入无效" };
+    }
+    return {
+      ok: true,
+      input: { kind: "scroll", x: input.x, y: input.y, delta_y: input.delta_y },
+    };
+  }
+  if (input.kind === "key") {
+    if (keys.join(",") !== "key,kind" || typeof input.key !== "string") {
+      return { ok: false, detail: "按键输入无效" };
+    }
+    if (LOGIN_KEYS.has(input.key)) {
+      return { ok: true, input: { kind: "key", key: input.key } };
+    }
+    if (input.key.length === 1 && !hasControlChars(input.key)) {
+      return { ok: true, input: { kind: "key", key: input.key } };
+    }
+    return { ok: false, detail: "按键不受支持" };
+  }
+  if (input.kind === "text") {
+    if (keys.join(",") !== "kind,text" || typeof input.text !== "string") {
+      return { ok: false, detail: "文字输入无效" };
+    }
+    if (input.text.length === 0 || input.text.length > 256 || hasControlChars(input.text)) {
+      return { ok: false, detail: "文字输入无效" };
+    }
+    return { ok: true, input: { kind: "text", text: input.text } };
+  }
+  return { ok: false, detail: "输入类型不受支持" };
+}
+
+export function normalizeHostedPolicy(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("授权站点策略必须是对象");
+  }
+  for (const key of Object.keys(raw)) {
+    if (!HOSTED_POLICY_KEYS.has(key)) throw new Error(`授权站点策略包含未知字段: ${key}`);
+  }
+  const entryRaw = raw.entry_url ?? raw.entryUrl;
+  if (typeof entryRaw !== "string" || entryRaw.trim() === "") {
+    throw new Error("授权站点缺少入口地址");
+  }
+  const entry = parseHttpUrl(entryRaw);
+  if (!entry) throw new Error("站点入口必须是有效的 http/https 授权地址");
+  const entryOrigin = entry.origin;
+  const hasAllowed = raw.allowed_origins !== undefined || raw.allowedOrigins !== undefined;
+  const allowedRaw = normalizeOriginList(
+    raw.allowed_origins ?? raw.allowedOrigins,
+    "allowed_origins",
+  );
+  if (hasAllowed && !allowedRaw.includes(entryOrigin)) {
+    throw new Error("站点策略 allowed_origins 必须包含入口来源");
+  }
+  const dependency = normalizeOriginList(
+    raw.dependency_origins ?? raw.dependencyOrigins,
+    "dependency_origins",
+  );
+  const allowedOrigins = Array.from(new Set([entryOrigin, ...allowedRaw, ...dependency]));
+  const deniedPaths = normalizePathList(raw.denied_paths ?? raw.deniedPaths, ["/__admin", "/api/"]);
+  const capture = normalizeCapturePolicy(raw.capture);
+  const login = normalizeLoginPolicy(raw.login, allowedOrigins);
+  return {
+    entryUrl: entry.href,
+    entryOrigin,
+    entryPath: entry.pathname || "/",
+    allowedOrigins,
+    dependencyOrigins: Array.from(new Set(dependency)),
+    deniedPaths,
+    networkDeniedPaths: ["/__admin"],
+    networkWriteRules: [],
+    capture,
+    login,
+    budget: { maxSteps: 1000, maxModelCalls: 0, maxDurationMs: 24 * 60 * 60 * 1000 },
+  };
+}
+
+function invalidAction(detail) {
+  return { ok: false, code: "INVALID_ACTION", detail };
+}
+
+function hasControlChars(value) {
+  return /[\u0000-\u001f\u007f]/.test(value);
+}
+
+export function validateHostedTarget(target) {
+  if (!target || typeof target !== "object" || Array.isArray(target)) {
+    return { ok: false, detail: "动作目标必须是对象" };
+  }
+  const keys = Object.keys(target).sort();
+  if (keys.length === 1 && keys[0] === "testid") {
+    if (typeof target.testid !== "string" || !TESTID_PATTERN.test(target.testid)) {
+      return { ok: false, detail: "目标测试标识无效" };
+    }
+    return { ok: true, target: { testid: target.testid } };
+  }
+  if (keys.length === 2 && keys[0] === "name" && keys[1] === "role") {
+    if (typeof target.role !== "string" || !HOSTED_ROLES.has(target.role)) {
+      return { ok: false, detail: "目标控件角色不受支持" };
+    }
+    if (
+      typeof target.name !== "string" ||
+      target.name.trim().length === 0 ||
+      target.name.length > 120 ||
+      hasControlChars(target.name)
+    ) {
+      return { ok: false, detail: "目标控件名称无效" };
+    }
+    return { ok: true, target: { role: target.role, name: target.name } };
+  }
+  return { ok: false, detail: "目标必须是测试标识或角色加名称" };
+}
+
+export function validateHostedAction(action) {
+  if (!action || typeof action !== "object" || Array.isArray(action)) {
+    return invalidAction("动作必须是对象");
+  }
+  if (typeof action.type !== "string") return invalidAction("缺少动作类型");
+  if (action.type === "open") {
+    const keys = Object.keys(action);
+    if (keys.length !== 2 || !keys.includes("path")) {
+      return invalidAction("打开动作只接受 path");
+    }
+    const path = action.path;
+    if (
+      typeof path !== "string" ||
+      path.length === 0 ||
+      path.length > 2048 ||
+      !path.startsWith("/") ||
+      path.startsWith("//") ||
+      path.includes("\\") ||
+      hasControlChars(path)
+    ) {
+      return invalidAction("打开路径必须是站内绝对路径");
+    }
+    return { ok: true, action: { type: "open", path } };
+  }
+  if (action.type === "click" || action.type === "read") {
+    const keys = Object.keys(action).sort();
+    if (keys.length !== 2 || keys[0] !== "target" || keys[1] !== "type") {
+      return invalidAction(`${action.type} 动作只接受 type 与 target`);
+    }
+    const checked = validateHostedTarget(action.target);
+    if (!checked.ok) return invalidAction(checked.detail);
+    return { ok: true, action: { type: action.type, target: checked.target } };
+  }
+  return invalidAction(`托管模式不接受动作类型: ${action.type}`);
+}
+
+export function resolvedAddressAllowed(address) {
+  if (typeof address !== "string" || address.length === 0) return false;
+  const cleaned = address.split("%")[0].toLowerCase();
+  const family = net.isIP(cleaned);
+  if (family === 4) {
+    const parts = cleaned.split(".").map(Number);
+    const [a, b] = parts;
+    if (a === 0) return false;
+    if (a === 169 && b === 254) return false;
+    if (a >= 224) return false;
+    return true;
+  }
+  if (family === 6) {
+    if (cleaned.startsWith("::ffff:")) {
+      const mapped = cleaned.slice("::ffff:".length);
+      if (net.isIP(mapped) === 4) return resolvedAddressAllowed(mapped);
+    }
+    if (cleaned === "::") return false;
+    if (cleaned.startsWith("fe80:") || cleaned.startsWith("fe80")) return false;
+    if (cleaned.startsWith("fec0:") || cleaned.startsWith("fec0")) return false;
+    if (cleaned.startsWith("ff")) return false;
+    return true;
+  }
+  return false;
 }

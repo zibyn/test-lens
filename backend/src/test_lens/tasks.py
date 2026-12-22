@@ -49,3 +49,14 @@ async def execute_run(run_id: str) -> None:
         wake_supervisor()
         return
     await drain_run(run_id)
+
+
+@broker.task
+async def execute_exploration(request_id: str) -> None:
+    """Wake-up hint for hosted exploration; durable leases remain authoritative."""
+    if supervisor_running():
+        wake_supervisor()
+        return
+    from test_lens.exploration.runner import drain_exploration
+
+    await drain_exploration(request_id)

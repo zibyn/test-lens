@@ -1,0 +1,654 @@
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+from httpx import AsyncClient
+
+from test_lens.config import settings
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+
+def _cli_env() -> dict[str, str]:
+    return {
+        **os.environ,
+        "DATABASE_URL": settings.database_url,
+        "REDIS_URL": settings.redis_url,
+    }
+
+
+def _write_password_file(tmp_path: Path, password: str) -> Path:
+    path = tmp_path / f"{password}.pw"
+    path.write_text(password + "\n", encoding="utf-8")
+    path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    return path
+
+
+def run_admin_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "test_lens.identity.cli", *args],
+        cwd=BACKEND_DIR,
+        env=_cli_env(),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def create_user(tmp_path: Path, username: str, password: str, user_id: str | None = None) -> str:
+    password_file = _write_password_file(tmp_path, password)
+    args = ["create-user", "--username", username, "--password-file", str(password_file)]
+    if user_id is not None:
+        args.extend(["--id", user_id])
+    result = run_admin_cli(*args)
+    assert result.returncode == 0, result.stderr or result.stdout
+    match = re.search(r"usr_[A-Za-z0-9_]+", result.stdout)
+    assert match, result.stdout
+    return match.group(0)
+
+
+def cookie_value(response) -> str:
+    header = response.headers.get("set-cookie", "")
+    return header.split(";", 1)[0]
+
+
+def cookie_name(response) -> str:
+    return cookie_value(response).split("=", 1)[0]
+
+
+async def test_session_revocation(anonymous_client: AsyncClient, tmp_path: Path) -> None:
+    user_id = create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
+
+    login = await anonymous_client.post(
+        "/api/v1/session", json={"username": "alice", "password": "alice-password-1"}
+    )
+    assert login.status_code == 200, login.text
+    assert login.json()["user"] == {"id": user_id, "username": "alice"}
+    cookie = cookie_value(login)
+    set_cookie = login.headers["set-cookie"].lower()
+    assert "httponly" in set_cookie
+    assert "samesite=lax" in set_cookie
+    assert "secure" in set_cookie
+
+    current = await anonymous_client.get("/api/v1/session", headers={"Cookie": cookie})
+    assert current.status_code == 200, current.text
+    assert current.json()["user"]["id"] == user_id
+    csrf = login.json()["csrf_token"]
+    saved = await anonymous_client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": "https://example.org/systems",
+            "goal": "重新登录后找回",
+            "authorized_origins": ["https://example.org"],
+            "budget": {"max_steps": 2, "max_model_calls": 1, "max_duration_ms": 10_000},
+        },
+        headers={
+            "Cookie": cookie,
+            "X-CSRF-Token": csrf,
+            "Idempotency-Key": "session-owner-request-1",
+        },
+    )
+    assert saved.status_code == 201, saved.text
+
+    deleted = await anonymous_client.delete(
+        "/api/v1/session",
+        headers={"Cookie": cookie},
+    )
+    assert deleted.status_code == 204, deleted.text
+    old = await anonymous_client.get("/api/v1/session", headers={"Cookie": cookie})
+    assert old.status_code == 401, old.text
+    assert old.json()["code"] == "UNAUTHENTICATED"
+
+    # 禁用账号后旧会话失效，且不能再次登录。
+    second = await anonymous_client.post(
+        "/api/v1/session", json={"username": "alice", "password": "alice-password-1"}
+    )
+    assert second.status_code == 200, second.text
+    second_cookie = cookie_value(second)
+    recovered = await anonymous_client.get(
+        "/api/v1/exploration-requests", headers={"Cookie": second_cookie}
+    )
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["total"] == 1
+    disabled = run_admin_cli("disable-user", "--username", "alice")
+    assert disabled.returncode == 0, disabled.stderr or disabled.stdout
+    blocked = await anonymous_client.get("/api/v1/session", headers={"Cookie": second_cookie})
+    assert blocked.status_code == 401, blocked.text
+    denied_login = await anonymous_client.post(
+        "/api/v1/session", json={"username": "alice", "password": "alice-password-2"}
+    )
+    assert denied_login.status_code == 401, denied_login.text
+
+    # 重置密码后旧会话失效，旧密码不能登录，新密码可以。
+    bob_id = create_user(tmp_path, "bob", "bob-password-1", "usr_bob")
+    bob_login = await anonymous_client.post(
+        "/api/v1/session", json={"username": "bob", "password": "bob-password-1"}
+    )
+    assert bob_login.status_code == 200, bob_login.text
+    bob_cookie = cookie_value(bob_login)
+    assert bob_login.json()["user"]["id"] == bob_id
+    new_password_file = _write_password_file(tmp_path, "bob-password-2")
+    reset = run_admin_cli(
+        "reset-password", "--username", "bob", "--password-file", str(new_password_file)
+    )
+    assert reset.returncode == 0, reset.stderr or reset.stdout
+    stale = await anonymous_client.get("/api/v1/session", headers={"Cookie": bob_cookie})
+    assert stale.status_code == 401, stale.text
+    old_password = await anonymous_client.post(
+        "/api/v1/session", json={"username": "bob", "password": "bob-password-1"}
+    )
+    assert old_password.status_code == 401, old_password.text
+    new_password = await anonymous_client.post(
+        "/api/v1/session", json={"username": "bob", "password": "bob-password-2"}
+    )
+    assert new_password.status_code == 200, new_password.text
+    assert cookie_name(new_password).startswith("test_lens_session")
+
+    # 失败提示不区分账号是否存在，重复失败会被限制。
+    unknown = await anonymous_client.post(
+        "/api/v1/session", json={"username": "nobody", "password": "wrong"}
+    )
+    wrong = await anonymous_client.post(
+        "/api/v1/session", json={"username": "bob", "password": "wrong"}
+    )
+    assert unknown.status_code == wrong.status_code == 401
+    assert unknown.json()["message"] == wrong.json()["message"]
+    for _ in range(5):
+        await anonymous_client.post(
+            "/api/v1/session", json={"username": "nobody", "password": "wrong"}
+        )
+    limited = await anonymous_client.post(
+        "/api/v1/session", json={"username": "nobody", "password": "wrong"}
+    )
+    assert limited.status_code == 429, limited.text
+
+
+async def _login(factory, username: str, password: str) -> AsyncClient:
+    http = factory()
+    response = await http.post("/api/v1/session", json={"username": username, "password": password})
+    assert response.status_code == 200, response.text
+    http.headers["X-CSRF-Token"] = response.json()["csrf_token"]
+    return http
+
+
+async def test_target_membership(
+    anonymous_client: AsyncClient, client_factory, tmp_path: Path, monkeypatch
+) -> None:
+    alice_id = create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
+    bob_id = create_user(tmp_path, "bob", "bob-password-1", "usr_bob")
+    targets = [
+        {
+            "id": "site-a",
+            "name": "站点甲",
+            "allowed_users": [alice_id],
+            "entry_url": "http://127.0.0.1:4999/app/",
+            "allowed_origins": ["http://127.0.0.1:4999"],
+            "dependency_origins": ["http://127.0.0.1:4998"],
+            "login_mode": "none",
+        },
+        {
+            "id": "site-b",
+            "name": "站点乙",
+            "allowed_users": [bob_id],
+            "entry_url": "https://bob.example/",
+            "login_mode": "manual",
+        },
+    ]
+    monkeypatch.setattr(settings, "browser_targets", json.dumps(targets))
+
+    alice = await _login(client_factory, "alice", "alice-password-1")
+    bob = await _login(client_factory, "bob", "bob-password-1")
+
+    listed = await alice.get("/api/v1/browser-targets")
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {
+        "items": [
+            {
+                "id": "site-a",
+                "name": "站点甲",
+                "entry_url": "http://127.0.0.1:4999/app/",
+                "login_mode": "none",
+            }
+        ],
+        "total": 1,
+    }
+    assert "4998" not in listed.text
+    assert alice_id not in listed.text
+    bob_listed = await bob.get("/api/v1/browser-targets")
+    assert [item["id"] for item in bob_listed.json()["items"]] == ["site-b"]
+    assert bob_listed.json()["items"][0]["login_mode"] == "manual"
+
+    body = {
+        "url": "https://bob.example/private",
+        "goal": "查看站点乙",
+        "authorized_origins": ["https://bob.example"],
+        "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 30_000},
+    }
+    wrong_target = await alice.post(
+        "/api/v1/exploration-requests",
+        json={**body, "target_id": "site-b"},
+        headers={"Idempotency-Key": "target-membership-001"},
+    )
+    assert wrong_target.status_code == 403, wrong_target.text
+    assert wrong_target.json()["code"] == "TARGET_NOT_AUTHORIZED"
+
+    wrong_url = await alice.post(
+        "/api/v1/exploration-requests",
+        json=body,
+        headers={"Idempotency-Key": "target-membership-002"},
+    )
+    assert wrong_url.status_code == 403, wrong_url.text
+    assert wrong_url.json()["code"] == "TARGET_NOT_AUTHORIZED"
+
+    outside_entry = await alice.post(
+        "/api/v1/exploration-requests",
+        json={
+            **body,
+            "url": "http://127.0.0.1:4999/other",
+            "authorized_origins": ["http://127.0.0.1:4999"],
+            "target_id": "site-a",
+        },
+        headers={"Idempotency-Key": "target-membership-003"},
+    )
+    assert outside_entry.status_code == 403, outside_entry.text
+
+    broadened = await alice.post(
+        "/api/v1/exploration-requests",
+        json={
+            **body,
+            "url": "http://127.0.0.1:4999/app/visible",
+            "authorized_origins": ["http://127.0.0.1:4999", "https://evil.example"],
+            "target_id": "site-a",
+        },
+        headers={"Idempotency-Key": "target-membership-004"},
+    )
+    assert broadened.status_code == 403, broadened.text
+
+    valid = await alice.post(
+        "/api/v1/exploration-requests",
+        json={
+            **body,
+            "url": "http://127.0.0.1:4999/app/visible?tab=1",
+            "authorized_origins": ["http://127.0.0.1:4999"],
+            "target_id": "site-a",
+        },
+        headers={"Idempotency-Key": "target-membership-005"},
+    )
+    assert valid.status_code == 201, valid.text
+    assert valid.json()["target_id"] == "site-a"
+    inferred = await alice.post(
+        "/api/v1/exploration-requests",
+        json={
+            **body,
+            "url": "http://127.0.0.1:4999/app/visible",
+            "authorized_origins": ["http://127.0.0.1:4999"],
+        },
+        headers={"Idempotency-Key": "target-membership-006"},
+    )
+    assert inferred.status_code == 201, inferred.text
+    assert inferred.json()["target_id"] == "site-a"
+
+    # 撤销站点授权后，后续请求和站点列表都不再放行。
+    revoked_targets = [
+        {**targets[0], "allowed_users": [bob_id]},
+        targets[1],
+    ]
+    monkeypatch.setattr(settings, "browser_targets", json.dumps(revoked_targets))
+    assert (await alice.get("/api/v1/browser-targets")).json()["total"] == 0
+    revoked = await alice.post(
+        "/api/v1/exploration-requests",
+        json={
+            **body,
+            "url": "http://127.0.0.1:4999/app/visible",
+            "authorized_origins": ["http://127.0.0.1:4999"],
+            "target_id": "site-a",
+        },
+        headers={"Idempotency-Key": "target-membership-007"},
+    )
+    assert revoked.status_code == 403, revoked.text
+
+
+REQUEST_BODY = {
+    "url": "https://example.org/systems",
+    "goal": "找到系统列表入口",
+    "authorized_origins": ["https://example.org"],
+    "budget": {"max_steps": 6, "max_model_calls": 4, "max_duration_ms": 60_000},
+}
+
+
+def _exploration_body(request: dict, note: str = "步骤") -> dict:
+    return {
+        "url": request["url"],
+        "goal": request["goal"],
+        "stop_reason": "GOAL_REACHED",
+        "steps": [
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "systems",
+                "observed_at_ms": 1760000001000,
+                "facts": {"action": "open", "note": note},
+                "attachment_ref": None,
+                "missing_reason": None,
+            }
+        ],
+        "missing_evidence": [],
+    }
+
+
+async def test_request_owner_isolation(
+    anonymous_client: AsyncClient, client_factory, tmp_path: Path
+) -> None:
+    create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
+    create_user(tmp_path, "bob", "bob-password-1", "usr_bob")
+    alice = await _login(client_factory, "alice", "alice-password-1")
+    bob = await _login(client_factory, "bob", "bob-password-1")
+
+    created = await alice.post(
+        "/api/v1/exploration-requests",
+        json=REQUEST_BODY,
+        headers={"Idempotency-Key": "owner-request-key-1"},
+    )
+    assert created.status_code == 201, created.text
+    request = created.json()
+
+    linked_body = {**_exploration_body(request), "exploration_request_id": request["id"]}
+    exploration_res = await alice.post(
+        "/api/v1/explorations",
+        json=linked_body,
+        headers={"Idempotency-Key": "owner-exploration-key-1"},
+    )
+    assert exploration_res.status_code == 201, exploration_res.text
+    exploration = exploration_res.json()
+    review = await alice.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对页面标题"},
+        headers={"Idempotency-Key": "owner-review-key-1"},
+    )
+    assert review.status_code == 201, review.text
+    review_data = review.json()
+    source = {"exploration_id": exploration["id"], "review_id": review_data["id"]}
+    draft_content = {
+        "suiteId": "owner-draft",
+        "name": "",
+        "goal": "",
+        "caseId": "",
+        "caseName": "",
+        "binding": "",
+        "rows": [],
+        "sources": [],
+        "checks": [],
+    }
+    draft = await alice.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "owner-draft",
+            "base_version": 0,
+            "source": source,
+            "content": draft_content,
+        },
+    )
+    assert draft.status_code == 201, draft.text
+    draft_id = draft.json()["id"]
+
+    unlinked_body = _exploration_body(request, "独立结果")
+    unlinked = await alice.post(
+        "/api/v1/explorations",
+        json=unlinked_body,
+        headers={"Idempotency-Key": "owner-unlinked-key-1"},
+    )
+    assert unlinked.status_code == 201, unlinked.text
+    unlinked_id = unlinked.json()["id"]
+
+    # 本人可以读取与复核自己的资源。
+    assert (await alice.get(f"/api/v1/exploration-requests/{request['id']}")).status_code == 200
+    assert (await alice.get(f"/api/v1/explorations/{exploration['id']}")).status_code == 200
+    assert (await alice.get(f"/api/v1/suite-drafts/{draft_id}")).status_code == 200
+    alice_requests = (await alice.get("/api/v1/exploration-requests")).json()
+    assert alice_requests["total"] == 1
+    alice_explorations = (await alice.get("/api/v1/explorations")).json()
+    assert alice_explorations["total"] == 2
+    assert (await alice.get("/api/v1/suite-drafts")).json()["total"] == 1
+
+    # 跨账号使用相同幂等键不会读到他人结果。
+    same_key_request = await bob.post(
+        "/api/v1/exploration-requests",
+        json=REQUEST_BODY,
+        headers={"Idempotency-Key": "owner-request-key-1"},
+    )
+    assert same_key_request.status_code == 409, same_key_request.text
+    assert same_key_request.json()["code"] == "IDEMPOTENCY_CONFLICT"
+    assert request["id"] not in same_key_request.text
+    same_key_exploration = await bob.post(
+        "/api/v1/explorations",
+        json=unlinked_body,
+        headers={"Idempotency-Key": "owner-unlinked-key-1"},
+    )
+    assert same_key_exploration.status_code == 409, same_key_exploration.text
+    assert unlinked_id not in same_key_exploration.text
+
+    # 详情、列表、结果关联、复核和草稿来源都拒绝跨账号访问。
+    assert (await bob.get(f"/api/v1/exploration-requests/{request['id']}")).status_code == 404
+    assert (await bob.get("/api/v1/exploration-requests")).json()["total"] == 0
+    assert (await bob.get(f"/api/v1/explorations/{exploration['id']}")).status_code == 404
+    assert (await bob.get("/api/v1/explorations")).json()["total"] == 0
+    hijack_exploration = await bob.post(
+        "/api/v1/explorations",
+        json={**_exploration_body(request), "exploration_request_id": request["id"]},
+        headers={"Idempotency-Key": "owner-exploration-key-2"},
+    )
+    assert hijack_exploration.status_code == 404, hijack_exploration.text
+    hijack_review = await bob.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "REJECTED", "reason": "越权复核"},
+        headers={"Idempotency-Key": "owner-review-key-2"},
+    )
+    assert hijack_review.status_code == 404, hijack_review.text
+    hijack_draft = await bob.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "owner-draft",
+            "base_version": 0,
+            "source": source,
+            "content": draft_content,
+        },
+    )
+    assert hijack_draft.status_code == 422, hijack_draft.text
+    assert hijack_draft.json()["code"] == "INVALID_REFERENCE"
+    assert (await bob.get(f"/api/v1/suite-drafts/{draft_id}")).status_code == 404
+    assert (await bob.get("/api/v1/suite-drafts")).json()["total"] == 0
+
+    # 旧的无主历史在团队范围内可读，但不能借复核接管。
+    await anonymous_client.get("/api/health")
+    from sqlalchemy import text
+
+    from test_lens.shared.db import engine
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO explorations (id, url, goal, stop_reason, steps, missing_evidence, "
+                "created_ms) VALUES (:id, :url, :goal, :stop, CAST(:steps AS jsonb), "
+                "CAST(:missing AS jsonb), :created_ms)"
+            ),
+            {
+                "id": "exp_legacy001",
+                "url": request["url"],
+                "goal": request["goal"],
+                "stop": "GOAL_REACHED",
+                "steps": json.dumps(_exploration_body(request)["steps"], ensure_ascii=False),
+                "missing": "[]",
+                "created_ms": 1760000000000,
+            },
+        )
+    assert (await alice.get("/api/v1/explorations/exp_legacy001")).status_code == 200
+    assert (await bob.get("/api/v1/explorations/exp_legacy001")).status_code == 200
+    assert (await bob.get("/api/v1/explorations")).json()["total"] == 1
+    legacy_review = await bob.post(
+        "/api/v1/explorations/exp_legacy001/reviews",
+        json={"decision": "NEEDS_EVIDENCE", "reason": "补充证据"},
+        headers={"Idempotency-Key": "legacy-review-key-1"},
+    )
+    assert legacy_review.status_code == 404, legacy_review.text
+
+    # 旧团队目录对已登录团队成员可读。
+    created_system = await alice.post(
+        "/api/v1/systems",
+        json={"id": "team-system", "name": "团队系统", "description": ""},
+    )
+    assert created_system.status_code == 201, created_system.text
+    assert (await bob.get("/api/v1/systems/team-system")).status_code == 200
+    assert (await bob.get("/api/v1/systems")).json()["total"] == 1
+
+
+async def test_identity_boundaries(
+    anonymous_client: AsyncClient, client_factory, tmp_path: Path, monkeypatch
+) -> None:
+    create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
+
+    # 存活检查保持公开；受保护接口拒绝匿名访问且不泄露内部细节。
+    assert (await anonymous_client.get("/api/health")).status_code == 200
+    anonymous = await anonymous_client.get("/api/v1/systems")
+    assert anonymous.status_code == 401, anonymous.text
+    assert anonymous.json()["code"] == "UNAUTHENTICATED"
+    anonymous_targets = await anonymous_client.get("/api/v1/browser-targets")
+    assert anonymous_targets.status_code == 401, anonymous_targets.text
+
+    # Cookie 会话的修改请求必须来自允许来源并携带防伪令牌。
+    web = await _login(client_factory, "alice", "alice-password-1")
+    csrf = web.headers["X-CSRF-Token"]
+    body = {
+        "url": "https://example.org/systems",
+        "goal": "核对",
+        "authorized_origins": ["https://example.org"],
+        "budget": {"max_steps": 2, "max_model_calls": 1, "max_duration_ms": 10_000},
+    }
+    no_csrf = await web.post(
+        "/api/v1/exploration-requests",
+        json=body,
+        headers={"Idempotency-Key": "csrf-missing-1", "X-CSRF-Token": ""},
+    )
+    assert no_csrf.status_code == 403, no_csrf.text
+    bad_origin = await web.post(
+        "/api/v1/exploration-requests",
+        json=body,
+        headers={
+            "Idempotency-Key": "csrf-origin-1",
+            "Origin": "https://evil.example",
+            "X-CSRF-Token": csrf,
+        },
+    )
+    assert bad_origin.status_code == 403, bad_origin.text
+    ok = await web.post(
+        "/api/v1/exploration-requests",
+        json=body,
+        headers={"Idempotency-Key": "csrf-valid-1"},
+    )
+    assert ok.status_code == 201, ok.text
+
+    # 项目侧 CLI 使用服务端签发的受限身份，通过 Authorization 头调用。
+    cli = await anonymous_client.post(
+        "/api/v1/session",
+        json={"username": "alice", "password": "alice-password-1", "client": "cli"},
+    )
+    assert cli.status_code == 200, cli.text
+    assert cli.headers.get("set-cookie") is None
+    token = cli.json()["token"]
+    assert token and cli.json()["csrf_token"] is None
+    bearer = await anonymous_client.get(
+        "/api/v1/session", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert bearer.status_code == 200, bearer.text
+    assert bearer.json()["user"] == {"id": "usr_alice", "username": "alice"}
+    cli_post = await anonymous_client.post(
+        "/api/v1/exploration-requests",
+        json=body,
+        headers={"Idempotency-Key": "cli-token-1", "Authorization": f"Bearer {token}"},
+    )
+    assert cli_post.status_code == 201, cli_post.text
+    assert (
+        await anonymous_client.get("/api/v1/session", headers={"Authorization": "Bearer invalid"})
+    ).status_code == 401
+
+    # 会话会过期。
+    monkeypatch.setattr(settings, "session_ttl_ms", 40)
+    expiring = await _login(client_factory, "alice", "alice-password-1")
+    import asyncio
+
+    await asyncio.sleep(0.06)
+    expired = await expiring.get("/api/v1/session")
+    assert expired.status_code == 401, expired.text
+
+    # 密码文件权限过宽时拒绝创建账号。
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        from pathlib import Path
+
+        loose = Path(directory) / "loose.txt"
+        loose.write_text("another-password\n", encoding="utf-8")
+        loose.chmod(0o644)
+        result = run_admin_cli("create-user", "--username", "carol", "--password-file", str(loose))
+        assert result.returncode != 0
+        assert "another-password" not in result.stdout + result.stderr
+
+    # 启用服务端浏览器时必须启用身份校验并配置站点。
+    from test_lens.main import validate_runtime_configuration
+
+    monkeypatch.setattr(settings, "hosted_browser_enabled", True)
+    monkeypatch.setattr(settings, "test_lens_isolated_test_mode", True)
+    import pytest
+
+    with pytest.raises(RuntimeError):
+        validate_runtime_configuration()
+    monkeypatch.setattr(settings, "test_lens_isolated_test_mode", False)
+    monkeypatch.setattr(settings, "browser_targets", "")
+    with pytest.raises(RuntimeError):
+        validate_runtime_configuration()
+    monkeypatch.setattr(
+        settings,
+        "browser_targets",
+        json.dumps(
+            [
+                {
+                    "id": "site-a",
+                    "name": "站点甲",
+                    "allowed_users": ["usr_alice"],
+                    "entry_url": "https://example.org/",
+                }
+            ]
+        ),
+    )
+    validate_runtime_configuration()
+
+
+async def test_cli_token_file(anonymous_client: AsyncClient, tmp_path: Path) -> None:
+    create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
+    token_file = tmp_path / "alice-cli-token"
+    result = run_admin_cli(
+        "issue-cli-token", "--username", "alice", "--output-file", str(token_file)
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    token = token_file.read_text(encoding="utf-8").strip()
+    assert len(token) >= 32
+    assert token not in result.stdout
+    assert token not in result.stderr
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    response = await anonymous_client.get(
+        "/api/v1/session", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["user"]["id"] == "usr_alice"
+
+    loose = tmp_path / "loose-token"
+    loose.write_text("old", encoding="utf-8")
+    loose.chmod(0o644)
+    refused = run_admin_cli("issue-cli-token", "--username", "alice", "--output-file", str(loose))
+    assert refused.returncode != 0
+    assert loose.read_text(encoding="utf-8") == "old"

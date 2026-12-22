@@ -2,33 +2,53 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select, text
-from sqlalchemy.exc import IntegrityError
+import logging
+from typing import Any
 
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+
+from test_lens.execution.heartbeat import worker_online
+from test_lens.exploration.access import (
+    ExplorationAccessError,
+    authorize_execution_target,
+)
 from test_lens.exploration.models import (
+    ExplorationArtifactModel,
+    ExplorationExecutionModel,
     ExplorationModel,
     ExplorationRequestModel,
     ExplorationReviewModel,
 )
 from test_lens.exploration.schemas import (
     Exploration,
+    ExplorationExecution,
+    ExplorationExecutionState,
     ExplorationList,
     ExplorationListItem,
     ExplorationRequest,
     ExplorationRequestList,
     ExplorationRequestResult,
+    ExplorationRequestStatus,
     ExplorationReview,
+    SafeAction,
+    SafeLocator,
     SaveExploration,
     SaveExplorationRequest,
     SaveExplorationReview,
     canonical_http_url,
     http_url_origin,
 )
+from test_lens.identity import service as identity_service
+from test_lens.identity.ownership import require_personal, visible_clause, visible_to
+from test_lens.identity.principal import Principal
 from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.clock import now_ms
-from test_lens.shared.db import async_session_factory
+from test_lens.shared.db import async_session_factory, is_lock_error, set_lock_timeout
 from test_lens.shared.errors import ApiError
 from test_lens.shared.ids import new_id
+
+logger = logging.getLogger(__name__)
 
 
 def _sources(steps: list[dict]) -> list[str]:
@@ -45,8 +65,80 @@ def _missing_count(row: ExplorationModel) -> int:
     return len(notes)
 
 
+def _artifact_response(row: ExplorationArtifactModel) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "step_id": row.step_id,
+        "epoch": row.epoch,
+        "media_type": row.media_type,
+        "sha256": row.sha256,
+        "bytes": row.bytes,
+    }
+
+
+def replay_safe_actions(
+    steps: list[dict[str, Any]], latest_decision: str | None
+) -> list[SafeAction]:
+    """Replayable read-only actions from confirmed exploration steps."""
+    if latest_decision != "CONFIRMED":
+        return []
+    actions: list[SafeAction] = []
+    for step in steps:
+        raw_facts = step.get("facts")
+        facts: dict[str, Any] = raw_facts if isinstance(raw_facts, dict) else {}
+        action = facts.get("action")
+        step_no = step.get("step")
+        if not isinstance(step_no, int) or step_no < 1:
+            continue
+        if action in ("open", "navigate", "click", "read"):
+            pass
+        else:
+            continue
+        if action in ("open", "navigate"):
+            path = facts.get("path")
+            if isinstance(path, str) and path.startswith("/") and "\n" not in path:
+                actions.append(
+                    SafeAction.model_validate(
+                        {"step": step_no, "action": "open", "path": path, "locator": None}
+                    )
+                )
+            continue
+        locator = facts.get("locator")
+        if not isinstance(locator, dict):
+            continue
+        try:
+            parsed_locator = SafeLocator.model_validate(
+                {
+                    "role": locator.get("role"),
+                    "name": locator.get("name"),
+                    "testid": locator.get("testid"),
+                }
+            )
+        except ValueError:
+            continue
+        has_testid = bool(parsed_locator.testid)
+        has_role = bool(parsed_locator.role and parsed_locator.name)
+        if not has_testid and not has_role:
+            continue
+        actions.append(
+            SafeAction.model_validate(
+                {"step": step_no, "action": action, "path": None, "locator": parsed_locator}
+            )
+        )
+    return actions
+
+
+def _safe_actions(
+    steps: list[dict[str, Any]], reviews: list[ExplorationReviewModel] | None
+) -> list[SafeAction]:
+    latest = reviews[-1].decision if reviews else None
+    return replay_safe_actions(steps, latest)
+
+
 def _response(
-    row: ExplorationModel, reviews: list[ExplorationReviewModel] | None = None
+    row: ExplorationModel,
+    reviews: list[ExplorationReviewModel] | None = None,
+    artifacts: list[ExplorationArtifactModel] | None = None,
 ) -> Exploration:
     return Exploration.model_validate(
         {
@@ -58,6 +150,8 @@ def _response(
             "sources": _sources(row.steps),
             "steps": row.steps,
             "missing_evidence": row.missing_evidence,
+            "artifacts": [_artifact_response(item) for item in artifacts or []],
+            "safe_actions": _safe_actions(row.steps, reviews),
             "reviews": [_review_response(review) for review in reviews or []],
             "created_ms": row.created_ms,
         }
@@ -76,7 +170,20 @@ def _review_response(row: ExplorationReviewModel) -> ExplorationReview:
     )
 
 
-async def _replay(key: str, request_sha: str) -> Exploration | None:
+def _replay_conflict() -> ApiError:
+    return ApiError(
+        409,
+        "IDEMPOTENCY_CONFLICT",
+        "幂等键已被不同请求使用",
+        "Idempotency-Key",
+    )
+
+
+def _replay_owner_ok(owner_user_id: str | None, principal: Principal) -> bool:
+    return owner_user_id is None or owner_user_id == principal.user_id
+
+
+async def _replay(key: str, request_sha: str, principal: Principal) -> Exploration | None:
     async with async_session_factory() as session:
         row = (
             await session.execute(
@@ -85,39 +192,77 @@ async def _replay(key: str, request_sha: str) -> Exploration | None:
         ).scalar_one_or_none()
     if row is None:
         return None
-    if row.request_sha != request_sha:
-        raise ApiError(
-            409,
-            "IDEMPOTENCY_CONFLICT",
-            "幂等键已被不同请求使用",
-            "Idempotency-Key",
-        )
+    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+        raise _replay_conflict()
     return _response(row)
 
 
-async def _replay_request(key: str, request_sha: str) -> ExplorationRequest | None:
+async def _replay_request(
+    key: str, request_sha: str, principal: Principal
+) -> ExplorationRequest | None:
     async with async_session_factory() as session:
         row = (
             await session.execute(
                 select(ExplorationRequestModel).where(ExplorationRequestModel.request_key == key)
             )
         ).scalar_one_or_none()
+        execution = (
+            await session.get(ExplorationExecutionModel, row.id) if row is not None else None
+        )
     if row is None:
         return None
-    if row.request_sha != request_sha:
-        raise ApiError(
-            409,
-            "IDEMPOTENCY_CONFLICT",
-            "幂等键已被不同请求使用",
-            "Idempotency-Key",
-        )
-    return _request_response(row)
+    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+        raise _replay_conflict()
+    return _request_response(row, execution=execution)
+
+
+def _execution_response(row: ExplorationExecutionModel) -> ExplorationExecution:
+    progress = row.progress if isinstance(row.progress, dict) else {}
+    return ExplorationExecution.model_validate(
+        {
+            "request_id": row.request_id,
+            "state": row.state,
+            "epoch": row.epoch,
+            "lease_until_ms": row.lease_until_ms,
+            "dispatched_ms": row.dispatched_ms,
+            "progress": {
+                "steps": int(progress.get("steps", 0)),
+                "model_calls": int(progress.get("model_calls", row.model_calls)),
+                "last_action": progress.get("last_action"),
+            },
+            "model_version": row.model_version,
+            "executor_version": row.executor_version,
+            "stop_reason": row.stop_reason,
+            "stop_detail": row.stop_detail,
+            "created_ms": row.created_ms,
+            "started_ms": row.started_ms,
+            "ended_ms": row.ended_ms,
+        }
+    )
+
+
+def _request_status(
+    result: ExplorationModel | None, execution: ExplorationExecutionModel | None
+) -> ExplorationRequestStatus:
+    if result is not None:
+        return ExplorationRequestStatus.RESULT
+    if execution is None:
+        return ExplorationRequestStatus.SAVED
+    if execution.state == ExplorationExecutionState.QUEUED.value:
+        return ExplorationRequestStatus.QUEUED
+    if execution.state in (
+        ExplorationExecutionState.RUNNING.value,
+        ExplorationExecutionState.CANCELLING.value,
+    ):
+        return ExplorationRequestStatus.RUNNING
+    return ExplorationRequestStatus.STOPPED
 
 
 def _request_response(
     row: ExplorationRequestModel,
     result: ExplorationModel | None = None,
     latest_review: ExplorationReviewModel | None = None,
+    execution: ExplorationExecutionModel | None = None,
 ) -> ExplorationRequest:
     result_ref = (
         None
@@ -140,6 +285,10 @@ def _request_response(
             "goal": row.goal,
             "authorized_origins": row.authorized_origins,
             "budget": row.budget,
+            "target_id": row.target_id,
+            "retry_of_request_id": row.retry_of_request_id,
+            "status": _request_status(result, execution),
+            "execution": _execution_response(execution) if execution is not None else None,
             "result": result_ref,
             "created_ms": row.created_ms,
         }
@@ -147,7 +296,9 @@ def _request_response(
 
 
 async def create_request(
-    payload: SaveExplorationRequest, idempotency_key: str | None
+    payload: SaveExplorationRequest,
+    idempotency_key: str | None,
+    principal: Principal,
 ) -> ExplorationRequest:
     if http_url_origin(payload.url) not in payload.authorized_origins:
         raise ApiError(
@@ -156,18 +307,37 @@ async def create_request(
             "授权来源必须包含目标网址的来源",
             "authorized_origins",
         )
+    target_id = identity_service.resolve_target(
+        principal,
+        url=payload.url,
+        authorized_origins=payload.authorized_origins,
+        target_id=payload.target_id,
+    )
     wire = payload.model_dump(mode="json")
     request_sha = canonical_sha(wire)
     if idempotency_key is not None:
-        existing = await _replay_request(idempotency_key, request_sha)
+        existing = await _replay_request(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
+    if payload.retry_of_request_id is not None:
+        async with async_session_factory() as session:
+            original = await session.get(ExplorationRequestModel, payload.retry_of_request_id)
+        if original is None or original.owner_user_id != principal.user_id:
+            raise ApiError(
+                404,
+                "EXPLORATION_REQUEST_NOT_FOUND",
+                "原探索请求不存在",
+                "retry_of_request_id",
+            )
     row = ExplorationRequestModel(
         id=new_id("req"),
         url=payload.url,
         goal=payload.goal,
         authorized_origins=wire["authorized_origins"],
         budget=wire["budget"],
+        target_id=target_id,
+        retry_of_request_id=payload.retry_of_request_id,
+        owner_user_id=principal.user_id,
         request_key=idempotency_key,
         request_sha=request_sha if idempotency_key is not None else None,
         created_ms=now_ms(),
@@ -179,7 +349,7 @@ async def create_request(
     except IntegrityError:
         if idempotency_key is None:
             raise
-        existing = await _replay_request(idempotency_key, request_sha)
+        existing = await _replay_request(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
         raise
@@ -202,14 +372,16 @@ async def _exploration_for_request(session, request_id: str) -> ExplorationModel
     )
 
 
-async def create_exploration(payload: SaveExploration, idempotency_key: str | None) -> Exploration:
+async def create_exploration(
+    payload: SaveExploration, idempotency_key: str | None, principal: Principal
+) -> Exploration:
     wire = payload.model_dump(mode="json", exclude_none=True)
     hash_wire = payload.model_dump(mode="json")
     if hash_wire.get("exploration_request_id") is None:
         hash_wire.pop("exploration_request_id", None)
     request_sha = canonical_sha(hash_wire)
     if idempotency_key is not None:
-        existing = await _replay(idempotency_key, request_sha)
+        existing = await _replay(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
     request_id = payload.exploration_request_id
@@ -221,6 +393,7 @@ async def create_exploration(payload: SaveExploration, idempotency_key: str | No
         steps=wire["steps"],
         missing_evidence=wire["missing_evidence"],
         exploration_request_id=request_id,
+        owner_user_id=principal.user_id,
         request_key=idempotency_key,
         request_sha=request_sha if idempotency_key is not None else None,
         created_ms=now_ms(),
@@ -236,11 +409,19 @@ async def create_exploration(payload: SaveExploration, idempotency_key: str | No
                             .with_for_update()
                         )
                     ).scalar_one_or_none()
-                    if target is None:
+                    if target is None or target.owner_user_id != principal.user_id:
                         raise ApiError(
                             404,
                             "EXPLORATION_REQUEST_NOT_FOUND",
                             "探索请求不存在",
+                            "exploration_request_id",
+                        )
+                    hosted = await session.get(ExplorationExecutionModel, request_id)
+                    if hosted is not None:
+                        raise ApiError(
+                            409,
+                            "EXPLORATION_REQUEST_CONFLICT",
+                            "该探索请求已由托管探索接管，不能由外部写入结果",
                             "exploration_request_id",
                         )
                     goal_matches = payload.goal.strip() == target.goal
@@ -265,7 +446,7 @@ async def create_exploration(payload: SaveExploration, idempotency_key: str | No
                 session.add(row)
     except IntegrityError:
         if idempotency_key is not None:
-            existing = await _replay(idempotency_key, request_sha)
+            existing = await _replay(idempotency_key, request_sha, principal)
             if existing is not None:
                 return existing
         if request_id is not None:
@@ -296,13 +477,40 @@ async def _reviews_for(session, exploration_id: str) -> list[ExplorationReviewMo
     )
 
 
-async def get_exploration(exploration_id: str) -> Exploration:
+async def _artifacts_for(session, request_id: str | None) -> list[ExplorationArtifactModel]:
+    if request_id is None:
+        return []
+    return list(
+        (
+            await session.scalars(
+                select(ExplorationArtifactModel)
+                .where(ExplorationArtifactModel.request_id == request_id)
+                .order_by(
+                    ExplorationArtifactModel.created_ms,
+                    ExplorationArtifactModel.id,
+                )
+            )
+        ).all()
+    )
+
+
+async def get_exploration(exploration_id: str, principal: Principal) -> Exploration:
     async with async_session_factory() as session:
         row = await session.get(ExplorationModel, exploration_id)
-        if row is None:
+        if row is None or not visible_to(row.owner_user_id, principal.user_id):
             raise ApiError(404, "NOT_FOUND", "探索记录不存在")
         reviews = await _reviews_for(session, exploration_id)
-    return _response(row, reviews)
+        artifacts = await _artifacts_for(session, row.exploration_request_id)
+    return _response(row, reviews, artifacts)
+
+
+async def reviewed_safe_actions(exploration_id: str, principal: Principal) -> list[SafeAction]:
+    """Reusable safe-action summary for ticket 09; only latest CONFIRMED reviews expose it."""
+    exploration = await get_exploration(exploration_id, principal)
+    latest = exploration.reviews[-1] if exploration.reviews else None
+    if latest is None or latest.decision != "CONFIRMED":
+        raise ApiError(409, "EXPLORATION_NOT_CONFIRMED", "探索记录尚未经人工确认")
+    return exploration.safe_actions
 
 
 async def _latest_review(session, exploration_id: str) -> ExplorationReviewModel | None:
@@ -314,23 +522,30 @@ async def _latest_review(session, exploration_id: str) -> ExplorationReviewModel
     )
 
 
-async def get_request(request_id: str) -> ExplorationRequest:
+async def get_request(request_id: str, principal: Principal) -> ExplorationRequest:
     async with async_session_factory() as session:
         row = await session.get(ExplorationRequestModel, request_id)
-        if row is None:
+        if row is None or not visible_to(row.owner_user_id, principal.user_id):
             raise ApiError(404, "NOT_FOUND", "探索请求不存在")
         result = await _exploration_for_request(session, request_id)
+        if result is not None and not visible_to(result.owner_user_id, principal.user_id):
+            result = None
         latest = await _latest_review(session, result.id) if result is not None else None
-    return _request_response(row, result, latest)
+        execution = await session.get(ExplorationExecutionModel, request_id)
+    return _request_response(row, result, latest, execution)
 
 
-async def list_requests(offset: int, limit: int) -> ExplorationRequestList:
+async def list_requests(offset: int, limit: int, principal: Principal) -> ExplorationRequestList:
+    owner_filter = visible_clause(ExplorationRequestModel.owner_user_id, principal.user_id)
     async with async_session_factory() as session:
-        total = await session.scalar(select(func.count()).select_from(ExplorationRequestModel))
+        total = await session.scalar(
+            select(func.count()).select_from(ExplorationRequestModel).where(owner_filter)
+        )
         rows = list(
             (
                 await session.scalars(
                     select(ExplorationRequestModel)
+                    .where(owner_filter)
                     .order_by(
                         ExplorationRequestModel.created_ms.desc(),
                         ExplorationRequestModel.id.desc(),
@@ -341,12 +556,27 @@ async def list_requests(offset: int, limit: int) -> ExplorationRequestList:
             ).all()
         )
         ids = [row.id for row in rows]
+        executions = (
+            {
+                item.request_id: item
+                for item in (
+                    await session.scalars(
+                        select(ExplorationExecutionModel).where(
+                            ExplorationExecutionModel.request_id.in_(ids)
+                        )
+                    )
+                ).all()
+            }
+            if ids
+            else {}
+        )
         results = (
             list(
                 (
                     await session.scalars(
                         select(ExplorationModel).where(
-                            ExplorationModel.exploration_request_id.in_(ids)
+                            ExplorationModel.exploration_request_id.in_(ids),
+                            visible_clause(ExplorationModel.owner_user_id, principal.user_id),
                         )
                     )
                 ).all()
@@ -379,11 +609,147 @@ async def list_requests(offset: int, limit: int) -> ExplorationRequestList:
     for row in rows:
         result = results_by_request.get(row.id)
         latest = latest_by_exploration.get(result.id) if result is not None else None
-        items.append(_request_response(row, result, latest))
+        items.append(_request_response(row, result, latest, executions.get(row.id)))
     return ExplorationRequestList(items=items, total=int(total or 0))
 
 
-async def _replay_review(key: str, request_sha: str) -> ExplorationReview | None:
+def _access_error(exc: ExplorationAccessError) -> ApiError:
+    return ApiError(
+        exc.status_code, exc.code, exc.message, "target_id" if "TARGET" in exc.code else None
+    )
+
+
+async def _authorize_request_target(row: ExplorationRequestModel, owner_user_id: str | None) -> str:
+    try:
+        target = await authorize_execution_target(
+            owner_user_id,
+            url=row.url,
+            authorized_origins=list(row.authorized_origins),
+            target_id=row.target_id,
+        )
+    except ExplorationAccessError as exc:
+        raise _access_error(exc) from exc
+    return target.id
+
+
+async def start_request(request_id: str, principal: Principal) -> ExplorationRequest:
+    queued = False
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                row = (
+                    await session.execute(
+                        select(ExplorationRequestModel)
+                        .where(ExplorationRequestModel.id == request_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if row is None:
+                    raise ApiError(404, "NOT_FOUND", "探索请求不存在")
+                require_personal(row.owner_user_id, principal.user_id, "探索请求不存在")
+                existing = await session.get(ExplorationExecutionModel, request_id)
+                if existing is not None:
+                    result = await _exploration_for_request(session, request_id)
+                    latest = await _latest_review(session, result.id) if result else None
+                    return _request_response(row, result, latest, existing)
+                delivered = await _exploration_for_request(session, request_id)
+                if delivered is not None:
+                    raise ApiError(
+                        409,
+                        "EXPLORATION_REQUEST_CONFLICT",
+                        "该探索请求已有外部交付结果，不能再次启动托管探索",
+                    )
+                target_id = await _authorize_request_target(row, row.owner_user_id)
+                if not await worker_online():
+                    raise ApiError(503, "WORKER_OFFLINE", "Worker 不在线", retryable=True)
+                execution_row = ExplorationExecutionModel(
+                    request_id=row.id,
+                    owner_user_id=row.owner_user_id,
+                    target_id=target_id,
+                    state=ExplorationExecutionState.QUEUED.value,
+                    epoch=0,
+                    progress={"steps": 0, "model_calls": 0, "last_action": None},
+                    model_calls=0,
+                    created_ms=now_ms(),
+                )
+                session.add(execution_row)
+                queued = True
+                execution = execution_row
+    except IntegrityError:
+        existing = await _find_execution(request_id)
+        if existing is None:
+            raise
+        return await get_request(request_id, principal)
+    if queued:
+        try:
+            from test_lens.tasks import execute_exploration
+
+            await execute_exploration.kiq(request_id)
+        except Exception as exc:  # noqa: BLE001 - DB polling is the source of truth
+            logger.warning("enqueue hint failed for exploration %s: %s", request_id, exc)
+    return _request_response(row, None, None, execution)
+
+
+async def _find_execution(request_id: str) -> ExplorationExecutionModel | None:
+    async with async_session_factory() as session:
+        return await session.get(ExplorationExecutionModel, request_id)
+
+
+async def cancel_request(request_id: str, principal: Principal) -> ExplorationRequest:
+    changed = False
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                request = (
+                    await session.execute(
+                        select(ExplorationRequestModel)
+                        .where(ExplorationRequestModel.id == request_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if request is None:
+                    raise ApiError(404, "NOT_FOUND", "探索请求不存在")
+                require_personal(request.owner_user_id, principal.user_id, "探索请求不存在")
+                execution = (
+                    await session.execute(
+                        select(ExplorationExecutionModel)
+                        .where(ExplorationExecutionModel.request_id == request_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if execution is None:
+                    raise ApiError(409, "EXPLORATION_NOT_STARTED", "探索请求尚未开始执行")
+                if execution.state in (
+                    ExplorationExecutionState.QUEUED.value,
+                    ExplorationExecutionState.RUNNING.value,
+                ):
+                    changed = True
+                    if execution.state == ExplorationExecutionState.QUEUED.value:
+                        execution.state = ExplorationExecutionState.CANCELLED.value
+                        execution.ended_ms = now_ms()
+                        execution.stop_reason = "CANCELLED"
+                        execution.stop_detail = "CANCELLED"
+                    else:
+                        execution.state = ExplorationExecutionState.CANCELLING.value
+    except DBAPIError as exc:
+        if is_lock_error(exc):
+            raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
+        raise
+    if changed:
+        try:
+            from test_lens.tasks import execute_exploration
+
+            await execute_exploration.kiq(request_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("cancel wake hint failed for exploration %s: %s", request_id, exc)
+    return await get_request(request_id, principal)
+
+
+async def _replay_review(
+    key: str, request_sha: str, principal: Principal
+) -> ExplorationReview | None:
     async with async_session_factory() as session:
         row = (
             await session.execute(
@@ -392,30 +758,30 @@ async def _replay_review(key: str, request_sha: str) -> ExplorationReview | None
         ).scalar_one_or_none()
     if row is None:
         return None
-    if row.request_sha != request_sha:
-        raise ApiError(
-            409,
-            "IDEMPOTENCY_CONFLICT",
-            "幂等键已被不同请求使用",
-            "Idempotency-Key",
-        )
+    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+        raise _replay_conflict()
     return _review_response(row)
 
 
 async def save_review(
-    exploration_id: str, payload: SaveExplorationReview, idempotency_key: str | None
+    exploration_id: str,
+    payload: SaveExplorationReview,
+    idempotency_key: str | None,
+    principal: Principal,
 ) -> ExplorationReview:
     wire = {"exploration_id": exploration_id, **payload.model_dump(mode="json")}
     request_sha = canonical_sha(wire)
     if idempotency_key is not None:
-        existing = await _replay_review(idempotency_key, request_sha)
+        existing = await _replay_review(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
     try:
         async with async_session_factory() as session:
             async with session.begin():
-                if await session.get(ExplorationModel, exploration_id) is None:
+                exploration = await session.get(ExplorationModel, exploration_id)
+                if exploration is None:
                     raise ApiError(404, "NOT_FOUND", "探索记录不存在")
+                require_personal(exploration.owner_user_id, principal.user_id, "探索记录不存在")
                 await session.execute(
                     text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                     {"key": f"exploration:{exploration_id}"},
@@ -429,6 +795,7 @@ async def save_review(
                 row = ExplorationReviewModel(
                     id=new_id("rev"),
                     exploration_id=exploration_id,
+                    owner_user_id=principal.user_id,
                     decision=payload.decision.value,
                     reason=payload.reason,
                     request_key=idempotency_key,
@@ -439,20 +806,24 @@ async def save_review(
     except IntegrityError:
         if idempotency_key is None:
             raise
-        existing = await _replay_review(idempotency_key, request_sha)
+        existing = await _replay_review(idempotency_key, request_sha, principal)
         if existing is not None:
             return existing
         raise
     return _review_response(row)
 
 
-async def list_explorations(offset: int, limit: int) -> ExplorationList:
+async def list_explorations(offset: int, limit: int, principal: Principal) -> ExplorationList:
+    owner_filter = visible_clause(ExplorationModel.owner_user_id, principal.user_id)
     async with async_session_factory() as session:
-        total = await session.scalar(select(func.count()).select_from(ExplorationModel))
+        total = await session.scalar(
+            select(func.count()).select_from(ExplorationModel).where(owner_filter)
+        )
         rows = list(
             (
                 await session.scalars(
                     select(ExplorationModel)
+                    .where(owner_filter)
                     .order_by(ExplorationModel.created_ms.desc(), ExplorationModel.id.desc())
                     .offset(offset)
                     .limit(limit)

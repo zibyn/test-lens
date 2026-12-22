@@ -85,6 +85,7 @@ def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
     environment_map = _mapping(environment)
     environment_config = environment_map.get("config")
     config = _mapping(environment_config)
+    target = _mapping(manifest.get("target"))
     selection_rows = manifest.get("selection_rows")
     if not isinstance(selection_rows, list):
         selection_rows = _mapping(manifest.get("selection")).get("pairs") or []
@@ -120,6 +121,10 @@ def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
         "source_kind": _mapping(manifest.get("source")).get("kind"),
         "operations": sorted(operations) if isinstance(operations, list) else operations,
         "environment_adapter": environment_map.get("adapter") if environment is not None else None,
+        "owner_user_id": manifest.get("owner_user_id"),
+        "target_policy_version": target.get("policy_version"),
+        "executor_version": target.get("executor_version"),
+        "browser_version": target.get("browser_version"),
         "device": _value("device", ("device",)),
         "data_seed": _value("data_seed", ("data_seed", "seed")),
         "execution_policy": policy_config,
@@ -143,6 +148,10 @@ COMPARISON_DIMENSIONS: tuple[tuple[str, str], ...] = (
     ("source_kind", "入口"),
     ("operations", "执行入口"),
     ("environment_adapter", "运行环境"),
+    ("owner_user_id", "用户归属"),
+    ("target_policy_version", "站点授权策略"),
+    ("executor_version", "执行器版本"),
+    ("browser_version", "浏览器版本"),
     ("device", "设备"),
     ("data_seed", "数据种子"),
     ("execution_policy", "执行策略"),

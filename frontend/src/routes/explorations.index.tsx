@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { api, formatApiError, unwrap } from '@/api/client'
 import { CopyButton } from '@/components/copy-button'
@@ -16,8 +16,13 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import {
+  canCancelRequest,
+  canStartRequest,
+  executionStateMeta,
+  requestExecutionSummary,
   requestStatusMeta,
   reviewStatusMeta,
+  stopDetailText,
   stopReasonMeta,
   type ExplorationListItem,
   type ExplorationRequest,
@@ -27,6 +32,31 @@ import { formatMs, shortId } from '@/lib/format'
 export const Route = createFileRoute('/explorations/')({ component: ExplorationsPage })
 
 function ExplorationsPage() {
+  const queryClient = useQueryClient()
+  const startMutation = useMutation({
+    mutationFn: async (requestId: string) =>
+      unwrap(
+        await api.POST('/api/v1/exploration-requests/{request_id}/start', {
+          params: { path: { request_id: requestId } },
+        }),
+      ),
+    onSuccess: async (request) => {
+      queryClient.setQueryData(['exploration-request', request.id], request)
+      await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
+    },
+  })
+  const cancelMutation = useMutation({
+    mutationFn: async (requestId: string) =>
+      unwrap(
+        await api.POST('/api/v1/exploration-requests/{request_id}/cancel', {
+          params: { path: { request_id: requestId } },
+        }),
+      ),
+    onSuccess: async (request) => {
+      queryClient.setQueryData(['exploration-request', request.id], request)
+      await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
+    },
+  })
   const requests = useQuery({
     queryKey: ['exploration-requests', { limit: 50 }],
     queryFn: async () =>
@@ -80,6 +110,11 @@ function ExplorationsPage() {
         </CardHeader>
         <CardContent>
           {requests.isPending && <LoadingState />}
+          {(startMutation.error || cancelMutation.error) && (
+            <ErrorAlert>
+              探索操作失败：{formatApiError(startMutation.error ?? cancelMutation.error)}
+            </ErrorAlert>
+          )}
           {requests.isError && (
             <ErrorAlert
               action={
@@ -141,13 +176,38 @@ function ExplorationsPage() {
                         <Badge variant={requestStatusMeta(item).variant}>
                           {requestStatusMeta(item).label}
                         </Badge>
+                        {item.execution && (
+                          <div className="mt-1 flex flex-col gap-0.5 text-xs text-muted-foreground">
+                            <span className="flex flex-wrap items-center gap-1">
+                              <Badge
+                                variant={executionStateMeta[item.execution.state].variant}
+                              >
+                                {executionStateMeta[item.execution.state].label}
+                              </Badge>
+                              <span>{requestExecutionSummary(item)}</span>
+                            </span>
+                            {item.execution.stop_detail && (
+                              <span>
+                                停止说明：
+                                {stopDetailText(
+                                  item.execution.stop_detail,
+                                  item.execution.stop_reason,
+                                ) || item.execution.stop_detail}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                         {formatMs(item.created_ms)}
                       </TableCell>
                       <TableCell>
                         {result === null ? (
-                          <span className="text-xs text-muted-foreground">尚未收到结果</span>
+                          <span className="text-xs text-muted-foreground">
+                            {item.status === 'STOPPED' && item.execution?.stop_reason
+                              ? `已停止：${stopReasonMeta(item.execution.stop_reason).label}`
+                              : '尚未收到结果'}
+                          </span>
                         ) : (
                           <div className="flex flex-col gap-1">
                             <div className="flex flex-wrap items-center gap-1">
@@ -176,6 +236,25 @@ function ExplorationsPage() {
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex flex-wrap justify-end gap-1">
+                          {canStartRequest(item) && (
+                            <Button
+                              size="sm"
+                              disabled={startMutation.isPending || cancelMutation.isPending}
+                              onClick={() => startMutation.mutate(item.id)}
+                            >
+                              开始探索
+                            </Button>
+                          )}
+                          {canCancelRequest(item) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={cancelMutation.isPending || startMutation.isPending}
+                              onClick={() => cancelMutation.mutate(item.id)}
+                            >
+                              取消探索
+                            </Button>
+                          )}
                           <Button variant="outline" size="sm" asChild>
                             <Link to="/explorations/new" search={{ request: item.id }}>
                               查看请求
@@ -195,6 +274,13 @@ function ExplorationsPage() {
                                 {result.latest_review?.decision === 'CONFIRMED'
                                   ? '查看草稿'
                                   : '复核'}
+                              </Link>
+                            </Button>
+                          )}
+                          {(result !== null || item.status === 'STOPPED') && (
+                            <Button variant="outline" size="sm" asChild>
+                              <Link to="/explorations/new" search={{ retry: item.id }}>
+                                重做
                               </Link>
                             </Button>
                           )}

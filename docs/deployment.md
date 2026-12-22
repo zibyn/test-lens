@@ -1,0 +1,205 @@
+# 部署、就绪检查、排障与关闭服务
+
+见微由管理员在部署侧维护个人账号、授权站点、模型与服务器浏览器执行器。普通用户只需要 HTTPS 网址和账号，无需安装客户端、运行脚本或配置密钥。
+
+本文区分两类入口：
+
+- **网页在线入口**：登录后保存或启动受控探索、发起服务器浏览器回归、只读观看实时画面、同页接管登录并交还、复核发布只读步骤，以及在关闭模型后复测。浏览器进程与模型调用都在服务器侧完成。
+- **项目侧旧入口**：导出探索请求或回归请求，在项目侧运行 `runner/bin/explore.js`、`runner/bin/regression.js`，或通过 API 导入外部观测。旧入口口径保持不变，不会被网页记录自动替代；旧版 CLI 的模型验证仅在其自身获得授权时单独运行，不能用来补救服务端模型缺口。
+
+## 1. 首次初始化：准备配置
+
+在仓库根目录复制 `.env.example` 为 `.env`（权限建议 `600`），至少核对以下配置。所有变量只在 `backend/src/test_lens/config.py` 与 `.env.example` 定义，Compose 通过 `x-backend-env` 注入容器内地址。
+
+| 配置 | 首次初始化要求 |
+| --- | --- |
+| PostgreSQL / Redis / RustFS | 使用命名卷 `postgres-data`、`redis-data`、`rustfs-data` 持久化；默认端口 PG 5433、Redis 6379、RustFS 9100（控制台 9101）。不要改成与已有服务冲突的端口。 |
+| `SESSION_COOKIE_SECURE` | 生产 HTTPS 入口保持 `true`。只有本机明文 HTTP 调试才设为 `false`。 |
+| `CORS_ORIGINS` | 列出工作台对浏览器公开的来源，例如 `https://testlens.example.com`。 |
+| `BROWSER_EXECUTOR_TOKEN` | 设置为非空随机密钥；为空时执行器拒绝启动。该密钥只给后端、Worker 与执行器，不写入页面或执行器日志。 |
+| `BROWSER_TARGETS` | 授权站点 JSON 数组；启用服务端浏览器时不能为空，否则后端拒绝启动。 |
+| `BROWSER_EXECUTOR_URL` | Compose 内由编排注入为私有控制网络地址 `http://browser-executor:8090`，不要向宿主机映射控制端口或调试端口。 |
+| `HOSTED_BROWSER_ENABLED=true` | 启用服务端浏览器时同时启用身份校验并配置有效授权站点。 |
+| `EXPLORATION_MODEL_BASE_URL`、`EXPLORATION_MODEL_NAME`、`EXPLORATION_MODEL_API_KEY` | 兼容 OpenAI Chat Completions 的已授权端点、模型名与密钥。仅后端与 Worker 持有；未配置时仍可保存探索请求与运行已发布的无模型回归。 |
+| `EVIDENCE_RETENTION_DAYS` | 脱敏截图的保留天数，默认 30 天。到期清理后保留记录与已采集事实，但截图不可回读。 |
+
+生产网络必须提供 HTTPS 入口：由反向代理终止 TLS 后转发到前端容器 5180（前端 nginx 再反代 `/api` 到 backend 8000）。代理需要保留 `/api/` 的 WebSocket Upgrade 头与 `Host`，并设置足够长的读写超时以承载实时画面与登录控制连接。工作台与受保护的 `/api/v1` 请求通过来源校验与 `X-CSRF-Token` 防护；会话 Cookie 固定为 `HttpOnly`、`SameSite=Lax`、`Path=/`，过期时间由 `SESSION_TTL_MS` 控制。
+
+## 2. 首次初始化：启动与迁移
+
+```bash
+docker compose config --quiet
+make infra
+make migrate
+make up
+```
+
+`make up` 构建并启动全部服务：`backend` 启动时先执行 `alembic upgrade head` 再启动 API，`worker` 在 backend 健康后启动，`browser-executor` 在独立私有网络提供受控浏览器。不要跳过迁移或复用未授权的数据库。
+
+运行基础服务与迁移后，可按常规方式检查：
+
+```bash
+docker compose ps
+curl -fsS https://testlens.example.com/api/health
+```
+
+健康检查 `/api/health` 返回数据库、Redis 与对象存储状态；任一依赖不可用返回 503 并给出对应明细。前端容器只依赖 backend 健康，不直接访问数据库或对象存储。
+
+### 持久存储与配置完整性核对
+
+- **持久存储**：确认 `postgres-data`、`redis-data`、`rustfs-data` 卷存在且已挂载；重启容器后原构建、草稿、外部结果、封存报告与证据记录仍可查询。对象存储中证据对象按 `EVIDENCE_RETENTION_DAYS` 在部署侧清理。
+- **配置完整性**：`GET /api/health` 应返回 `ok`；`BROWSER_EXECUTOR_TOKEN` 为空、`BROWSER_TARGETS` 为空或不是合法 JSON、启用了无身份校验的运行模式时，后端或执行器会拒绝启动并在日志给出原因。可运行 `make verify-browser-runtime` 在隔离 Compose 项目验证执行器沙箱、就绪、读取与回收。
+- **身份与站点**：网页登录后打开“我的测试站点”，只应看到当前账号获准的站点；管理员未写入 `allowed_users` 的用户看不到对应站点。
+- **禁止替代**：服务端执行器或模型未就绪时，必须按提示修复部署配置；不要用用户电脑上的项目侧执行器或本机模型命令冒充服务器能力完成验收。
+
+### 服务端浏览器执行器隔离
+
+服务端浏览器由独立的 `browser-executor` 容器运行：非 root（UID 10001）、只读根文件系统、启用 Chromium 沙箱、限制 CPU/内存/进程数，并且只有一个浏览器名额。执行器没有数据库、Redis、对象存储或模型凭据，不向宿主机映射控制端口或调试端口。
+
+- 控制接口只监听 `browser-control` 私有内部网络上的执行器地址，目标页面所在容器只接入 `browser-egress` 网络，无法访问控制接口。`BROWSER_EXECUTOR_URL` 指向该内部控制地址。
+- 托管浏览器不继承项目侧 CLI 的 `--no-sandbox`，使用锁文件对应 Playwright 安装的 Chromium。Linux 上 Chromium 用户命名空间沙箱需要允许非特权 user namespace，因此 `browser-executor` 使用 `seccomp=unconfined` 配合 `cap_drop: ALL`、`no-new-privileges` 与只读文件系统；不要用关闭沙箱代替。宿主机无法提供沙箱时执行器会保持未就绪，自检以非零退出码明确报告不可用。
+- 浏览器操作只有受约束的只读结构（打开站内路径、按测试标识或角色与名称点击、读取文字）；服务端按实时 DOM 重新分类控件并拒绝写入、任意脚本和文件路径。网络出口仅放行部署者明确授权的来源，并在实际连接前校验解析地址、端口、重定向、子资源与 WebSocket。
+- `make verify-browser-runtime` 在独立 Compose 项目（独立的子网、端口、网络与卷）验证执行器就绪与沙箱、准备会话不访问目标站、打开、点击、读回标记、续租、停止、临时文件与名额回收，以及下一次会话成功，并核对测试站实际请求计数与零写入。失败时命令返回非零（就绪/沙箱不可用为 2，其他校验失败为 1）并输出脱敏诊断；不会停止或修改已部署的 `test-lens` 项目。
+
+## 3. 初始化个人账号与授权站点
+
+密码从交互式输入或权限为 `600` 的受保护文件读取，不会出现在命令行参数、输出或导出文件中：
+
+```bash
+cd backend
+uv run python -m test_lens.identity.cli create-user --username alice
+uv run python -m test_lens.identity.cli create-user --username bob --password-file /run/secrets/bob-pw
+```
+
+命令输出稳定用户编号（例如 `created user usr_xxx (alice)`）。把用户编号写入 `.env` 的 `BROWSER_TARGETS`，每项包含：
+
+- `id`、`name`：站点编号与显示名称；
+- `allowed_users`：获准访问该站点的稳定用户编号列表；
+- `entry_url`、`allowed_origins`（可省略，默认取入口来源）、`dependency_origins`：入口与允许访问的来源；
+- `login_mode`：`none` 免登录或 `manual` 同页手动登录；
+- `capture`（可选）：脱敏截图的可采集区域 `region`、遮挡选择器 `mask_selectors` 与敏感页选择器 `sensitive_page_selectors`；未配置时托管运行不会保存截图，只记录缺证原因；
+- `system_id` / `build_id`（可选）：绑定已登记系统与构建，运行前会核对构建与站点一致。
+
+配置多个站点时请使用 JSON 数组。`GET /api/v1/browser-targets` 只返回当前用户获准站点的编号、名称、入口与登录方式，不暴露未授权的来源、用户编号或站内选择器。
+
+管理员可禁用账号或重置密码；两者都会立刻撤销该用户的全部旧会话：
+
+```bash
+uv run python -m test_lens.identity.cli disable-user --username alice
+uv run python -m test_lens.identity.cli reset-password --username alice --password-file /run/secrets/alice-pw
+```
+
+修改 `BROWSER_TARGETS` 后需要重建或重启 backend/worker（例如 `docker compose up -d --force-recreate backend worker`），页面刷新后即按新白名单放行或拒绝。
+
+### 站点登录探针与登录策略
+
+`login_mode: "manual"` 的站点必须配置 `login`：
+
+```json
+{
+  "page_paths": ["/login"],
+  "page_selectors": ["[data-testid=login-form]"],
+  "allowed_origins": ["https://app.example.com"],
+  "allowed_requests": [{ "method": "POST", "path": "/login" }],
+  "identity": {
+    "account_selector": "[data-testid=identity-account]",
+    "account": "alice",
+    "workspace_selector": "[data-testid=identity-workspace]",
+    "workspace": "测试空间"
+  }
+}
+```
+
+- 登录页由 `page_paths` 或 `page_selectors` 识别；配置了登录策略的站点进入登录页时暂停自动化、模型调用、取证与普通直播，等待本人接管。
+- 登录期间只允许 `allowed_requests` 声明的请求（例如 `POST /login`），其余写入、外部来源与越界导航被拒绝。首版不保存被测站点密码，也不保存跨任务的登录态。
+- **登录探针**即 `identity`：交还控制前必须在页面上读取 `account_selector` 的账号文字与预期 `account` 一致，配置了 `workspace_selector` 时还要与预期 `workspace` 一致。无法读取、不匹配或仍停留在登录页时保持暂停或停止，并显示对应原因（`IDENTITY_MISMATCH`、`WORKSPACE_MISMATCH`、`IDENTITY_UNVERIFIABLE`、`LOGIN_INCOMPLETE`）。
+- 首次配置前请用获授权测试账号人工确认上述选择器与账号、项目空间文本在登录后页面稳定可见；选择器应指向不含密码、验证码或令牌的只读身份标识。不要在登录页或敏感区域配置截图采集。
+
+登录帧只会临时发送给操作者当前控制连接，不进入模型、持久截图、日志、探索记录或原始追踪；探索或回放重新执行时必须重新建立会话并按站点策略核验身份，不能复用上一次探索时的 Cookie、验证码或登录态。
+
+## 4. 普通用户的网页路径
+
+普通用户在另一台电脑用浏览器打开部署的 HTTPS 地址，流程如下：
+
+1. 使用管理员分配的个人账号登录；没有公开注册入口。
+2. 在 **测试站点** 查看自己获准的站点，在 **运行回归** 选择系统、构建、测试集版本与服务器浏览器环境，点击 **开始运行**。关闭工作台后任务继续执行，重新登录可在运行列表与详情查看三行结果、预期/实际值与脱敏截图。
+3. 在 **开始探索** 选择授权站点并输入目标；模型启用时由服务器浏览器执行，结果进入 **探索记录** 供人工复核。可只读观看正在执行的页面，遇到登录页由本人在同一页面接管、交还后核对身份与停止原因。
+4. 复核确认只读路径并补充独立期望后 **发布任务版本**；之后可关闭模型重新运行。被测站点显示变化后，候选运行可建立问题，再分别发起局部复测与全量复验；旧报告保持不变。
+5. 页面右上角退出会撤销当前会话、清理本地缓存与待提交内容并关闭长连接；禁用账号或撤销站点授权后，旧链接、下载、观看连接与旧控制权都会被拒绝。
+
+## 5. 就绪检查与验收命令
+
+在仓库根目录运行：
+
+```bash
+docker compose config --quiet
+make verify-browser-runtime
+make verify-online-run
+make verify-online-exploration
+make verify-online-view
+make verify-online-login
+make verify-online-replay
+make verify-online-browser
+```
+
+- 上述命令都在隔离数据库、隔离 Redis 库、临时端口或独立 Compose 项目（`test-lens-browser-verify`）中运行，不启动、不停止、不修改已部署的 `test-lens` 服务与数据。
+- `make verify-online-browser` 串行复用前六个入口，一项未就绪或失败仍继续其余独立检查，并在 `runner/.runs/acceptance/<时间>/` 保留脱敏的 `acceptance.md`、`acceptance.json` 与日志。
+- 自动化范围与完整验收分开：完整验收还需要获授权模型端点、真实站点授权、真人同页登录和另一台电脑的普通浏览器实测。缺少这些条件时对应项明确标为未验证，命令返回非零；禁止用同机隔离上下文冒充跨设备实测。
+- 人工记录格式与填写要求见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)。通过 `node selftest/acceptance.mjs --manual <记录.json>` 合并人工结果；人工作答必须注明是否首次独立完成、首次完成耗时与求助。
+
+## 6. 升级与升级前后核对
+
+1. 记录升级前部署版本与 Git 提交号，确认命名卷和备份可用。
+2. 停止新建浏览器任务后按文档更新代码/镜像，执行 `make migrate`（或由 backend 启动执行 `alembic upgrade head`）。迁移只向前补齐结构，不清空已有数据。
+3. 升级前后分别打开原构建、测试集草稿、外部导入结果、旧版项目侧导入的运行与已封存报告，核对系统、构建、清单版本、判定与报告内容保持可查；旧入口仍按原口径保留。
+4. 升级后运行 `make verify-online-browser` 或分项隔离命令，记录版本、执行条件、来源、耗时、求助、各项状态与限制。
+5. 任何时候都不要用 `docker compose down -v` 代替普通停服，除非明确要删除全部持久数据。
+
+## 7. 敏感信息处理与保留期限
+
+- 账号密码只从交互式输入或 `600` 权限文件读取；CLI 令牌写入 `600` 权限文件，不进入命令行、URL、日志或导出文件。
+- `BROWSER_EXECUTOR_TOKEN`、模型密钥与对象存储密钥只在部署配置中维护；执行器没有数据库、Redis、对象存储或模型凭据。
+- 托管浏览器只采集 `capture` 配置允许的非登录区域，并按 `mask_selectors` 遮挡；敏感页或登录页不生成持久截图，缺证时只记录原因。截图经同源受控 API 按发起人鉴权读取。
+- 脱敏截图对象按 `EVIDENCE_RETENTION_DAYS` 在部署侧清理；过期后页面与 API 明确提示截图已过期无法回读，事实与记录仍保留。
+- 验收记录、日志与人工记录不得包含真实凭据、Cookie、验证码、登录画面或原始截图。
+
+## 8. 排障与缺项提示
+
+| 现象 / 提示 | 排查与处理 |
+| --- | --- |
+| `启用服务端浏览器时必须启用身份校验` | 启用 `HOSTED_BROWSER_ENABLED=true` 时可能同时设置了 `TEST_LENS_ISOLATED_TEST_MODE=1`；生产必须关闭隔离测试模式。 |
+| `启用服务端浏览器时必须配置授权站点` / `BROWSER_TARGETS 配置无效` | 检查 `BROWSER_TARGETS` 是否为合法 JSON 数组、`allowed_users` 是否为 `create-user` 输出的 `usr_` 编号、来源是否为 http/https、登录策略来源是否在授权来源内、是否重复站点 ID。 |
+| `浏览器执行器未就绪` / `EXECUTOR_UNAVAILABLE` | 检查 `BROWSER_EXECUTOR_TOKEN` 是否非空且与执行器一致、控制网络和地址是否可达、执行器日志是否显示沙箱不可用（宿主机需允许非特权 user namespace，保持 `seccomp=unconfined` 且不要用 `--no-sandbox` 绕过）。 |
+| 模型相关提示 | `MODEL_NOT_CONFIGURED`：配置 `EXPLORATION_MODEL_*`；`MODEL_AUTH_FAILED`：检查密钥；`MODEL_UNREACHABLE` / `MODEL_TIMEOUT`：检查服务器到端点的网络与超时；`MODEL_HTTP_ERROR`：核对端点兼容 Chat Completions。模型不可用仍可运行已发布的无模型回归。 |
+| `TARGET_NOT_AUTHORIZED` / 站点列表为空 | 核对当前用户编号是否在对应站点的 `allowed_users`，修改配置后重建 backend/worker；禁用账号后旧会话会失效。 |
+| 登录接管保持暂停 | 核对 `login.page_paths` / `page_selectors`、`allowed_requests` 与 `identity` 选择器和预期账号/空间文本；错误身份或无法核验时不会恢复自动化。登录等待超时后会话与名额回收，业务记为未知。 |
+| `LOGIN_TIMEOUT` / 取消 / 执行器中断 | 登录等待过期后名额自动释放；从运行列表取消只中止当前会话并保留已观察事实；执行器失联时已派发任务记未知且不自动重放，下一任务应恢复可用。 |
+| 存储缺失 / `EXECUTOR_LOST` | `/api/health` 检查 RustFS 与桶；缺证页面会显示原因；截图过期后只保留记录。确认没有把 `SESSION_COOKIE_SECURE=true` 用于本机明文 HTTP，或反之在 HTTPS 下关闭安全 Cookie。 |
+| 端口或代理问题 | 默认 PG 5433、Redis 6379、RustFS 9100/9101、API 8010、前端容器 5180、Vite 5173。反向代理需支持 WebSocket Upgrade，否则实时观看与登录接管连接失败。 |
+
+## 9. 停用新执行能力与关闭服务
+
+- **只停用服务器浏览器与模型，不破坏旧数据**：`docker compose stop browser-executor` 会阻止新的浏览器会话；同时可清空 `BROWSER_TARGETS` 与 `EXPLORATION_MODEL_*` 并执行 `docker compose up -d --force-recreate backend worker`，新建浏览器任务会收到未配置/未授权提示，已排队的浏览器任务不会启动新动作。原构建、草稿、外部导入结果、已封存报告与已有证据记录仍可在网页读取。
+- **停止全部服务**：`make down` 会停止并移除容器，但保留 `postgres-data`、`redis-data`、`rustfs-data` 命名卷，再次 `make up` 后数据仍在。
+- **删除数据**：只有在明确要丢弃全部数据时才使用 `docker compose down -v`；这与普通关闭服务不同。
+- 恢复服务时重新配置原授权站点、模型与执行器密钥，启动 `browser-executor` 并重建 backend/worker 即可继续执行新任务，历史记录不迁移、不改写。
+
+## 10. 隔离测试模式与项目侧 CLI（旧入口）
+
+仅隔离测试实例可设置 `TEST_LENS_ISOLATED_TEST_MODE=1` 运行旧的无账号自测；该模式会关闭身份校验，禁止在生产或启用服务端浏览器时使用。
+
+受保护部署中的项目侧旧入口使用服务端签发的受限令牌。令牌写入权限为 `600` 的文件，不写入导出的探索/回归请求文件，也不出现在 URL 或终端输出中：
+
+```bash
+cd backend
+uv run python -m test_lens.identity.cli issue-cli-token --username alice --output-file /run/secrets/alice-cli-token
+```
+
+运行旧入口时通过环境变量提供令牌路径（或 `TEST_LENS_CLI_TOKEN`）：
+
+```bash
+export TEST_LENS_CLI_TOKEN_FILE=/run/secrets/alice-cli-token
+node runner/bin/explore.js --request explore-req_xxx.json --api-url https://testlens.example.com
+```
+
+令牌通过 `Authorization: Bearer` 头发送，权限随账号禁用、密码重置与退出失效。旧入口产生的运行与网页托管运行分属不同来源，比较时会按执行条件区分，不混作同一基线。

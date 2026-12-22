@@ -2,9 +2,14 @@ import type { components } from '@/api/schema'
 import type { BadgeMeta } from '@/lib/run-status'
 
 export type Exploration = components['schemas']['Exploration']
+export type ExplorationArtifact = components['schemas']['ExplorationArtifact']
 export type ExplorationListItem = components['schemas']['ExplorationListItem']
 export type ExplorationRequest = components['schemas']['ExplorationRequest']
 export type ExplorationRequestResult = components['schemas']['ExplorationRequestResult']
+export type ExplorationRequestStatus = components['schemas']['ExplorationRequestStatus']
+export type ExplorationExecution = components['schemas']['ExplorationExecution']
+export type ExplorationExecutionState = components['schemas']['ExplorationExecutionState']
+export type SafeAction = components['schemas']['SafeAction']
 export type ExplorationReview = components['schemas']['ExplorationReview']
 export type ReviewDecision = components['schemas']['ReviewDecision']
 export type Evidence = components['schemas']['Evidence']
@@ -42,10 +47,50 @@ export const reviewDecisionMeta: Record<ReviewDecision, BadgeMeta> = {
 export const pendingReviewMeta: BadgeMeta = { label: '待复核', variant: 'secondary' }
 
 export const savedRequestMeta: BadgeMeta = { label: '已保存，未开始', variant: 'secondary' }
+export const queuedRequestMeta: BadgeMeta = { label: '等待执行', variant: 'secondary' }
+export const runningRequestMeta: BadgeMeta = { label: '执行中', variant: 'default' }
+export const stoppingRequestMeta: BadgeMeta = { label: '正在停止', variant: 'warning' }
+export const stoppedRequestMeta: BadgeMeta = { label: '已停止', variant: 'warning' }
 export const receivedRequestMeta: BadgeMeta = { label: '已收到结果', variant: 'success' }
 
-export function requestStatusMeta(request: Pick<ExplorationRequest, 'result'>): BadgeMeta {
-  return request.result ? receivedRequestMeta : savedRequestMeta
+export const executionStateMeta: Record<ExplorationExecutionState, BadgeMeta> = {
+  QUEUED: { label: '等待执行', variant: 'secondary' },
+  RUNNING: { label: '执行中', variant: 'default' },
+  CANCELLING: { label: '正在停止', variant: 'warning' },
+  FINISHED: { label: '已结束', variant: 'secondary' },
+  CANCELLED: { label: '已停止', variant: 'warning' },
+}
+
+export function requestStatusMeta(
+  request: Pick<ExplorationRequest, 'result' | 'status' | 'execution'>,
+): BadgeMeta {
+  if (request.result) return receivedRequestMeta
+  if (request.execution?.state === 'CANCELLING') return stoppingRequestMeta
+  switch (request.status) {
+    case 'QUEUED':
+      return queuedRequestMeta
+    case 'RUNNING':
+      return runningRequestMeta
+    case 'STOPPED':
+      return stoppedRequestMeta
+    case 'RESULT':
+      return receivedRequestMeta
+    default:
+      return savedRequestMeta
+  }
+}
+
+export function canStartRequest(request: Pick<ExplorationRequest, 'status'>): boolean {
+  return request.status === 'SAVED'
+}
+
+export function canCancelRequest(
+  request: Pick<ExplorationRequest, 'execution' | 'result'>,
+): boolean {
+  return (
+    request.result === null &&
+    (request.execution?.state === 'QUEUED' || request.execution?.state === 'RUNNING')
+  )
 }
 
 export function explorationRequestFile(request: Pick<ExplorationRequest, 'id'>): string {
@@ -60,6 +105,9 @@ export function explorationRequestDownload(request: ExplorationRequest) {
     goal: request.goal,
     authorized_origins: request.authorized_origins,
     budget: request.budget,
+    ...(request.retry_of_request_id
+      ? { retry_of_request_id: request.retry_of_request_id }
+      : {}),
   }
 }
 
@@ -72,7 +120,65 @@ const STOP_REASON_LABELS: Record<string, BadgeMeta> = {
   MODEL_ERROR: { label: '模型错误', variant: 'destructive' },
   EVIDENCE_SOURCE_UNAVAILABLE: { label: '证据来源不可用', variant: 'warning' },
   CANCELLED: { label: '已中止', variant: 'secondary' },
+  LOGIN_REQUIRED: { label: '需要登录', variant: 'warning' },
   EXECUTION_ERROR: { label: '执行异常', variant: 'destructive' },
+}
+
+const STOP_DETAIL_LABELS: Record<string, string> = {
+  MODEL_NOT_CONFIGURED: '模型未配置：请在部署侧配置兼容的接口地址、模型名和密钥',
+  MODEL_AUTH_FAILED: '模型授权失败：请检查部署侧配置的模型密钥',
+  MODEL_UNAVAILABLE: '未找到可用的模型',
+  MODEL_INVALID_FORMAT: '模型返回内容或动作格式错误',
+  MODEL_TIMEOUT: '模型调用超时',
+  MODEL_RESPONSE_TOO_LARGE: '模型响应超过大小上限',
+  MODEL_HTTP_ERROR: '模型接口返回错误',
+  MODEL_UNREACHABLE: '模型接口不可达',
+  EXECUTOR_UNAVAILABLE: '浏览器执行器离线或未就绪',
+  EXECUTOR_LOST: '浏览器执行器失联，结果未完全核实',
+  TARGET_UNREACHABLE: '目标站点不可达',
+  TARGET_NOT_CONFIGURED: '未配置授权站点',
+  TARGET_NOT_AUTHORIZED: '无权访问该站点',
+  TARGET_URL_INVALID: '探索网址不在站点入口来源内',
+  USER_DISABLED: '探索账号不存在或已禁用',
+  SENSITIVE_PAGE: '遇到登录或敏感页面，站点未配置授权登录策略，已阻止自动处理',
+  LOGIN_REQUIRED: '遇到登录或敏感页面，未完成登录接管或身份核验，已停止',
+  LOGIN_TIMEOUT: '登录等待超时，会话与浏览器名额已回收',
+  LOGIN_INCOMPLETE: '交还时仍在登录页，未恢复自动化',
+  IDENTITY_MISMATCH: '登录账号与站点预期身份不符，未恢复自动化',
+  WORKSPACE_MISMATCH: '登录项目空间与站点预期不符，未恢复自动化',
+  IDENTITY_UNVERIFIABLE: '无法核验登录身份，未恢复自动化',
+  STEPS_EXCEEDED: '超过动作步数预算',
+  MODEL_CALLS_EXCEEDED: '超过模型调用预算',
+  DURATION_EXCEEDED: '超过执行时长预算',
+  CANCELLED: '已取消，保留部分证据与原因',
+  LEASE_EXPIRED: '执行租约已过期',
+  EFFECT_UNKNOWN: '执行器失联，未核实部分结果未知',
+  START_FAILED: '执行启动失败',
+  WORKER_OFFLINE: 'Worker 不在线',
+}
+
+export function stopDetailText(
+  detail: string | null | undefined,
+  stopReason?: string | null,
+): string {
+  if (!detail) return ''
+  const key = detail.trim().toUpperCase()
+  if (STOP_DETAIL_LABELS[key]) return STOP_DETAIL_LABELS[key]
+  if (stopReason && stopReason.trim().toUpperCase() === key) return ''
+  return detail
+}
+
+export function requestExecutionSummary(request: Pick<ExplorationRequest, 'execution'>): string {
+  const execution = request.execution
+  if (!execution) return ''
+  const parts = [
+    `步骤 ${execution.progress.steps}`,
+    `模型调用 ${execution.progress.model_calls}`,
+  ]
+  if (execution.progress.last_action) parts.push(`最近动作 ${execution.progress.last_action}`)
+  if (execution.model_version) parts.push(`模型 ${execution.model_version}`)
+  if (execution.executor_version) parts.push(`执行器 ${execution.executor_version}`)
+  return parts.join(' · ')
 }
 
 export function stopReasonMeta(reason: string): BadgeMeta {

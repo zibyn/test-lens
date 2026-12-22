@@ -1,7 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { authorizeAction, checkBudget, defaultPolicy, networkAllowed } from "../lib/policy.js";
+import {
+  authorizeAction,
+  checkBudget,
+  defaultPolicy,
+  networkAllowed,
+  normalizeHostedPolicy,
+  validateHostedAction,
+  resolvedAddressAllowed,
+} from "../lib/policy.js";
 
 const origin = "https://lens.test";
 const policy = defaultPolicy({ allowedOrigins: [origin] });
@@ -272,4 +280,75 @@ test("探索请求校验拒绝非法预算，并在启动前报错", async () =>
       /预算/,
     );
   }
+});
+
+test("托管站点策略只放行明确授权来源，动作仅接受结构化只读操作", () => {
+  const hosted = normalizeHostedPolicy({
+    entry_url: "https://lens.test/self-test",
+    allowed_origins: ["https://lens.test"],
+    dependency_origins: ["https://static.lens.test"],
+  });
+  assert.deepEqual(hosted.allowedOrigins, ["https://lens.test", "https://static.lens.test"]);
+  assert.deepEqual(hosted.entryUrl, "https://lens.test/self-test");
+  assert.throws(
+    () => normalizeHostedPolicy({ entry_url: "file:///etc/passwd" }),
+    /授权|http/,
+  );
+  assert.throws(
+    () => normalizeHostedPolicy({
+      entry_url: "https://lens.test/",
+      allowed_origins: ["https://static.lens.test"],
+    }),
+    /入口/,
+  );
+
+  assert.deepEqual(validateHostedAction({ type: "open", path: "/systems" }), {
+    ok: true,
+    action: { type: "open", path: "/systems" },
+  });
+  assert.deepEqual(
+    validateHostedAction({ type: "click", target: { role: "button", name: "展开" } }),
+    { ok: true, action: { type: "click", target: { role: "button", name: "展开" } } },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "read", target: { testid: "status-pg" } }),
+    { ok: true, action: { type: "read", target: { testid: "status-pg" } } },
+  );
+  for (const bad of [
+    { type: "navigate", url: "https://lens.test/" },
+    { type: "click", target: { selector: "#x" } },
+    { type: "click", target: { role: "button", name: "提交" }, grant: "write" },
+    { type: "fill", target: { testid: "name" }, value: "x" },
+    { type: "submit", target: { testid: "form" } },
+    { type: "evaluate", script: "document.cookie" },
+    { type: "open", path: "//evil.test/" },
+    { type: "open", path: "file:///etc/passwd" },
+    { type: "open", path: "/ok\\..\\secret" },
+    { type: "click", target: { testid: "../secret" } },
+    { type: "read", target: { role: "button", name: "" } },
+    { type: "read", target: { testid: "a", role: "button", name: "b" } },
+  ]) {
+    assert.equal(validateHostedAction(bad).ok, false, JSON.stringify(bad));
+  }
+});
+
+test("实际连接地址拒绝元数据和非法地址，端口由授权来源限定", () => {
+  assert.equal(resolvedAddressAllowed("127.0.0.1"), true);
+  assert.equal(resolvedAddressAllowed("10.0.0.5"), true);
+  assert.equal(resolvedAddressAllowed("172.18.0.4"), true);
+  assert.equal(resolvedAddressAllowed("::1"), true);
+  assert.equal(resolvedAddressAllowed("169.254.169.254"), false);
+  assert.equal(resolvedAddressAllowed("0.0.0.0"), false);
+  assert.equal(resolvedAddressAllowed("224.0.0.1"), false);
+  assert.equal(resolvedAddressAllowed("fe80::1"), false);
+  assert.equal(resolvedAddressAllowed("ff02::1"), false);
+  assert.equal(resolvedAddressAllowed("not-an-ip"), false);
+  assert.equal(
+    networkAllowed(defaultPolicy({ allowedOrigins: ["https://lens.test:8443"] }), "https://lens.test:9443/x"),
+    false,
+  );
+  assert.equal(
+    networkAllowed(defaultPolicy({ allowedOrigins: ["https://lens.test:8443"] }), "https://lens.test:8443/x"),
+    true,
+  );
 });

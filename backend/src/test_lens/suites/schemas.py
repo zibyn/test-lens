@@ -198,15 +198,29 @@ class DiscoveryCheckDraft(StrictModel):
     block: StrictBool
 
 
+class DiscoveryStepDraft(StrictModel):
+    id: ShortText = ""
+    action: Literal["", "open", "click", "read"] = ""
+    path: BoundedText = ""
+    locatorMode: Literal["", "role", "testid"] = ""
+    role: ShortText = ""
+    name: ShortText = ""
+    testid: ShortText = ""
+    observedText: BoundedText = ""
+
+
 class DiscoveryDraftContent(StrictModel):
     suiteId: ShortText = ""
     name: BoundedText = ""
     goal: BoundedText = ""
     caseId: ShortText = ""
     caseName: ShortText = ""
-    binding: Literal["", "external_sources"] = ""
+    binding: Literal["", "external_sources", "steps"] = ""
     rows: list[DiscoveryRowDraft] = Field(default_factory=list, max_length=100)
     sources: list[DiscoverySourceDraft] = Field(default_factory=list, max_length=100)
+    steps: list[DiscoveryStepDraft] = Field(
+        default_factory=list, max_length=30, exclude_if=lambda value: not value
+    )
     checks: list[DiscoveryCheckDraft] = Field(default_factory=list, max_length=100)
 
 

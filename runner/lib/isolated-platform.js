@@ -114,8 +114,8 @@ async function waitForWorker(python, redisUrl, child, env, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError = "";
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`隔离 Worker 进程提前退出（退出码 ${child.exitCode}）`);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`隔离 Worker 进程提前退出（退出码 ${child.exitCode ?? child.signalCode}）`);
     }
     try {
       await runCommand(python, ["-c", CHECK_WORKER_SCRIPT], {
@@ -176,6 +176,7 @@ export async function startIsolatedPlatform({
   label = "verify",
   worker = false,
   prepare = null,
+  isolatedTestMode = true,
 } = {}) {
   const python = path.join(BACKEND_DIR, ".venv", "bin", "python");
   const alembic = path.join(BACKEND_DIR, ".venv", "bin", "alembic");
@@ -236,6 +237,7 @@ export async function startIsolatedPlatform({
           DATABASE_URL: tempUrl,
           REDIS_URL: redisUrl,
           LOG_LEVEL: "WARNING",
+          TEST_LENS_ISOLATED_TEST_MODE: isolatedTestMode ? "1" : "0",
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -243,7 +245,13 @@ export async function startIsolatedPlatform({
     let childLog = "";
     let workerLog = "";
     killChildOnExit = () => {
-      if (workerChild && workerChild.exitCode === null) workerChild.kill("SIGKILL");
+      if (workerChild && workerChild.exitCode === null) {
+        try {
+          process.kill(-workerChild.pid, "SIGKILL");
+        } catch {
+          workerChild.kill("SIGKILL");
+        }
+      }
       if (child && child.exitCode === null) child.kill("SIGKILL");
     };
     process.once("exit", killChildOnExit);
@@ -258,12 +266,23 @@ export async function startIsolatedPlatform({
     } catch (error) {
       throw new Error(`${error.message}${childLog ? `: ${sanitizeError(childLog.slice(-400))}` : ""}`);
     }
-    if (worker) {
+    const workerEnv = {
+      ...env,
+      DATABASE_URL: tempUrl,
+      REDIS_URL: redisUrl,
+      TEST_LENS_WORKER_LOOP: "1",
+      LOG_LEVEL: "WARNING",
+      TEST_LENS_ISOLATED_TEST_MODE: isolatedTestMode ? "1" : "0",
+    };
+    async function spawnWorker() {
       const taskiq = path.join(BACKEND_DIR, ".venv", "bin", "taskiq");
       if (!existsSync(taskiq)) {
         const error = new Error("缺少后端虚拟环境，无法启动隔离 Worker");
         error.kind = "unverified";
         throw error;
+      }
+      if (workerChild && workerChild.exitCode === null && workerChild.signalCode === null) {
+        return;
       }
       await dbCommand(python, CLEAR_HEARTBEAT_SCRIPT, {
         ...commonEnv,
@@ -274,14 +293,9 @@ export async function startIsolatedPlatform({
         ["worker", "test_lens.tasks:broker", "--workers", "1"],
         {
           cwd: BACKEND_DIR,
-          env: {
-            ...env,
-            DATABASE_URL: tempUrl,
-            REDIS_URL: redisUrl,
-            TEST_LENS_WORKER_LOOP: "1",
-            LOG_LEVEL: "WARNING",
-          },
+          env: workerEnv,
           stdio: ["ignore", "pipe", "pipe"],
+          detached: true,
         },
       );
       workerChild.stdout.on("data", (chunk) => {
@@ -296,15 +310,52 @@ export async function startIsolatedPlatform({
         throw new Error(`${error.message}${workerLog ? `: ${sanitizeError(workerLog.slice(-400))}` : ""}`);
       }
     }
+    function signalWorker(proc, signal) {
+      try {
+        process.kill(-proc.pid, signal);
+      } catch {
+        try {
+          proc.kill(signal);
+        } catch {
+          // already gone
+        }
+      }
+    }
+    async function killWorker({ force = false } = {}) {
+      const proc = workerChild;
+      workerChild = null;
+      if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          signalWorker(proc, "SIGKILL");
+          resolve();
+        }, force ? 2000 : 4000);
+        proc.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        signalWorker(proc, force ? "SIGKILL" : "SIGTERM");
+      });
+    }
+    if (worker) {
+      await spawnWorker();
+    }
     return {
       baseUrl,
+      databaseUrl: tempUrl,
       dbName,
       port,
+      async stopWorker(options = {}) {
+        await killWorker(options);
+      },
+      async startWorker() {
+        await spawnWorker();
+      },
       async stop() {
         if (stopped) return;
         stopped = true;
         process.removeListener("exit", killChildOnExit);
-        await stopProcess(workerChild);
+        await killWorker();
         await stopProcess(child);
         await dbCommand(python, CLEAR_HEARTBEAT_SCRIPT, {
           ...commonEnv,

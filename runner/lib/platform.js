@@ -1,5 +1,22 @@
 // Minimal client for the Test Lens v1 API (ticket 01 contracts).
+import { readFileSync } from "node:fs";
+
 const DEFAULT_TIMEOUT_MS = 20_000;
+
+function resolveToken(options) {
+  const env = options.env ?? (typeof process !== "undefined" ? process.env : {});
+  if (options.token) return String(options.token);
+  if (env.TEST_LENS_CLI_TOKEN) return String(env.TEST_LENS_CLI_TOKEN);
+  if (env.TEST_LENS_CLI_TOKEN_FILE) {
+    try {
+      const value = readFileSync(env.TEST_LENS_CLI_TOKEN_FILE, "utf8").trim();
+      return value || null;
+    } catch {
+      throw new PlatformError("无法读取受限 CLI 令牌文件", 0, "TOKEN_FILE_UNREADABLE");
+    }
+  }
+  return null;
+}
 
 export class PlatformError extends Error {
   constructor(message, status, code) {
@@ -11,8 +28,19 @@ export class PlatformError extends Error {
 }
 
 export class PlatformClient {
-  constructor(baseUrl = "http://localhost:8010") {
+  constructor(baseUrl = "http://localhost:8010", options = {}) {
     this.baseUrl = String(baseUrl).replace(/\/+$/, "");
+    this.token = resolveToken(options);
+  }
+
+  async signIn({ username, password }) {
+    const { data } = await this.request("POST", "/api/v1/session", {
+      body: { username, password, client: "cli" },
+      headers: { "X-CSRF-Token": "" },
+      expect: [200],
+    });
+    this.token = data.token;
+    return data.user;
   }
 
   async request(method, pathname, { body, headers = {}, expect = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
@@ -21,6 +49,10 @@ export class PlatformClient {
       headers: { Accept: "application/json", ...headers },
       signal: AbortSignal.timeout(timeoutMs),
     };
+    const hasAuth = Object.keys(init.headers).some((key) => key.toLowerCase() === "authorization");
+    if (this.token && !hasAuth) {
+      init.headers.Authorization = `Bearer ${this.token}`;
+    }
     if (body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
