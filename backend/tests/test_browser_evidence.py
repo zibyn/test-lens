@@ -517,7 +517,8 @@ async def test_missing_or_corrupt_screenshot(
     login_run = created.json()["id"]
     await drain_run(login_run)
     login_trial = (await client.get(f"/api/v1/runs/{login_run}/trials")).json()["items"][0]
-    assert login_trial["verdict"] == "PASS"
+    assert login_trial["verdict"] == "UNKNOWN"
+    assert login_trial["reason"] == "SENSITIVE_PAGE"
     login_detail = (await client.get(f"/api/v1/trials/{login_trial['id']}")).json()
     assert not [
         artifact for artifact in login_detail["artifacts"] if artifact["media_type"] == "image/png"
@@ -525,7 +526,11 @@ async def test_missing_or_corrupt_screenshot(
     login_open = next(entry for entry in login_detail["evidence"] if entry["object"] == "open")
     assert login_open["attachment_ref"] is None
     assert "疑似登录" in login_open["missing_reason"]
-    assert login_detail["result"]["facts"]["read"]["text"] == "请登录"
+    assert not login_detail["result"]["facts"].get("read")
+    login_check = next(
+        item for item in login_detail["result"]["checks"] if item["id"] == "marker_text"
+    )
+    assert (login_check["status"], login_check["actual"]) == ("UNKNOWN", None)
 
     # Corrupt and expired objects return distinct Chinese errors.
     await create_environment(

@@ -400,6 +400,8 @@ def _result_error_code(uses: str, result: dict[str, Any]) -> str:
         "ACTION_FAILED",
         "SENSITIVE_ACTION_DENIED",
         "UNCLASSIFIED_CONTROL_DENIED",
+        "SENSITIVE_PAGE",
+        "PAGE_NOT_ALLOWED",
     }:
         return code
     return "STEP_ERROR"
