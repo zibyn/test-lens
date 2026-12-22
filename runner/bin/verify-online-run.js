@@ -33,6 +33,7 @@ const USERNAME = "verify";
 const PASSWORD = "verify-password-1";
 const TASKSITE_ABNORMAL = "health-abnormal";
 const TASKSITE_MISSING = "health-missing";
+const TASKSITE_SLOW = "health-slow";
 const token = randomBytes(24).toString("hex");
 
 function sanitize(value) {
@@ -94,78 +95,99 @@ async function startExecutor() {
   );
   const port = await freePort();
   const name = `tl-online-exec-${process.pid}-${randomBytes(3).toString("hex")}`;
-  await execFileAsync(
-    "docker",
-    [
-      "run",
-      "-d",
-      "--rm",
-      "--name",
-      name,
-      "--network",
-      "host",
-      "--user",
-      "10001:10001",
-      "--read-only",
-      "--tmpfs",
-      "/tmp:size=128m,mode=1777,nosuid,nodev",
-      "--cap-drop",
-      "ALL",
-      "--security-opt",
-      "no-new-privileges:true",
-      "--security-opt",
-      "seccomp=unconfined",
-      "--pids-limit",
-      "256",
-      "--memory",
-      "1g",
-      "--cpus",
-      "1",
-      "--init",
-      "-e",
-      `BROWSER_EXECUTOR_TOKEN=${token}`,
-      "-e",
-      "BROWSER_EXECUTOR_BIND=127.0.0.1",
-      "-e",
-      `BROWSER_EXECUTOR_PORT=${port}`,
-      EXECUTOR_IMAGE,
-    ],
-    { cwd: ROOT, timeout: 60_000 },
-  );
   const url = `http://127.0.0.1:${port}`;
-  try {
-    await waitUntil(async () => {
-      const response = await fetch(`${url}/internal/browser/v1/ready`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (response.status === 200) {
-        const body = await response.json();
-        if (body.ready) return body;
-      }
-      if (response.status === 503) {
-        const body = await response.json().catch(() => ({}));
-        if (body.starting === false) {
-          throw new Error(`浏览器执行器未就绪: ${body.reason || "未知原因"}`);
+  async function launch() {
+    await execFileAsync(
+      "docker",
+      [
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        name,
+        "--network",
+        "host",
+        "--user",
+        "10001:10001",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:size=128m,mode=1777,nosuid,nodev",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--security-opt",
+        "seccomp=unconfined",
+        "--pids-limit",
+        "256",
+        "--memory",
+        "1g",
+        "--cpus",
+        "1",
+        "--init",
+        "-e",
+        `BROWSER_EXECUTOR_TOKEN=${token}`,
+        "-e",
+        "BROWSER_EXECUTOR_BIND=127.0.0.1",
+        "-e",
+        `BROWSER_EXECUTOR_PORT=${port}`,
+        EXECUTOR_IMAGE,
+      ],
+      { cwd: ROOT, timeout: 60_000 },
+    );
+    try {
+      await waitUntil(async () => {
+        const response = await fetch(`${url}/internal/browser/v1/ready`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (response.status === 200) {
+          const body = await response.json();
+          if (body.ready) return body;
         }
-      }
-      return null;
-    }, "等待隔离浏览器执行器就绪超时", 30_000);
-  } catch (error) {
-    const logs = await execFileAsync("docker", ["logs", name], {
-      cwd: ROOT,
-      timeout: 10_000,
-    }).catch(() => ({ stdout: "", stderr: "" }));
-    await execFileAsync("docker", ["rm", "-f", name], { cwd: ROOT }).catch(() => {});
-    throw new Error(`${error.message}\n${sanitize(logs.stdout + logs.stderr).slice(-1000)}`);
+        if (response.status === 503) {
+          const body = await response.json().catch(() => ({}));
+          if (body.starting === false) {
+            throw new Error(`浏览器执行器未就绪: ${body.reason || "未知原因"}`);
+          }
+        }
+        return null;
+      }, "等待隔离浏览器执行器就绪超时", 30_000);
+    } catch (error) {
+      const logs = await execFileAsync("docker", ["logs", name], {
+        cwd: ROOT,
+        timeout: 10_000,
+      }).catch(() => ({ stdout: "", stderr: "" }));
+      await execFileAsync("docker", ["rm", "-f", name], { cwd: ROOT }).catch(() => {});
+      throw new Error(`${error.message}\n${sanitize(logs.stdout + logs.stderr).slice(-1000)}`);
+    }
+  }
+  await launch();
+  let running = true;
+  async function stop() {
+    running = false;
+    await execFileAsync("docker", ["rm", "-f", name], { cwd: ROOT, timeout: 30_000 }).catch(
+      () => {},
+    );
   }
   return {
     url,
-    async stop() {
+    async kill() {
+      if (!running) return;
+      running = false;
+      await execFileAsync("docker", ["kill", name], { cwd: ROOT, timeout: 30_000 }).catch(
+        () => {},
+      );
       await execFileAsync("docker", ["rm", "-f", name], { cwd: ROOT, timeout: 30_000 }).catch(
         () => {},
       );
     },
+    async restart() {
+      if (running) await stop();
+      await launch();
+      running = true;
+    },
+    stop,
   };
 }
 
@@ -185,6 +207,7 @@ async def main():
                 ("browser", "服务器浏览器（见微健康检查）", "health"),
                 ("browser-abnormal", "故障对照（异常）", "health-abnormal"),
                 ("browser-missing", "故障对照（缺证）", "health-missing"),
+                ("browser-slow", "慢速验证（取消与恢复）", "health-slow"),
             ]):
                 session.add(EnvironmentModel(
                     id=env_id,
@@ -246,7 +269,7 @@ function trialFacts(details) {
   );
 }
 
-async function runFromWeb({ root, page, api, environmentId, expectTitle }) {
+async function startRunFromWeb({ root, page, environmentId, repeats }) {
   await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`, {
     waitUntil: "domcontentloaded",
   });
@@ -254,9 +277,16 @@ async function runFromWeb({ root, page, api, environmentId, expectTitle }) {
   await page.getByLabel("构建版本", { exact: true }).selectOption(BUILD_ID);
   await page.getByLabel("运行环境", { exact: true }).selectOption(environmentId);
   await page.getByRole("radio", { name: "全部", exact: true }).click();
+  if (repeats !== undefined) {
+    await page.getByLabel("重复次数（1-10）", { exact: true }).fill(String(repeats));
+  }
   await page.getByRole("button", { name: "开始运行", exact: true }).click();
   await page.waitForURL(/\/runs\/run_[0-9a-f]+/);
-  const runId = page.url().split("/").pop();
+  return page.url().split("/").pop();
+}
+
+async function runFromWeb({ root, page, api, environmentId, expectTitle }) {
+  const runId = await startRunFromWeb({ root, page, environmentId });
   const finished = await waitUntil(async () => {
     const run = await api.getRun(runId);
     return run.state === "FINISHED" || run.state === "CANCELLED" ? run : null;
@@ -269,6 +299,53 @@ async function runFromWeb({ root, page, api, environmentId, expectTitle }) {
     details.push(await api.getTrial(trial.id));
   }
   return { runId, run: finished, trials, details };
+}
+
+async function createRunFromApi(api, { environmentId, key, selection }) {
+  const response = await api.request("POST", "/api/v1/runs", {
+    body: {
+      system_id: SYSTEM_ID,
+      build_id: BUILD_ID,
+      environment_id: environmentId,
+      suite: { id: SUITE_ID, version: 1 },
+      repeats: 1,
+      selection: selection ?? { kind: "all" },
+    },
+    headers: { "Idempotency-Key": key },
+    expect: [202],
+  });
+  return response.data;
+}
+
+async function waitRunTerminal(api, runId, timeoutMs = 30_000) {
+  return waitUntil(async () => {
+    const run = await api.getRun(runId);
+    return run.state === "FINISHED" || run.state === "CANCELLED" ? run : null;
+  }, `运行 ${runId} 未按时进入终态`, timeoutMs);
+}
+
+async function runToCompletionViaApi(api, { environmentId, key, selection }) {
+  const run = await createRunFromApi(api, { environmentId, key, selection });
+  const finished = await waitRunTerminal(api, run.id);
+  assert.equal(finished.state, "FINISHED", `${key}: 运行未正常封存`);
+  const trials = await api.listTrials(run.id);
+  return { run: finished, trials, details: await Promise.all(trials.items.map((trial) => api.getTrial(trial.id))) };
+}
+
+function requestCount(site, entry) {
+  return site.requests.filter((item) => item === entry).length;
+}
+
+async function waitForSlotAvailable(url, timeoutMs = 15_000) {
+  return waitUntil(async () => {
+    const response = await fetch(`${url}/internal/browser/v1/ready`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (response.status !== 200) return null;
+    const body = await response.json();
+    return body.slot_available === true ? body : null;
+  }, "等待浏览器执行器名额释放超时", timeoutMs);
 }
 
 async function checkRunUI({ page, runId, expectedLabels }) {
@@ -291,6 +368,7 @@ async function main() {
   let browser = null;
   const abnormalSite = await startTestSite({ healthMode: "abnormal" });
   const missingSite = await startTestSite({ healthMode: "missing" });
+  const slowSite = await startTestSite({ healthMode: "slow" });
   try {
     executor = await startExecutor();
     const frontendPort = await freePort();
@@ -329,6 +407,17 @@ async function main() {
         system_id: SYSTEM_ID,
         build_id: BUILD_ID,
       },
+      {
+        id: TASKSITE_SLOW,
+        name: "慢速验证站点",
+        allowed_users: [USER_ID],
+        entry_url: `${slowSite.origin}/selftest`,
+        allowed_origins: [slowSite.origin],
+        dependency_origins: [],
+        login_mode: "none",
+        system_id: SYSTEM_ID,
+        build_id: BUILD_ID,
+      },
     ];
     platform = await startIsolatedPlatform({
       label: "verify_online_run",
@@ -344,6 +433,8 @@ async function main() {
         SESSION_COOKIE_SECURE: "false",
         CORS_ORIGINS: frontendUrl,
         TEST_LENS_MODEL_COMMAND: "",
+        LEASE_MS: "3000",
+        HEARTBEAT_MS: "1000",
       },
       prepare: async ({ databaseUrl, redisUrl }) => {
         await runPython(
@@ -362,7 +453,8 @@ async function main() {
 
     const { browser: launched } = await launchChromium();
     browser = launched;
-    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    const userContext = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    let page = await userContext.newPage();
     page.setDefaultTimeout(20_000);
     page.setDefaultNavigationTimeout(20_000);
     await page.goto(root, { waitUntil: "domcontentloaded" });
@@ -489,6 +581,160 @@ async function main() {
     assert.deepEqual(missingSite.writes, []);
     console.log("[通过] 未读到状态记为未知并保留原因，单一报告，目标无写入");
 
+    // Close the workspace while a slow browser run is executing, reopen it and
+    // find the finished run from the list.
+    const reopenBaseline = requestCount(slowSite, "GET /selftest");
+    const reopenedRunId = await startRunFromWeb({ root, page, environmentId: "browser-slow" });
+    await page.close();
+    const reopenedFinished = await waitRunTerminal(api, reopenedRunId, 45_000);
+    assert.equal(reopenedFinished.state, "FINISHED");
+    const reopenedTrials = await api.listTrials(reopenedRunId);
+    assert.equal(reopenedTrials.items.length, 3);
+    assert.ok(reopenedTrials.items.every((trial) => trial.verdict === "PASS"));
+    assert.equal(requestCount(slowSite, "GET /selftest") - reopenBaseline, 3);
+    page = await userContext.newPage();
+    page.setDefaultTimeout(20_000);
+    page.setDefaultNavigationTimeout(20_000);
+    await page.goto(`${root}runs`, { waitUntil: "domcontentloaded" });
+    const reopenedRow = page
+      .getByRole("row")
+      .filter({ hasText: reopenedRunId.slice(0, 12) })
+      .first();
+    await reopenedRow.waitFor();
+    assert.match(await reopenedRow.innerText(), /已结束/);
+    await reopenedRow.getByRole("link").first().click();
+    await page.getByText("本次封存结论（单次报告）").waitFor();
+    console.log("[通过] 关闭工作台后浏览器任务继续执行，重新打开可从列表找回结果");
+
+    // Start another slow run, close the page, reopen the list and cancel from
+    // the row action. Later rows must not be visited after cancellation.
+    const cancelBaseline = requestCount(slowSite, "GET /selftest");
+    const cancelRunId = await startRunFromWeb({ root, page, environmentId: "browser-slow" });
+    await page.close();
+    page = await userContext.newPage();
+    page.setDefaultTimeout(20_000);
+    page.setDefaultNavigationTimeout(20_000);
+    await page.goto(`${root}runs`, { waitUntil: "domcontentloaded" });
+    const cancelRow = page
+      .getByRole("row")
+      .filter({ hasText: cancelRunId.slice(0, 12) })
+      .first();
+    await cancelRow.waitFor();
+    await waitUntil(
+      async () => (await cancelRow.getByRole("button", { name: "取消运行" }).count()) > 0,
+      "列表中未显示可取消的运行中任务",
+      15_000,
+    );
+    await waitUntil(
+      () => requestCount(slowSite, "GET /selftest") > cancelBaseline,
+      "运行未实际访问目标",
+      15_000,
+    );
+    await cancelRow.getByRole("button", { name: "取消运行", exact: true }).click();
+    await page.getByRole("button", { name: "确认取消", exact: true }).click();
+    const cancelSettled = await waitUntil(async () => {
+      const run = await api.getRun(cancelRunId);
+      return run.state === "CANCELLED" || run.state === "FINISHED" ? run : null;
+    }, "取消未进入终态", 20_000);
+    assert.equal(cancelSettled.state, "CANCELLED");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(
+      requestCount(slowSite, "GET /selftest") - cancelBaseline,
+      1,
+      "取消后不得继续访问后续目标行",
+    );
+    await page.getByRole("row").filter({ hasText: cancelRunId.slice(0, 12) }).first()
+      .getByRole("link").first().click();
+    await page.getByText("运行已取消").waitFor();
+    await page.getByText("存在未核实项").waitFor();
+    console.log("[通过] 从列表取消运行：取消意图落库后中止会话，已观察事实保留且后续目标未被访问");
+
+    // Force-stop the worker after dispatch: the executor lease releases the
+    // slot, the lost dispatched trial reports unknown without replay, and the
+    // next run succeeds.
+    const workerKillBaseline = requestCount(slowSite, "GET /selftest");
+    const expandedBeforeWorkerKill = requestCount(slowSite, "GET /expanded");
+    const workerKilledRun = await createRunFromApi(api, {
+      environmentId: "browser-slow",
+      key: "verify-kill-worker",
+      selection: { kind: "selected", pairs: [{ case_id: "health", row_id: "database" }] },
+    });
+    await waitUntil(
+      () => requestCount(slowSite, "GET /expanded") > expandedBeforeWorkerKill,
+      "Worker 停止前任务未开始点击",
+      15_000,
+    );
+    await platform.stopWorker({ force: true });
+    await waitForSlotAvailable(executor.url, 15_000);
+    await new Promise((resolve) => setTimeout(resolve, 3_300));
+    await platform.startWorker();
+    const workerKilledFinished = await waitRunTerminal(api, workerKilledRun.id, 25_000);
+    assert.equal(workerKilledFinished.state, "FINISHED");
+    const workerKilledTrials = await api.listTrials(workerKilledRun.id);
+    assert.equal(workerKilledTrials.items.length, 1);
+    assert.equal(workerKilledTrials.items[0].verdict, "UNKNOWN");
+    assert.equal(workerKilledTrials.items[0].reason, "EFFECT_UNKNOWN");
+    const workerKilledDetail = await api.getTrial(workerKilledTrials.items[0].id);
+    assert.equal(workerKilledDetail.attempts.length, 1);
+    assert.equal(workerKilledDetail.attempts[0].state, "EXPIRED");
+    assert.equal(workerKilledDetail.attempts[0].error_code, "EFFECT_UNKNOWN");
+    assert.ok(workerKilledDetail.attempts[0].dispatched_ms);
+    assert.equal(
+      requestCount(slowSite, "GET /selftest") - workerKillBaseline,
+      1,
+      "Worker 失联后已派发任务不得自行重放",
+    );
+    const afterWorkerKill = await runToCompletionViaApi(api, {
+      environmentId: "browser",
+      key: "verify-after-kill-worker",
+    });
+    assert.deepEqual(
+      afterWorkerKill.trials.items.map((trial) => trial.verdict),
+      ["PASS", "PASS", "PASS"],
+    );
+    console.log("[通过] 强制停止 Worker：会话与名额回收，已派发任务不重放，下一运行成功");
+
+    // Force-stop the executor during a run: the trial reports unknown without
+    // replay; a restarted executor has a free slot and the next run succeeds.
+    const execKillBaseline = requestCount(slowSite, "GET /selftest");
+    const expandedBeforeExecKill = requestCount(slowSite, "GET /expanded");
+    const execKilledRun = await createRunFromApi(api, {
+      environmentId: "browser-slow",
+      key: "verify-kill-executor",
+      selection: { kind: "selected", pairs: [{ case_id: "health", row_id: "database" }] },
+    });
+    await waitUntil(
+      () => requestCount(slowSite, "GET /expanded") > expandedBeforeExecKill,
+      "执行器停止前任务未开始点击",
+      15_000,
+    );
+    await executor.kill();
+    const execKilledFinished = await waitRunTerminal(api, execKilledRun.id, 20_000);
+    assert.equal(execKilledFinished.state, "FINISHED");
+    const execKilledTrials = await api.listTrials(execKilledRun.id);
+    assert.equal(execKilledTrials.items.length, 1);
+    assert.equal(execKilledTrials.items[0].verdict, "UNKNOWN");
+    const execKilledDetail = await api.getTrial(execKilledTrials.items[0].id);
+    assert.equal(execKilledDetail.attempts.length, 1);
+    assert.ok(execKilledDetail.attempts[0].dispatched_ms);
+    assert.equal(
+      requestCount(slowSite, "GET /selftest") - execKillBaseline,
+      1,
+      "执行器失联后已派发任务不得自行重放",
+    );
+    await executor.restart();
+    await waitForSlotAvailable(executor.url, 15_000);
+    const afterExecutorKill = await runToCompletionViaApi(api, {
+      environmentId: "browser",
+      key: "verify-after-kill-executor",
+    });
+    assert.deepEqual(
+      afterExecutorKill.trials.items.map((trial) => trial.verdict),
+      ["PASS", "PASS", "PASS"],
+    );
+    await waitForSlotAvailable(executor.url, 15_000);
+    console.log("[通过] 强制停止执行器：会话与名额回收，失联任务记未知，下一运行成功");
+
     assert.equal(process.env.TEST_LENS_MODEL_COMMAND || "", "");
     console.log("[通过] 未配置模型仍完成全部浏览器运行；隔离环境已清理");
   } finally {
@@ -497,6 +743,7 @@ async function main() {
     if (platform) await platform.stop().catch(() => {});
     await abnormalSite.close().catch(() => {});
     await missingSite.close().catch(() => {});
+    await slowSite.close().catch(() => {});
     if (executor) await executor.stop().catch(() => {});
   }
 }

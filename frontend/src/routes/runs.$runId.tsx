@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ChevronRightIcon, DownloadIcon, XIcon } from 'lucide-react'
 import {
   Fragment,
@@ -81,6 +81,14 @@ type Delta = components['schemas']['Delta']
 type RuleEvidence = components['schemas']['RuleEvidence']
 type RunListItem = components['schemas']['RunListItem']
 type Trial = components['schemas']['Trial']
+type LiveRunRequest = components['schemas']['LiveRunRequest']
+
+function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `key-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
 
 export const Route = createFileRoute('/runs/$runId')({ component: RunDetailRoute })
 
@@ -159,12 +167,14 @@ function RunDetailRoute() {
 
 function RunDetailPage({ runId }: { runId: string }) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
 
   const [verdictFilter, setVerdictFilter] = useState<Verdict | 'ALL'>('ALL')
   const [offset, setOffset] = useState(0)
   const [selectedTrialId, setSelectedTrialId] = useState<string | null>(null)
   const [cancelOpen, setCancelOpen] = useState(false)
   const detailRef = useRef<HTMLDivElement | null>(null)
+  const rerunKeyRef = useRef<{ body: string; key: string } | null>(null)
 
   useEffect(() => {
     if (!selectedTrialId) {
@@ -229,6 +239,38 @@ function RunDetailPage({ runId }: { runId: string }) {
       setCancelOpen(false)
     },
   })
+
+  const rerunRun = useMutation({
+    mutationFn: async ({ body, key }: { body: LiveRunRequest; key: string }) =>
+      unwrap(
+        await api.POST('/api/v1/runs', {
+          params: { header: { 'Idempotency-Key': key } },
+          body,
+        }),
+      ),
+    onSuccess: (newRun) => {
+      rerunKeyRef.current = null
+      void queryClient.invalidateQueries({ queryKey: ['runs'] })
+      void navigate({ to: '/runs/$runId', params: { runId: newRun.id } })
+    },
+  })
+
+  function handleRerun() {
+    if (!run || run.source.kind !== 'live' || !run.environment) return
+    const body: LiveRunRequest = {
+      system_id: run.system.id,
+      build_id: run.build.id,
+      environment_id: run.environment.id,
+      suite: { id: run.suite.id, version: run.suite.version },
+      repeats: run.repeats,
+      selection: run.selection,
+    }
+    const bodyJson = JSON.stringify(body)
+    if (!rerunKeyRef.current || rerunKeyRef.current.body !== bodyJson) {
+      rerunKeyRef.current = { body: bodyJson, key: newIdempotencyKey() }
+    }
+    rerunRun.mutate({ body, key: rerunKeyRef.current.key })
+  }
 
   const trialsQuery = useQuery({
     queryKey: ['runs', runId, 'trials', verdictFilter, offset],
@@ -296,7 +338,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                     <AlertDialogTitle>取消这次运行？</AlertDialogTitle>
                     <AlertDialogDescription>
                       运行 <span className="font-mono">{runId}</span>{' '}
-                      将停止执行，未完成的试验不再继续。此操作不可撤销。
+                      将中止执行的浏览器会话，取消后不再启动新动作；已观察到的事实会保留在试验中。此操作不可撤销。
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
@@ -315,6 +357,17 @@ function RunDetailPage({ runId }: { runId: string }) {
                 </AlertDialogContent>
               </AlertDialog>
             )}
+            {run && terminal && run.source.kind === 'live' && run.environment && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={rerunRun.isPending}
+                onClick={handleRerun}
+              >
+                {rerunRun.isPending && <Spinner data-icon="inline-start" />}
+                重新运行
+              </Button>
+            )}
             <ReturnToRuns />
           </>
         }
@@ -322,6 +375,9 @@ function RunDetailPage({ runId }: { runId: string }) {
 
       {cancelRun.isError && (
         <ErrorAlert>取消失败：{formatApiError(cancelRun.error)}</ErrorAlert>
+      )}
+      {rerunRun.isError && (
+        <ErrorAlert>重新运行失败：{formatApiError(rerunRun.error)}</ErrorAlert>
       )}
 
       {runQuery.isPending && <LoadingState />}
@@ -389,6 +445,30 @@ function RunDetailPage({ runId }: { runId: string }) {
                 <Alert className="border-warning/30">
                   <AlertTitle className="text-warning">局部复测通过后仍需全量回归</AlertTitle>
                   <AlertDescription>本次结论只适用于所选范围，不能据此放行。</AlertDescription>
+                </Alert>
+              )}
+              {run.state === 'CANCELLING' && (
+                <Alert className="border-warning/30">
+                  <AlertTitle className="text-warning">正在取消运行</AlertTitle>
+                  <AlertDescription>
+                    取消意图已保存，正在中止执行的浏览器会话；不再启动新动作，已观察到的事实会保留。
+                  </AlertDescription>
+                </Alert>
+              )}
+              {run.state === 'CANCELLED' && (
+                <Alert>
+                  <AlertTitle>运行已取消</AlertTitle>
+                  <AlertDescription>
+                    取消前已观察到的事实与未核实项已保留在试验明细中；可查看原因或使用相同条件重新运行。
+                  </AlertDescription>
+                </Alert>
+              )}
+              {summaryQuery.data && summaryQuery.data.totals.unknown > 0 && (
+                <Alert className="border-warning/30">
+                  <AlertTitle className="text-warning">存在未核实项</AlertTitle>
+                  <AlertDescription>
+                    未执行、未读到或执行器失联的部分记为未知，不视为业务失败或通过。可查看各试验原因后重新运行复验。
+                  </AlertDescription>
                 </Alert>
               )}
               {!terminal && (

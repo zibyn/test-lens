@@ -268,6 +268,7 @@ async def commit_trial(lease: Lease, outcome: TrialOutcome, now_ms_value: int) -
                     or row.lease_until_ms is None
                     or row.lease_until_ms <= now_ms_value
                     or row.run_state not in ("QUEUED", "RUNNING", "CANCELLING")
+                    or (row.run_state == "CANCELLING" and outcome.attempt_state != "CANCELLED")
                 ):
                     return False
                 attempt_row = (
@@ -575,6 +576,21 @@ async def reap_expired(now_ms_value: int) -> int:
                             trial.state = "DONE"
                             trial.lease_until_ms = None
                         await session.flush()
+                        await session.execute(
+                            text(
+                                """
+                                UPDATE browser_sessions
+                                SET ended_ms = :now, end_reason = 'reaped'
+                                WHERE trial_id = :trial_id AND epoch = :epoch
+                                  AND ended_ms IS NULL
+                                """
+                            ),
+                            {
+                                "now": now_ms_value,
+                                "trial_id": trial_id,
+                                "epoch": trial.epoch,
+                            },
+                        )
                         reaped += 1
         except DBAPIError as exc:
             if is_lock_error(exc):

@@ -20,6 +20,8 @@ from sqlalchemy import text
 
 from test_lens.config import settings
 from test_lens.evaluation.results import evaluate, minimal_result
+from test_lens.execution import service as execution_service
+from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
 from test_lens.execution.heartbeat import heartbeat
 from test_lens.execution.models import RunModel, TrialModel
 from test_lens.execution.scheduler import (
@@ -244,6 +246,17 @@ class _LiveRunner:
         self.done_event = asyncio.Event()
         self.monitor_task: asyncio.Task[None] | None = None
         self.trial_deadline = time.monotonic() + settings.trial_timeout_ms / 1000
+        self.target_task_id = f"{lease.run_id}:{lease.trial_id}"
+        self.target_deadline_ms: int | None = None
+        self.target_lease_until_ms: int | None = None
+        self.browser_session: dict[str, Any] | None = None
+        self.browser_session_stopped = False
+        self.session_deadline_ms: int | None = None
+        self.session_lease_until_ms: int | None = None
+        self.session_seq = 0
+        self.executor_lost = False
+        self.db_lease_lost = False
+        self.dispatched = False
 
     def _send(self, msg_type: str, payload: dict[str, Any]) -> None:
         assert self.proc is not None and self.proc.stdin is not None
@@ -267,6 +280,116 @@ class _LiveRunner:
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise _ProcessExited() from exc
 
+    def _browser_client(self, timeout_ms: int = 5_000) -> HostedExecutorClient:
+        return HostedExecutorClient(
+            settings.browser_executor_url, settings.browser_executor_token, timeout_ms=timeout_ms
+        )
+
+    async def _mark_browser_session_ended(self, reason: str) -> None:
+        session = self.browser_session
+        if session is None:
+            return
+        await execution_service.close_browser_session(
+            session["session_id"], session["epoch"], now_ms(), reason
+        )
+
+    async def _stop_browser_session(self, reason: str) -> None:
+        session = self.browser_session
+        if session is None:
+            return
+        if self.browser_session_stopped:
+            await self._mark_browser_session_ended(reason)
+            return
+        self.browser_session_stopped = True
+        session_id = session["session_id"]
+
+        def _do_stop() -> None:
+            try:
+                self._browser_client(5_000).stop(
+                    session_id,
+                    {"task_id": session["task_id"], "epoch": session["epoch"]},
+                )
+            except ExecutorClientError:
+                pass
+
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(_do_stop)
+        await self._mark_browser_session_ended(reason)
+
+    async def _renew_browser_session(self) -> bool:
+        session = self.browser_session
+        deadline = self.session_deadline_ms
+        if session is None or self.browser_session_stopped or deadline is None:
+            return True
+        now_wall = now_ms()
+        if now_wall >= deadline:
+            self.executor_lost = True
+            self.browser_session_stopped = True
+            await self._mark_browser_session_ended("lost")
+            return False
+        lease_until = min(now_wall + settings.lease_ms, deadline)
+        session_id = session["session_id"]
+
+        def _do_renew() -> dict[str, Any]:
+            return self._browser_client(5_000).renew(
+                session_id,
+                {
+                    "task_id": session["task_id"],
+                    "epoch": session["epoch"],
+                    "deadline_ms": deadline,
+                    "lease_until_ms": lease_until,
+                },
+            )
+
+        try:
+            data = await asyncio.to_thread(_do_renew)
+        except ExecutorClientError as exc:
+            logger.warning("browser session renew failed for %s: %s", session_id, exc.code)
+            self.executor_lost = True
+            self.browser_session_stopped = True
+            await self._mark_browser_session_ended("lost")
+            return False
+        if (
+            not isinstance(data, dict)
+            or data.get("session_id") != session_id
+            or data.get("task_id") != session["task_id"]
+            or data.get("epoch") != session["epoch"]
+            or not isinstance(data.get("seq"), int)
+            or data["seq"] < self.session_seq
+            or data.get("deadline_ms") != deadline
+            or data.get("lease_until_ms") != lease_until
+        ):
+            logger.warning("browser session renew reply mismatch for %s", session_id)
+            self.executor_lost = True
+            self.browser_session_stopped = True
+            await self._mark_browser_session_ended("lost")
+            return False
+        self.session_seq = data["seq"]
+        self.session_lease_until_ms = lease_until
+        await execution_service.touch_browser_session(
+            session_id, session["epoch"], deadline, lease_until, now_wall
+        )
+        return True
+
+    async def _request_cancel(self) -> None:
+        if self.cancel_event.is_set():
+            return
+        self.cancel_event.set()
+        await self._stop_browser_session("cancelled")
+
+    async def _refresh_cancel_intent(self) -> bool:
+        if self.cancel_event.is_set():
+            return True
+        async with async_session_factory() as session:
+            state = await session.scalar(
+                text("SELECT state FROM runs WHERE id = :run_id"),
+                {"run_id": self.lease.run_id},
+            )
+        if state in ("CANCELLING", "CANCELLED"):
+            await self._request_cancel()
+            return True
+        return False
+
     async def _monitor(self) -> None:
         next_heartbeat = time.monotonic() + settings.heartbeat_ms / 1000
         while not self.done_event.is_set():
@@ -275,9 +398,19 @@ class _LiveRunner:
             now_mono = time.monotonic()
             if now_mono >= next_heartbeat:
                 if not await renew_lease(self.lease, now_wall):
+                    self.db_lease_lost = True
                     self.lost_event.set()
+                    await self._stop_browser_session("lease_lost")
                     return
-                next_heartbeat = time.monotonic() + settings.heartbeat_ms / 1000
+                if (
+                    self.browser_session is not None
+                    and not self.cancel_event.is_set()
+                    and not self.browser_session_stopped
+                ):
+                    if not await self._renew_browser_session():
+                        self.lost_event.set()
+                        return
+                next_heartbeat = now_mono + settings.heartbeat_ms / 1000
             if not self.cancel_event.is_set():
                 async with async_session_factory() as session:
                     state = await session.scalar(
@@ -285,7 +418,7 @@ class _LiveRunner:
                         {"run_id": self.lease.run_id},
                     )
                 if state in ("CANCELLING", "CANCELLED"):
-                    self.cancel_event.set()
+                    await self._request_cancel()
 
     def start_monitor(self) -> None:
         self.monitor_task = asyncio.create_task(self._monitor())
@@ -433,6 +566,72 @@ class _LiveRunner:
             start_new_session=True,
         )
 
+    def _session_handshake_error(self, session: Any) -> str | None:
+        if not isinstance(session, dict):
+            return "PROTOCOL_ERROR"
+        session_id = session.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            return "PROTOCOL_ERROR"
+        if (
+            session.get("task_id") != self.target_task_id
+            or session.get("epoch") != self.lease.epoch
+            or session.get("seq") != 0
+            or session.get("deadline_ms") != self.target_deadline_ms
+            or session.get("lease_until_ms") != self.target_lease_until_ms
+        ):
+            return "PROTOCOL_ERROR"
+        return None
+
+    def _cancelled_outcome(self, *, killed_in_write: bool, extra_errors: list[str]) -> TrialOutcome:
+        required = _uncovered_errors(self.case, self.step_errors, extra_errors)
+        verdict, _, result = evaluate(
+            self.case, self.row, self.facts, source_id=None, required_errors=required
+        )
+        if verdict == "FAIL":
+            return TrialOutcome(
+                state="DONE",
+                verdict="FAIL",
+                reason="ASSERTION_FAILED",
+                result=result,
+                attempt_state="CANCELLED",
+                error_code="CANCELLED",
+                artifacts=self.artifacts,
+            )
+        reason = "EFFECT_UNKNOWN" if killed_in_write else "CANCELLED"
+        return TrialOutcome(
+            state="CANCELLED",
+            verdict="UNKNOWN",
+            reason=reason,
+            result=minimal_result(self.facts),
+            attempt_state="CANCELLED",
+            error_code=reason,
+            artifacts=self.artifacts,
+        )
+
+    def _executor_lost_outcome(self) -> TrialOutcome:
+        verdict, _, result = evaluate(
+            self.case, self.row, self.facts, source_id=None, required_errors=("EFFECT_UNKNOWN",)
+        )
+        if verdict == "FAIL":
+            return TrialOutcome(
+                state="DONE",
+                verdict="FAIL",
+                reason="ASSERTION_FAILED",
+                result=result,
+                attempt_state="EXPIRED",
+                error_code="EFFECT_UNKNOWN",
+                artifacts=self.artifacts,
+            )
+        return TrialOutcome(
+            state="DONE",
+            verdict="UNKNOWN",
+            reason="EFFECT_UNKNOWN",
+            result=result,
+            attempt_state="EXPIRED",
+            error_code="EFFECT_UNKNOWN",
+            artifacts=self.artifacts,
+        )
+
     async def run(self) -> tuple[TrialOutcome | None, bool]:
         """Run one live trial. Returns (outcome, dispatched)."""
         target: dict[str, Any] | None = None
@@ -450,11 +649,15 @@ class _LiveRunner:
             frozen = self.run_record.manifest.get("target")
             if not isinstance(frozen, dict) or not isinstance(frozen.get("policy"), dict):
                 return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
+            now_wall = now_ms()
+            self.target_deadline_ms = now_wall + min(settings.trial_timeout_ms, 290_000)
+            self.target_lease_until_ms = min(now_wall + settings.lease_ms, self.target_deadline_ms)
             target = {
                 **frozen,
-                "task_id": f"{self.lease.run_id}:{self.lease.trial_id}",
+                "task_id": self.target_task_id,
                 "epoch": self.lease.epoch,
-                "deadline_ms": now_ms() + min(settings.trial_timeout_ms, 290_000),
+                "deadline_ms": self.target_deadline_ms,
+                "lease_until_ms": self.target_lease_until_ms,
             }
         context_path = self.work_dir / "context.json"
         context = {
@@ -485,7 +688,7 @@ class _LiveRunner:
             # Initialisation phase: local preparation only, no external calls yet.
             init_timeout = min(10.0, settings.trial_timeout_ms / 1000)
             try:
-                await self._read_message("READY", init_timeout, cancel_grace=False)
+                ready_payload = await self._read_message("READY", init_timeout, cancel_grace=False)
             except _StepTimeout:
                 await self._terminate()
                 return _outcome_before_dispatch("START_FAILED"), False
@@ -497,9 +700,46 @@ class _LiveRunner:
                 await self._terminate()
                 return None, False
 
+            if self.environment["adapter"] == "browser":
+                session = ready_payload.get("session")
+                handshake_error = self._session_handshake_error(session)
+                if handshake_error is not None:
+                    if isinstance(session, dict) and isinstance(session.get("session_id"), str):
+                        self.browser_session = {
+                            "session_id": session["session_id"],
+                            "task_id": self.target_task_id,
+                            "epoch": self.lease.epoch,
+                        }
+                        await self._stop_browser_session("protocol_error")
+                    await self._terminate()
+                    return _outcome_before_dispatch(handshake_error), False
+                assert isinstance(session, dict)
+                self.browser_session = session
+                self.session_deadline_ms = session["deadline_ms"]
+                self.session_lease_until_ms = session["lease_until_ms"]
+                self.session_seq = 0
+
             if not await mark_dispatched(self.lease, now_ms()):
+                await self._stop_browser_session("cancelled")
                 await self._terminate()
                 return None, False
+            self.dispatched = True
+            if (
+                self.browser_session is not None
+                and self.session_deadline_ms is not None
+                and self.session_lease_until_ms is not None
+            ):
+                await execution_service.open_browser_session(
+                    session_id=self.browser_session["session_id"],
+                    task_id=self.browser_session["task_id"],
+                    run_id=self.lease.run_id,
+                    trial_id=self.lease.trial_id,
+                    owner_user_id=self.run_record.owner_user_id,
+                    epoch=self.lease.epoch,
+                    deadline_ms=self.session_deadline_ms,
+                    lease_until_ms=self.session_lease_until_ms,
+                    created_ms=now_ms(),
+                )
             try:
                 await self._send_and_drain("START", {})
             except _ProcessExited:
@@ -510,9 +750,14 @@ class _LiveRunner:
             killed_in_write = False
             extra_errors: list[str] = []
             for step in self.case["steps"]:
-                if self.cancel_event.is_set():
+                if await self._refresh_cancel_intent() or self.cancel_event.is_set():
                     cancelled_mid = True
                     break
+                if self.lost_event.is_set():
+                    await self._terminate()
+                    if self.executor_lost:
+                        return self._executor_lost_outcome(), True
+                    return None, True
                 op = registry.get(step["uses"])
                 started_wall = now_ms()
                 if op is None:
@@ -571,6 +816,12 @@ class _LiveRunner:
                         "STEP_RESULT", timeout_ms / 1000, cancel_grace=True
                     )
                 except _StepTimeout:
+                    if self.cancel_event.is_set():
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
                     self._trace_step(step, "ERROR", started_wall, "TIMEOUT")
                     self.step_errors.append((step["id"], "TIMEOUT"))
                     self.write_blocked = True
@@ -584,9 +835,23 @@ class _LiveRunner:
                     await self._terminate()
                     break
                 except _LeaseLost:
+                    if self.cancel_event.is_set():
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
                     await self._terminate()
+                    if self.executor_lost:
+                        return self._executor_lost_outcome(), True
                     return None, True
                 except ProtocolError as exc:
+                    if self.cancel_event.is_set():
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
                     self._trace_step(step, "ERROR", started_wall, exc.code)
                     self.step_errors.append((step["id"], exc.code))
                     self.write_blocked = True
@@ -594,10 +859,22 @@ class _LiveRunner:
                     await self._terminate()
                     break
                 except _ProcessExited:
+                    if self.cancel_event.is_set():
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
                     self._trace_step(step, "ERROR", started_wall, "EFFECT_UNKNOWN")
                     extra_errors.append("EFFECT_UNKNOWN")
                     self.write_blocked = True
                     protocol_failed = True
+                    await self._terminate()
+                    break
+                if await self._refresh_cancel_intent() or self.cancel_event.is_set():
+                    cancelled_mid = True
+                    killed_in_write = not op.read_only
+                    self.write_blocked = True
                     await self._terminate()
                     break
                 ended_wall = now_ms()
@@ -664,12 +941,25 @@ class _LiveRunner:
                     self.step_errors.append((step["id"], code))
                     self.write_blocked = True
 
+            if (
+                not protocol_failed
+                and not cancelled_mid
+                and not self.lost_event.is_set()
+                and await self._refresh_cancel_intent()
+            ):
+                cancelled_mid = True
+
+            if cancelled_mid:
+                await self._stop_browser_session("cancelled")
+
             if not protocol_failed and not cancelled_mid and not self.lost_event.is_set():
                 await self._stop_gracefully()
             else:
                 await self._terminate()
 
             if self.lost_event.is_set():
+                if self.executor_lost and not self.cancel_event.is_set():
+                    return self._executor_lost_outcome(), True
                 return None, True
 
             trace_artifact = await self._upload_trace()
@@ -678,31 +968,9 @@ class _LiveRunner:
                 self.staged_keys.append(trace_artifact.object_key)
 
             if cancelled_mid:
-                required = _uncovered_errors(self.case, self.step_errors, extra_errors)
-                verdict, _, result = evaluate(
-                    self.case, self.row, self.facts, source_id=None, required_errors=required
-                )
-                if verdict == "FAIL":
-                    return (
-                        TrialOutcome(
-                            state="DONE",
-                            verdict="FAIL",
-                            reason="ASSERTION_FAILED",
-                            result=result,
-                            artifacts=self.artifacts,
-                        ),
-                        True,
-                    )
-                reason = "EFFECT_UNKNOWN" if killed_in_write else "CANCELLED"
                 return (
-                    TrialOutcome(
-                        state="CANCELLED",
-                        verdict="UNKNOWN",
-                        reason=reason,
-                        result=minimal_result(self.facts),
-                        attempt_state="CANCELLED",
-                        error_code=reason,
-                        artifacts=self.artifacts,
+                    self._cancelled_outcome(
+                        killed_in_write=killed_in_write, extra_errors=extra_errors
                     ),
                     True,
                 )
@@ -730,6 +998,18 @@ class _LiveRunner:
         finally:
             await self.stop_monitor()
             await self._terminate()
+            if self.browser_session is not None:
+                if self.executor_lost:
+                    reason = "lost"
+                elif self.db_lease_lost:
+                    reason = "lease_lost"
+                elif self.cancel_event.is_set():
+                    reason = "cancelled"
+                elif self.dispatched:
+                    reason = "completed"
+                else:
+                    reason = "cancelled"
+                await self._stop_browser_session(reason)
 
     def _trace_step(
         self,
@@ -803,8 +1083,22 @@ def _outcome_after_dispatch_unknown(case: dict[str, Any], row: dict[str, Any]) -
         case, row, {}, source_id=None, required_errors=("EFFECT_UNKNOWN",)
     )
     if verdict == "FAIL":
-        return TrialOutcome(state="DONE", verdict="FAIL", reason="ASSERTION_FAILED", result=result)
-    return TrialOutcome(state="DONE", verdict="UNKNOWN", reason="EFFECT_UNKNOWN", result=result)
+        return TrialOutcome(
+            state="DONE",
+            verdict="FAIL",
+            reason="ASSERTION_FAILED",
+            result=result,
+            attempt_state="EXPIRED",
+            error_code="EFFECT_UNKNOWN",
+        )
+    return TrialOutcome(
+        state="DONE",
+        verdict="UNKNOWN",
+        reason="EFFECT_UNKNOWN",
+        result=result,
+        attempt_state="EXPIRED",
+        error_code="EFFECT_UNKNOWN",
+    )
 
 
 async def _cleanup_artifacts(keys: list[str]) -> None:
@@ -826,9 +1120,11 @@ async def _execute_live_trial(lease: Lease) -> None:
         suite = await session.get(SuiteVersionModel, (run.suite_id, run.suite_version))
         if suite is None:
             await release_undispatched(lease, now_ms(), "START_FAILED")
+            await reporting_service.finalize_run(lease.run_id, now_ms())
             return
         if run.state in ("CANCELLING", "CANCELLED"):
             await release_undispatched(lease, now_ms(), "CANCELLED")
+            await reporting_service.finalize_run(lease.run_id, now_ms())
             return
     base_tmp = Path(settings.data_dir)
     tmp_root = base_tmp if base_tmp.is_dir() and os.access(base_tmp, os.W_OK) else None
@@ -847,9 +1143,17 @@ async def _execute_live_trial(lease: Lease) -> None:
         if not dispatched:
             code = outcome.reason if outcome is not None else "CANCELLED"
             await release_undispatched(lease, now_ms(), code or "START_FAILED")
+            await reporting_service.finalize_run(lease.run_id, now_ms())
             outcome = None
         if outcome is not None:
             committed = await commit_trial(lease, outcome, now_ms())
+            if not committed and outcome.attempt_state != "CANCELLED":
+                cancelled = runner._cancelled_outcome(  # noqa: SLF001
+                    killed_in_write=False, extra_errors=[]
+                )
+                if await commit_trial(lease, cancelled, now_ms()):
+                    committed = True
+                    outcome = cancelled
             if committed:
                 await reporting_service.finalize_run(lease.run_id, now_ms())
                 runner.staged_keys.clear()
@@ -945,7 +1249,10 @@ class Supervisor:
         now_wall = now_ms()
         mono = time.monotonic()
         if mono - self._last_heartbeat >= settings.heartbeat_ms / 1000:
-            await heartbeat()
+            try:
+                await heartbeat()
+            except Exception:  # noqa: BLE001 - Redis liveness must not stop DB recovery
+                logger.warning("worker heartbeat failed; continuing database recovery")
             self._last_heartbeat = mono
         if mono - self._last_recovery >= 5.0:
             try:

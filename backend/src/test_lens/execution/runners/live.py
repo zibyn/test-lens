@@ -22,11 +22,20 @@ def _write_message(message: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def _read_message() -> dict[str, Any] | None:
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    return json.loads(line)
+def _read_message(trial_id: str, epoch: int, last_seq: int) -> tuple[dict[str, Any] | None, int]:
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return None, last_seq
+        message = json.loads(line)
+        if not isinstance(message, dict):
+            continue
+        if message.get("trial_id") != trial_id or message.get("epoch") != epoch:
+            continue
+        seq = message.get("seq")
+        if not isinstance(seq, int) or seq <= last_seq:
+            continue
+        return message, seq
 
 
 def main() -> int:
@@ -80,6 +89,11 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, _terminated)
     out_seq = 1
+    last_in_seq = 0
+    session_info = None
+    session_info_getter = getattr(environment, "session_info", None)
+    if callable(session_info_getter):
+        session_info = session_info_getter()
     try:
         _write_message(
             {
@@ -87,12 +101,12 @@ def main() -> int:
                 "epoch": epoch,
                 "seq": out_seq,
                 "type": "READY",
-                "payload": {},
+                "payload": {"session": session_info} if session_info is not None else {},
             }
         )
 
         while True:
-            message = _read_message()
+            message, last_in_seq = _read_message(trial_id, epoch, last_in_seq)
             if message is None:
                 return 0
             msg_type = message.get("type")

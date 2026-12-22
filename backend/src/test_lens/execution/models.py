@@ -172,3 +172,31 @@ class ArtifactModel(Base):
     sha256: Mapped[str] = mapped_column(Text, nullable=False)
     bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class BrowserSessionModel(Base):
+    """Active hosted browser session bound to one trial attempt."""
+
+    __tablename__ = "browser_sessions"
+    __table_args__ = (
+        CheckConstraint("epoch BETWEEN 1 AND 2", name="browser_sessions_epoch_check"),
+        Index("browser_sessions_trial_epoch", "trial_id", "epoch"),
+    )
+
+    session_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str] = mapped_column(Text, nullable=False)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("runs.id", name="browser_sessions_run_id_fkey"), nullable=False
+    )
+    trial_id: Mapped[str] = mapped_column(
+        ForeignKey("trials.id", name="browser_sessions_trial_id_fkey"), nullable=False
+    )
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="browser_sessions_owner_user_id_fkey"), nullable=True
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    deadline_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    lease_until_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    ended_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

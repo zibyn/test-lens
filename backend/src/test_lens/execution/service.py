@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,13 @@ from test_lens.evaluation.schemas import ImportRunRequest
 from test_lens.execution.adapters import get_adapter
 from test_lens.execution.adapters.browser import ExecutorClientError, check_executor_ready
 from test_lens.execution.heartbeat import worker_online
-from test_lens.execution.models import ArtifactModel, AttemptModel, RunModel, TrialModel
+from test_lens.execution.models import (
+    ArtifactModel,
+    AttemptModel,
+    BrowserSessionModel,
+    RunModel,
+    TrialModel,
+)
 from test_lens.execution.schemas import (
     TERMINAL_RUN_STATES,
     Artifact,
@@ -67,6 +74,20 @@ from test_lens.suites.models import SuiteVersionModel
 from test_lens.suites.schemas import Row
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ActiveBrowserSession:
+    """Owner-checked active browser session reference for live viewing."""
+
+    session_id: str
+    task_id: str
+    run_id: str
+    trial_id: str
+    epoch: int
+    deadline_ms: int
+    lease_until_ms: int
+    created_ms: int
 
 
 def _translate_compile_error(exc: CompileError) -> ApiError:
@@ -267,6 +288,185 @@ async def _replay_or_conflict(
                 "Idempotency-Key",
             )
         return await _run_response(session, run)
+
+
+async def open_browser_session(
+    *,
+    session_id: str,
+    task_id: str,
+    run_id: str,
+    trial_id: str,
+    owner_user_id: str | None,
+    epoch: int,
+    deadline_ms: int,
+    lease_until_ms: int,
+    created_ms: int,
+) -> None:
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO browser_sessions
+                            (session_id, task_id, run_id, trial_id, owner_user_id,
+                             epoch, deadline_ms, lease_until_ms, created_ms)
+                        VALUES (:session_id, :task_id, :run_id, :trial_id, :owner_user_id,
+                                :epoch, :deadline_ms, :lease_until_ms, :created_ms)
+                        """
+                    ),
+                    {
+                        "session_id": session_id,
+                        "task_id": task_id,
+                        "run_id": run_id,
+                        "trial_id": trial_id,
+                        "owner_user_id": owner_user_id,
+                        "epoch": epoch,
+                        "deadline_ms": deadline_ms,
+                        "lease_until_ms": lease_until_ms,
+                        "created_ms": created_ms,
+                    },
+                )
+    except (IntegrityError, DBAPIError) as exc:
+        logger.warning("register browser session failed for %s: %s", session_id, exc)
+
+
+async def touch_browser_session(
+    session_id: str, epoch: int, deadline_ms: int, lease_until_ms: int, now_ms_value: int
+) -> bool:
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE browser_sessions
+                        SET deadline_ms = :deadline_ms, lease_until_ms = :lease_until_ms
+                        WHERE session_id = :session_id AND epoch = :epoch
+                          AND ended_ms IS NULL
+                        """
+                    ),
+                    {
+                        "deadline_ms": deadline_ms,
+                        "lease_until_ms": lease_until_ms,
+                        "session_id": session_id,
+                        "epoch": epoch,
+                    },
+                )
+                return getattr(result, "rowcount", 0) == 1
+    except DBAPIError as exc:
+        logger.warning("touch browser session failed for %s: %s", session_id, exc)
+        return False
+
+
+async def close_browser_session(
+    session_id: str, epoch: int, now_ms_value: int, reason: str
+) -> None:
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                await session.execute(
+                    text(
+                        """
+                        UPDATE browser_sessions
+                        SET ended_ms = :now, end_reason = :reason
+                        WHERE session_id = :session_id AND epoch = :epoch
+                          AND ended_ms IS NULL
+                        """
+                    ),
+                    {
+                        "now": now_ms_value,
+                        "reason": reason,
+                        "session_id": session_id,
+                        "epoch": epoch,
+                    },
+                )
+    except DBAPIError as exc:
+        logger.warning("close browser session failed for %s: %s", session_id, exc)
+
+
+async def get_active_browser_session(session_id: str, principal: Principal) -> ActiveBrowserSession:
+    """Owner-checked lookup of an active browser session; never exposes executor secrets."""
+    current = now_ms()
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(BrowserSessionModel, RunModel, TrialModel)
+                .join(RunModel, RunModel.id == BrowserSessionModel.run_id)
+                .join(TrialModel, TrialModel.id == BrowserSessionModel.trial_id)
+                .where(BrowserSessionModel.session_id == session_id)
+            )
+        ).first()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    record, run, trial = row
+    if (
+        record.owner_user_id != principal.user_id
+        or record.ended_ms is not None
+        or record.lease_until_ms <= current
+        or record.deadline_ms <= current
+        or run.state not in ("QUEUED", "RUNNING")
+        or trial.state != "RUNNING"
+        or trial.epoch != record.epoch
+        or record.task_id != f"{run.id}:{trial.id}"
+    ):
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    return ActiveBrowserSession(
+        session_id=record.session_id,
+        task_id=record.task_id,
+        run_id=record.run_id,
+        trial_id=record.trial_id,
+        epoch=record.epoch,
+        deadline_ms=record.deadline_ms,
+        lease_until_ms=record.lease_until_ms,
+        created_ms=record.created_ms,
+    )
+
+
+async def get_active_browser_session_for_trial(
+    trial_id: str, principal: Principal
+) -> ActiveBrowserSession:
+    """Owner-checked lookup of the active browser session for a running trial."""
+    current = now_ms()
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(BrowserSessionModel, RunModel, TrialModel)
+                .join(RunModel, RunModel.id == BrowserSessionModel.run_id)
+                .join(TrialModel, TrialModel.id == BrowserSessionModel.trial_id)
+                .where(
+                    BrowserSessionModel.trial_id == trial_id,
+                    BrowserSessionModel.ended_ms.is_(None),
+                    BrowserSessionModel.lease_until_ms > current,
+                    BrowserSessionModel.deadline_ms > current,
+                )
+                .order_by(BrowserSessionModel.created_ms.desc())
+            )
+        ).first()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    record, run, trial = row
+    if (
+        record.owner_user_id != principal.user_id
+        or run.state not in ("QUEUED", "RUNNING")
+        or trial.state != "RUNNING"
+        or trial.epoch != record.epoch
+        or record.task_id != f"{run.id}:{trial.id}"
+    ):
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    return ActiveBrowserSession(
+        session_id=record.session_id,
+        task_id=record.task_id,
+        run_id=record.run_id,
+        trial_id=record.trial_id,
+        epoch=record.epoch,
+        deadline_ms=record.deadline_ms,
+        lease_until_ms=record.lease_until_ms,
+        created_ms=record.created_ms,
+    )
 
 
 async def _check_storage_space() -> None:
@@ -801,6 +1001,12 @@ async def cancel_run(run_id: str, principal: Principal) -> Run:
         if is_lock_error(exc):
             raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
         raise
+    from test_lens.reporting import service as reporting_service
+
+    try:
+        await reporting_service.finalize_run(run_id, now_ms())
+    except Exception:  # noqa: BLE001 - worker will retry finalization
+        logger.warning("cancel finalize failed for %s", run_id)
     try:
         from test_lens.tasks import execute_run
 

@@ -55,12 +55,15 @@ function healthPage({ mode = "normal" } = {}) {
     const value = key === "redis" && mode === "abnormal" ? "异常" : "正常";
     return `<div class="row"><span>${label}</span><span data-testid="health-${key}-status">${escapeHtml(value)}</span></div>`;
   };
+  const onClick = mode === "slow"
+    ? "fetch('/expanded').then(() => setTimeout(() => { document.querySelector('[data-testid=health-checks]').hidden=false; }, 2500))"
+    : "document.querySelector('[data-testid=health-checks]').hidden=false";
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>健康检查</title></head>
 <body>
   <h1>健康检查</h1>
   <p>只读自测视图，仅显示依赖状态。</p>
-  <button type="button" onclick="document.querySelector('[data-testid=health-checks]').hidden=false">展开</button>
+  <button type="button" onclick="${onClick}">展开</button>
   <div data-testid="health-checks" hidden>
     ${status("database", "PostgreSQL")}
     ${status("redis", "Redis")}
@@ -123,6 +126,11 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
       const to = url.searchParams.get("to") || "";
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(`<script>try{new WebSocket(${JSON.stringify(to)})}catch(e){};document.title='ws-attempt'</script>`);
+      return;
+    }
+    if (url.pathname === "/expanded") {
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("expanded");
       return;
     }
     if (url.pathname === "/favicon.ico") {

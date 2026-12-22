@@ -113,6 +113,14 @@ class HostedExecutorClient:
             raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
         return data
 
+    def renew(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST", f"/internal/browser/v1/sessions/{session_id}/renew", payload
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
     def stop(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         _status, data = self.request(
             "POST", f"/internal/browser/v1/sessions/{session_id}/stop", payload
@@ -158,6 +166,7 @@ def _request_error(exc: ExecutorClientError) -> StepFailure:
         "BROWSER_UNAVAILABLE",
         "EXECUTOR_UNAVAILABLE",
         "SESSION_EXPIRED",
+        "SESSION_LEASE_LOST",
         "SESSION_NOT_FOUND",
         "SESSION_STOPPING",
     }:
@@ -186,6 +195,28 @@ def _result_error_code(uses: str, result: dict[str, Any]) -> str:
     return "STEP_ERROR"
 
 
+def _verify_session_reply(
+    data: Any,
+    *,
+    session_id: str,
+    task_id: str,
+    epoch: int,
+    seq: int,
+    deadline_ms: int | None = None,
+    lease_until_ms: int | None = None,
+) -> None:
+    if (
+        not isinstance(data, dict)
+        or data.get("session_id") != session_id
+        or data.get("task_id") != task_id
+        or data.get("epoch") != epoch
+        or data.get("seq") != seq
+        or (deadline_ms is not None and data.get("deadline_ms") != deadline_ms)
+        or (lease_until_ms is not None and data.get("lease_until_ms") != lease_until_ms)
+    ):
+        raise StepFailure("PROTOCOL_ERROR")
+
+
 class BrowserEnvironment(TrialEnvironment):
     def __init__(self, config: dict[str, Any], target: dict[str, Any]) -> None:
         if not isinstance(target, dict):
@@ -194,6 +225,7 @@ class BrowserEnvironment(TrialEnvironment):
         task_id = target.get("task_id")
         epoch = target.get("epoch")
         deadline_ms = target.get("deadline_ms")
+        lease_until_ms = target.get("lease_until_ms", deadline_ms)
         if (
             not isinstance(policy, dict)
             or not isinstance(task_id, str)
@@ -201,6 +233,9 @@ class BrowserEnvironment(TrialEnvironment):
             or not isinstance(epoch, int)
             or epoch < 1
             or not isinstance(deadline_ms, int)
+            or not isinstance(lease_until_ms, int)
+            or lease_until_ms <= 0
+            or lease_until_ms > deadline_ms
         ):
             raise StepFailure("TARGET_NOT_CONFIGURED")
         client = HostedExecutorClient(
@@ -215,18 +250,41 @@ class BrowserEnvironment(TrialEnvironment):
                     "epoch": epoch,
                     "policy": policy,
                     "deadline_ms": deadline_ms,
+                    "lease_until_ms": lease_until_ms,
                 }
             )
         except ExecutorClientError as exc:
             raise _request_error(exc) from exc
         session_id = prepared.get("session_id")
         if not isinstance(session_id, str) or not session_id:
-            raise StepFailure("EXECUTOR_ERROR")
+            raise StepFailure("PROTOCOL_ERROR")
+        _verify_session_reply(
+            prepared,
+            session_id=session_id,
+            task_id=task_id,
+            epoch=epoch,
+            seq=0,
+            deadline_ms=deadline_ms,
+            lease_until_ms=lease_until_ms,
+        )
         self.client = client
         self.session_id = session_id
         self.task_id = task_id
         self.epoch = epoch
+        self.deadline_ms = deadline_ms
+        self.lease_until_ms = lease_until_ms
+        self.seq = 0
         self.stopped = False
+
+    def session_info(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "task_id": self.task_id,
+            "epoch": self.epoch,
+            "seq": self.seq,
+            "deadline_ms": self.deadline_ms,
+            "lease_until_ms": self.lease_until_ms,
+        }
 
     def execute(self, uses: str, role: str, args: dict[str, Any]) -> StepOutcome:
         op = registry.get(uses)
@@ -254,6 +312,19 @@ class BrowserEnvironment(TrialEnvironment):
             )
         except ExecutorClientError as exc:
             raise _request_error(exc) from exc
+        lease = response.get("lease_until_ms")
+        if not isinstance(lease, int) or lease <= 0 or lease > self.deadline_ms:
+            raise StepFailure("PROTOCOL_ERROR")
+        _verify_session_reply(
+            response,
+            session_id=self.session_id,
+            task_id=self.task_id,
+            epoch=self.epoch,
+            seq=self.seq + 1,
+            deadline_ms=self.deadline_ms,
+        )
+        self.seq += 1
+        self.lease_until_ms = lease
         result = response.get("result")
         if not isinstance(result, dict):
             raise StepFailure("PROTOCOL_ERROR")
@@ -276,11 +347,18 @@ class BrowserEnvironment(TrialEnvironment):
             return
         self.stopped = True
         try:
-            self.client.stop(
+            response = self.client.stop(
                 self.session_id,
                 {"task_id": self.task_id, "epoch": self.epoch},
             )
-        except ExecutorClientError:
+            _verify_session_reply(
+                response,
+                session_id=self.session_id,
+                task_id=self.task_id,
+                epoch=self.epoch,
+                seq=self.seq,
+            )
+        except ExecutorClientError, StepFailure:
             pass
 
 

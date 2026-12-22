@@ -13,26 +13,31 @@
 //     Readiness is true only after Chromium actually launched with its sandbox.
 //   POST /sessions/prepare
 //     body {task_id, epoch, policy:{entry_url, allowed_origins?,
-//           dependency_origins?, denied_paths?}, deadline_ms}
+//           dependency_origins?, denied_paths?}, deadline_ms, lease_until_ms?}
 //     -> 200 {session_id, task_id, epoch, seq:0, executor, browser_version,
-//             deadline_ms, started_at_ms}
+//             deadline_ms, lease_until_ms, started_at_ms}
 //     Reserves the single slot and starts a fresh browser process/context.
 //     It does not visit the target. Duplicate occupation -> 409 SLOT_BUSY;
 //     non-increasing epoch for the same task -> 409 CONFLICTING_EPOCH.
+//     lease_until_ms defaults to deadline_ms for older callers.
 //   POST /sessions/{session_id}/actions
 //     body {task_id, epoch, action:{type:"open",path} |
 //           {type:"click",target:{testid}|{role,name}} |
 //           {type:"read",target:{testid}|{role,name}}}
-//     -> 200 {session_id, task_id, epoch, seq, result:{ok, ...}}
+//     -> 200 {session_id, task_id, epoch, seq, result:{ok, ...},
+//             deadline_ms, lease_until_ms}
 //   POST /sessions/{session_id}/renew
-//     body {task_id, epoch, deadline_ms}
-//     -> 200 {session_id, task_id, epoch, seq, deadline_ms}
+//     body {task_id, epoch, deadline_ms?, lease_until_ms?}
+//     -> 200 {session_id, task_id, epoch, seq, deadline_ms, lease_until_ms}
+//     deadline_ms may be extended up to MAX_SESSION_MS from session start.
 //   POST /sessions/{session_id}/stop
 //     body {task_id, epoch}
 //     -> 200 {session_id, task_id, epoch, stopped:true, seq,
 //             cleanup:{browser_closed, proxy_closed, temp_removed}}
-//     Deadline expiry reaps the session, closes the browser/proxy and removes
-//     temporary files without a stop request.
+//     Deadline or lease expiry reaps the session, closes the browser/proxy and
+//     removes temporary files without a stop request.
+//   Every session request must match session_id, task_id and epoch; stale
+//   generations are rejected without touching the active session.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -211,11 +216,20 @@ export async function startHostedExecutor({
     return session.stopping;
   }
 
+  function expiryReason(session, now = Date.now()) {
+    if (now >= session.deadlineMs) return "deadline";
+    if (now >= session.leaseUntilMs) return "lease_expired";
+    return null;
+  }
+
   function scheduleDeadline(session) {
     if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
+    const nextExpiry = Math.min(session.deadlineMs, session.leaseUntilMs);
     session.deadlineTimer = setTimeout(() => {
-      stopActive(session, "deadline").catch(() => {});
-    }, Math.max(0, session.deadlineMs - Date.now()));
+      const reason = expiryReason(session);
+      if (reason) stopActive(session, reason).catch(() => {});
+      else scheduleDeadline(session);
+    }, Math.max(0, nextExpiry - Date.now()));
   }
 
   async function handle(req, res, pathname) {
@@ -285,6 +299,16 @@ export async function startHostedExecutor({
         sendJson(res, 400, { code: "INVALID_DEADLINE", message: "截止时间无效或超出上限" });
         return;
       }
+      const leaseUntil =
+        body.lease_until_ms === undefined ? body.deadline_ms : body.lease_until_ms;
+      if (
+        !Number.isSafeInteger(leaseUntil) ||
+        leaseUntil <= now ||
+        leaseUntil > body.deadline_ms
+      ) {
+        sendJson(res, 400, { code: "INVALID_LEASE", message: "租约截止时间无效" });
+        return;
+      }
       if (activeSession || preparing) {
         sendJson(res, 409, { code: "SLOT_BUSY", message: "浏览器名额已被占用" });
         return;
@@ -310,6 +334,7 @@ export async function startHostedExecutor({
           epoch: body.epoch,
           policy,
           deadlineMs: body.deadline_ms,
+          leaseUntilMs: leaseUntil,
           seq: 0,
           browser,
           session: isolated,
@@ -332,6 +357,7 @@ export async function startHostedExecutor({
           executor,
           browser_version: executor.browser_version,
           deadline_ms: session.deadlineMs,
+          lease_until_ms: session.leaseUntilMs,
           started_at_ms: session.startedMs,
         });
       } catch (error) {
@@ -361,9 +387,15 @@ export async function startHostedExecutor({
         sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
         return;
       }
-      if (Date.now() >= session.deadlineMs) {
+      const now = Date.now();
+      if (now >= session.deadlineMs) {
         await stopActive(session, "deadline");
         sendJson(res, 410, { code: "SESSION_EXPIRED", message: "会话已到达截止时间" });
+        return;
+      }
+      if (now >= session.leaseUntilMs) {
+        await stopActive(session, "lease_expired");
+        sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
         return;
       }
       const checked = validateHostedAction(body.action);
@@ -385,11 +417,17 @@ export async function startHostedExecutor({
           durationMs: 0,
         };
       }
+      if (session.stopping || session.stopped) {
+        sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+        return;
+      }
       sendJson(res, 200, {
         session_id: session.id,
         task_id: session.taskId,
         epoch: session.epoch,
         seq: session.seq,
+        deadline_ms: session.deadlineMs,
+        lease_until_ms: session.leaseUntilMs,
         result,
       });
       return;
@@ -411,20 +449,40 @@ export async function startHostedExecutor({
         return;
       }
       const now = Date.now();
-      if (Date.now() >= session.deadlineMs) {
+      if (now >= session.deadlineMs) {
         await stopActive(session, "deadline");
         sendJson(res, 410, { code: "SESSION_EXPIRED", message: "会话已到达截止时间" });
         return;
       }
-      if (
-        !Number.isSafeInteger(body.deadline_ms) ||
-        body.deadline_ms <= now ||
-        body.deadline_ms > now + MAX_SESSION_MS
-      ) {
-        sendJson(res, 400, { code: "INVALID_DEADLINE", message: "截止时间无效或超出上限" });
+      if (now >= session.leaseUntilMs) {
+        await stopActive(session, "lease_expired");
+        sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
         return;
       }
-      session.deadlineMs = body.deadline_ms;
+      let newDeadline = session.deadlineMs;
+      if (body.deadline_ms !== undefined) {
+        if (
+          !Number.isSafeInteger(body.deadline_ms) ||
+          body.deadline_ms <= now ||
+          body.deadline_ms > session.startedMs + MAX_SESSION_MS
+        ) {
+          sendJson(res, 400, { code: "INVALID_DEADLINE", message: "截止时间无效或超出上限" });
+          return;
+        }
+        newDeadline = body.deadline_ms;
+      }
+      const newLease =
+        body.lease_until_ms === undefined ? newDeadline : body.lease_until_ms;
+      if (
+        !Number.isSafeInteger(newLease) ||
+        newLease <= now ||
+        newLease > newDeadline
+      ) {
+        sendJson(res, 400, { code: "INVALID_LEASE", message: "租约截止时间无效" });
+        return;
+      }
+      session.deadlineMs = newDeadline;
+      session.leaseUntilMs = newLease;
       scheduleDeadline(session);
       sendJson(res, 200, {
         session_id: session.id,
@@ -432,6 +490,7 @@ export async function startHostedExecutor({
         epoch: session.epoch,
         seq: session.seq,
         deadline_ms: session.deadlineMs,
+        lease_until_ms: session.leaseUntilMs,
       });
       return;
     }
@@ -488,9 +547,9 @@ export async function startHostedExecutor({
   const hostForUrl = bind === "0.0.0.0" || bind === "::" ? "127.0.0.1" : bind;
   const reaper = setInterval(() => {
     const session = activeSession;
-    if (session && !session.stopped && Date.now() >= session.deadlineMs) {
-      stopActive(session, "deadline").catch(() => {});
-    }
+    if (!session || session.stopped) return;
+    const reason = expiryReason(session);
+    if (reason) stopActive(session, reason).catch(() => {});
   }, 100);
   reaper.unref?.();
 

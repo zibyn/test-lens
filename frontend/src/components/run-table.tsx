@@ -1,7 +1,23 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { RunLink } from '@/components/run-link'
 import { StatusBadge } from '@/components/status-badge'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
   TableBody,
@@ -15,6 +31,71 @@ import { formatMs } from '@/lib/format'
 import { decisionMeta, isActive, runStateMeta, selectionLabel, sourceLabel } from '@/lib/run-status'
 
 type RunListItem = components['schemas']['RunListItem']
+
+function CancelRunAction({ run }: { run: RunListItem }) {
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const cancelRun = useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await api.POST('/api/v1/runs/{run_id}/cancel', {
+          params: { path: { run_id: run.id } },
+        }),
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['runs', run.id], updated)
+      void queryClient.invalidateQueries({ queryKey: ['runs'] })
+    },
+    onSettled: () => {
+      setOpen(false)
+    },
+  })
+  const cancelling = cancelRun.isPending || run.state === 'CANCELLING'
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        className="mt-1"
+        disabled={cancelling}
+        onClick={() => setOpen(true)}
+      >
+        {cancelling && <Spinner data-icon="inline-start" />}
+        {cancelling ? '取消中…' : '取消运行'}
+      </Button>
+      <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>取消这次运行？</AlertDialogTitle>
+            <AlertDialogDescription>
+              运行 <span className="font-mono">{run.id}</span>{' '}
+              将中止正在执行的浏览器会话，取消后不再启动新动作；已观察到的事实会保留。此操作不可撤销。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {cancelRun.isError && (
+            <Alert variant="destructive">
+              <AlertDescription>取消失败：{formatApiError(cancelRun.error)}</AlertDescription>
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={cancelRun.isPending}>继续运行</AlertDialogCancel>
+            <AlertDialogAction
+              className={buttonVariants({ variant: 'destructive' })}
+              disabled={cancelRun.isPending}
+              onClick={(event) => {
+                event.preventDefault()
+                cancelRun.mutate()
+              }}
+            >
+              {cancelRun.isPending ? '正在取消…' : '确认取消'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
+}
 
 export function RunConclusion({ run }: { run: RunListItem }) {
   const { outcome, expected } = run
@@ -100,6 +181,9 @@ export function RunTable({ runs }: { runs: RunListItem[] }) {
               <div className="mt-1 text-xs text-muted-foreground tabular-nums">
                 {run.settled} / {run.expected}
               </div>
+              {isActive(run.state) && run.source.kind === 'live' && (
+                <CancelRunAction run={run} />
+              )}
             </TableCell>
             <TableCell className="max-w-32 text-xs whitespace-normal text-muted-foreground tabular-nums">
               {formatMs(run.created_ms)}
