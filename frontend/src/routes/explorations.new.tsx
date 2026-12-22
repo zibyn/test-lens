@@ -6,6 +6,7 @@ import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { BrowserLivePanel } from '@/components/live-view'
 import { PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -528,6 +529,15 @@ function NewExplorationPage() {
                   </div>
                 )}
               </div>
+            )}
+
+            {current.execution && (
+              <BrowserLivePanel
+                target={{ kind: 'explorationRequest', requestId: current.id }}
+                active={
+                  current.execution.state === 'QUEUED' || current.execution.state === 'RUNNING'
+                }
+              />
             )}
 
             {result === null ? (

@@ -469,6 +469,49 @@ async def get_active_browser_session_for_trial(
     )
 
 
+async def get_active_browser_session_for_run(
+    run_id: str, principal: Principal
+) -> ActiveBrowserSession:
+    """Owner-checked lookup of the active browser session for a running run."""
+    current = now_ms()
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(BrowserSessionModel, RunModel, TrialModel)
+                .join(RunModel, RunModel.id == BrowserSessionModel.run_id)
+                .join(TrialModel, TrialModel.id == BrowserSessionModel.trial_id)
+                .where(
+                    BrowserSessionModel.run_id == run_id,
+                    BrowserSessionModel.ended_ms.is_(None),
+                    BrowserSessionModel.lease_until_ms > current,
+                    BrowserSessionModel.deadline_ms > current,
+                )
+                .order_by(BrowserSessionModel.created_ms.desc())
+            )
+        ).first()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    record, run, trial = row
+    if (
+        record.owner_user_id != principal.user_id
+        or run.state not in ("QUEUED", "RUNNING")
+        or trial.state != "RUNNING"
+        or trial.epoch != record.epoch
+        or record.task_id != f"{run.id}:{trial.id}"
+    ):
+        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
+    return ActiveBrowserSession(
+        session_id=record.session_id,
+        task_id=record.task_id,
+        run_id=record.run_id,
+        trial_id=record.trial_id,
+        epoch=record.epoch,
+        deadline_ms=record.deadline_ms,
+        lease_until_ms=record.lease_until_ms,
+        created_ms=record.created_ms,
+    )
+
+
 async def _check_storage_space() -> None:
     if settings.min_free_bytes <= 0:
         return

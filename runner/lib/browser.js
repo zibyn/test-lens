@@ -1060,6 +1060,95 @@ export async function snapshotHostedPage(page, policy) {
   };
 }
 
+const MAX_VIEW_FRAME_BYTES = 512 * 1024;
+const VIEW_JPEG_QUALITY = 45;
+
+// Captures one transient, masked page frame in memory for read-only live view.
+// It evaluates page scope and sensitivity before capturing and again afterwards,
+// discarding the frame if the page navigated to or became a sensitive page.
+export async function captureViewFrame(page, policy) {
+  let viewport;
+  try {
+    viewport = page.viewportSize() || { width: 1280, height: 720 };
+  } catch {
+    viewport = { width: 1280, height: 720 };
+  }
+  let current = "";
+  try {
+    current = page.url();
+  } catch {
+    current = "";
+  }
+  if (!current || current === "about:blank") {
+    return { state: "starting", viewport };
+  }
+  if (!networkAllowed(policy, current, "GET")) {
+    return { state: "unavailable", viewport };
+  }
+  let sensitivity;
+  try {
+    sensitivity = await hostedPageSensitivity(page, policy);
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  if (!sensitivity.allowed || sensitivity.uncertain) {
+    return { state: "unavailable", viewport };
+  }
+  if (sensitivity.sensitive) {
+    return { state: "waiting_login", viewport };
+  }
+  const maskSelectors = [
+    HOSTED_MASK_SELECTOR,
+    ...((policy?.capture && policy.capture.mask_selectors) || []),
+  ].join(", ");
+  let buffer;
+  try {
+    buffer = await page.screenshot({
+      type: "jpeg",
+      quality: VIEW_JPEG_QUALITY,
+      fullPage: false,
+      animations: "disabled",
+      caret: "hide",
+      mask: [page.locator(maskSelectors)],
+      maskColor: "#9ca3af",
+      timeout: 1500,
+    });
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  let after = "";
+  try {
+    after = page.url();
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  if (after !== current) {
+    return { state: "unavailable", viewport };
+  }
+  let verified;
+  try {
+    verified = await hostedPageSensitivity(page, policy);
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  if (!verified.allowed || verified.uncertain) {
+    return { state: "unavailable", viewport };
+  }
+  if (verified.sensitive) {
+    return { state: "waiting_login", viewport };
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_VIEW_FRAME_BYTES) {
+    return { state: "unavailable", viewport };
+  }
+  return {
+    state: "live",
+    viewport,
+    media_type: "image/jpeg",
+    data_base64: buffer.toString("base64"),
+    bytes: buffer.length,
+  };
+}
+
 export async function captureHostedScreenshot(page, policy) {
   const current = page.url();
   if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {

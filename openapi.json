@@ -1393,6 +1393,49 @@
         }
       }
     },
+    "/api/v1/exploration-requests/{request_id}/browser-session": {
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Get Exploration Browser Session",
+        "operationId": "get_exploration_browser_session_api_v1_exploration_requests__request_id__browser_session_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSessionRef"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/exploration-requests/{request_id}/cancel": {
       "post": {
         "tags": [
@@ -1892,6 +1935,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/browser-session": {
+      "get": {
+        "tags": [
+          "execution"
+        ],
+        "summary": "Get Run Browser Session",
+        "operationId": "get_run_browser_session_api_v1_runs__run_id__browser_session_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSessionRef"
                 }
               }
             }
@@ -2725,6 +2811,46 @@
           "CANCELLED"
         ],
         "title": "AttemptState"
+      },
+      "BrowserSessionRef": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "title": "Epoch"
+          },
+          "deadline_ms": {
+            "type": "integer",
+            "title": "Deadline Ms"
+          },
+          "lease_until_ms": {
+            "type": "integer",
+            "title": "Lease Until Ms"
+          },
+          "created_ms": {
+            "type": "integer",
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "task_id",
+          "epoch",
+          "deadline_ms",
+          "lease_until_ms",
+          "created_ms"
+        ],
+        "title": "BrowserSessionRef",
+        "description": "Temporary session reference bound to one task and execution epoch."
       },
       "BrowserTarget": {
         "properties": {

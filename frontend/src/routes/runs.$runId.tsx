@@ -15,6 +15,7 @@ import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { EvidenceMediaList } from '@/components/evidence-media'
 import { FindingCreateForm, FindingPanel } from '@/components/finding-panel'
+import { BrowserLivePanel } from '@/components/live-view'
 import { PageHeader } from '@/components/page-header'
 import { RetestRequest } from '@/components/retest-request'
 import { ReturnToRuns, RunLink } from '@/components/run-link'
@@ -204,6 +205,9 @@ function RunDetailPage({ runId }: { runId: string }) {
   const run = runQuery.data
   const active = run !== undefined && isActive(run.state)
   const terminal = run !== undefined && !active
+  const liveBrowser =
+    run !== undefined && run.source.kind === 'live' && run.environment?.adapter === 'browser'
+  const liveActive = run?.state === 'QUEUED' || run?.state === 'RUNNING'
 
   useEffect(() => {
     if (!terminal) {
@@ -554,6 +558,10 @@ function RunDetailPage({ runId }: { runId: string }) {
               </details>
             </CardContent>
           </Card>
+
+          {liveBrowser && (
+            <BrowserLivePanel target={{ kind: 'run', runId }} active={liveActive} />
+          )}
 
           {terminal && <BaselineComparison run={run} />}
 

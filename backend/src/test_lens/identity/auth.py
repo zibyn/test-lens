@@ -6,7 +6,7 @@ import hmac
 from typing import NoReturn
 from urllib.parse import urlsplit
 
-from fastapi import Request
+from fastapi import Request, WebSocket
 
 from test_lens.config import settings
 from test_lens.identity import service
@@ -31,7 +31,7 @@ def _normalized_origin(value: str) -> str | None:
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
 
 
-def _allowed_origins(request: Request) -> set[str]:
+def _allowed_origins(request: Request | WebSocket) -> set[str]:
     origins: set[str] = set()
     for candidate in settings.cors_origin_list:
         normalized = _normalized_origin(candidate)
@@ -39,7 +39,12 @@ def _allowed_origins(request: Request) -> set[str]:
             origins.add(normalized)
     host = request.headers.get("host") or request.url.netloc
     if host:
-        origins.add(f"{request.url.scheme.lower()}://{host.lower()}")
+        scheme = request.url.scheme.lower()
+        if scheme == "ws":
+            scheme = "http"
+        elif scheme == "wss":
+            scheme = "https"
+        origins.add(f"{scheme}://{host.lower()}")
         forwarded = request.headers.get("x-forwarded-proto")
         if forwarded:
             origins.add(f"{forwarded.split(',')[0].strip().lower()}://{host.lower()}")
@@ -62,6 +67,17 @@ def origin_allowed(request: Request) -> bool:
     if origin is None:
         return False
     return origin in _allowed_origins(request)
+
+
+def websocket_origin_allowed(request: Request | WebSocket) -> bool:
+    """Same-origin check for WebSocket upgrades; Origin header is mandatory."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return False
+    normalized = _normalized_origin(origin)
+    if normalized is None:
+        return False
+    return normalized in _allowed_origins(request)
 
 
 def validate_login_origin(request: Request) -> None:

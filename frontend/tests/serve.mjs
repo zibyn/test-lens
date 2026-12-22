@@ -10,7 +10,7 @@ export async function serveFrontend(apiUrl, { port = 0 } = {}) {
       port,
       strictPort: port !== 0,
       hmr: false,
-      proxy: { '/api': { target: apiUrl, changeOrigin: false } },
+      proxy: { '/api': { target: apiUrl, changeOrigin: false, ws: true } },
     },
   })
   try {

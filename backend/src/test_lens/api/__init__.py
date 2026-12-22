@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 
+from test_lens import browser_stream
 from test_lens.api import health
 from test_lens.catalog import api as catalog_api
 from test_lens.evaluation import api as evaluation_api
@@ -15,6 +16,7 @@ api_router.include_router(health.router, tags=["health"])
 
 v1_router = APIRouter(prefix="/v1")
 v1_router.include_router(identity_api.router, tags=["identity"])
+v1_router.include_router(browser_stream.router, tags=["browser-stream"])
 _protected = [Depends(require_principal)]
 v1_router.include_router(catalog_api.router, tags=["catalog"], dependencies=_protected)
 v1_router.include_router(suites_api.router, tags=["suites"], dependencies=_protected)

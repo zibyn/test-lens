@@ -55,12 +55,28 @@ function healthPage({ mode = "normal" } = {}) {
     const value = key === "redis" && mode === "abnormal" ? "异常" : "正常";
     return `<div class="row"><span>${label}</span><span data-testid="health-${key}-status">${escapeHtml(value)}</span></div>`;
   };
-  const onClick = mode === "slow"
-    ? "fetch('/expanded').then(() => setTimeout(() => { document.querySelector('[data-testid=health-checks]').hidden=false; }, 2500))"
+  const revealDelay = mode === "watch" ? 4_000 : 2_500;
+  const onClick = mode === "slow" || mode === "watch"
+    ? `fetch('/expanded').then(() => setTimeout(() => { document.querySelector('[data-testid=health-checks]').hidden=false; }, ${revealDelay}))`
     : "document.querySelector('[data-testid=health-checks]').hidden=false";
+  const liveMarker = mode === "watch"
+    ? `<p data-testid="live-marker" style="font-size:32px;padding:16px;background:#111111;color:#ffffff">实时标记 0</p>
+  <script>
+    let tick = 0;
+    const marker = document.querySelector('[data-testid=live-marker]');
+    setInterval(() => {
+      tick += 1;
+      marker.textContent = '实时标记 ' + tick;
+      const dark = tick % 2 === 1;
+      marker.style.background = dark ? '#111111' : '#ffffff';
+      marker.style.color = dark ? '#ffffff' : '#111111';
+    }, 120);
+  </script>`
+    : "";
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>健康检查</title></head>
 <body>
+  ${liveMarker}
   <h1>健康检查</h1>
   <p>只读自测视图，仅显示依赖状态。</p>
   <button type="button" onclick="${onClick}">展开</button>
@@ -94,6 +110,47 @@ function evidencePage() {
 </body></html>`;
 }
 
+function livePage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>实时画面测试页</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; font-family: sans-serif; }
+  #stage { height: 100vh; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 24px; font-size: 48px; }
+  #stage.a { background: #ffffff; color: #000000; }
+  #stage.b { background: #111111; color: #ffffff; }
+</style></head><body>
+  <div id="stage" class="a">
+    <span data-testid="live-marker">标记 0</span>
+    <button type="button" data-testid="live-write" data-policy="sensitive"
+      onclick="fetch('/write',{method:'POST'}).catch(()=>{})">写入</button>
+    <input data-testid="live-input" aria-label="实时输入">
+  </div>
+  <script>
+    const report = (kind) => fetch('/live/input', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: kind,
+    }).catch(() => {});
+    for (const type of ['click', 'mousedown', 'keydown', 'input']) {
+      document.addEventListener(type, (event) => {
+        if (event.target && event.target.matches && event.target.matches('[data-testid=live-write], [data-testid=live-input]')) {
+          report(type);
+        }
+      }, true);
+    }
+    let n = 0;
+    const stage = document.getElementById('stage');
+    const marker = document.querySelector('[data-testid=live-marker]');
+    setInterval(() => {
+      n += 1;
+      marker.textContent = '标记 ' + n;
+      stage.className = n % 2 ? 'b' : 'a';
+    }, 150);
+  </script>
+</body></html>`;
+}
+
 function evidenceLoginPage() {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>登录页</title></head>
@@ -112,6 +169,7 @@ function evidenceLoginPage() {
 export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode = "normal" } = {}) {
   const requests = [];
   const writes = [];
+  const inputs = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url || "/", "http://test-site.invalid");
     if (url.pathname === "/__stats") {
@@ -119,12 +177,25 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
       res.end(JSON.stringify({
         requests: [...requests],
         writes: [...writes],
+        inputs: [...inputs],
         total: requests.length,
       }));
       return;
     }
     const key = `${req.method} ${url.pathname}${url.search}`;
     requests.push(key);
+    if (url.pathname === "/live/input") {
+      let body = "";
+      req.on("data", (chunk) => {
+        if (body.length < 128) body += chunk.toString("utf8");
+      });
+      req.on("end", () => {
+        inputs.push(body || "input");
+        res.statusCode = 204;
+        res.end();
+      });
+      return;
+    }
     if (req.method !== "GET" && req.method !== "HEAD") writes.push(key);
     if (req.method !== "GET" && req.method !== "HEAD" && url.pathname === "/write") {
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -146,6 +217,11 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     if (url.pathname === "/evidence") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(evidencePage());
+      return;
+    }
+    if (url.pathname === "/live") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(livePage());
       return;
     }
     if (url.pathname === "/evidence-login") {
@@ -202,6 +278,7 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     port: actualPort,
     requests,
     writes,
+    inputs,
     async close() {
       await new Promise((resolve) => {
         server.close(() => resolve());

@@ -303,6 +303,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/exploration-requests/{request_id}/browser-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Exploration Browser Session */
+        get: operations["get_exploration_browser_session_api_v1_exploration_requests__request_id__browser_session_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/exploration-requests/{request_id}/cancel": {
         parameters: {
             query?: never;
@@ -418,6 +435,23 @@ export interface paths {
         put?: never;
         /** Cancel Run */
         post: operations["cancel_run_api_v1_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/browser-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run Browser Session */
+        get: operations["get_run_browser_session_api_v1_runs__run_id__browser_session_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -652,6 +686,24 @@ export interface components {
          * @enum {string}
          */
         AttemptState: "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED";
+        /**
+         * BrowserSessionRef
+         * @description Temporary session reference bound to one task and execution epoch.
+         */
+        BrowserSessionRef: {
+            /** Session Id */
+            session_id: string;
+            /** Task Id */
+            task_id: string;
+            /** Epoch */
+            epoch: number;
+            /** Deadline Ms */
+            deadline_ms: number;
+            /** Lease Until Ms */
+            lease_until_ms: number;
+            /** Created Ms */
+            created_ms: number;
+        };
         /** BrowserTarget */
         BrowserTarget: {
             /** Id */
@@ -3120,6 +3172,37 @@ export interface operations {
             };
         };
     };
+    get_exploration_browser_session_api_v1_exploration_requests__request_id__browser_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSessionRef"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     cancel_exploration_request_api_v1_exploration_requests__request_id__cancel_post: {
         parameters: {
             query?: never;
@@ -3405,6 +3488,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_run_browser_session_api_v1_runs__run_id__browser_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSessionRef"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

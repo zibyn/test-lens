@@ -36,6 +36,15 @@
 //             cleanup:{browser_closed, proxy_closed, temp_removed}}
 //     Deadline or lease expiry reaps the session, closes the browser/proxy and
 //     removes temporary files without a stop request.
+//   POST /sessions/{session_id}/frames
+//     body {task_id, epoch}
+//     -> 200 application/x-ndjson stream of transient in-memory page frames:
+//        {type:"hello", seq, state, viewport}
+//        {type:"state", seq, state, viewport}   state: starting|live|waiting_login|unavailable|ended
+//        {type:"frame", seq, media_type:"image/jpeg", data_base64, bytes, viewport}
+//     Read-only observer: any additional body field (input/action) -> 400 READ_ONLY.
+//     Frames never touch disk, logs or evidence; capture stops when no viewer is
+//     connected, and sensitive/login pages never emit frames.
 //   Every session request must match session_id, task_id and epoch; stale
 //   generations are rejected without touching the active session.
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -46,6 +55,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  captureViewFrame,
   createIsolatedSession,
   executeHostedAction,
   launchChromium,
@@ -61,6 +71,8 @@ const BASE_PATH = "/internal/browser/v1";
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_SESSION_MS = 300_000;
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const VIEW_FRAME_INTERVAL_MS = 350;
+const VIEW_HEARTBEAT_MS = 1500;
 
 function sanitize(text, secrets = []) {
   let value = redactText(String(text ?? ""), 600).replace(
@@ -177,10 +189,191 @@ export async function startHostedExecutor({
     }
   }
 
+  function viewportFor(session) {
+    try {
+      const size = session.session?.page?.viewportSize?.();
+      if (size && Number.isInteger(size.width) && Number.isInteger(size.height)) {
+        return { width: size.width, height: size.height };
+      }
+    } catch {
+      // fall back to the default hosted viewport
+    }
+    return { width: 1280, height: 720 };
+  }
+
+  function writeViewLine(viewer, payload) {
+    if (viewer.ended || viewer.res.writableEnded || viewer.res.destroyed) return;
+    if (payload.type === "frame" && viewer.blocked) return;
+    try {
+      const flushed = viewer.res.write(`${JSON.stringify(payload)}\n`);
+      if (flushed === false && !viewer.ended) {
+        viewer.blocked = true;
+        viewer.res.once("drain", () => {
+          viewer.blocked = false;
+        });
+      }
+    } catch {
+      removeViewer(viewer);
+    }
+  }
+
+  function stopViewLoop(session) {
+    if (session.viewTimer) {
+      clearTimeout(session.viewTimer);
+      session.viewTimer = null;
+    }
+  }
+
+  function removeViewer(viewer) {
+    if (viewer.ended) return;
+    viewer.ended = true;
+    const session = viewer.session;
+    session.viewers.delete(viewer);
+    if (session.viewers.size === 0) stopViewLoop(session);
+  }
+
+  function endViewers(session) {
+    if (!session || session.viewEnded) return;
+    session.viewEnded = true;
+    stopViewLoop(session);
+    const message = {
+      type: "state",
+      seq: session.viewSeq,
+      state: "ended",
+      viewport: viewportFor(session),
+    };
+    for (const viewer of session.viewers) {
+      viewer.ended = true;
+      if (viewer.res.writableEnded || viewer.res.destroyed) continue;
+      try {
+        viewer.res.write(`${JSON.stringify(message)}\n`);
+        viewer.res.end();
+      } catch {
+        // client already gone
+      }
+    }
+    session.viewers.clear();
+  }
+
+  function startViewLoop(session) {
+    if (session.viewTimer) return;
+    const tick = async () => {
+      session.viewTimer = null;
+      if (
+        session.stopped ||
+        session.stopping ||
+        activeSession !== session ||
+        session.viewers.size === 0 ||
+        session.viewEnded
+      ) {
+        return;
+      }
+      if (session.viewBusy) {
+        session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
+        return;
+      }
+      session.viewBusy = true;
+      let frame;
+      try {
+        frame = await captureViewFrame(session.session.page, session.policy);
+      } catch {
+        frame = { state: "unavailable", viewport: viewportFor(session) };
+      } finally {
+        session.viewBusy = false;
+      }
+      if (
+        session.stopped ||
+        session.stopping ||
+        activeSession !== session ||
+        session.viewers.size === 0 ||
+        session.viewEnded
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (frame.state === "live") {
+        if (session.viewState !== "live") {
+          session.viewState = "live";
+          const stateMessage = {
+            type: "state",
+            seq: session.viewSeq,
+            state: "live",
+            viewport: frame.viewport,
+          };
+          for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
+        }
+        const seq = session.viewSeq + 1;
+        session.viewSeq = seq;
+        const frameMessage = {
+          type: "frame",
+          seq,
+          media_type: frame.media_type,
+          data_base64: frame.data_base64,
+          bytes: frame.bytes,
+          viewport: frame.viewport,
+        };
+        for (const viewer of session.viewers) writeViewLine(viewer, frameMessage);
+        session.viewSentMs = now;
+      } else if (session.viewState !== frame.state) {
+        session.viewState = frame.state;
+        const stateMessage = {
+          type: "state",
+          seq: session.viewSeq,
+          state: frame.state,
+          viewport: frame.viewport,
+        };
+        for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
+        session.viewSentMs = now;
+      } else if (now - session.viewSentMs >= VIEW_HEARTBEAT_MS) {
+        const stateMessage = {
+          type: "state",
+          seq: session.viewSeq,
+          state: frame.state,
+          viewport: frame.viewport,
+        };
+        for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
+        session.viewSentMs = now;
+      }
+      if (
+        session.viewers.size > 0 &&
+        !session.stopped &&
+        !session.stopping &&
+        activeSession === session &&
+        !session.viewEnded
+      ) {
+        session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
+      }
+    };
+    session.viewTimer = setTimeout(tick, 0);
+  }
+
+  function addViewer(session, req, res) {
+    const viewer = { session, res, blocked: false, ended: false };
+    session.viewers.add(viewer);
+    const cleanup = () => removeViewer(viewer);
+    res.on("close", cleanup);
+    res.on("error", cleanup);
+    req.on("aborted", cleanup);
+    res.writeHead(200, {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (typeof res.flushHeaders === "function") res.flushHeaders();
+    writeViewLine(viewer, {
+      type: "hello",
+      seq: session.viewSeq,
+      state: session.viewState || "starting",
+      viewport: viewportFor(session),
+    });
+    startViewLoop(session);
+  }
+
   async function stopActive(session, reason) {
     if (!session) return null;
     if (session.stopping) return session.stopping;
     session.stopping = (async () => {
+      endViewers(session);
       if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
       let proxyClosed = true;
       if (session.session) {
@@ -346,6 +539,13 @@ export async function startHostedExecutor({
           deadlineTimer: null,
           stopping: null,
           stopped: false,
+          viewers: new Set(),
+          viewTimer: null,
+          viewBusy: false,
+          viewSeq: 0,
+          viewState: null,
+          viewSentMs: 0,
+          viewEnded: false,
         };
         scheduleDeadline(session);
         activeSession = session;
@@ -432,6 +632,44 @@ export async function startHostedExecutor({
         lease_until_ms: session.leaseUntilMs,
         result,
       });
+      return;
+    }
+    const framesMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/frames$/);
+    if (req.method === "POST" && framesMatch) {
+      const body = await readJsonBody(req);
+      const session = activeSession;
+      if (!session || session.id !== framesMatch[1] || session.stopped) {
+        sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
+        return;
+      }
+      if (session.taskId !== body.task_id || session.epoch !== body.epoch) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "任务或代次冲突" });
+        return;
+      }
+      if (session.stopping) {
+        sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+        return;
+      }
+      const unexpected = Object.keys(body).filter((key) => key !== "task_id" && key !== "epoch");
+      if (unexpected.length > 0) {
+        sendJson(res, 400, {
+          code: "READ_ONLY",
+          message: "只读观看不接受输入或动作",
+        });
+        return;
+      }
+      const now = Date.now();
+      if (now >= session.deadlineMs) {
+        await stopActive(session, "deadline");
+        sendJson(res, 410, { code: "SESSION_EXPIRED", message: "会话已到达截止时间" });
+        return;
+      }
+      if (now >= session.leaseUntilMs) {
+        await stopActive(session, "lease_expired");
+        sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
+        return;
+      }
+      addViewer(session, req, res);
       return;
     }
     const observeMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/observe$/);

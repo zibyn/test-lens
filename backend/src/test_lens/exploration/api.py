@@ -5,6 +5,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Path, Query, status
 
 from test_lens.api.common import ERROR_RESPONSE, StrictAPIRoute
+from test_lens.browser_stream import (
+    BrowserSessionRef,
+    resolve_exploration_browser_session,
+)
 from test_lens.exploration import service
 from test_lens.exploration.schemas import (
     Exploration,
@@ -66,6 +70,17 @@ async def start_exploration_request(
     principal: Annotated[Principal, Depends(require_principal)],
 ) -> ExplorationRequest:
     return await service.start_request(request_id, principal)
+
+
+@router.get(
+    "/exploration-requests/{request_id}/browser-session",
+    response_model=BrowserSessionRef,
+)
+async def get_exploration_browser_session(
+    request_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> BrowserSessionRef:
+    return await resolve_exploration_browser_session(request_id, principal)
 
 
 @router.post(

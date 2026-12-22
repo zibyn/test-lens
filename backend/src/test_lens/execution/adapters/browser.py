@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import re
+import threading
 import urllib.error
 import urllib.request
+from collections import deque
 from typing import Any
 
 from test_lens.config import settings
@@ -27,6 +31,148 @@ class ExecutorClientError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class ExecutorFrameStream:
+    """Bridges the executor's NDJSON frame stream into asyncio messages.
+
+    Pending control messages stay ordered while frames are coalesced to the
+    latest one so slow consumers miss stale frames instead of buffering them.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        session_id: str,
+        payload: dict[str, Any],
+        *,
+        read_timeout_s: float = 15.0,
+    ) -> None:
+        self._url = f"{base_url.rstrip('/')}/internal/browser/v1/sessions/{session_id}/frames"
+        self._token = token
+        self._payload = payload
+        self._read_timeout_s = read_timeout_s
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._controls: deque[dict[str, Any]] = deque()
+        self._frame: dict[str, Any] | None = None
+        self._event = asyncio.Event()
+        self._done = False
+        self._stop = threading.Event()
+        self._response: Any = None
+        self._thread: threading.Thread | None = None
+
+    async def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._loop = asyncio.get_running_loop()
+        self._thread = threading.Thread(
+            target=self._run, name="test-lens-frame-stream", daemon=True
+        )
+        self._thread.start()
+
+    def _call(self, callback: Any, *args: Any) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(callback, *args)
+
+    def _offer(self, message: dict[str, Any]) -> None:
+        kind = message.get("type")
+        if kind == "frame":
+            self._frame = message
+        elif kind == "state" and message.get("state") != "live":
+            self._frame = None
+            self._controls.append(message)
+        else:
+            self._controls.append(message)
+        self._event.set()
+
+    def _finish(self) -> None:
+        self._done = True
+        self._frame = None
+        self._event.set()
+
+    def _run(self) -> None:
+        data = json.dumps(self._payload, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            self._url,
+            data=data,
+            method="POST",
+            headers={
+                "Accept": "application/x-ndjson",
+                "Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self._read_timeout_s) as response:
+                self._response = response
+                while not self._stop.is_set():
+                    line = response.readline()
+                    if not line:
+                        break
+                    try:
+                        message = json.loads(line.decode("utf-8"))
+                    except UnicodeDecodeError, json.JSONDecodeError:
+                        continue
+                    if isinstance(message, dict):
+                        self._call(self._offer, message)
+        except urllib.error.HTTPError as exc:
+            code = "EXECUTOR_ERROR"
+            detail = "浏览器执行器拒绝画面请求"
+            try:
+                raw = exc.read()
+                payload = json.loads(raw.decode("utf-8")) if raw else None
+                if isinstance(payload, dict):
+                    if isinstance(payload.get("code"), str):
+                        code = payload["code"]
+                    if isinstance(payload.get("message"), str):
+                        detail = payload["message"]
+            except Exception:  # noqa: BLE001 - error body is optional diagnostics
+                pass
+            self._call(
+                self._offer,
+                {"type": "error", "code": code, "message": detail[:300]},
+            )
+        except Exception:  # noqa: BLE001 - stream failure closes the viewer connection
+            if not self._stop.is_set():
+                self._call(
+                    self._offer,
+                    {
+                        "type": "error",
+                        "code": "EXECUTOR_UNAVAILABLE",
+                        "message": "浏览器执行器画面流不可用",
+                    },
+                )
+        finally:
+            self._call(self._finish)
+
+    async def next_message(self) -> dict[str, Any] | None:
+        while True:
+            if self._controls:
+                return self._controls.popleft()
+            if self._frame is not None:
+                frame = self._frame
+                self._frame = None
+                return frame
+            if self._done:
+                return None
+            self._event.clear()
+            if self._controls or self._frame is not None or self._done:
+                continue
+            await self._event.wait()
+
+    async def close(self) -> None:
+        self._stop.set()
+        self._done = True
+        self._frame = None
+        response = self._response
+        if response is not None:
+            with contextlib.suppress(Exception):
+                response.close()
+        self._event.set()
 
 
 class HostedExecutorClient:
@@ -112,6 +258,15 @@ class HostedExecutorClient:
         if not isinstance(data, dict):
             raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
         return data
+
+    def open_frame_stream(self, session_id: str, payload: dict[str, Any]) -> ExecutorFrameStream:
+        return ExecutorFrameStream(
+            self.base_url,
+            self.token,
+            session_id,
+            payload,
+            read_timeout_s=max(15.0, self.timeout_ms / 1000),
+        )
 
     def observe(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         _status, data = self.request(

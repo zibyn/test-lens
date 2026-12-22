@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Path, Query, Response, status
 
 from test_lens.api.common import ERROR_RESPONSE, StrictAPIRoute
+from test_lens.browser_stream import BrowserSessionRef, resolve_run_browser_session
 from test_lens.evaluation.results import Verdict
 from test_lens.execution import service
 from test_lens.execution.schemas import (
@@ -59,6 +60,14 @@ async def cancel_run(
     principal: Annotated[Principal, Depends(require_principal)],
 ) -> Run:
     return await service.cancel_run(run_id, principal)
+
+
+@router.get("/runs/{run_id}/browser-session", response_model=BrowserSessionRef)
+async def get_run_browser_session(
+    run_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> BrowserSessionRef:
+    return await resolve_run_browser_session(run_id, principal)
 
 
 @router.get("/runs/{run_id}/trials", response_model=TrialList)
