@@ -47,6 +47,19 @@ export function validateExploreRequest(request) {
   if (targetUrl.protocol !== "http:" && targetUrl.protocol !== "https:") {
     throw new Error("目标网址必须是 http 或 https");
   }
+  if (targetUrl.username || targetUrl.password) {
+    throw new Error("目标网址不能包含账号或密码");
+  }
+  let explorationRequestId = null;
+  if (request.exploration_request_id !== undefined && request.exploration_request_id !== null) {
+    if (
+      typeof request.exploration_request_id !== "string" ||
+      !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(request.exploration_request_id)
+    ) {
+      throw new Error("探索请求编号 exploration_request_id 无效");
+    }
+    explorationRequestId = request.exploration_request_id;
+  }
   if (typeof request.goal !== "string" || request.goal.trim().length === 0) {
     throw new Error("缺少探索目标 goal");
   }
@@ -63,6 +76,7 @@ export function validateExploreRequest(request) {
     goal: request.goal.trim(),
     authorizedOrigins: origins,
     budget,
+    explorationRequestId,
     idempotencyKey: typeof request.idempotency_key === "string" ? request.idempotency_key : null,
   };
 }
@@ -158,6 +172,7 @@ export async function runExploration(request, options = {}) {
     attachments_index: "attachments/index.json",
     trace_file: null,
     trace_redacted: null,
+    exploration_request_id: validated.explorationRequestId,
     exploration_id: null,
     platform_readback: null,
     platform_error: null,
@@ -545,6 +560,9 @@ export async function runExploration(request, options = {}) {
     stop_reason: result.stop_reason,
     steps: evidence,
     missing_evidence: missingEvidence,
+    ...(validated.explorationRequestId
+      ? { exploration_request_id: validated.explorationRequestId }
+      : {}),
   };
 
   if (platform) {

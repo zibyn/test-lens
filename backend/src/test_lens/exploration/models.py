@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Text
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -26,6 +26,7 @@ class ExplorationModel(Base):
             "request_sha IS NULL OR length(request_sha) = 64",
             name="explorations_request_sha_check",
         ),
+        UniqueConstraint("exploration_request_id", name="explorations_exploration_request_id_key"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -34,6 +35,43 @@ class ExplorationModel(Base):
     stop_reason: Mapped[str] = mapped_column(Text, nullable=False)
     steps: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
     missing_evidence: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    exploration_request_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "exploration_requests.id",
+            name="explorations_exploration_request_id_fkey",
+        ),
+        nullable=True,
+    )
+    request_key: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
+    request_sha: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ExplorationRequestModel(Base):
+    __tablename__ = "exploration_requests"
+    __table_args__ = (
+        CheckConstraint("length(url) > 0", name="exploration_requests_url_check"),
+        CheckConstraint("length(goal) > 0", name="exploration_requests_goal_check"),
+        CheckConstraint(
+            "jsonb_typeof(authorized_origins) = 'array'",
+            name="exploration_requests_origins_check",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(budget) = 'object'",
+            name="exploration_requests_budget_check",
+        ),
+        CheckConstraint(
+            "request_sha IS NULL OR length(request_sha) = 64",
+            name="exploration_requests_request_sha_check",
+        ),
+        Index("exploration_requests_created", "created_ms", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    goal: Mapped[str] = mapped_column(Text, nullable=False)
+    authorized_origins: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    budget: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     request_key: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
     request_sha: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)

@@ -3,6 +3,8 @@ import type { BadgeMeta } from '@/lib/run-status'
 
 export type Exploration = components['schemas']['Exploration']
 export type ExplorationListItem = components['schemas']['ExplorationListItem']
+export type ExplorationRequest = components['schemas']['ExplorationRequest']
+export type ExplorationRequestResult = components['schemas']['ExplorationRequestResult']
 export type ExplorationReview = components['schemas']['ExplorationReview']
 export type ReviewDecision = components['schemas']['ReviewDecision']
 export type Evidence = components['schemas']['Evidence']
@@ -17,6 +19,7 @@ export function parseHttpUrl(value: string): URL | null {
     const parsed = new URL(value.trim())
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
     if (!parsed.host) return null
+    if (parsed.username || parsed.password) return null
     return parsed
   } catch {
     return null
@@ -37,6 +40,28 @@ export const reviewDecisionMeta: Record<ReviewDecision, BadgeMeta> = {
 }
 
 export const pendingReviewMeta: BadgeMeta = { label: '待复核', variant: 'secondary' }
+
+export const savedRequestMeta: BadgeMeta = { label: '已保存，未开始', variant: 'secondary' }
+export const receivedRequestMeta: BadgeMeta = { label: '已收到结果', variant: 'success' }
+
+export function requestStatusMeta(request: Pick<ExplorationRequest, 'result'>): BadgeMeta {
+  return request.result ? receivedRequestMeta : savedRequestMeta
+}
+
+export function explorationRequestFile(request: Pick<ExplorationRequest, 'id'>): string {
+  return `explore-${request.id}.json`
+}
+
+export function explorationRequestDownload(request: ExplorationRequest) {
+  return {
+    kind: 'exploration' as const,
+    exploration_request_id: request.id,
+    url: request.url,
+    goal: request.goal,
+    authorized_origins: request.authorized_origins,
+    budget: request.budget,
+  }
+}
 
 const STOP_REASON_LABELS: Record<string, BadgeMeta> = {
   GOAL_REACHED: { label: '目标到达', variant: 'success' },

@@ -5,14 +5,24 @@ from __future__ import annotations
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
-from test_lens.exploration.models import ExplorationModel, ExplorationReviewModel
+from test_lens.exploration.models import (
+    ExplorationModel,
+    ExplorationRequestModel,
+    ExplorationReviewModel,
+)
 from test_lens.exploration.schemas import (
     Exploration,
     ExplorationList,
     ExplorationListItem,
+    ExplorationRequest,
+    ExplorationRequestList,
+    ExplorationRequestResult,
     ExplorationReview,
     SaveExploration,
+    SaveExplorationRequest,
     SaveExplorationReview,
+    canonical_http_url,
+    http_url_origin,
 )
 from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.clock import now_ms
@@ -44,6 +54,7 @@ def _response(
             "url": row.url,
             "goal": row.goal,
             "stop_reason": row.stop_reason,
+            "exploration_request_id": row.exploration_request_id,
             "sources": _sources(row.steps),
             "steps": row.steps,
             "missing_evidence": row.missing_evidence,
@@ -84,20 +95,79 @@ async def _replay(key: str, request_sha: str) -> Exploration | None:
     return _response(row)
 
 
-async def create_exploration(payload: SaveExploration, idempotency_key: str | None) -> Exploration:
+async def _replay_request(key: str, request_sha: str) -> ExplorationRequest | None:
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(ExplorationRequestModel).where(ExplorationRequestModel.request_key == key)
+            )
+        ).scalar_one_or_none()
+    if row is None:
+        return None
+    if row.request_sha != request_sha:
+        raise ApiError(
+            409,
+            "IDEMPOTENCY_CONFLICT",
+            "幂等键已被不同请求使用",
+            "Idempotency-Key",
+        )
+    return _request_response(row)
+
+
+def _request_response(
+    row: ExplorationRequestModel,
+    result: ExplorationModel | None = None,
+    latest_review: ExplorationReviewModel | None = None,
+) -> ExplorationRequest:
+    result_ref = (
+        None
+        if result is None
+        else ExplorationRequestResult.model_validate(
+            {
+                "id": result.id,
+                "stop_reason": result.stop_reason,
+                "latest_review": (
+                    _review_response(latest_review) if latest_review is not None else None
+                ),
+                "created_ms": result.created_ms,
+            }
+        )
+    )
+    return ExplorationRequest.model_validate(
+        {
+            "id": row.id,
+            "url": row.url,
+            "goal": row.goal,
+            "authorized_origins": row.authorized_origins,
+            "budget": row.budget,
+            "result": result_ref,
+            "created_ms": row.created_ms,
+        }
+    )
+
+
+async def create_request(
+    payload: SaveExplorationRequest, idempotency_key: str | None
+) -> ExplorationRequest:
+    if http_url_origin(payload.url) not in payload.authorized_origins:
+        raise ApiError(
+            422,
+            "VALIDATION_ERROR",
+            "授权来源必须包含目标网址的来源",
+            "authorized_origins",
+        )
     wire = payload.model_dump(mode="json")
     request_sha = canonical_sha(wire)
     if idempotency_key is not None:
-        existing = await _replay(idempotency_key, request_sha)
+        existing = await _replay_request(idempotency_key, request_sha)
         if existing is not None:
             return existing
-    row = ExplorationModel(
-        id=new_id("exp"),
+    row = ExplorationRequestModel(
+        id=new_id("req"),
         url=payload.url,
         goal=payload.goal,
-        stop_reason=payload.stop_reason,
-        steps=wire["steps"],
-        missing_evidence=wire["missing_evidence"],
+        authorized_origins=wire["authorized_origins"],
+        budget=wire["budget"],
         request_key=idempotency_key,
         request_sha=request_sha if idempotency_key is not None else None,
         created_ms=now_ms(),
@@ -109,9 +179,104 @@ async def create_exploration(payload: SaveExploration, idempotency_key: str | No
     except IntegrityError:
         if idempotency_key is None:
             raise
+        existing = await _replay_request(idempotency_key, request_sha)
+        if existing is not None:
+            return existing
+        raise
+    return _request_response(row)
+
+
+def _same_delivery(row: ExplorationModel, wire: dict) -> bool:
+    return (
+        row.url == wire["url"]
+        and row.goal == wire["goal"]
+        and row.stop_reason == wire["stop_reason"]
+        and row.steps == wire["steps"]
+        and row.missing_evidence == wire["missing_evidence"]
+    )
+
+
+async def _exploration_for_request(session, request_id: str) -> ExplorationModel | None:
+    return await session.scalar(
+        select(ExplorationModel).where(ExplorationModel.exploration_request_id == request_id)
+    )
+
+
+async def create_exploration(payload: SaveExploration, idempotency_key: str | None) -> Exploration:
+    wire = payload.model_dump(mode="json", exclude_none=True)
+    request_sha = canonical_sha(wire)
+    if idempotency_key is not None:
         existing = await _replay(idempotency_key, request_sha)
         if existing is not None:
             return existing
+    request_id = payload.exploration_request_id
+    row = ExplorationModel(
+        id=new_id("exp"),
+        url=payload.url,
+        goal=payload.goal,
+        stop_reason=payload.stop_reason,
+        steps=wire["steps"],
+        missing_evidence=wire["missing_evidence"],
+        exploration_request_id=request_id,
+        request_key=idempotency_key,
+        request_sha=request_sha if idempotency_key is not None else None,
+        created_ms=now_ms(),
+    )
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                if request_id is not None:
+                    target = (
+                        await session.execute(
+                            select(ExplorationRequestModel)
+                            .where(ExplorationRequestModel.id == request_id)
+                            .with_for_update()
+                        )
+                    ).scalar_one_or_none()
+                    if target is None:
+                        raise ApiError(
+                            404,
+                            "EXPLORATION_REQUEST_NOT_FOUND",
+                            "探索请求不存在",
+                            "exploration_request_id",
+                        )
+                    goal_matches = payload.goal.strip() == target.goal
+                    url_matches = canonical_http_url(payload.url) == canonical_http_url(target.url)
+                    if not goal_matches or not url_matches:
+                        raise ApiError(
+                            422,
+                            "EXPLORATION_REQUEST_MISMATCH",
+                            "探索结果与请求的网址或目标不一致",
+                            "goal" if not goal_matches else "url",
+                        )
+                    existing = await _exploration_for_request(session, request_id)
+                    if existing is not None:
+                        if _same_delivery(existing, wire):
+                            return _response(existing)
+                        raise ApiError(
+                            409,
+                            "EXPLORATION_REQUEST_CONFLICT",
+                            "该探索请求已交付不同结果",
+                            "exploration_request_id",
+                        )
+                session.add(row)
+    except IntegrityError:
+        if idempotency_key is not None:
+            existing = await _replay(idempotency_key, request_sha)
+            if existing is not None:
+                return existing
+        if request_id is not None:
+            async with async_session_factory() as session:
+                existing = await _exploration_for_request(session, request_id)
+            if existing is not None:
+                if _same_delivery(existing, wire):
+                    return _response(existing)
+                raise ApiError(
+                    409,
+                    "EXPLORATION_REQUEST_CONFLICT",
+                    "该探索请求已交付不同结果",
+                    "exploration_request_id",
+                ) from None
         raise
     return _response(row)
 
@@ -135,6 +300,84 @@ async def get_exploration(exploration_id: str) -> Exploration:
             raise ApiError(404, "NOT_FOUND", "探索记录不存在")
         reviews = await _reviews_for(session, exploration_id)
     return _response(row, reviews)
+
+
+async def _latest_review(session, exploration_id: str) -> ExplorationReviewModel | None:
+    return await session.scalar(
+        select(ExplorationReviewModel)
+        .where(ExplorationReviewModel.exploration_id == exploration_id)
+        .order_by(ExplorationReviewModel.created_ms.desc(), ExplorationReviewModel.id.desc())
+        .limit(1)
+    )
+
+
+async def get_request(request_id: str) -> ExplorationRequest:
+    async with async_session_factory() as session:
+        row = await session.get(ExplorationRequestModel, request_id)
+        if row is None:
+            raise ApiError(404, "NOT_FOUND", "探索请求不存在")
+        result = await _exploration_for_request(session, request_id)
+        latest = await _latest_review(session, result.id) if result is not None else None
+    return _request_response(row, result, latest)
+
+
+async def list_requests(offset: int, limit: int) -> ExplorationRequestList:
+    async with async_session_factory() as session:
+        total = await session.scalar(select(func.count()).select_from(ExplorationRequestModel))
+        rows = list(
+            (
+                await session.scalars(
+                    select(ExplorationRequestModel)
+                    .order_by(
+                        ExplorationRequestModel.created_ms.desc(),
+                        ExplorationRequestModel.id.desc(),
+                    )
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
+        )
+        ids = [row.id for row in rows]
+        results = (
+            list(
+                (
+                    await session.scalars(
+                        select(ExplorationModel).where(
+                            ExplorationModel.exploration_request_id.in_(ids)
+                        )
+                    )
+                ).all()
+            )
+            if ids
+            else []
+        )
+        result_ids = [item.id for item in results]
+        reviews = (
+            list(
+                (
+                    await session.scalars(
+                        select(ExplorationReviewModel)
+                        .where(ExplorationReviewModel.exploration_id.in_(result_ids))
+                        .order_by(
+                            ExplorationReviewModel.created_ms.desc(),
+                            ExplorationReviewModel.id.desc(),
+                        )
+                    )
+                ).all()
+            )
+            if result_ids
+            else []
+        )
+    results_by_request = {item.exploration_request_id: item for item in results}
+    latest_by_exploration: dict[str, ExplorationReviewModel] = {}
+    for review in reviews:
+        latest_by_exploration.setdefault(review.exploration_id, review)
+    items = []
+    for row in rows:
+        result = results_by_request.get(row.id)
+        latest = latest_by_exploration.get(result.id) if result is not None else None
+        items.append(_request_response(row, result, latest))
+    return ExplorationRequestList(items=items, total=int(total or 0))
 
 
 async def _replay_review(key: str, request_sha: str) -> ExplorationReview | None:
@@ -240,6 +483,7 @@ async def list_explorations(offset: int, limit: int) -> ExplorationList:
                 url=row.url,
                 goal=row.goal,
                 stop_reason=row.stop_reason,
+                exploration_request_id=row.exploration_request_id,
                 sources=_sources(row.steps),
                 steps_count=len(row.steps),
                 missing_evidence_count=_missing_count(row),

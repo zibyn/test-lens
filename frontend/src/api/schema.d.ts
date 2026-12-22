@@ -215,6 +215,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/exploration-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Exploration Requests */
+        get: operations["list_exploration_requests_api_v1_exploration_requests_get"];
+        put?: never;
+        /** Create Exploration Request */
+        post: operations["create_exploration_request_api_v1_exploration_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exploration-requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Exploration Request */
+        get: operations["get_exploration_request_api_v1_exploration_requests__request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/explorations": {
         parameters: {
             query?: never;
@@ -977,6 +1012,8 @@ export interface components {
             goal: string;
             /** Stop Reason */
             stop_reason: string;
+            /** Exploration Request Id */
+            exploration_request_id?: string | null;
             /** Sources */
             sources: string[];
             /** Steps */
@@ -987,6 +1024,15 @@ export interface components {
             reviews?: components["schemas"]["ExplorationReview"][];
             /** Created Ms */
             created_ms: number;
+        };
+        /** ExplorationBudget */
+        ExplorationBudget: {
+            /** Max Steps */
+            max_steps: number;
+            /** Max Model Calls */
+            max_model_calls: number;
+            /** Max Duration Ms */
+            max_duration_ms: number;
         };
         /** ExplorationList */
         ExplorationList: {
@@ -1005,12 +1051,46 @@ export interface components {
             goal: string;
             /** Stop Reason */
             stop_reason: string;
+            /** Exploration Request Id */
+            exploration_request_id?: string | null;
             /** Sources */
             sources: string[];
             /** Steps Count */
             steps_count: number;
             /** Missing Evidence Count */
             missing_evidence_count: number;
+            latest_review?: components["schemas"]["ExplorationReview"] | null;
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** ExplorationRequest */
+        ExplorationRequest: {
+            /** Id */
+            id: string;
+            /** Url */
+            url: string;
+            /** Goal */
+            goal: string;
+            /** Authorized Origins */
+            authorized_origins: string[];
+            budget: components["schemas"]["ExplorationBudget"];
+            result?: components["schemas"]["ExplorationRequestResult"] | null;
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** ExplorationRequestList */
+        ExplorationRequestList: {
+            /** Items */
+            items: components["schemas"]["ExplorationRequest"][];
+            /** Total */
+            total: number;
+        };
+        /** ExplorationRequestResult */
+        ExplorationRequestResult: {
+            /** Id */
+            id: string;
+            /** Stop Reason */
+            stop_reason: string;
             latest_review?: components["schemas"]["ExplorationReview"] | null;
             /** Created Ms */
             created_ms: number;
@@ -1288,6 +1368,18 @@ export interface components {
             steps?: components["schemas"]["Evidence"][];
             /** Missing Evidence */
             missing_evidence?: string[];
+            /** Exploration Request Id */
+            exploration_request_id?: string | null;
+        };
+        /** SaveExplorationRequest */
+        SaveExplorationRequest: {
+            /** Url */
+            url: string;
+            /** Goal */
+            goal: string;
+            /** Authorized Origins */
+            authorized_origins: string[];
+            budget: components["schemas"]["ExplorationBudget"];
         };
         /** SaveExplorationReview */
         SaveExplorationReview: {
@@ -2279,6 +2371,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuiteVersionRef"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_exploration_requests_api_v1_exploration_requests_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequestList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_exploration_request_api_v1_exploration_requests_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveExplorationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_exploration_request_api_v1_exploration_requests__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

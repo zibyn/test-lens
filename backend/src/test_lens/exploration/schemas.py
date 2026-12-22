@@ -6,12 +6,67 @@ from enum import StrEnum
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from pydantic import Field, StringConstraints, field_validator
+from pydantic import Field, StrictInt, StringConstraints, field_validator
 
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, StrictModel
 
 MissingNote = Annotated[str, StringConstraints(min_length=1, max_length=500)]
+
+
+def canonical_http_url(value: str) -> str:
+    trimmed = value.strip()
+    parts = urlsplit(trimmed)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("探索网址必须是 http 或 https 地址")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("探索网址不能包含账号或密码")
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise ValueError("探索网址缺少主机")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("探索网址端口无效") from exc
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host + (f":{port}" if port is not None else "")
+    path = parts.path or "/"
+    query = f"?{parts.query}" if parts.query else ""
+    fragment = f"#{parts.fragment}" if parts.fragment else ""
+    return f"{scheme}://{netloc}{path}{query}{fragment}"
+
+
+def http_url_origin(value: str) -> str:
+    parts = urlsplit(canonical_http_url(value))
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def http_origin(value: str) -> str:
+    trimmed = value.strip()
+    parts = urlsplit(trimmed)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("授权来源必须是 http 或 https 来源")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("授权来源不能包含账号或密码")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise ValueError("授权来源只能是协议与主机")
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise ValueError("授权来源缺少主机")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("授权来源端口无效") from exc
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{scheme}://{host}" + (f":{port}" if port is not None else "")
 
 
 class SaveExploration(StrictModel):
@@ -20,6 +75,7 @@ class SaveExploration(StrictModel):
     stop_reason: str = Field(min_length=1, max_length=200)
     steps: list[Evidence] = Field(default_factory=list, max_length=200)
     missing_evidence: list[MissingNote] = Field(default_factory=list, max_length=100)
+    exploration_request_id: IdStr | None = None
 
     @field_validator("url")
     @classmethod
@@ -27,6 +83,8 @@ class SaveExploration(StrictModel):
         parts = urlsplit(value)
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise ValueError("探索网址必须是 http 或 https 地址")
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("探索网址不能包含账号或密码")
         return value
 
 
@@ -35,6 +93,7 @@ class ExplorationListItem(StrictModel):
     url: str
     goal: str
     stop_reason: str
+    exploration_request_id: IdStr | None = None
     sources: list[str]
     steps_count: int = Field(ge=0)
     missing_evidence_count: int = Field(ge=0)
@@ -52,6 +111,7 @@ class Exploration(StrictModel):
     url: str
     goal: str
     stop_reason: str
+    exploration_request_id: IdStr | None = None
     sources: list[str]
     steps: list[Evidence]
     missing_evidence: list[str]
@@ -84,3 +144,61 @@ class ExplorationReview(StrictModel):
     decision: ReviewDecision
     reason: str
     created_ms: int = Field(ge=0)
+
+
+class ExplorationBudget(StrictModel):
+    max_steps: StrictInt = Field(ge=1, le=100)
+    max_model_calls: StrictInt = Field(ge=0, le=100)
+    max_duration_ms: StrictInt = Field(ge=1, le=3_600_000)
+
+
+OriginText = Annotated[str, StringConstraints(min_length=1, max_length=512)]
+
+
+class SaveExplorationRequest(StrictModel):
+    url: str = Field(min_length=1, max_length=2048)
+    goal: str = Field(min_length=1, max_length=4000)
+    authorized_origins: list[OriginText] = Field(min_length=1, max_length=20)
+    budget: ExplorationBudget
+
+    @field_validator("url")
+    @classmethod
+    def _validated_url(cls, value: str) -> str:
+        canonical_http_url(value)
+        return value.strip()
+
+    @field_validator("goal")
+    @classmethod
+    def _goal(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("探索目标不能为空")
+        return trimmed
+
+    @field_validator("authorized_origins")
+    @classmethod
+    def _origins(cls, values: list[str]) -> list[str]:
+        normalized = [http_origin(value) for value in values]
+        return list(dict.fromkeys(normalized))
+
+
+class ExplorationRequestResult(StrictModel):
+    id: IdStr
+    stop_reason: str
+    latest_review: ExplorationReview | None = None
+    created_ms: int = Field(ge=0)
+
+
+class ExplorationRequest(StrictModel):
+    id: IdStr
+    url: str
+    goal: str
+    authorized_origins: list[str]
+    budget: ExplorationBudget
+    result: ExplorationRequestResult | None = None
+    created_ms: int = Field(ge=0)
+
+
+class ExplorationRequestList(StrictModel):
+    items: list[ExplorationRequest]
+    total: int = Field(ge=0)

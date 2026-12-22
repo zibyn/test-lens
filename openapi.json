@@ -1069,6 +1069,164 @@
         }
       }
     },
+    "/api/v1/exploration-requests": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Create Exploration Request",
+        "operationId": "create_exploration_request_api_v1_exploration_requests_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveExplorationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "List Exploration Requests",
+        "operationId": "list_exploration_requests_api_v1_exploration_requests_get",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequestList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exploration-requests/{request_id}": {
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Get Exploration Request",
+        "operationId": "get_exploration_request_api_v1_exploration_requests__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/explorations": {
       "post": {
         "tags": [
@@ -3302,6 +3460,18 @@
             "type": "string",
             "title": "Stop Reason"
           },
+          "exploration_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exploration Request Id"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -3350,6 +3520,36 @@
         ],
         "title": "Exploration"
       },
+      "ExplorationBudget": {
+        "properties": {
+          "max_steps": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Max Steps"
+          },
+          "max_model_calls": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Max Model Calls"
+          },
+          "max_duration_ms": {
+            "type": "integer",
+            "maximum": 3600000.0,
+            "minimum": 1.0,
+            "title": "Max Duration Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "max_steps",
+          "max_model_calls",
+          "max_duration_ms"
+        ],
+        "title": "ExplorationBudget"
+      },
       "ExplorationList": {
         "properties": {
           "items": {
@@ -3391,6 +3591,18 @@
           "stop_reason": {
             "type": "string",
             "title": "Stop Reason"
+          },
+          "exploration_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exploration Request Id"
           },
           "sources": {
             "items": {
@@ -3438,6 +3650,118 @@
           "created_ms"
         ],
         "title": "ExplorationListItem"
+      },
+      "ExplorationRequest": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "authorized_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Authorized Origins"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/ExplorationBudget"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationRequestResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "goal",
+          "authorized_origins",
+          "budget",
+          "created_ms"
+        ],
+        "title": "ExplorationRequest"
+      },
+      "ExplorationRequestList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationRequest"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ExplorationRequestList"
+      },
+      "ExplorationRequestResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "stop_reason": {
+            "type": "string",
+            "title": "Stop Reason"
+          },
+          "latest_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "stop_reason",
+          "created_ms"
+        ],
+        "title": "ExplorationRequestResult"
       },
       "ExplorationReview": {
         "properties": {
@@ -4438,6 +4762,18 @@
             "type": "array",
             "maxItems": 100,
             "title": "Missing Evidence"
+          },
+          "exploration_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exploration Request Id"
           }
         },
         "additionalProperties": false,
@@ -4448,6 +4784,45 @@
           "stop_reason"
         ],
         "title": "SaveExploration"
+      },
+      "SaveExplorationRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "authorized_origins": {
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Authorized Origins"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/ExplorationBudget"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "goal",
+          "authorized_origins",
+          "budget"
+        ],
+        "title": "SaveExplorationRequest"
       },
       "SaveExplorationReview": {
         "properties": {
