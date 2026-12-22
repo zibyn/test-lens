@@ -690,11 +690,12 @@ export function normalizeHostedPolicy(raw) {
     raw.dependency_origins ?? raw.dependencyOrigins,
     "dependency_origins",
   );
-  const allowedOrigins = Array.from(new Set([entryOrigin, ...allowedRaw, ...dependency]));
+  const siteOrigins = Array.from(new Set([entryOrigin, ...allowedRaw]));
+  const allowedOrigins = Array.from(new Set([...siteOrigins, ...dependency]));
   const deniedPaths = normalizePathList(raw.denied_paths ?? raw.deniedPaths, ["/__admin", "/api/"]);
   const capture = normalizeCapturePolicy(raw.capture);
   const login = normalizeLoginPolicy(raw.login, allowedOrigins);
-  const hooks = normalizeHostedHooks(raw, allowedOrigins);
+  const hooks = normalizeHostedHooks(raw, siteOrigins);
   return {
     entryUrl: entry.href,
     entryOrigin,

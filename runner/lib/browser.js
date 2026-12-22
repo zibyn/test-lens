@@ -982,37 +982,36 @@ async function visibleHostedMatches(locator) {
   return visible;
 }
 
+function hostedTargetLocator(page, target) {
+  if (target.testid) return page.getByTestId(target.testid);
+  if (target.role) return page.getByRole(target.role, { name: target.name, exact: true });
+  if (target.label) return page.getByLabel(target.label, { exact: true });
+  if (target.placeholder) return page.getByPlaceholder(target.placeholder, { exact: true });
+  const error = new Error("目标定位方式无效");
+  error.code = "TARGET_NOT_FOUND";
+  throw error;
+}
+
 async function locateHostedTarget(page, target, { waitForVisible = false } = {}) {
-  let locator;
-  if (target.testid) {
-    locator = page.getByTestId(target.testid);
-  } else if (target.role) {
-    locator = page.getByRole(target.role, { name: target.name, exact: true });
-  } else if (target.label) {
-    locator = page.getByLabel(target.label, { exact: true });
-  } else if (target.placeholder) {
-    locator = page.getByPlaceholder(target.placeholder, { exact: true });
-  } else {
-    const error = new Error("目标定位方式无效");
-    error.code = "TARGET_NOT_FOUND";
-    throw error;
-  }
+  const locator = hostedTargetLocator(page, target);
   const deadline = Date.now() + 5000;
+  const ready = (matches) => {
+    if (matches.length === 0) return false;
+    if (waitForVisible && Number.isInteger(target.nth)) return matches.length > target.nth;
+    return true;
+  };
   let visible = [];
   for (;;) {
     visible = await visibleHostedMatches(locator);
-    if (visible.length > 0 || Date.now() >= deadline) break;
+    if (ready(visible) || Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  if (waitForVisible && !ready(visible)) {
+    const error = new Error("等待目标可见超时");
+    error.code = "WAIT_TIMEOUT";
+    throw error;
+  }
   if (visible.length === 0) {
-    if (waitForVisible) {
-      const total = await locator.count().catch(() => 0);
-      if (total > 0) {
-        const error = new Error("等待目标可见超时");
-        error.code = "WAIT_TIMEOUT";
-        throw error;
-      }
-    }
     const error = new Error("未找到可见的目标控件");
     error.code = "TARGET_NOT_FOUND";
     throw error;
@@ -1185,8 +1184,11 @@ export async function snapshotHostedPage(page, policy) {
   let raw;
   try {
     raw = await page.evaluate(() => {
+      document.querySelectorAll("[data-testlens-snap-id]").forEach((el) => {
+        el.removeAttribute("data-testlens-snap-id");
+      });
       const selector =
-        'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [data-testid]';
+        'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="textbox"], [contenteditable]:not([contenteditable="false"]), [data-testid]';
       const nodes = Array.from(document.querySelectorAll(selector));
       const elements = [];
       for (const el of nodes) {
@@ -1196,6 +1198,8 @@ export async function snapshotHostedPage(page, policy) {
         if (rect.width <= 0 || rect.height <= 0) continue;
         if (style.display === "none" || style.visibility === "hidden") continue;
         if (el.closest("[hidden]")) continue;
+        const snapId = `s${elements.length}`;
+        el.setAttribute("data-testlens-snap-id", snapId);
         const tag = el.tagName.toLowerCase();
         const inputType =
           tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : null;
@@ -1242,6 +1246,7 @@ export async function snapshotHostedPage(page, policy) {
                 }))
             : null;
         elements.push({
+          snapId,
           tag,
           role: el.getAttribute("role"),
           type_attr: el.getAttribute("type"),
@@ -1313,60 +1318,86 @@ export async function snapshotHostedPage(page, policy) {
     if (!target) continue;
     candidates.push({
       element,
-      role,
       hrefPath,
-      target,
-      baseKey: JSON.stringify(target),
+      baseTarget: target,
+      target: { ...target },
+      snapId: element.snapId,
       classification: classifyControl(element),
     });
   }
-  const groupCounts = new Map();
-  for (const candidate of candidates) {
-    groupCounts.set(candidate.baseKey, (groupCounts.get(candidate.baseKey) || 0) + 1);
-  }
-  const groupIndexes = new Map();
-  const elements = [];
-  for (const candidate of candidates) {
-    const { element, target } = candidate;
-    if (groupCounts.get(candidate.baseKey) > 1) {
-      const nth = groupIndexes.get(candidate.baseKey) || 0;
-      groupIndexes.set(candidate.baseKey, nth + 1);
-      target.nth = nth;
+  try {
+    const matchesByKey = new Map();
+    for (const candidate of candidates) {
+      const key = JSON.stringify(candidate.baseTarget);
+      if (!matchesByKey.has(key)) {
+        let ids = [];
+        try {
+          const locator = hostedTargetLocator(page, candidate.baseTarget);
+          const matches = await visibleHostedMatches(locator);
+          for (const match of matches) {
+            ids.push(
+              await match
+                .evaluate((el) => el.getAttribute("data-testlens-snap-id"))
+                .catch(() => null),
+            );
+          }
+        } catch {
+          ids = [];
+        }
+        matchesByKey.set(key, ids);
+      }
+      const visibleIds = matchesByKey.get(key);
+      if (visibleIds.length > 1) {
+        const ownIndex = visibleIds.indexOf(candidate.snapId);
+        if (ownIndex >= 0) candidate.target.nth = ownIndex;
+      }
     }
-    const entry = {
-      index: elements.length,
-      tag: element.tag,
-      type: element.input_type,
-      label: redactText(element.label, 120),
-      placeholder: redactText(element.placeholder, 120),
-      href_path: candidate.hrefPath,
-      disabled: element.disabled,
-      readonly: element.readonly,
-      target,
-      view_safe: candidate.classification.viewSafe,
-      sensitive: candidate.classification.sensitive,
+    const elements = [];
+    for (const candidate of candidates) {
+      const { element, target } = candidate;
+      const entry = {
+        index: elements.length,
+        tag: element.tag,
+        type: element.input_type,
+        label: redactText(element.label, 120),
+        placeholder: redactText(element.placeholder, 120),
+        href_path: candidate.hrefPath,
+        disabled: element.disabled,
+        readonly: element.readonly,
+        target,
+        view_safe: candidate.classification.viewSafe,
+        sensitive: candidate.classification.sensitive,
+      };
+      if (element.checked !== null && element.checked !== undefined) {
+        entry.checked = Boolean(element.checked);
+      }
+      if (element.tag === "select" && !candidate.classification.sensitive) {
+        entry.options = (Array.isArray(element.options) ? element.options : [])
+          .slice(0, 20)
+          .map((option) => ({
+            value: redactText(String(option.value ?? ""), 120).slice(0, 120),
+            label: redactText(String(option.label ?? ""), 120).slice(0, 120),
+          }));
+      }
+      elements.push(entry);
+    }
+    return {
+      ok: true,
+      sensitive: false,
+      path: raw.path || "/",
+      title: redactText(raw.title, 200),
+      text: redactText(raw.text, 2400),
+      elements,
     };
-    if (element.checked !== null && element.checked !== undefined) {
-      entry.checked = Boolean(element.checked);
-    }
-    if (element.tag === "select" && !candidate.classification.sensitive) {
-      entry.options = (Array.isArray(element.options) ? element.options : [])
-        .slice(0, 20)
-        .map((option) => ({
-          value: redactText(String(option.value ?? ""), 120).slice(0, 120),
-          label: redactText(String(option.label ?? ""), 120).slice(0, 120),
-        }));
-    }
-    elements.push(entry);
+  } finally {
+    await page
+      .evaluate(() => {
+        document.querySelectorAll("[data-testlens-snap-id]").forEach((el) => {
+          el.removeAttribute("data-testlens-snap-id");
+        });
+      })
+      .catch(() => {});
   }
-  return {
-    ok: true,
-    sensitive: false,
-    path: raw.path || "/",
-    title: redactText(raw.title, 200),
-    text: redactText(raw.text, 2400),
-    elements,
-  };
 }
 
 const MAX_VIEW_FRAME_BYTES = 512 * 1024;
@@ -2166,21 +2197,21 @@ function summarizeHostedAction(action, result) {
     summary.text = redactText(result.text, 1000);
   }
   if (action?.type === "fill") {
-    summary.value = result?.sensitive === true
-      ? "[redacted]"
-      : redactText(String(action?.value ?? ""), 1000);
+    summary.value =
+      result?.ok === true && result?.sensitive !== true
+        ? redactText(String(action?.value ?? ""), 1000)
+        : "[redacted]";
   }
   if (action?.type === "press") {
     summary.key = typeof action?.key === "string" ? action.key : null;
   }
   if (action?.type === "select") {
+    const safe = result?.ok === true && result?.sensitive !== true;
     if (typeof action?.value === "string") {
-      summary.value =
-        result?.sensitive === true ? "[redacted]" : redactText(action.value, 200).slice(0, 200);
+      summary.value = safe ? redactText(action.value, 200).slice(0, 200) : "[redacted]";
     }
     if (typeof action?.label === "string") {
-      summary.label =
-        result?.sensitive === true ? "[redacted]" : redactText(action.label, 200).slice(0, 200);
+      summary.label = safe ? redactText(action.label, 200).slice(0, 200) : "[redacted]";
     }
   }
   if (action?.type === "check") {
