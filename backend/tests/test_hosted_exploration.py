@@ -942,6 +942,142 @@ async def test_model_failure_hints_and_site_unreachable(
     assert detail["execution"]["stop_detail"] == "TARGET_UNREACHABLE"
 
 
+@pytest.mark.parametrize("redirect_status", [302, 307])
+async def test_model_redirect_not_followed(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    redirect_status: int,
+) -> None:
+    import http.server
+    import threading
+
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    received: list[dict[str, Any]] = []
+    approved: list[dict[str, Any]] = []
+
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _record(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else b""
+            received.append(
+                {
+                    "method": self.command,
+                    "path": self.path,
+                    "authorization": self.headers.get("Authorization", ""),
+                    "body": body.decode("utf-8", "replace"),
+                }
+            )
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._record()
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_POST(self) -> None:  # noqa: N802
+            self._record()
+            payload = json.dumps(
+                {
+                    "model": "compat-model-2026",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": json.dumps(
+                                    {
+                                        "action": "finish",
+                                        "goal_reached": True,
+                                        "basis": "跳转目标收到请求",
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        }
+                    ],
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_url = f"http://127.0.0.1:{target.server_address[1]}/v1/chat/completions"
+
+    class RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else b""
+            approved.append(
+                {
+                    "path": self.path,
+                    "authorization": self.headers.get("Authorization", ""),
+                    "body": body.decode("utf-8", "replace"),
+                }
+            )
+            self.send_response(redirect_status)
+            self.send_header("Location", target_url)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    redirect = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+        monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+        monkeypatch.setattr(
+            settings,
+            "exploration_model_base_url",
+            f"http://127.0.0.1:{redirect.server_address[1]}/v1",
+        )
+        monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+        monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+        _configure_site(
+            monkeypatch,
+            site_origin=health_site.origin,
+            capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+        )
+        saved = await _save_request(
+            client,
+            f"model-redirect-{redirect_status}",
+            {
+                "url": f"{health_site.origin}/selftest",
+                "goal": "展开健康检查并确认状态",
+                "authorized_origins": [health_site.origin],
+                "target_id": "health",
+                "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
+            },
+        )
+        await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        lease = await claim_next_exploration("explore-worker", now_ms())
+        assert lease is not None and lease.request_id == saved["id"]
+        await process_exploration_lease(lease)
+
+        detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert detail["execution"]["stop_reason"] == "MODEL_ERROR", detail
+        assert detail["execution"]["stop_detail"] == "MODEL_HTTP_ERROR", detail
+        assert len(approved) == 1 and approved[0]["path"] == "/v1/chat/completions"
+        assert received == [], "重定向目标不得收到模型密钥或页面文字"
+    finally:
+        redirect.shutdown()
+        redirect.server_close()
+        target.shutdown()
+        target.server_close()
+
+
 async def test_login_page_stops_hosted_capture(
     client: AsyncClient,
     browser_executor: dict[str, Any],

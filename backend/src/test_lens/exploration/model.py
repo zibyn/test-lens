@@ -10,8 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from typing import Any
 
 from test_lens.config import settings
 
@@ -72,6 +74,37 @@ def _auth_failure() -> ModelFailure:
     )
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirects())
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        return scheme, "", None
+    if port is None:
+        if scheme == "https":
+            port = 443
+        elif scheme == "http":
+            port = 80
+    return scheme, (parts.hostname or "").lower(), port
+
+
 def _call_sync(
     base_url: str,
     model_name: str,
@@ -105,7 +138,13 @@ def _call_sync(
     )
     timeout_s = max(0.1, timeout_ms / 1000)
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+        with _OPENER.open(request, timeout=timeout_s) as response:
+            if _origin(response.geturl()) != _origin(base_url):
+                raise ModelFailure(
+                    "MODEL_HTTP_ERROR",
+                    "MODEL_ERROR",
+                    "模型接口重定向到未批准地址",
+                )
             raw = response.read(max_response_bytes + 1)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
