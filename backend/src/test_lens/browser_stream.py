@@ -18,14 +18,27 @@ import base64
 import contextlib
 import json
 import re
+import secrets
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 
+from test_lens.browser_handoff import (
+    accept_login_input,
+    begin_login_handoff,
+    claim_login_control,
+    fetch_login,
+    finish_login_handoff,
+    freeze_login_control,
+    login_public,
+    reconnect_login_control,
+    release_login_control,
+    validate_login_input_message,
+)
 from test_lens.config import settings
-from test_lens.execution.adapters.browser import HostedExecutorClient
+from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
 from test_lens.execution.models import BrowserSessionModel, RunModel, TrialModel
 from test_lens.exploration.access import ExplorationAccessError, authorize_execution_target
 from test_lens.exploration.execution import (
@@ -38,7 +51,7 @@ from test_lens.exploration.models import (
     ExplorationRequestModel,
 )
 from test_lens.identity import service as identity_service
-from test_lens.identity.auth import websocket_origin_allowed
+from test_lens.identity.auth import require_principal, websocket_origin_allowed
 from test_lens.identity.principal import ISOLATED_USER_ID, Principal
 from test_lens.identity.targets import TargetConfigError, parse_targets
 from test_lens.shared.clock import now_ms
@@ -49,7 +62,9 @@ from test_lens.shared.schemas import ID_PATTERN, StrictModel
 router = APIRouter()
 
 _SESSION_ID_RE = re.compile(ID_PATTERN)
-_STREAM_STATES = frozenset({"starting", "live", "waiting_login", "unavailable", "ended"})
+_STREAM_STATES = frozenset(
+    {"starting", "live", "waiting_login", "controlling", "unavailable", "ended"}
+)
 _REVALIDATE_INTERVAL_S = 0.5
 _SEND_TIMEOUT_S = 3.0
 _MAX_FRAME_BASE64_CHARS = 800_000
@@ -64,6 +79,18 @@ _END_CODES = frozenset(
 )
 
 
+class BrowserLoginState(StrictModel):
+    state: str
+    generation: int
+    wait_expires_ms: int
+    total_deadline_ms: int
+    control_expires_ms: int | None = None
+    reconnect_until_ms: int | None = None
+    remaining_ms: int
+    can_take_over: bool
+    reason: str | None = None
+
+
 class BrowserSessionRef(StrictModel):
     """Temporary session reference bound to one task and execution epoch."""
 
@@ -73,6 +100,14 @@ class BrowserSessionRef(StrictModel):
     deadline_ms: int
     lease_until_ms: int
     created_ms: int
+    login_supported: bool = False
+    login: BrowserLoginState | None = None
+
+
+class BrowserLoginStatus(StrictModel):
+    session_id: str
+    login_supported: bool
+    login: BrowserLoginState | None = None
 
 
 @dataclass(frozen=True)
@@ -80,28 +115,30 @@ class StreamTarget:
     session_id: str
     task_id: str
     epoch: int
+    owner_user_id: str
+    login_supported: bool
 
 
-def _run_target_allowed(frozen: dict[str, Any] | None, user_id: str) -> bool:
+def _run_target_allowed(frozen: dict[str, Any] | None, user_id: str) -> Any:
     if not isinstance(frozen, dict):
-        return False
+        return None
     target_id = frozen.get("id")
     expected_version = frozen.get("policy_version")
     if not isinstance(target_id, str) or not target_id:
-        return False
+        return None
     try:
         targets = parse_targets(settings.browser_targets)
     except TargetConfigError:
-        return False
+        return None
     for target in targets:
         if target.id != target_id:
             continue
         if user_id not in target.allowed_users:
-            return False
+            return None
         if expected_version is not None and target.policy_version() != expected_version:
-            return False
-        return True
-    return False
+            return None
+        return target
+    return None
 
 
 async def resolve_stream_target(session_id: str, principal: Principal) -> StreamTarget:
@@ -132,9 +169,16 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
             ):
                 raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
             manifest = run.manifest if isinstance(run.manifest, dict) else {}
-            if not _run_target_allowed(manifest.get("target"), principal.user_id):
+            target_config = _run_target_allowed(manifest.get("target"), principal.user_id)
+            if target_config is None:
                 raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
-            return StreamTarget(record.session_id, record.task_id, record.epoch)
+            return StreamTarget(
+                record.session_id,
+                record.task_id,
+                record.epoch,
+                record.owner_user_id or principal.user_id,
+                target_config.login is not None,
+            )
         exp_row = (
             await session.execute(
                 select(
@@ -172,7 +216,7 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
         origins = list(request.authorized_origins)
         owner_user_id = record.owner_user_id
     try:
-        await authorize_execution_target(
+        target_config = await authorize_execution_target(
             owner_user_id,
             url=url,
             authorized_origins=origins,
@@ -180,13 +224,56 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
         )
     except ExplorationAccessError as exc:
         raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束") from exc
-    return StreamTarget(record.session_id, record.task_id, record.epoch)
+    return StreamTarget(
+        record.session_id,
+        record.task_id,
+        record.epoch,
+        owner_user_id,
+        target_config.login is not None,
+    )
+
+
+async def _run_login_supported(run_id: str) -> bool:
+    async with async_session_factory() as session:
+        manifest = await session.scalar(select(RunModel.manifest).where(RunModel.id == run_id))
+    target = manifest.get("target") if isinstance(manifest, dict) else None
+    policy = target.get("policy") if isinstance(target, dict) else None
+    return isinstance(policy, dict) and isinstance(policy.get("login"), dict)
+
+
+async def _exploration_login_supported(request_id: str) -> bool:
+    async with async_session_factory() as session:
+        request = await session.get(ExplorationRequestModel, request_id)
+    if request is None:
+        return False
+    try:
+        target = await authorize_execution_target(
+            request.owner_user_id,
+            url=request.url,
+            authorized_origins=list(request.authorized_origins),
+            target_id=request.target_id,
+        )
+    except ExplorationAccessError:
+        return False
+    return target.login is not None
+
+
+async def _login_ref(
+    session_id: str, user_id: str, supported: bool, now: int
+) -> BrowserLoginState | None:
+    snapshot = await fetch_login(session_id)
+    data = login_public(snapshot, now=now, user_id=user_id)
+    if data is None:
+        return None
+    return BrowserLoginState.model_validate(data)
 
 
 async def resolve_run_browser_session(run_id: str, principal: Principal) -> BrowserSessionRef:
     from test_lens.execution import service as execution_service
 
     active = await execution_service.get_active_browser_session_for_run(run_id, principal)
+    supported = await _run_login_supported(run_id)
+    login = await _login_ref(active.session_id, principal.user_id, supported, now_ms())
     return BrowserSessionRef(
         session_id=active.session_id,
         task_id=active.task_id,
@@ -194,6 +281,8 @@ async def resolve_run_browser_session(run_id: str, principal: Principal) -> Brow
         deadline_ms=active.deadline_ms,
         lease_until_ms=active.lease_until_ms,
         created_ms=active.created_ms,
+        login_supported=supported,
+        login=login,
     )
 
 
@@ -203,6 +292,8 @@ async def resolve_exploration_browser_session(
     active: ActiveExplorationSession = await get_active_exploration_session_for_request(
         request_id, principal
     )
+    supported = await _exploration_login_supported(request_id)
+    login = await _login_ref(active.session_id, principal.user_id, supported, now_ms())
     return BrowserSessionRef(
         session_id=active.session_id,
         task_id=active.task_id,
@@ -210,6 +301,8 @@ async def resolve_exploration_browser_session(
         deadline_ms=active.deadline_ms,
         lease_until_ms=active.lease_until_ms,
         created_ms=active.created_ms,
+        login_supported=supported,
+        login=login,
     )
 
 
@@ -236,6 +329,24 @@ def _seq(raw: Any, fallback: int) -> int:
     return raw if type(raw) is int and raw >= 0 else fallback
 
 
+def _public_login(raw: Any) -> dict[str, Any] | None:
+    value = raw.get("login") if isinstance(raw, dict) else None
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, Any] = {}
+    for key in (
+        "state",
+        "generation",
+        "wait_expires_ms",
+        "control_expires_ms",
+        "input_seq",
+        "viewport",
+    ):
+        if key in value:
+            result[key] = value[key]
+    return result
+
+
 def _public_message(
     raw: dict[str, Any], target: StreamTarget, last_frame_seq: int
 ) -> dict[str, Any] | None:
@@ -244,7 +355,7 @@ def _public_message(
         state = raw.get("state")
         if state not in _STREAM_STATES:
             state = "starting"
-        return {
+        message = {
             "type": "hello",
             "session_id": target.session_id,
             "task_id": target.task_id,
@@ -255,16 +366,24 @@ def _public_message(
             "role": "viewer",
             "can_input": False,
         }
+        login = _public_login(raw)
+        if login is not None:
+            message["login"] = login
+        return message
     if kind == "state":
         state = raw.get("state")
         if state not in _STREAM_STATES:
             state = "unavailable"
-        return {
+        message = {
             "type": "state",
             "seq": _seq(raw.get("seq"), last_frame_seq if last_frame_seq >= 0 else 0),
             "state": state,
             "viewport": _viewport(raw.get("viewport")),
         }
+        login = _public_login(raw)
+        if login is not None:
+            message["login"] = login
+        return message
     if kind == "frame":
         seq = raw.get("seq")
         if type(seq) is not int or seq <= last_frame_seq or seq < 1:
@@ -322,11 +441,22 @@ async def _close_quiet(websocket: WebSocket, code: int, reason: str) -> None:
         await websocket.close(code=code, reason=reason)
 
 
+def _valid_viewport(raw: Any) -> dict[str, int] | None:
+    if not isinstance(raw, dict):
+        return None
+    width = raw.get("width")
+    height = raw.get("height")
+    if type(width) is int and type(height) is int and 0 < width <= 4096 and 0 < height <= 4096:
+        return {"width": width, "height": height}
+    return None
+
+
 async def _send_stream(
     websocket: WebSocket,
     lock: asyncio.Lock,
     stream: Any,
     target: StreamTarget,
+    control_state: dict[str, Any],
 ) -> tuple[str, Any]:
     last_frame_seq = -1
     while True:
@@ -349,6 +479,9 @@ async def _send_stream(
             if code in _END_CODES:
                 return ("close", (4404, "浏览器会话已结束"))
             return ("close", (1011, "画面流不可用"))
+        viewport = _valid_viewport(raw.get("viewport"))
+        if viewport is not None:
+            control_state["viewport"] = viewport
         message = _public_message(raw, target, last_frame_seq)
         if message is None:
             continue
@@ -362,24 +495,386 @@ async def _send_stream(
             return ("disconnected", None)
 
 
-async def _receive_inputs(websocket: WebSocket, lock: asyncio.Lock) -> tuple[str, Any]:
+def _error_message(code: str, message: str) -> dict[str, Any]:
+    return {"type": "error", "code": code, "message": message[:300]}
+
+
+_EXECUTOR_ERROR_MESSAGES = {
+    "CONTROL_GENERATION_CONFLICT": "控制代次冲突",
+    "LOGIN_NOT_CONTROLLING": "当前连接不持有输入控制",
+    "CONTROL_EXPIRED": "控制有效期已过",
+    "LOGIN_EXPIRED": "登录等待已超时",
+    "INPUT_SEQ_MISMATCH": "输入序号不匹配",
+    "INVALID_INPUT": "输入内容不符合限制",
+    "LOGIN_NOT_ACTIVE": "当前没有等待人工登录",
+    "LOGIN_STATE_CONFLICT": "登录状态不允许该操作",
+    "EXECUTOR_UNAVAILABLE": "浏览器执行器不可用",
+}
+
+
+async def _executor_login_call(
+    client: HostedExecutorClient,
+    method: str,
+    session_id: str,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        result = await asyncio.to_thread(getattr(client, method), session_id, payload)
+        return result, None
+    except ExecutorClientError as exc:
+        return None, exc.code
+    except Exception:  # noqa: BLE001 - never surface input or secrets
+        return None, "EXECUTOR_UNAVAILABLE"
+
+
+def _executor_error(code: str) -> dict[str, Any]:
+    message = _EXECUTOR_ERROR_MESSAGES.get(code, "登录接管操作失败")
+    return _error_message(code, message)
+
+
+async def _handle_client_message(
+    message: dict[str, Any],
+    *,
+    send: Any,
+    target: StreamTarget,
+    principal: Principal,
+    client: HostedExecutorClient,
+    control_state: dict[str, Any],
+) -> None:
+    kind = message.get("type")
+    session_id = target.session_id
+    task_payload = {"task_id": target.task_id, "epoch": target.epoch}
+    connection_id = control_state["connection_id"]
+
+    if kind in ("control_request", "control_apply", "takeover"):
+        if not target.login_supported:
+            await send(_error_message("LOGIN_POLICY_MISSING", "当前站点未授权登录接管"))
+            return
+        try:
+            fresh = await resolve_stream_target(session_id, principal)
+        except ApiError:
+            await send(_error_message("SESSION_NOT_FOUND", "浏览器会话不存在或已结束"))
+            return
+        if (
+            fresh.task_id != target.task_id
+            or fresh.epoch != target.epoch
+            or not fresh.login_supported
+        ):
+            await send(_error_message("SESSION_NOT_FOUND", "浏览器会话不存在或已结束"))
+            return
+        try:
+            snapshot = await claim_login_control(
+                session_id,
+                user_id=principal.user_id,
+                connection_id=connection_id,
+                now=now_ms(),
+            )
+        except ApiError as exc:
+            await send(_error_message(exc.code, exc.message))
+            return
+        if snapshot.control_expires_ms is None:
+            await send(_error_message("LOGIN_STATE_CONFLICT", "登录状态不允许接管"))
+            return
+        result, error_code = await _executor_login_call(
+            client,
+            "login_grant",
+            session_id,
+            {
+                **task_payload,
+                "viewer_id": connection_id,
+                "generation": snapshot.generation,
+                "control_expires_ms": snapshot.control_expires_ms,
+            },
+        )
+        if error_code is not None or result is None:
+            await freeze_login_control(
+                session_id,
+                connection_id=connection_id,
+                generation=snapshot.generation,
+                reason="GRANT_FAILED",
+                grace_ms=0,
+                now=now_ms(),
+            )
+            await send(_executor_error(error_code or "EXECUTOR_UNAVAILABLE"))
+            return
+        control_state["generation"] = snapshot.generation
+        control_state["input_seq"] = 0
+        await send(
+            {
+                "type": "control_granted",
+                "session_id": session_id,
+                "task_id": target.task_id,
+                "epoch": target.epoch,
+                "generation": snapshot.generation,
+                "input_seq": 0,
+                "control_expires_ms": snapshot.control_expires_ms,
+                "wait_expires_ms": snapshot.wait_expires_ms,
+                "total_deadline_ms": snapshot.total_deadline_ms,
+                "viewport": control_state["viewport"],
+                "role": "controller",
+                "can_input": True,
+                "reconnected": False,
+            }
+        )
+        return
+
+    if kind == "control_reconnect":
+        if not target.login_supported:
+            await send(_error_message("LOGIN_POLICY_MISSING", "当前站点未授权登录接管"))
+            return
+        try:
+            snapshot = await reconnect_login_control(
+                session_id,
+                user_id=principal.user_id,
+                connection_id=connection_id,
+                now=now_ms(),
+            )
+        except ApiError as exc:
+            await send(_error_message(exc.code, exc.message))
+            return
+        if snapshot.control_expires_ms is None:
+            await send(_error_message("LOGIN_STATE_CONFLICT", "登录状态不允许重连"))
+            return
+        result, error_code = await _executor_login_call(
+            client,
+            "login_grant",
+            session_id,
+            {
+                **task_payload,
+                "viewer_id": connection_id,
+                "generation": snapshot.generation,
+                "control_expires_ms": snapshot.control_expires_ms,
+            },
+        )
+        if error_code is not None or result is None:
+            await freeze_login_control(
+                session_id,
+                connection_id=connection_id,
+                generation=snapshot.generation,
+                reason="GRANT_FAILED",
+                grace_ms=0,
+                now=now_ms(),
+            )
+            await send(_executor_error(error_code or "EXECUTOR_UNAVAILABLE"))
+            return
+        control_state["generation"] = snapshot.generation
+        control_state["input_seq"] = 0
+        await send(
+            {
+                "type": "control_granted",
+                "session_id": session_id,
+                "task_id": target.task_id,
+                "epoch": target.epoch,
+                "generation": snapshot.generation,
+                "input_seq": 0,
+                "control_expires_ms": snapshot.control_expires_ms,
+                "wait_expires_ms": snapshot.wait_expires_ms,
+                "total_deadline_ms": snapshot.total_deadline_ms,
+                "viewport": control_state["viewport"],
+                "role": "controller",
+                "can_input": True,
+                "reconnected": True,
+            }
+        )
+        return
+
+    if kind == "control_handoff":
+        generation = control_state.get("generation")
+        if generation is None:
+            await send(_error_message("CONTROLLER_NOT_ACTIVE", "当前连接不持有输入控制"))
+            return
+        try:
+            await begin_login_handoff(
+                session_id,
+                connection_id=connection_id,
+                generation=generation,
+                now=now_ms(),
+            )
+        except ApiError as exc:
+            await send(_error_message(exc.code, exc.message))
+            return
+        # Revoke input on the executor before verifying identity.
+        await _executor_login_call(
+            client,
+            "login_freeze",
+            session_id,
+            {**task_payload, "generation": generation},
+        )
+        verified, error_code = await _executor_login_call(
+            client,
+            "login_verify",
+            session_id,
+            task_payload,
+        )
+        if error_code is not None or verified is None:
+            await finish_login_handoff(
+                session_id, verified=False, code=error_code or "IDENTITY_UNVERIFIABLE", now=now_ms()
+            )
+            control_state["generation"] = None
+            await send(
+                _error_message(
+                    error_code or "IDENTITY_UNVERIFIABLE",
+                    "身份核验未完成，已撤销输入并保持暂停",
+                )
+            )
+            return
+        if verified.get("ok") is True and verified.get("verified") is True:
+            await finish_login_handoff(session_id, verified=True, now=now_ms())
+            control_state["generation"] = None
+            control_state["input_seq"] = 0
+            await send(
+                {
+                    "type": "control_handed_off",
+                    "session_id": session_id,
+                    "task_id": target.task_id,
+                    "epoch": target.epoch,
+                    "state": "verified",
+                    "role": "viewer",
+                    "can_input": False,
+                    "message": "已交还并核验身份，继续执行",
+                }
+            )
+            return
+        code = verified.get("code")
+        if not isinstance(code, str) or not code:
+            code = "IDENTITY_UNVERIFIABLE"
+        await finish_login_handoff(session_id, verified=False, code=code, now=now_ms())
+        control_state["generation"] = None
+        control_state["input_seq"] = 0
+        await send(_error_message(code, "身份核验未通过，已撤销输入并保持暂停"))
+        return
+
+    if kind in ("control_release", "control_freeze"):
+        generation = control_state.get("generation")
+        if generation is None:
+            await send(_error_message("CONTROLLER_NOT_ACTIVE", "当前连接不持有输入控制"))
+            return
+        try:
+            await release_login_control(
+                session_id,
+                connection_id=connection_id,
+                generation=generation,
+                now=now_ms(),
+            )
+        except ApiError as exc:
+            await send(_error_message(exc.code, exc.message))
+            return
+        await _executor_login_call(
+            client,
+            "login_revoke",
+            session_id,
+            {**task_payload, "generation": generation},
+        )
+        control_state["generation"] = None
+        control_state["input_seq"] = 0
+        await send(
+            {
+                "type": "control_released",
+                "session_id": session_id,
+                "task_id": target.task_id,
+                "epoch": target.epoch,
+            }
+        )
+        return
+
+    if kind == "input":
+        generation = control_state.get("generation")
+        if generation is None:
+            await send(_error_message("READ_ONLY", "只读观看模式不接受输入"))
+            return
+        seq = message.get("seq")
+        if type(seq) is not int or seq < 1:
+            await send(_error_message("INPUT_SEQ_MISMATCH", "输入序号不匹配"))
+            return
+        checked, invalid = validate_login_input_message(message, control_state["viewport"])
+        if invalid is not None or checked is None:
+            await send(_error_message("INVALID_INPUT", "输入内容不符合限制"))
+            return
+        try:
+            await accept_login_input(
+                session_id,
+                connection_id=connection_id,
+                generation=generation,
+                seq=seq,
+                now=now_ms(),
+            )
+        except ApiError as exc:
+            if exc.code in ("CONTROL_EXPIRED", "LOGIN_EXPIRED", "LOGIN_NOT_CONTROLLING"):
+                control_state["generation"] = None
+            await send(_error_message(exc.code, exc.message))
+            return
+        response, error_code = await _executor_login_call(
+            client,
+            "login_input",
+            session_id,
+            {
+                **task_payload,
+                "generation": generation,
+                "seq": seq,
+                "input": checked,
+            },
+        )
+        if error_code is not None or response is None:
+            if error_code in (
+                "CONTROL_GENERATION_CONFLICT",
+                "CONTROL_EXPIRED",
+                "LOGIN_EXPIRED",
+                "LOGIN_NOT_CONTROLLING",
+            ):
+                control_state["generation"] = None
+            await send(_executor_error(error_code or "EXECUTOR_UNAVAILABLE"))
+            return
+        control_state["input_seq"] = seq
+        await send({"type": "input_ack", "seq": seq})
+        return
+
+    await send(_error_message("READ_ONLY", "只读观看模式不接受输入"))
+
+
+async def _receive_inputs(
+    websocket: WebSocket,
+    lock: asyncio.Lock,
+    *,
+    target: StreamTarget,
+    principal: Principal,
+    client: HostedExecutorClient,
+    control_state: dict[str, Any],
+) -> tuple[str, Any]:
+    async def send(payload: dict[str, Any]) -> None:
+        await _send_json(websocket, lock, payload)
+
     while True:
         try:
-            message = await websocket.receive()
+            raw_message = await websocket.receive()
         except WebSocketDisconnect:
             return ("disconnected", None)
-        if message.get("type") == "websocket.disconnect":
+        if raw_message.get("type") == "websocket.disconnect":
             return ("disconnected", None)
-        # Read-only viewer mode rejects every client input without forwarding it.
+        text = raw_message.get("text")
+        if not isinstance(text, str):
+            continue
         try:
-            await _send_json(
-                websocket,
-                lock,
-                {
-                    "type": "error",
-                    "code": "READ_ONLY",
-                    "message": "只读观看模式不接受输入",
-                },
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            try:
+                await send(_error_message("INVALID_MESSAGE", "消息不是合法 JSON"))
+            except Exception:  # noqa: BLE001 - client disconnected mid-send
+                return ("disconnected", None)
+            continue
+        if not isinstance(parsed, dict):
+            try:
+                await send(_error_message("INVALID_MESSAGE", "消息必须是对象"))
+            except Exception:  # noqa: BLE001 - client disconnected mid-send
+                return ("disconnected", None)
+            continue
+        try:
+            await _handle_client_message(
+                parsed,
+                send=send,
+                target=target,
+                principal=principal,
+                client=client,
+                control_state=control_state,
             )
         except Exception:  # noqa: BLE001 - client disconnected mid-send
             return ("disconnected", None)
@@ -407,6 +902,54 @@ async def _revalidate_stream(
             return ("close", (4404, "浏览器会话已变更"))
 
 
+@router.get("/browser-sessions/{session_id}/login", response_model=BrowserLoginStatus)
+async def get_browser_login_status(
+    session_id: str,
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> BrowserLoginStatus:
+    target = await resolve_stream_target(session_id, principal)
+    login = await _login_ref(session_id, principal.user_id, target.login_supported, now_ms())
+    return BrowserLoginStatus(
+        session_id=session_id,
+        login_supported=target.login_supported,
+        login=login,
+    )
+
+
+@router.post("/browser-sessions/{session_id}/login/revoke", response_model=BrowserLoginStatus)
+async def revoke_browser_login_control(
+    session_id: str,
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> BrowserLoginStatus:
+    target = await resolve_stream_target(session_id, principal)
+    snapshot = await fetch_login(session_id)
+    if snapshot is None or snapshot.owner_user_id != principal.user_id:
+        raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
+    await freeze_login_control(
+        session_id,
+        reason="REVOKED",
+        grace_ms=0,
+        now=now_ms(),
+    )
+    client = HostedExecutorClient(
+        settings.browser_executor_url,
+        settings.browser_executor_token,
+        timeout_ms=10_000,
+    )
+    with contextlib.suppress(Exception):
+        await asyncio.to_thread(
+            client.login_revoke,
+            session_id,
+            {"task_id": target.task_id, "epoch": target.epoch},
+        )
+    login = await _login_ref(session_id, principal.user_id, target.login_supported, now_ms())
+    return BrowserLoginStatus(
+        session_id=session_id,
+        login_supported=target.login_supported,
+        login=login,
+    )
+
+
 @router.websocket("/browser-sessions/{session_id}/stream")
 async def browser_session_stream(websocket: WebSocket, session_id: str) -> None:
     if not websocket_origin_allowed(websocket):
@@ -425,6 +968,14 @@ async def browser_session_stream(websocket: WebSocket, session_id: str) -> None:
     lock = asyncio.Lock()
     tasks: list[asyncio.Task[Any]] = []
     stream: Any = None
+    client: HostedExecutorClient | None = None
+    connection_id = f"v_{secrets.token_hex(12)}"
+    control_state: dict[str, Any] = {
+        "connection_id": connection_id,
+        "generation": None,
+        "input_seq": 0,
+        "viewport": {"width": 1280, "height": 720},
+    }
     try:
         client = HostedExecutorClient(
             settings.browser_executor_url,
@@ -432,12 +983,26 @@ async def browser_session_stream(websocket: WebSocket, session_id: str) -> None:
             timeout_ms=30_000,
         )
         stream = client.open_frame_stream(
-            target.session_id, {"task_id": target.task_id, "epoch": target.epoch}
+            target.session_id,
+            {
+                "task_id": target.task_id,
+                "epoch": target.epoch,
+                "viewer_id": connection_id,
+            },
         )
         await stream.start()
         tasks = [
-            asyncio.create_task(_send_stream(websocket, lock, stream, target)),
-            asyncio.create_task(_receive_inputs(websocket, lock)),
+            asyncio.create_task(_send_stream(websocket, lock, stream, target, control_state)),
+            asyncio.create_task(
+                _receive_inputs(
+                    websocket,
+                    lock,
+                    target=target,
+                    principal=principal,
+                    client=client,
+                    control_state=control_state,
+                )
+            ),
             asyncio.create_task(_revalidate_stream(session_id, principal, raw_token, target)),
         ]
         done, pending = await asyncio.wait(set(tasks), return_when=asyncio.FIRST_COMPLETED)
@@ -467,6 +1032,27 @@ async def browser_session_stream(websocket: WebSocket, session_id: str) -> None:
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        generation = control_state.get("generation")
+        if generation is not None:
+            with contextlib.suppress(Exception):
+                await freeze_login_control(
+                    target.session_id,
+                    connection_id=connection_id,
+                    generation=generation,
+                    reason="CONTROL_DISCONNECTED",
+                    now=now_ms(),
+                )
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        client.login_freeze,
+                        target.session_id,
+                        {
+                            "task_id": target.task_id,
+                            "epoch": target.epoch,
+                            "generation": generation,
+                        },
+                    )
         if stream is not None:
             await stream.close()
         with contextlib.suppress(Exception):

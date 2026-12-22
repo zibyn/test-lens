@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     browser_testsite_ip: str = "172.30.241.20"
     browser_testsite_port: int = 18081
     browser_verify_timeout_ms: int = 60_000
+    # 手动登录接管：等待上限、单次控制有效期与断线重连宽限
+    browser_login_wait_timeout_ms: int = 120_000
+    browser_login_control_timeout_ms: int = 60_000
+    browser_login_reconnect_grace_ms: int = 15_000
 
     # 在线证据（脱敏截图）在对象存储中的保留期限；到期后记录保留但截图不可回读
     evidence_retention_days: int = 30

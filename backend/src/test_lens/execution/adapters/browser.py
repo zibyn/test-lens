@@ -284,6 +284,60 @@ class HostedExecutorClient:
             raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
         return data
 
+    def login_status(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST", f"/internal/browser/v1/sessions/{session_id}/login/status", payload
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def login_grant(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST", f"/internal/browser/v1/sessions/{session_id}/login/grant", payload
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def login_freeze(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST", f"/internal/browser/v1/sessions/{session_id}/login/freeze", payload
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def login_revoke(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST", f"/internal/browser/v1/sessions/{session_id}/login/revoke", payload
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def login_input(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST",
+            f"/internal/browser/v1/sessions/{session_id}/login/input",
+            payload,
+            timeout_ms=max(self.timeout_ms, 15_000),
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def login_verify(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST",
+            f"/internal/browser/v1/sessions/{session_id}/login/verify",
+            payload,
+            timeout_ms=max(self.timeout_ms, 15_000),
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
     def stop(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         _status, data = self.request(
             "POST", f"/internal/browser/v1/sessions/{session_id}/stop", payload
@@ -446,6 +500,7 @@ class BrowserEnvironment(TrialEnvironment):
                     "policy": policy,
                     "deadline_ms": deadline_ms,
                     "lease_until_ms": lease_until_ms,
+                    "login_wait_timeout_ms": settings.browser_login_wait_timeout_ms,
                 }
             )
         except ExecutorClientError as exc:
@@ -470,6 +525,7 @@ class BrowserEnvironment(TrialEnvironment):
         self.lease_until_ms = lease_until_ms
         self.seq = 0
         self.stopped = False
+        self.policy = policy
 
     def session_info(self) -> dict[str, Any]:
         return {
@@ -523,25 +579,65 @@ class BrowserEnvironment(TrialEnvironment):
         result = response.get("result")
         if not isinstance(result, dict):
             raise StepFailure("PROTOCOL_ERROR")
+        login_required = result.get("login_required") is True
         if result.get("ok") is not True:
             return StepOutcome(
                 "ERROR",
                 {},
-                error_code=_result_error_code(uses, result),
+                error_code=(
+                    "LOGIN_REQUIRED" if login_required else _result_error_code(uses, result)
+                ),
                 media=_extract_hosted_media(result),
+                login_required=login_required,
             )
         media = _extract_hosted_media(result)
         if uses == "browser.open@1":
             url = result.get("url")
-            return StepOutcome("OK", {"url": url if isinstance(url, str) else ""}, media=media)
+            return StepOutcome(
+                "OK",
+                {"url": url if isinstance(url, str) else ""},
+                media=media,
+                login_required=login_required,
+            )
         if uses == "browser.click@1":
-            return StepOutcome("OK", {"clicked": True}, media=media)
+            return StepOutcome("OK", {"clicked": True}, media=media, login_required=login_required)
         text = result.get("text")
         if not isinstance(text, str):
             raise StepFailure("PROTOCOL_ERROR")
         if not text.strip():
-            return StepOutcome("ERROR", {}, error_code="MISSING_TEXT", media=media)
-        return StepOutcome("OK", {"text": text}, media=media)
+            return StepOutcome(
+                "ERROR", {}, error_code="MISSING_TEXT", media=media, login_required=login_required
+            )
+        return StepOutcome("OK", {"text": text}, media=media, login_required=login_required)
+
+    def resume(self) -> None:
+        try:
+            response = self.client.observe(
+                self.session_id,
+                {"task_id": self.task_id, "epoch": self.epoch},
+            )
+        except ExecutorClientError as exc:
+            if exc.code in ("LOGIN_REQUIRED", "LOGIN_EXPIRED", "SESSION_STOPPING"):
+                raise StepFailure("LOGIN_STILL_REQUIRED", exc.message) from exc
+            raise _request_error(exc) from exc
+        lease = response.get("lease_until_ms")
+        if not isinstance(lease, int) or lease <= 0 or lease > self.deadline_ms:
+            raise StepFailure("PROTOCOL_ERROR")
+        _verify_session_reply(
+            response,
+            session_id=self.session_id,
+            task_id=self.task_id,
+            epoch=self.epoch,
+            seq=self.seq + 1,
+            deadline_ms=self.deadline_ms,
+        )
+        self.seq += 1
+        self.lease_until_ms = lease
+        result = response.get("result")
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise StepFailure("LOGIN_STILL_REQUIRED")
+        if result.get("sensitive") is True:
+            raise StepFailure("LOGIN_STILL_REQUIRED")
 
     def close(self) -> None:
         if self.stopped:

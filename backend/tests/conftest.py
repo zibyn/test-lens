@@ -62,8 +62,9 @@ async def _clean_state() -> AsyncIterator[None]:
             text(
                 "TRUNCATE TABLE sessions, users, finding_retests, findings, reports, "
                 "comparisons, summaries, trial_results, observations, artifacts, "
-                "browser_sessions, attempts, trials, runs, suite_drafts, suite_versions, "
-                "suites, environments, builds, systems, exploration_browser_sessions, "
+                "browser_login_sessions, browser_sessions, attempts, trials, runs, "
+                "suite_drafts, suite_versions, suites, environments, builds, systems, "
+                "exploration_browser_sessions, "
                 "exploration_artifacts, exploration_executions, exploration_requests, "
                 "explorations RESTART IDENTITY CASCADE"
             )

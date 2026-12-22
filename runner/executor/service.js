@@ -55,17 +55,25 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  applyLoginInput,
+  captureLoginFrame,
   captureViewFrame,
   createIsolatedSession,
   executeHostedAction,
+  hostedPageSensitivity,
   launchChromium,
   PLAYWRIGHT_VERSION,
   snapshotHostedPage,
   stopSession,
   takeSessionViolation,
+  verifyLoginIdentity,
 } from "../lib/browser.js";
 import { redactText } from "../lib/evidence.js";
-import { normalizeHostedPolicy, validateHostedAction } from "../lib/policy.js";
+import {
+  normalizeHostedPolicy,
+  validateHostedAction,
+  validateLoginInput,
+} from "../lib/policy.js";
 
 const BASE_PATH = "/internal/browser/v1";
 const MAX_BODY_BYTES = 64 * 1024;
@@ -73,6 +81,7 @@ const MAX_SESSION_MS = 300_000;
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const VIEW_FRAME_INTERVAL_MS = 350;
 const VIEW_HEARTBEAT_MS = 1500;
+const VIEWER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 
 function sanitize(text, secrets = []) {
   let value = redactText(String(text ?? ""), 600).replace(
@@ -201,6 +210,79 @@ export async function startHostedExecutor({
     return { width: 1280, height: 720 };
   }
 
+  function loginPublic(session) {
+    const login = session.login;
+    if (!login) return null;
+    return {
+      state: login.phase,
+      generation: login.generation,
+      wait_expires_ms: login.waitExpiresMs,
+      control_expires_ms: login.controlExpiresMs,
+      input_seq: login.inputSeq,
+      viewport: viewportFor(session),
+    };
+  }
+
+  function enterLoginWait(session, now = Date.now()) {
+    if (!session.policy?.login) return null;
+    if (session.login) return session.login;
+    const configured = Number.isSafeInteger(session.loginWaitTimeoutMs)
+      ? session.loginWaitTimeoutMs
+      : Math.max(1, session.deadlineMs - now);
+    session.login = {
+      phase: "waiting",
+      waitExpiresMs: Math.min(now + configured, session.deadlineMs),
+      generation: 0,
+      controllerViewerId: null,
+      controlExpiresMs: null,
+      inputSeq: 0,
+      reason: null,
+    };
+    if (session.session?.networkState) session.session.networkState.loginActive = true;
+    session.viewState = null;
+    return session.login;
+  }
+
+  function clearLogin(session) {
+    session.login = null;
+    if (session.session?.networkState) session.session.networkState.loginActive = false;
+    session.viewState = null;
+  }
+
+  function freezeLogin(session, reason = null) {
+    const login = session.login;
+    if (!login) return;
+    login.phase = "waiting";
+    login.controllerViewerId = null;
+    login.controlExpiresMs = null;
+    if (reason) login.reason = reason;
+  }
+
+  function activeLoginController(session, now = Date.now()) {
+    const login = session.login;
+    if (!login || login.phase !== "controlling" || !login.controllerViewerId) return null;
+    if (now >= login.waitExpiresMs || now >= login.controlExpiresMs) return null;
+    return login;
+  }
+
+  function sendViewerState(viewer, state, viewport, payload = {}) {
+    const now = Date.now();
+    if (
+      viewer.lastState !== state ||
+      now - (viewer.lastStateMs || 0) >= VIEW_HEARTBEAT_MS
+    ) {
+      writeViewLine(viewer, {
+        type: "state",
+        seq: payload.seq ?? viewer.session.viewSeq,
+        state,
+        viewport,
+        ...(payload.login !== undefined ? { login: payload.login } : {}),
+      });
+      viewer.lastState = state;
+      viewer.lastStateMs = now;
+    }
+  }
+
   function writeViewLine(viewer, payload) {
     if (viewer.ended || viewer.res.writableEnded || viewer.res.destroyed) return;
     if (payload.type === "frame" && viewer.blocked) return;
@@ -272,6 +354,62 @@ export async function startHostedExecutor({
         session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
         return;
       }
+      if (session.login && session.login.phase !== "verified") {
+        const now = Date.now();
+        const viewport = viewportFor(session);
+        const login = activeLoginController(session, now);
+        if (now >= session.login.waitExpiresMs && session.login.phase === "controlling") {
+          freezeLogin(session, "LOGIN_TIMEOUT");
+        }
+        for (const viewer of session.viewers) {
+          if (!login || viewer.viewerId !== session.login.controllerViewerId) {
+            sendViewerState(viewer, "waiting_login", viewport, { login: loginPublic(session) });
+          }
+        }
+        if (login) {
+          const controller = Array.from(session.viewers).find(
+            (viewer) => viewer.viewerId === login.controllerViewerId && !viewer.ended,
+          );
+          if (controller) {
+            sendViewerState(controller, "controlling", viewport, { login: loginPublic(session) });
+            session.viewBusy = true;
+            let frame;
+            try {
+              frame = await captureLoginFrame(session.session.page, session.policy);
+            } catch {
+              frame = { state: "unavailable", viewport };
+            } finally {
+              session.viewBusy = false;
+            }
+            if (
+              frame.state === "controlling" &&
+              !controller.ended &&
+              activeLoginController(session)
+            ) {
+              const seq = session.viewSeq + 1;
+              session.viewSeq = seq;
+              writeViewLine(controller, {
+                type: "frame",
+                seq,
+                media_type: frame.media_type,
+                data_base64: frame.data_base64,
+                bytes: frame.bytes,
+                viewport: frame.viewport,
+              });
+            }
+          }
+        }
+        if (
+          session.viewers.size > 0 &&
+          !session.stopped &&
+          !session.stopping &&
+          activeSession === session &&
+          !session.viewEnded
+        ) {
+          session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
+        }
+        return;
+      }
       session.viewBusy = true;
       let frame;
       try {
@@ -280,6 +418,9 @@ export async function startHostedExecutor({
         frame = { state: "unavailable", viewport: viewportFor(session) };
       } finally {
         session.viewBusy = false;
+      }
+      if (frame.state === "waiting_login" && frame.login_required) {
+        enterLoginWait(session, now);
       }
       if (
         session.stopped ||
@@ -347,8 +488,16 @@ export async function startHostedExecutor({
     session.viewTimer = setTimeout(tick, 0);
   }
 
-  function addViewer(session, req, res) {
-    const viewer = { session, res, blocked: false, ended: false };
+  function addViewer(session, req, res, viewerId = null) {
+    const viewer = {
+      session,
+      res,
+      blocked: false,
+      ended: false,
+      viewerId,
+      lastState: null,
+      lastStateMs: 0,
+    };
     session.viewers.add(viewer);
     const cleanup = () => removeViewer(viewer);
     res.on("close", cleanup);
@@ -363,8 +512,11 @@ export async function startHostedExecutor({
     writeViewLine(viewer, {
       type: "hello",
       seq: session.viewSeq,
-      state: session.viewState || "starting",
+      state: session.login
+        ? "waiting_login"
+        : session.viewState || "starting",
       viewport: viewportFor(session),
+      login: loginPublic(session),
     });
     startViewLoop(session);
   }
@@ -373,6 +525,7 @@ export async function startHostedExecutor({
     if (!session) return null;
     if (session.stopping) return session.stopping;
     session.stopping = (async () => {
+      if (session.login) clearLogin(session);
       endViewers(session);
       if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
       let proxyClosed = true;
@@ -508,6 +661,17 @@ export async function startHostedExecutor({
         sendJson(res, 409, { code: "SLOT_BUSY", message: "浏览器名额已被占用" });
         return;
       }
+      const loginWaitTimeoutMs =
+        body.login_wait_timeout_ms === undefined
+          ? null
+          : body.login_wait_timeout_ms;
+      if (
+        loginWaitTimeoutMs !== null &&
+        (!Number.isSafeInteger(loginWaitTimeoutMs) || loginWaitTimeoutMs <= 0)
+      ) {
+        sendJson(res, 400, { code: "INVALID_LOGIN_TIMEOUT", message: "登录等待时限无效" });
+        return;
+      }
       const lastEpoch = taskEpochs.get(body.task_id);
       if (lastEpoch !== undefined && body.epoch <= lastEpoch) {
         sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "执行代次冲突" });
@@ -546,6 +710,8 @@ export async function startHostedExecutor({
           viewState: null,
           viewSentMs: 0,
           viewEnded: false,
+          login: null,
+          loginWaitTimeoutMs: loginWaitTimeoutMs ?? null,
         };
         scheduleDeadline(session);
         activeSession = session;
@@ -600,6 +766,29 @@ export async function startHostedExecutor({
         sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
         return;
       }
+      if (session.login && session.login.phase !== "verified") {
+        sendJson(res, 409, {
+          code: "LOGIN_REQUIRED",
+          message: "等待人工登录，自动化已暂停",
+          login: loginPublic(session),
+        });
+        return;
+      }
+      if (session.login) clearLogin(session);
+      if (session.policy?.login) {
+        const before = await hostedPageSensitivity(session.session.page, session.policy).catch(
+          () => null,
+        );
+        if (before?.login === true) {
+          enterLoginWait(session, Date.now());
+          sendJson(res, 409, {
+            code: "LOGIN_REQUIRED",
+            message: "等待人工登录，自动化已暂停",
+            login: loginPublic(session),
+          });
+          return;
+        }
+      }
       const checked = validateHostedAction(body.action);
       if (!checked.ok) {
         sendJson(res, 400, { code: "INVALID_ACTION", message: checked.detail });
@@ -623,6 +812,9 @@ export async function startHostedExecutor({
         sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
         return;
       }
+      if (result && result.login_required) {
+        enterLoginWait(session, Date.now());
+      }
       sendJson(res, 200, {
         session_id: session.id,
         task_id: session.taskId,
@@ -631,6 +823,7 @@ export async function startHostedExecutor({
         deadline_ms: session.deadlineMs,
         lease_until_ms: session.leaseUntilMs,
         result,
+        login: loginPublic(session),
       });
       return;
     }
@@ -650,12 +843,19 @@ export async function startHostedExecutor({
         sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
         return;
       }
-      const unexpected = Object.keys(body).filter((key) => key !== "task_id" && key !== "epoch");
+      const unexpected = Object.keys(body).filter(
+        (key) => key !== "task_id" && key !== "epoch" && key !== "viewer_id",
+      );
       if (unexpected.length > 0) {
         sendJson(res, 400, {
           code: "READ_ONLY",
           message: "只读观看不接受输入或动作",
         });
+        return;
+      }
+      const viewerId = body.viewer_id === undefined ? null : body.viewer_id;
+      if (viewerId !== null && (typeof viewerId !== "string" || !VIEWER_ID_PATTERN.test(viewerId))) {
+        sendJson(res, 400, { code: "INVALID_VIEWER", message: "观看连接标识无效" });
         return;
       }
       const now = Date.now();
@@ -669,7 +869,7 @@ export async function startHostedExecutor({
         sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
         return;
       }
-      addViewer(session, req, res);
+      addViewer(session, req, res, viewerId);
       return;
     }
     const observeMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/observe$/);
@@ -699,6 +899,15 @@ export async function startHostedExecutor({
         sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
         return;
       }
+      if (session.login && session.login.phase !== "verified") {
+        sendJson(res, 409, {
+          code: "LOGIN_REQUIRED",
+          message: "等待人工登录，自动化已暂停",
+          login: loginPublic(session),
+        });
+        return;
+      }
+      if (session.login) clearLogin(session);
       session.seq += 1;
       session.usage.elapsedMs = Date.now() - session.startedMs;
       let result;
@@ -724,6 +933,9 @@ export async function startHostedExecutor({
         sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
         return;
       }
+      if (result && result.login_required) {
+        enterLoginWait(session, Date.now());
+      }
       sendJson(res, 200, {
         session_id: session.id,
         task_id: session.taskId,
@@ -732,7 +944,245 @@ export async function startHostedExecutor({
         deadline_ms: session.deadlineMs,
         lease_until_ms: session.leaseUntilMs,
         result,
+        login: loginPublic(session),
       });
+      return;
+    }
+    const loginActionMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/login\/(status|grant|freeze|revoke|input|verify)$/);
+    if (req.method === "POST" && loginActionMatch) {
+      const body = await readJsonBody(req);
+      const session = activeSession;
+      const loginAction = loginActionMatch[2];
+      if (!session || session.id !== loginActionMatch[1] || session.stopped) {
+        sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
+        return;
+      }
+      if (session.taskId !== body.task_id || session.epoch !== body.epoch) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "任务或代次冲突" });
+        return;
+      }
+      if (session.stopping) {
+        sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+        return;
+      }
+      const now = Date.now();
+      if (now >= session.deadlineMs) {
+        await stopActive(session, "deadline");
+        sendJson(res, 410, { code: "SESSION_EXPIRED", message: "会话已到达截止时间" });
+        return;
+      }
+      if (now >= session.leaseUntilMs) {
+        await stopActive(session, "lease_expired");
+        sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
+        return;
+      }
+      if (loginAction === "status") {
+        sendJson(res, 200, {
+          session_id: session.id,
+          task_id: session.taskId,
+          epoch: session.epoch,
+          seq: session.seq,
+          deadline_ms: session.deadlineMs,
+          lease_until_ms: session.leaseUntilMs,
+          login: loginPublic(session),
+        });
+        return;
+      }
+      if (loginAction === "grant" || loginAction === "freeze" || loginAction === "revoke" || loginAction === "input" || loginAction === "verify") {
+        const login = session.login;
+        if (!login) {
+          if (loginAction === "verify") {
+            const verified = await verifyLoginIdentity(session.session, session.policy);
+            if (verified.ok) {
+              sendJson(res, 200, {
+                session_id: session.id,
+                task_id: session.taskId,
+                epoch: session.epoch,
+                seq: session.seq,
+                ok: true,
+                verified: true,
+                login: null,
+              });
+              return;
+            }
+          }
+          if (loginAction === "freeze" || loginAction === "revoke") {
+            sendJson(res, 200, {
+              session_id: session.id,
+              task_id: session.taskId,
+              epoch: session.epoch,
+              seq: session.seq,
+              login: null,
+            });
+            return;
+          }
+          sendJson(res, 409, { code: "LOGIN_NOT_ACTIVE", message: "当前没有等待人工登录" });
+          return;
+        }
+        if (loginAction === "grant") {
+          if (login.phase === "verifying" || login.phase === "verified") {
+            sendJson(res, 409, { code: "LOGIN_STATE_CONFLICT", message: "登录状态不允许接管" });
+            return;
+          }
+          if (now >= login.waitExpiresMs) {
+            freezeLogin(session, "LOGIN_TIMEOUT");
+            sendJson(res, 410, { code: "LOGIN_EXPIRED", message: "登录等待已超时" });
+            return;
+          }
+          const generation = body.generation;
+          const viewerId = body.viewer_id;
+          const controlExpires = body.control_expires_ms;
+          if (!Number.isSafeInteger(generation) || generation <= login.generation) {
+            sendJson(res, 409, { code: "CONTROL_GENERATION_CONFLICT", message: "控制代次冲突" });
+            return;
+          }
+          if (typeof viewerId !== "string" || !VIEWER_ID_PATTERN.test(viewerId)) {
+            sendJson(res, 400, { code: "INVALID_VIEWER", message: "控制连接标识无效" });
+            return;
+          }
+          if (
+            !Number.isSafeInteger(controlExpires) ||
+            controlExpires <= now ||
+            controlExpires > session.deadlineMs
+          ) {
+            sendJson(res, 400, { code: "INVALID_CONTROL_EXPIRES", message: "控制有效期无效" });
+            return;
+          }
+          login.waitExpiresMs = Math.max(login.waitExpiresMs, controlExpires);
+          login.generation = generation;
+          login.phase = "controlling";
+          login.controllerViewerId = viewerId;
+          login.controlExpiresMs = controlExpires;
+          login.inputSeq = 0;
+          login.reason = null;
+          sendJson(res, 200, {
+            session_id: session.id,
+            task_id: session.taskId,
+            epoch: session.epoch,
+            seq: session.seq,
+            login: loginPublic(session),
+          });
+          return;
+        }
+        if (loginAction === "freeze" || loginAction === "revoke") {
+          if (
+            body.generation !== undefined &&
+            body.generation !== login.generation
+          ) {
+            sendJson(res, 409, { code: "CONTROL_GENERATION_CONFLICT", message: "控制代次冲突" });
+            return;
+          }
+          freezeLogin(session, loginAction === "revoke" ? "CONTROL_REVOKED" : "CONTROL_FROZEN");
+          sendJson(res, 200, {
+            session_id: session.id,
+            task_id: session.taskId,
+            epoch: session.epoch,
+            seq: session.seq,
+            login: loginPublic(session),
+          });
+          return;
+        }
+        if (loginAction === "input") {
+          const generation = body.generation;
+          const seq = body.seq;
+          if (now >= login.waitExpiresMs) {
+            freezeLogin(session, "LOGIN_TIMEOUT");
+            sendJson(res, 410, { code: "LOGIN_EXPIRED", message: "登录等待已超时" });
+            return;
+          }
+          if (
+            login.phase !== "controlling" ||
+            !login.controllerViewerId
+          ) {
+            sendJson(res, 409, { code: "LOGIN_NOT_CONTROLLING", message: "当前连接不持有输入控制" });
+            return;
+          }
+          if (!Number.isSafeInteger(generation) || generation !== login.generation) {
+            sendJson(res, 409, { code: "CONTROL_GENERATION_CONFLICT", message: "控制代次冲突" });
+            return;
+          }
+          if (now >= login.controlExpiresMs) {
+            freezeLogin(session, "CONTROL_EXPIRED");
+            sendJson(res, 410, { code: "CONTROL_EXPIRED", message: "控制有效期已过" });
+            return;
+          }
+          if (!Number.isSafeInteger(seq) || seq !== login.inputSeq + 1) {
+            sendJson(res, 409, { code: "INPUT_SEQ_MISMATCH", message: "输入序号不匹配" });
+            return;
+          }
+          const checkedInput = validateLoginInput(body.input, viewportFor(session));
+          if (!checkedInput.ok) {
+            sendJson(res, 400, { code: "INVALID_INPUT", message: checkedInput.detail });
+            return;
+          }
+          login.inputSeq = seq;
+          let applied;
+          try {
+            applied = await applyLoginInput(session.session, session.policy, checkedInput.input);
+          } catch {
+            applied = { ok: false, code: "INPUT_FAILED", detail: "输入未能执行" };
+          }
+          if (session.stopping || session.stopped) {
+            sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+            return;
+          }
+          if (!applied.ok) {
+            sendJson(res, 400, {
+              code: applied.code || "INPUT_FAILED",
+              message: applied.detail || "输入未能执行",
+              login: loginPublic(session),
+            });
+            return;
+          }
+          sendJson(res, 200, {
+            session_id: session.id,
+            task_id: session.taskId,
+            epoch: session.epoch,
+            seq: session.seq,
+            ok: true,
+            input_seq: seq,
+            login: loginPublic(session),
+          });
+          return;
+        }
+        if (loginAction === "verify") {
+          login.phase = "verifying";
+          login.controllerViewerId = null;
+          login.controlExpiresMs = null;
+          const result = await verifyLoginIdentity(session.session, session.policy);
+          if (session.stopping || session.stopped) {
+            sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+            return;
+          }
+          if (result.ok) {
+            clearLogin(session);
+            sendJson(res, 200, {
+              session_id: session.id,
+              task_id: session.taskId,
+              epoch: session.epoch,
+              seq: session.seq,
+              ok: true,
+              verified: true,
+              login: null,
+            });
+            return;
+          }
+          login.phase = "waiting";
+          login.reason = result.code || "IDENTITY_UNVERIFIABLE";
+          sendJson(res, 200, {
+            session_id: session.id,
+            task_id: session.taskId,
+            epoch: session.epoch,
+            seq: session.seq,
+            ok: false,
+            verified: false,
+            code: login.reason,
+            login: loginPublic(session),
+          });
+          return;
+        }
+      }
+      sendJson(res, 400, { code: "INVALID_LOGIN_ACTION", message: "未知登录操作" });
       return;
     }
     const renewMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/renew$/);

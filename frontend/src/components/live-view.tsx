@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
@@ -8,8 +8,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
+import { cn } from '@/lib/utils'
 
 type BrowserSessionRef = components['schemas']['BrowserSessionRef']
+type BrowserLoginState = components['schemas']['BrowserLoginState']
 
 export type LiveViewTarget =
   | { kind: 'run'; runId: string }
@@ -19,6 +21,7 @@ type LiveStatus =
   | 'connecting'
   | 'live'
   | 'waiting_login'
+  | 'controlling'
   | 'unavailable'
   | 'disconnected'
   | 'ended'
@@ -29,10 +32,45 @@ const STATUS_META: Record<LiveStatus, { label: string; variant: BadgeVariant }> 
   connecting: { label: '连接中', variant: 'outline' },
   live: { label: '实时', variant: 'success' },
   waiting_login: { label: '等待登录', variant: 'warning' },
+  controlling: { label: '正在控制登录', variant: 'warning' },
   unavailable: { label: '暂不可观看', variant: 'warning' },
   disconnected: { label: '断线', variant: 'destructive' },
   ended: { label: '会话结束', variant: 'secondary' },
 }
+
+const SPECIAL_KEYS = new Set([
+  'Enter',
+  'Tab',
+  'Backspace',
+  'Delete',
+  'Escape',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+])
+
+const CONTROL_ERROR_CODES = new Set([
+  'CONTROLLER_BUSY',
+  'CONTROLLER_NOT_ACTIVE',
+  'CONTROL_GENERATION_CONFLICT',
+  'CONTROL_EXPIRED',
+  'LOGIN_EXPIRED',
+  'LOGIN_NOT_CONTROLLING',
+  'LOGIN_STATE_CONFLICT',
+  'LOGIN_ALREADY_VERIFIED',
+  'LOGIN_VERIFYING',
+  'LOGIN_POLICY_MISSING',
+  'RECONNECT_PENDING',
+  'RECONNECT_EXPIRED',
+  'IDENTITY_MISMATCH',
+  'WORKSPACE_MISMATCH',
+  'LOGIN_INCOMPLETE',
+  'IDENTITY_UNVERIFIABLE',
+  'LOGIN_STILL_REQUIRED',
+])
 
 interface Viewport {
   width: number
@@ -43,6 +81,12 @@ interface FrameView {
   url: string
   seq: number
   viewport: Viewport
+}
+
+interface ControllerState {
+  generation: number
+  expiresMs: number
+  waitExpiresMs: number
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -71,6 +115,7 @@ function mapWireState(value: unknown): LiveStatus | null {
   if (value === 'starting') return 'connecting'
   if (value === 'live') return 'live'
   if (value === 'waiting_login') return 'waiting_login'
+  if (value === 'controlling') return 'controlling'
   if (value === 'unavailable') return 'unavailable'
   if (value === 'ended') return 'ended'
   return null
@@ -94,13 +139,35 @@ function streamUrl(sessionId: string): string {
   return `${scheme}://${window.location.host}/api/v1/browser-sessions/${encodeURIComponent(sessionId)}/stream`
 }
 
-function LiveBrowserStream({ sessionId }: { sessionId: string }) {
+function remainingText(ms: number | null | undefined): string {
+  if (typeof ms !== 'number') return ''
+  return `${Math.max(0, Math.ceil(ms / 1000))} 秒`
+}
+
+function LiveBrowserStream({
+  sessionId,
+  loginSupported,
+  loginRef,
+}: {
+  sessionId: string
+  loginSupported: boolean
+  loginRef: BrowserLoginState | null
+}) {
   const [status, setStatus] = useState<LiveStatus>('connecting')
   const [viewport, setViewport] = useState<Viewport | null>(null)
   const [frame, setFrame] = useState<FrameView | null>(null)
   const [streamError, setStreamError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [controller, setController] = useState<ControllerState | null>(null)
+  const [pendingAction, setPendingAction] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
   const lastSeqRef = useRef(-1)
   const frameUrlRef = useRef<string | null>(null)
+  const socketRef = useRef<WebSocket | null>(null)
+  const roleRef = useRef<'viewer' | 'controller'>('viewer')
+  const wasControllerRef = useRef(false)
+  const inputSeqRef = useRef(0)
+  const surfaceRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -108,6 +175,12 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
     let retryTimer: number | null = null
     let attempts = 0
     lastSeqRef.current = -1
+    roleRef.current = 'viewer'
+    wasControllerRef.current = false
+    inputSeqRef.current = 0
+    setController(null)
+    setPendingAction(null)
+    setNotice(null)
 
     function revokeFrame() {
       if (frameUrlRef.current) {
@@ -126,8 +199,13 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
       setStatus('connecting')
       const ws = new WebSocket(streamUrl(sessionId))
       socket = ws
+      socketRef.current = ws
       ws.onopen = () => {
         attempts = 0
+        if (wasControllerRef.current) {
+          setPendingAction('reconnect')
+          ws.send(JSON.stringify({ type: 'control_reconnect' }))
+        }
       }
       ws.onmessage = (event) => {
         if (cancelled || typeof event.data !== 'string') return
@@ -145,7 +223,7 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
           const mapped = mapWireState(message.state)
           if (mapped) {
             setStatus(mapped)
-            if (mapped !== 'live') clearFrame()
+            if (mapped !== 'live' && mapped !== 'controlling') clearFrame()
           }
           return
         }
@@ -174,23 +252,93 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
             seq,
             viewport: nextViewport ?? { width: 1280, height: 720 },
           })
-          setStatus('live')
+          setStatus(roleRef.current === 'controller' ? 'controlling' : 'live')
           setStreamError(null)
           return
         }
+        if (message.type === 'control_granted') {
+          const generation = message.generation
+          const expires = message.control_expires_ms
+          const waitExpires = message.wait_expires_ms
+          if (
+            typeof generation !== 'number' ||
+            typeof expires !== 'number' ||
+            typeof waitExpires !== 'number'
+          ) {
+            setStreamError('登录控制授权响应无效')
+            setPendingAction(null)
+            return
+          }
+          roleRef.current = 'controller'
+          wasControllerRef.current = true
+          inputSeqRef.current = 0
+          setController({ generation, expiresMs: expires, waitExpiresMs: waitExpires })
+          setStatus('controlling')
+          setPendingAction(null)
+          setStreamError(null)
+          setNotice(message.reconnected === true ? '已重连并换代，请继续输入' : null)
+          window.setTimeout(() => surfaceRef.current?.focus(), 0)
+          return
+        }
+        if (message.type === 'control_handed_off') {
+          roleRef.current = 'viewer'
+          wasControllerRef.current = false
+          inputSeqRef.current = 0
+          setController(null)
+          setPendingAction(null)
+          clearFrame()
+          setStatus('waiting_login')
+          setStreamError(null)
+          setNotice('已交还并核验身份，正在继续执行')
+          return
+        }
+        if (message.type === 'control_released') {
+          roleRef.current = 'viewer'
+          wasControllerRef.current = false
+          inputSeqRef.current = 0
+          setController(null)
+          setPendingAction(null)
+          clearFrame()
+          setStatus('waiting_login')
+          setNotice('已释放输入控制')
+          return
+        }
+        if (message.type === 'input_ack') {
+          return
+        }
         if (message.type === 'error') {
+          const code = typeof message.code === 'string' ? message.code : 'STREAM_ERROR'
           const text =
             typeof message.message === 'string' && message.message
               ? message.message
               : '实时画面出现错误'
           setStreamError(text)
+          if (code === 'RECONNECT_EXPIRED' || code === 'RECONNECT_PENDING') {
+            wasControllerRef.current = false
+          }
+          if (CONTROL_ERROR_CODES.has(code)) {
+            roleRef.current = 'viewer'
+            if (code !== 'RECONNECT_PENDING') wasControllerRef.current = false
+            inputSeqRef.current = 0
+            setController(null)
+            setPendingAction(null)
+            if (code !== 'LOGIN_POLICY_MISSING') setStatus('waiting_login')
+          } else if (code === 'READ_ONLY') {
+            setPendingAction(null)
+          }
+          return
         }
       }
       ws.onclose = (event) => {
         if (cancelled) return
         socket = null
+        socketRef.current = null
         clearFrame()
+        setController(null)
+        setPendingAction(null)
+        roleRef.current = 'viewer'
         if (event.code === 4401 || event.code === 4404) {
+          wasControllerRef.current = false
           setStatus('ended')
           return
         }
@@ -216,12 +364,107 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
         socket.onerror = null
         socket.close()
       }
+      if (socketRef.current === socket) socketRef.current = null
       revokeFrame()
     }
   }, [sessionId])
 
+  useEffect(() => {
+    if (status !== 'waiting_login' && status !== 'controlling') return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [status])
+
+  function sendInput(kind: 'click' | 'key' | 'text' | 'scroll', fields: Record<string, unknown>) {
+    const socket = socketRef.current
+    if (
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      roleRef.current !== 'controller' ||
+      !controller
+    ) {
+      return
+    }
+    inputSeqRef.current += 1
+    socket.send(JSON.stringify({ type: 'input', kind, seq: inputSeqRef.current, ...fields }))
+  }
+
+  function handleSurfaceClick(event: MouseEvent<HTMLDivElement>) {
+    if (roleRef.current !== 'controller') return
+    surfaceRef.current?.focus()
+    const currentViewport = frame?.viewport ?? viewport ?? { width: 1280, height: 720 }
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const x = Math.min(
+      currentViewport.width - 1,
+      Math.max(0, Math.round(((event.clientX - rect.left) * currentViewport.width) / rect.width)),
+    )
+    const y = Math.min(
+      currentViewport.height - 1,
+      Math.max(0, Math.round(((event.clientY - rect.top) * currentViewport.height) / rect.height)),
+    )
+    sendInput('click', { x, y })
+  }
+
+  function handleSurfaceKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (roleRef.current !== 'controller') return
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    if (SPECIAL_KEYS.has(event.key)) {
+      event.preventDefault()
+      sendInput('key', { key: event.key })
+      return
+    }
+    if (event.key === ' ') {
+      event.preventDefault()
+      sendInput('key', { key: 'Space' })
+      return
+    }
+    if (event.key.length === 1) {
+      event.preventDefault()
+      sendInput('text', { text: event.key })
+    }
+  }
+
+  function handleSurfacePaste(event: ClipboardEvent<HTMLDivElement>) {
+    if (roleRef.current !== 'controller') return
+    event.preventDefault()
+    const text = event.clipboardData.getData('text/plain')
+    if (!text) return
+    for (let start = 0; start < text.length; start += 256) {
+      const chunk = text.slice(start, start + 256).replace(/[\u0000-\u001f\u007f]/g, '')
+      if (chunk) sendInput('text', { text: chunk })
+    }
+  }
+
+  function sendControl(type: 'control_request' | 'control_reconnect' | 'control_handoff' | 'control_release') {
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setStreamError('实时连接尚未就绪，请稍后重试')
+      return
+    }
+    setStreamError(null)
+    setNotice(null)
+    setPendingAction(type)
+    socket.send(JSON.stringify({ type }))
+  }
+
   const meta = STATUS_META[status]
-  const showFrame = status === 'live' && frame !== null
+  const controlling = roleRef.current === 'controller' && controller !== null
+  const showFrame = (status === 'live' || status === 'controlling') && frame !== null
+  const waitingDeadline =
+    controller?.waitExpiresMs ?? loginRef?.wait_expires_ms ?? null
+  const controlDeadline = controller?.expiresMs ?? loginRef?.control_expires_ms ?? null
+  const waitingRemaining =
+    status === 'waiting_login' && waitingDeadline !== null ? waitingDeadline - now : null
+  const controlRemaining =
+    status === 'controlling' && controlDeadline !== null ? controlDeadline - now : null
+  const totalRemaining =
+    loginRef?.total_deadline_ms != null ? loginRef.total_deadline_ms - now : null
+  const frozen = loginRef?.state === 'frozen'
+  const canTakeOver = loginSupported && status === 'waiting_login' && !controlling
+  const takeoverLabel = frozen ? '重连登录' : controller === null && loginRef?.state === 'waiting' ? '接管登录' : '重新接管登录'
+
   return (
     <Card data-session-id={sessionId} data-live-state={status}>
       <CardHeader>
@@ -230,10 +473,10 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
           <Badge variant={meta.variant} data-testid="live-state-badge">
             {meta.label}
           </Badge>
-          <Badge variant="outline">只读观看</Badge>
+          <Badge variant="outline">{controlling ? '登录控制' : '只读观看'}</Badge>
         </CardTitle>
         <CardDescription>
-          画面仅通过同源受鉴权的内存帧转发，不写入日志、证据或历史；关闭本页不影响后台执行。
+          画面仅通过同源受鉴权的内存帧转发，不写入日志、证据或历史；登录输入只在当前控制连接临时使用，关闭本页不影响后台执行。
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -257,18 +500,125 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
             <span>等待首帧画面…</span>
           </div>
         )}
-        {showFrame && (
+        {showFrame && controlling && (
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            <span className="tabular-nums">帧 #{frame.seq}</span>
+            <span className="tabular-nums">
+              视口 {frame.viewport.width}×{frame.viewport.height}
+            </span>
+            <span className="tabular-nums">控制代次 {controller.generation}</span>
+            {controlRemaining !== null && (
+              <span className="tabular-nums">本次控制剩余 {remainingText(controlRemaining)}</span>
+            )}
+          </div>
+        )}
+        {showFrame && !controlling && (
           <img
             src={frame.url}
             alt="远程浏览器实时画面"
             className="w-full rounded-md border bg-muted"
           />
         )}
+        {showFrame && controlling && (
+          <div
+            ref={surfaceRef}
+            role="application"
+            aria-label="登录控制画面"
+            tabIndex={0}
+            onClick={handleSurfaceClick}
+            onKeyDown={handleSurfaceKeyDown}
+            onPaste={handleSurfacePaste}
+            className={cn(
+              'relative w-full cursor-crosshair rounded-md border bg-muted outline-none',
+              'focus-visible:ring-2 focus-visible:ring-ring/50',
+            )}
+          >
+            <img
+              src={frame.url}
+              alt="登录控制画面"
+              draggable={false}
+              className="w-full select-none rounded-md"
+            />
+            <p className="pointer-events-none absolute left-2 top-2 rounded bg-background/90 px-2 py-1 text-xs text-muted-foreground shadow-sm">
+              点击画面聚焦后输入，支持按键、文字与粘贴
+            </p>
+          </div>
+        )}
         {status === 'waiting_login' && (
           <Alert className="border-warning/30">
             <AlertTitle className="text-warning">等待登录</AlertTitle>
             <AlertDescription>
-              当前为登录或敏感页面，实时画面已暂停；普通观看者不会看到登录画面。
+              <div className="flex flex-col gap-2">
+                <span>
+                  {loginSupported
+                    ? '当前为站点配置的登录页，自动化、模型调用、取证和普通直播已暂停；登录画面只会临时发送给本人当前控制连接。'
+                    : '当前为登录或敏感页面，站点未配置授权登录策略，自动化保持阻止状态。'}
+                </span>
+                {(waitingRemaining !== null || totalRemaining !== null) && (
+                  <span className="tabular-nums">
+                    等待剩余 {waitingRemaining !== null ? remainingText(waitingRemaining) : '—'}
+                    {totalRemaining !== null && ` · 总期限剩余 ${remainingText(totalRemaining)}`}
+                  </span>
+                )}
+                {loginSupported && canTakeOver && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={pendingAction !== null}
+                      onClick={() =>
+                        sendControl(frozen ? 'control_reconnect' : 'control_request')
+                      }
+                    >
+                      {pendingAction && <Spinner data-icon="inline-start" />}
+                      {pendingAction ? '正在连接控制…' : takeoverLabel}
+                    </Button>
+                  </div>
+                )}
+                {loginSupported && !canTakeOver && status === 'waiting_login' && (
+                  <span className="text-xs text-muted-foreground">
+                    正在等待可接管的登录状态…
+                  </span>
+                )}
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
+        {status === 'controlling' && controller && (
+          <Alert className="border-warning/30">
+            <AlertTitle className="text-warning">正在控制登录</AlertTitle>
+            <AlertDescription>
+              <div className="flex flex-col gap-2">
+                <span>
+                  请在当前画面扫码、填表或输入验证码；完成后点击“交还并继续”，系统撤销输入并核验站点、账号与空间后再恢复自动化。
+                </span>
+                {controlRemaining !== null && (
+                  <span className="tabular-nums">
+                    本次控制剩余 {remainingText(controlRemaining)}
+                    {waitingRemaining !== null && ` · 等待总剩余 ${remainingText(waitingRemaining)}`}
+                  </span>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={pendingAction !== null}
+                    onClick={() => sendControl('control_handoff')}
+                  >
+                    {pendingAction === 'control_handoff' && <Spinner data-icon="inline-start" />}
+                    交还并继续
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={pendingAction !== null}
+                    onClick={() => sendControl('control_release')}
+                  >
+                    释放输入
+                  </Button>
+                </div>
+              </div>
             </AlertDescription>
           </Alert>
         )}
@@ -282,7 +632,7 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
           <Alert className="border-warning/30">
             <AlertTitle className="text-warning">断线</AlertTitle>
             <AlertDescription>
-              实时连接已断开，正在尝试恢复同一任务；运行状态仍会继续刷新，可继续取消运行。当前不显示已过期的画面。
+              实时连接已断开，输入已冻结；正在尝试由本人限时重连并换代。运行状态仍会继续刷新，可继续取消运行。
             </AlertDescription>
           </Alert>
         )}
@@ -297,12 +647,17 @@ function LiveBrowserStream({ sessionId }: { sessionId: string }) {
             </p>
           </div>
         )}
+        {notice && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {notice}
+          </p>
+        )}
         {streamError && (
           <p role="status" className="text-xs text-warning">
             {streamError}
           </p>
         )}
-        {viewport && status !== 'live' && status !== 'ended' && (
+        {viewport && status !== 'live' && status !== 'controlling' && status !== 'ended' && (
           <p className="text-xs text-muted-foreground tabular-nums">
             视口 {viewport.width}×{viewport.height}
           </p>
@@ -435,5 +790,12 @@ export function BrowserLivePanel({
     )
   }
 
-  return <LiveBrowserStream key={sessionQuery.data.session_id} sessionId={sessionQuery.data.session_id} />
+  return (
+    <LiveBrowserStream
+      key={sessionQuery.data.session_id}
+      sessionId={sessionQuery.data.session_id}
+      loginSupported={sessionQuery.data.login_supported}
+      loginRef={sessionQuery.data.login ?? null}
+    />
+  )
 }

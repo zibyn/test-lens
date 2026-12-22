@@ -52,6 +52,140 @@ class CaptureConfig(StrictModel):
         }
 
 
+class LoginRequestRule(StrictModel):
+    method: str = Field(min_length=1, max_length=10)
+    path: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("method")
+    @classmethod
+    def _method(cls, value: str) -> str:
+        trimmed = value.strip().upper()
+        if not trimmed.isalpha() or len(trimmed) > 10:
+            raise ValueError("登录允许请求方法无效")
+        return trimmed
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, value: str) -> str:
+        trimmed = value.strip()
+        if (
+            not trimmed.startswith("/")
+            or len(trimmed) > 2048
+            or "\\" in trimmed
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in trimmed)
+        ):
+            raise ValueError("登录允许请求路径无效")
+        return trimmed
+
+
+class LoginPathRule(StrictModel):
+    path: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, value: str) -> str:
+        trimmed = value.strip()
+        if (
+            not trimmed.startswith("/")
+            or len(trimmed) > 2048
+            or "\\" in trimmed
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in trimmed)
+        ):
+            raise ValueError("登录页路径无效")
+        if trimmed != "/*" and not trimmed.endswith("/*") and "*" in trimmed:
+            raise ValueError("登录页路径只支持精确路径或 /* 前缀")
+        return trimmed
+
+
+class LoginIdentityConfig(StrictModel):
+    account_selector: str = Field(min_length=1, max_length=300)
+    account: str = Field(min_length=1, max_length=200)
+    workspace_selector: str | None = Field(default=None, max_length=300)
+    workspace: str | None = Field(default=None, max_length=200)
+
+    @field_validator("account_selector", "workspace_selector")
+    @classmethod
+    def _selector(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if (
+            not trimmed
+            or len(trimmed) > 300
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in trimmed)
+        ):
+            raise ValueError("登录身份选择器无效")
+        return trimmed
+
+    @field_validator("account", "workspace")
+    @classmethod
+    def _text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("登录身份核验文本不能为空")
+        return trimmed
+
+    @model_validator(mode="after")
+    def _workspace_pair(self) -> LoginIdentityConfig:
+        if (self.workspace_selector is None) != (self.workspace is None):
+            raise ValueError("登录项目空间核验必须同时配置选择器与预期值")
+        return self
+
+    def hosted_policy(self) -> dict[str, object]:
+        return {
+            "account_selector": self.account_selector,
+            "account": self.account,
+            "workspace_selector": self.workspace_selector,
+            "workspace": self.workspace,
+        }
+
+
+class LoginConfig(StrictModel):
+    page_paths: list[str] = Field(default_factory=list, max_length=20)
+    page_selectors: list[str] = Field(default_factory=list, max_length=20)
+    allowed_origins: list[str] = Field(default_factory=list, max_length=100)
+    allowed_requests: list[LoginRequestRule] = Field(default_factory=list, max_length=20)
+    identity: LoginIdentityConfig
+
+    @field_validator("page_paths")
+    @classmethod
+    def _paths(cls, values: list[str]) -> list[str]:
+        return [LoginPathRule(path=value).path for value in values]
+
+    @field_validator("page_selectors")
+    @classmethod
+    def _selectors(cls, values: list[str]) -> list[str]:
+        return [_valid_selector(value, "登录页选择器") for value in values]
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _origins(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(http_origin(value) for value in values))
+
+    @model_validator(mode="after")
+    def _non_empty_rule(self) -> LoginConfig:
+        if not self.page_paths and not self.page_selectors:
+            raise ValueError("登录策略必须配置登录页路径或页面选择器")
+        return self
+
+    def hosted_policy(self, target_origins: list[str]) -> dict[str, object]:
+        origins = list(self.allowed_origins) or list(target_origins)
+        for origin in origins:
+            if origin not in target_origins:
+                raise ValueError("登录策略来源必须在站点授权来源内")
+        return {
+            "page_paths": list(self.page_paths),
+            "page_selectors": list(self.page_selectors),
+            "allowed_origins": origins,
+            "allowed_requests": [
+                {"method": rule.method, "path": rule.path} for rule in self.allowed_requests
+            ],
+            "identity": self.identity.hosted_policy(),
+        }
+
+
 class TargetConfig(StrictModel):
     id: IdStr
     name: str = Field(min_length=1, max_length=200)
@@ -60,6 +194,7 @@ class TargetConfig(StrictModel):
     allowed_origins: list[str] = Field(default_factory=list, max_length=100)
     dependency_origins: list[str] = Field(default_factory=list, max_length=100)
     login_mode: Literal["none", "manual"] = "none"
+    login: LoginConfig | None = None
     system_id: IdStr | None = None
     build_id: IdStr | None = None
     capture: CaptureConfig | None = None
@@ -81,6 +216,11 @@ class TargetConfig(StrictModel):
             self.allowed_origins.insert(0, entry_origin)
         self.allowed_origins = list(dict.fromkeys(self.allowed_origins))
         self.allowed_users = list(dict.fromkeys(self.allowed_users))
+        if self.login_mode == "none" and self.login is not None:
+            raise ValueError("免登录站点不能配置登录策略")
+        if self.login is not None:
+            allowed = self.allowed_origins + self.dependency_origins
+            self.login.hosted_policy(allowed)
         return self
 
     def hosted_policy(self) -> dict[str, object]:
@@ -92,6 +232,9 @@ class TargetConfig(StrictModel):
         }
         if self.capture is not None:
             policy["capture"] = self.capture.hosted_policy()
+        if self.login is not None:
+            allowed = self.allowed_origins + self.dependency_origins
+            policy["login"] = self.login.hosted_policy(allowed)
         return policy
 
     def policy_version(self) -> str:
@@ -104,6 +247,11 @@ class TargetConfig(StrictModel):
                 "allowed_origins": list(self.allowed_origins),
                 "dependency_origins": list(self.dependency_origins),
                 "login_mode": self.login_mode,
+                "login": (
+                    self.login.hosted_policy(self.allowed_origins + self.dependency_origins)
+                    if self.login is not None
+                    else None
+                ),
                 "system_id": self.system_id,
                 "build_id": self.build_id,
                 "denied_paths": ["/__admin", "/api/"],

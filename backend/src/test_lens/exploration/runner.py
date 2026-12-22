@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlsplit
 
 from pydantic import ValidationError
 
+from test_lens.browser_handoff import end_login, fetch_login, open_login_wait
 from test_lens.config import settings
 from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
 from test_lens.exploration import model as model_client
@@ -184,6 +185,92 @@ class HostedExplorationRunner:
         self.executor_lost = False
         self.db_lease_lost = False
         self.deadline_reached = False
+        self.login_pause_ms = 0
+
+    def _login_supported(self) -> bool:
+        return self.target is not None and self.target.login is not None
+
+    async def _enter_login_wait(self) -> None:
+        if self.session_id is None or self.deadline_ms is None:
+            raise _ExecutorFailure("EXECUTOR_UNAVAILABLE", "浏览器会话尚未准备")
+        now_wall = now_ms()
+        wait_expires = min(
+            now_wall + settings.browser_login_wait_timeout_ms,
+            max(now_wall + 1, self.deadline_ms - 1),
+        )
+        await open_login_wait(
+            session_id=self.session_id,
+            task_id=self.task_id,
+            kind="exploration",
+            owner_user_id=self.lease.owner_user_id,
+            epoch=self.lease.epoch,
+            deadline_ms=self.deadline_ms,
+            wait_expires_ms=wait_expires,
+            now=now_wall,
+        )
+        self._add_missing("人工登录等待，未保存登录页面内容或截图")
+        paused_from = time.monotonic()
+        last_permission = 0.0
+        while True:
+            if self.cancel_event.is_set():
+                await end_login(self.session_id, "cancelled", "CANCELLED", now_ms())
+                raise _Cancelled()
+            if self.deadline_reached:
+                await end_login(self.session_id, "expired", "LOGIN_TIMEOUT", now_ms())
+                raise _DeadlineReached()
+            if self.lost_event.is_set():
+                reason = "EXECUTOR_LOST" if self.executor_lost else "LEASE_LOST"
+                await end_login(self.session_id, "cancelled", reason, now_ms())
+                if self.db_lease_lost:
+                    raise _LeaseLost()
+                if self.executor_lost:
+                    raise _ExecutorLost()
+                raise _LeaseLost()
+            row = await fetch_login(self.session_id)
+            if row is None:
+                raise _ExecutorFailure("LOGIN_STATE_LOST", "登录状态丢失")
+            if row.state == "verified":
+                self.login_pause_ms += int((time.monotonic() - paused_from) * 1000)
+                return
+            if row.state == "expired":
+                raise _ResultStopped(
+                    "LOGIN_REQUIRED", row.reason or "LOGIN_TIMEOUT", "登录等待超时"
+                )
+            if row.state == "cancelled":
+                if row.reason == "AUTHORIZATION_DENIED":
+                    raise _AccessDenied("TARGET_NOT_AUTHORIZED", "站点授权已撤销")
+                raise _Cancelled()
+            current = now_ms()
+            if current >= row.wait_expires_ms:
+                await end_login(self.session_id, "expired", "LOGIN_TIMEOUT", current)
+                await self._stop_session("login_timeout")
+                raise _ResultStopped("LOGIN_REQUIRED", "LOGIN_TIMEOUT", "登录等待超时")
+            if time.monotonic() - last_permission >= 0.5:
+                last_permission = time.monotonic()
+                try:
+                    await self._require_permission()
+                except _AccessDenied as exc:
+                    await end_login(self.session_id, "cancelled", exc.code, current)
+                    await self._stop_session("authorization_denied")
+                    raise
+            await asyncio.sleep(0.08)
+
+    async def _after_login_resume(self, action_name: str) -> ExplorationOutcome | None:
+        await self._require_permission()
+        page = await self._observe_hosted()
+        if page.get("sensitive") is True:
+            if page.get("login_required") is True and self._login_supported():
+                return self._sensitive_stop(action_name, page=True)
+            return self._sensitive_stop(action_name, page=True)
+        if page.get("ok") is not True:
+            raw_code = page.get("code")
+            code = raw_code if isinstance(raw_code, str) else "STEP_ERROR"
+            detail = _bounded_reason(page.get("reason"), code)
+            stop_reason = "AUTHORIZATION_DENIED" if code in DENIED_CODES else "EXECUTION_ERROR"
+            self._add_missing(f"停止原因: {detail}")
+            self._record_policy(self.last_action, stop_reason, code, detail)
+            return self._outcome(stop_reason, code)
+        return None
 
     def _add_missing(self, note: str) -> None:
         text = _clip(note, 500)
@@ -596,10 +683,23 @@ class HostedExplorationRunner:
         target_display: str,
         locator: dict[str, str] | None,
     ) -> ExplorationOutcome | None:
-        result = await self._execute_hosted(action)
+        try:
+            result = await self._execute_hosted(action)
+        except _ExecutorFailure as exc:
+            if exc.code == "LOGIN_REQUIRED" and self._login_supported():
+                await self._enter_login_wait()
+                return await self._after_login_resume(action_name)
+            raise
         if result.get("ok") is not True:
             raw_code = result.get("code")
             code = raw_code if isinstance(raw_code, str) else "STEP_ERROR"
+            if (
+                result.get("login_required") is True
+                and code == "LOGIN_REQUIRED"
+                and self._login_supported()
+            ):
+                await self._enter_login_wait()
+                return await self._after_login_resume(action_name)
             if action_name == "open" and code == "ACTION_FAILED":
                 code = "TARGET_UNREACHABLE"
             detail = _bounded_reason(result.get("detail"), code)
@@ -611,6 +711,16 @@ class HostedExplorationRunner:
             self._record_policy(action_name, stop_reason, code, detail)
             return self._outcome(stop_reason, code)
         shot = result.get("screenshot")
+        if result.get("login_required") is True and self._login_supported():
+            await self._enter_login_wait()
+            resumed_outcome = await self._after_login_resume(action_name)
+            if resumed_outcome is not None:
+                return resumed_outcome
+            shot = {
+                "status": "MISSING",
+                "code": "LOGIN_REQUIRED",
+                "reason": "登录等待，未保存登录页面截图",
+            }
         if (
             isinstance(shot, dict)
             and shot.get("status") == "MISSING"
@@ -819,13 +929,17 @@ class HostedExplorationRunner:
                 if self.lost_event.is_set():
                     raise _LeaseLost()
                 await self._require_permission()
-                elapsed = max(0, now_ms() - self.started_wall)
+                elapsed = max(0, now_ms() - self.started_wall - self.login_pause_ms)
                 if elapsed >= self.max_duration_ms:
                     return self._stop_budget("DURATION_EXCEEDED", "超过执行时长预算")
                 if self.model_calls >= self.max_model_calls:
                     return self._stop_budget("MODEL_CALLS_EXCEEDED", "超过模型调用预算")
                 page = await self._observe_hosted()
                 if page.get("sensitive") is True:
+                    if page.get("login_required") is True and self._login_supported():
+                        await self._enter_login_wait()
+                        await self._require_permission()
+                        continue
                     return self._sensitive_stop(self.last_action, page=True)
                 if page.get("ok") is not True:
                     raw_code = page.get("code")
@@ -1009,6 +1123,7 @@ class HostedExplorationRunner:
                         "policy": policy,
                         "deadline_ms": self.deadline_ms,
                         "lease_until_ms": lease_until,
+                        "login_wait_timeout_ms": settings.browser_login_wait_timeout_ms,
                     },
                 )
             )

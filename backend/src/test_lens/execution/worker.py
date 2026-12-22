@@ -16,9 +16,11 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
+from test_lens.browser_handoff import end_login, fetch_login, open_login_wait
 from test_lens.config import settings
 from test_lens.evaluation.results import evaluate, minimal_result
 from test_lens.execution import service as execution_service
@@ -38,6 +40,7 @@ from test_lens.execution.scheduler import (
     release_undispatched,
     renew_lease,
 )
+from test_lens.exploration.access import ExplorationAccessError, authorize_execution_target
 from test_lens.exploration.execution import (
     ExplorationLease,
     claim_next_exploration,
@@ -416,6 +419,85 @@ class _LiveRunner:
             await self._request_cancel()
             return True
         return False
+
+    def _login_supported(self) -> bool:
+        target = self.run_record.manifest.get("target")
+        if not isinstance(target, dict):
+            return False
+        policy = target.get("policy")
+        return isinstance(policy, dict) and isinstance(policy.get("login"), dict)
+
+    async def _handle_login_wait(self) -> tuple[str, str | None]:
+        session = self.browser_session
+        if session is None or self.session_deadline_ms is None:
+            return ("login_error", "LOGIN_REQUIRED")
+        session_id = session["session_id"]
+        now_wall = now_ms()
+        deadline = self.session_deadline_ms
+        wait_expires = min(
+            now_wall + settings.browser_login_wait_timeout_ms,
+            max(now_wall + 1, deadline - 1),
+        )
+        await open_login_wait(
+            session_id=session_id,
+            task_id=session["task_id"],
+            kind="run",
+            owner_user_id=self.run_record.owner_user_id,
+            epoch=self.lease.epoch,
+            deadline_ms=deadline,
+            wait_expires_ms=wait_expires,
+            now=now_wall,
+        )
+        target = self.run_record.manifest.get("target")
+        target = target if isinstance(target, dict) else {}
+        raw_policy = target.get("policy")
+        policy = raw_policy if isinstance(raw_policy, dict) else {}
+        raw_entry = policy.get("entry_url")
+        entry_url = raw_entry if isinstance(raw_entry, str) else ""
+        entry_parts = urlsplit(entry_url)
+        entry_origin = f"{entry_parts.scheme}://{entry_parts.netloc}" if entry_parts.netloc else ""
+        target_id = target.get("id") if isinstance(target.get("id"), str) else None
+        paused_from = time.monotonic()
+        last_permission = 0.0
+        while True:
+            if self.cancel_event.is_set():
+                await end_login(session_id, "cancelled", "CANCELLED", now_ms())
+                return ("cancelled", None)
+            if self.lost_event.is_set():
+                reason = "EXECUTOR_LOST" if self.executor_lost else "LEASE_LOST"
+                await end_login(session_id, "cancelled", reason, now_ms())
+                return ("executor_lost" if self.executor_lost else "lease_lost", None)
+            row = await fetch_login(session_id)
+            if row is None:
+                return ("login_error", "LOGIN_STATE_LOST")
+            if row.state == "verified":
+                self.trial_deadline += time.monotonic() - paused_from
+                return ("verified", None)
+            if row.state == "cancelled":
+                if row.reason == "AUTHORIZATION_DENIED":
+                    return ("login_error", "TARGET_NOT_AUTHORIZED")
+                return ("cancelled", None)
+            if row.state == "expired":
+                return ("login_error", row.reason or "LOGIN_REQUIRED")
+            current = now_ms()
+            if current >= row.wait_expires_ms:
+                await end_login(session_id, "expired", "LOGIN_TIMEOUT", current)
+                await self._stop_browser_session("login_timeout")
+                return ("login_error", "LOGIN_TIMEOUT")
+            if time.monotonic() - last_permission >= 0.5:
+                last_permission = time.monotonic()
+                try:
+                    await authorize_execution_target(
+                        self.run_record.owner_user_id,
+                        url=entry_url or f"{entry_origin}/",
+                        authorized_origins=[entry_origin] if entry_origin else [],
+                        target_id=target_id,
+                    )
+                except ExplorationAccessError as exc:
+                    await end_login(session_id, "cancelled", exc.code, current)
+                    await self._stop_browser_session("authorization_denied")
+                    return ("login_error", exc.code)
+            await asyncio.sleep(0.08)
 
     async def _monitor(self) -> None:
         next_heartbeat = time.monotonic() + settings.heartbeat_ms / 1000
@@ -1050,6 +1132,123 @@ class _LiveRunner:
                     protocol_failed = True
                     await self._terminate()
                     break
+                if (
+                    is_browser
+                    and self._login_supported()
+                    and (
+                        result_payload.get("login_required") is True
+                        or (
+                            status == "ERROR"
+                            and result_payload.get("error_code") == "LOGIN_REQUIRED"
+                        )
+                    )
+                ):
+                    wait_kind, wait_code = await self._handle_login_wait()
+                    if wait_kind == "cancelled":
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
+                    if wait_kind in ("lease_lost", "executor_lost"):
+                        await self._terminate()
+                        if self.executor_lost or wait_kind == "executor_lost":
+                            return self._executor_lost_outcome(), True
+                        return None, True
+                    if wait_kind == "login_error":
+                        code = wait_code or "LOGIN_REQUIRED"
+                        self._trace_step(step, "ERROR", started_wall, code)
+                        self.step_errors.append((step["id"], code))
+                        extra_errors.append(code)
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
+                    try:
+                        await self._send_and_drain("RESUME", {})
+                        remaining_wait = max(1.0, self.trial_deadline - time.monotonic())
+                        resume_timeout = max(1.0, min(step["timeout_ms"] / 1000, remaining_wait))
+                        resumed = await self._read_message(
+                            "RESUMED", resume_timeout, cancel_grace=True
+                        )
+                    except _StepTimeout:
+                        if self.cancel_event.is_set():
+                            cancelled_mid = True
+                            killed_in_write = not op.read_only
+                            self.write_blocked = True
+                            await self._terminate()
+                            break
+                        self._trace_step(step, "ERROR", started_wall, "TIMEOUT")
+                        self.step_errors.append((step["id"], "TIMEOUT"))
+                        self.write_blocked = True
+                        protocol_failed = True
+                        await self._terminate()
+                        break
+                    except _TrialCancelled:
+                        cancelled_mid = True
+                        killed_in_write = not op.read_only
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
+                    except _LeaseLost:
+                        if self.cancel_event.is_set():
+                            cancelled_mid = True
+                            killed_in_write = not op.read_only
+                            self.write_blocked = True
+                            await self._terminate()
+                            break
+                        await self._terminate()
+                        if self.executor_lost:
+                            return self._executor_lost_outcome(), True
+                        return None, True
+                    except (ProtocolError, _ProcessExited) as exc:
+                        if self.cancel_event.is_set():
+                            cancelled_mid = True
+                            killed_in_write = not op.read_only
+                            self.write_blocked = True
+                            await self._terminate()
+                            break
+                        code = exc.code if isinstance(exc, ProtocolError) else "EFFECT_UNKNOWN"
+                        self._trace_step(step, "ERROR", started_wall, code)
+                        self.step_errors.append((step["id"], code))
+                        extra_errors.append(code)
+                        self.write_blocked = True
+                        protocol_failed = True
+                        await self._terminate()
+                        break
+                    if resumed.get("ok") is not True:
+                        code = str(resumed.get("error_code") or "LOGIN_REQUIRED")
+                        self._trace_step(step, "ERROR", started_wall, code)
+                        self.step_errors.append((step["id"], code))
+                        extra_errors.append(code)
+                        self.write_blocked = True
+                        await self._terminate()
+                        break
+                    retried = resumed.get("step_result")
+                    if isinstance(retried, dict):
+                        if retried.get("step_id") != step["id"] or retried.get("status") not in (
+                            "OK",
+                            "ERROR",
+                        ):
+                            self._trace_step(step, "ERROR", started_wall, "PROTOCOL_ERROR")
+                            self.step_errors.append((step["id"], "PROTOCOL_ERROR"))
+                            self.write_blocked = True
+                            protocol_failed = True
+                            await self._terminate()
+                            break
+                        result_payload = retried
+                        status = result_payload.get("status")
+                        ended_wall = now_ms()
+                        if result_payload.get("login_required") is True or (
+                            status == "ERROR"
+                            and result_payload.get("error_code") == "LOGIN_REQUIRED"
+                        ):
+                            code = "LOGIN_REQUIRED"
+                            self._trace_step(step, "ERROR", started_wall, code)
+                            self.step_errors.append((step["id"], code))
+                            extra_errors.append(code)
+                            self.write_blocked = True
+                            await self._terminate()
+                            break
                 diagnostics = _safe_diagnostics(result_payload.get("diagnostics"))
                 if status == "OK":
                     valid, out_facts = validate_output(op, result_payload.get("facts"))

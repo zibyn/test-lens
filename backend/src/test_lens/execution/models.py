@@ -200,3 +200,41 @@ class BrowserSessionModel(Base):
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
     ended_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class BrowserLoginSessionModel(Base):
+    """Manual login handoff state bound to one active browser session."""
+
+    __tablename__ = "browser_login_sessions"
+    __table_args__ = (
+        CheckConstraint("kind IN ('run','exploration')", name="browser_login_sessions_kind_check"),
+        CheckConstraint(
+            "state IN ('waiting','controlling','frozen','verifying','verified',"
+            "'expired','cancelled')",
+            name="browser_login_sessions_state_check",
+        ),
+        CheckConstraint("generation >= 0", name="browser_login_sessions_generation_check"),
+        CheckConstraint("input_seq >= 0", name="browser_login_sessions_input_seq_check"),
+        Index("browser_login_sessions_state", "state", "wait_expires_ms"),
+    )
+
+    session_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", name="browser_login_sessions_owner_user_id_fkey"), nullable=True
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="waiting")
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    controller_connection: Mapped[str | None] = mapped_column(Text, nullable=True)
+    input_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    wait_started_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    wait_expires_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    total_deadline_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    control_expires_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reconnect_until_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    ended_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

@@ -20,6 +20,7 @@ import {
 import {
   authorizeAction,
   HOSTED_ROLES,
+  loginPathAllowed,
   networkAllowed,
   originAllowed,
   resolvedAddressAllowed,
@@ -204,6 +205,7 @@ function createAllowlistProxy(policy, violations, pageRequestOrigins, networkSta
       !parsed ||
       !networkAllowed(policy, parsed.href, method, {
         granted: Boolean(networkState?.writeGrantActive),
+        login: Boolean(networkState?.loginActive),
       })
     ) {
       recordBlocked(parsed ? parsed.href : "[invalid-url]", method, "proxy");
@@ -403,7 +405,7 @@ export async function createIsolatedSession(
 ) {
   const violations = [];
   const pageRequestOrigins = new Set();
-  const networkState = { writeGrantActive: false };
+  const networkState = { writeGrantActive: false, loginActive: false };
   const proxy = await createAllowlistProxy(policy, violations, pageRequestOrigins, networkState, hosted);
   const context = await browser.newContext({
     viewport,
@@ -425,7 +427,12 @@ export async function createIsolatedSession(
       await route.continue().catch(() => {});
       return;
     }
-    if (networkAllowed(policy, url, request.method(), { granted: networkState.writeGrantActive })) {
+    if (
+      networkAllowed(policy, url, request.method(), {
+        granted: networkState.writeGrantActive,
+        login: networkState.loginActive,
+      })
+    ) {
       await route.continue().catch(() => {});
       return;
     }
@@ -883,34 +890,63 @@ const LOGIN_PATH_PATTERN = /(^|\/)(login|signin|sign-in|auth)(\/|$)/i;
 export async function hostedPageSensitivity(page, policy) {
   const current = page.url();
   if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
-    return { allowed: false, sensitive: false, pathname: null, uncertain: false };
+    return { allowed: false, sensitive: false, pathname: null, uncertain: false, login: false };
   }
   let pageState;
   try {
-    pageState = await page.evaluate((selectors) => {
-      const visible = (el) => {
-        const style = window.getComputedStyle(el);
-        if (style.display === "none" || style.visibility === "hidden") return false;
-        if (Number(style.opacity) === 0) return false;
-        const rect = el.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      };
-      const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(
-        visible,
-      );
-      const hasConfigured = selectors.some((selector) =>
-        Array.from(document.querySelectorAll(selector)).some(visible),
-      );
-      return { pathname: location.pathname, hasPassword, hasConfigured };
-    }, policy?.capture?.sensitive_page_selectors || []);
+    pageState = await page.evaluate(
+      ({ sensitiveSelectors, loginSelectors }) => {
+        const visible = (el) => {
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+          if (Number(style.opacity) === 0) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
+        const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(
+          visible,
+        );
+        const hasConfigured = sensitiveSelectors.some((selector) =>
+          Array.from(document.querySelectorAll(selector)).some(visible),
+        );
+        const hasLoginSelector = loginSelectors.some((selector) =>
+          Array.from(document.querySelectorAll(selector)).some(visible),
+        );
+        return { pathname: location.pathname, hasPassword, hasConfigured, hasLoginSelector };
+      },
+      {
+        sensitiveSelectors: policy?.capture?.sensitive_page_selectors || [],
+        loginSelectors: policy?.login?.page_selectors || [],
+      },
+    );
   } catch {
-    return { allowed: true, sensitive: false, pathname: null, uncertain: true };
+    return {
+      allowed: true,
+      sensitive: false,
+      pathname: null,
+      uncertain: true,
+      login: false,
+    };
   }
   let pathname = pageState.pathname || "/";
   try {
     pathname = new URL(current).pathname || "/";
   } catch {
-    return { allowed: false, sensitive: false, pathname: null, uncertain: false };
+    return { allowed: false, sensitive: false, pathname: null, uncertain: false, login: false };
+  }
+  const loginMatch =
+    Boolean(policy?.login) &&
+    (pageState.hasLoginSelector || loginPathAllowed(policy, pathname));
+  if (loginMatch) {
+    return {
+      allowed: true,
+      sensitive: true,
+      pathname,
+      uncertain: false,
+      login: true,
+      code: "LOGIN_REQUIRED",
+      reason: "需要手动登录，未保存页面内容或截图",
+    };
   }
   if (pageState.hasPassword || pageState.hasConfigured || LOGIN_PATH_PATTERN.test(pathname)) {
     return {
@@ -918,11 +954,12 @@ export async function hostedPageSensitivity(page, policy) {
       sensitive: true,
       pathname,
       uncertain: false,
+      login: false,
       code: "SENSITIVE_PAGE",
       reason: "疑似登录或敏感页面，未保存截图",
     };
   }
-  return { allowed: true, sensitive: false, pathname, uncertain: false };
+  return { allowed: true, sensitive: false, pathname, uncertain: false, login: false };
 }
 
 export async function snapshotHostedPage(page, policy) {
@@ -945,8 +982,11 @@ export async function snapshotHostedPage(page, policy) {
     return {
       ok: true,
       sensitive: true,
-      code: "SENSITIVE_PAGE",
-      reason: "疑似登录或敏感页面，未采集页面内容",
+      login_required: sensitivity.login === true,
+      code: sensitivity.login ? "LOGIN_REQUIRED" : "SENSITIVE_PAGE",
+      reason: sensitivity.login
+        ? "需要手动登录，未采集页面内容"
+        : "疑似登录或敏感页面，未采集页面内容",
     };
   }
   let raw;
@@ -1095,7 +1135,7 @@ export async function captureViewFrame(page, policy) {
     return { state: "unavailable", viewport };
   }
   if (sensitivity.sensitive) {
-    return { state: "waiting_login", viewport };
+    return { state: "waiting_login", viewport, login_required: sensitivity.login === true };
   }
   const maskSelectors = [
     HOSTED_MASK_SELECTOR,
@@ -1135,7 +1175,7 @@ export async function captureViewFrame(page, policy) {
     return { state: "unavailable", viewport };
   }
   if (verified.sensitive) {
-    return { state: "waiting_login", viewport };
+    return { state: "waiting_login", viewport, login_required: verified.login === true };
   }
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_VIEW_FRAME_BYTES) {
     return { state: "unavailable", viewport };
@@ -1228,6 +1268,159 @@ async function withHostedScreenshot(session, policy, result) {
   return { ...result, screenshot };
 }
 
+async function hostedActionResult(session, policy, result, started) {
+  if (!result.ok) {
+    return {
+      ...result,
+      screenshot: missingScreenshot("ACTION_NOT_OK", "动作未成功完成，未保存截图"),
+    };
+  }
+  const current = session.page.url();
+  if (!current || current === "about:blank") {
+    return withHostedScreenshot(session, policy, result);
+  }
+  let sensitivity;
+  try {
+    sensitivity = await hostedPageSensitivity(session.page, policy);
+  } catch {
+    sensitivity = { allowed: true, sensitive: false, login: false, uncertain: true };
+  }
+  if (sensitivity.login === true && policy?.login) {
+    return {
+      ok: true,
+      login_required: true,
+      durationMs: performance.now() - started ?? result.durationMs,
+      url: sanitizeUrlForEvidence(current),
+      screenshot: missingScreenshot("LOGIN_REQUIRED", "需要手动登录，未保存截图"),
+    };
+  }
+  return withHostedScreenshot(session, policy, result);
+}
+
+const MAX_LOGIN_FRAME_BYTES = 512 * 1024;
+
+export async function captureLoginFrame(page, policy) {
+  let viewport;
+  try {
+    viewport = page.viewportSize() || { width: 1280, height: 720 };
+  } catch {
+    viewport = { width: 1280, height: 720 };
+  }
+  let current = "";
+  try {
+    current = page.url();
+  } catch {
+    current = "";
+  }
+  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+    return { state: "unavailable", viewport };
+  }
+  let buffer;
+  try {
+    buffer = await page.screenshot({
+      type: "jpeg",
+      quality: 45,
+      fullPage: false,
+      animations: "disabled",
+      caret: "hide",
+      timeout: 1500,
+    });
+  } catch {
+    return { state: "unavailable", viewport };
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_LOGIN_FRAME_BYTES) {
+    return { state: "unavailable", viewport };
+  }
+  return {
+    state: "controlling",
+    viewport,
+    media_type: "image/jpeg",
+    data_base64: buffer.toString("base64"),
+    bytes: buffer.length,
+  };
+}
+
+export async function applyLoginInput(session, policy, input) {
+  const page = session.page;
+  const timeout = 5000;
+  const started = performance.now();
+  if (input.kind === "click") {
+    await page.mouse.click(input.x, input.y, { timeout });
+  } else if (input.kind === "scroll") {
+    await page.mouse.move(input.x, input.y);
+    await page.mouse.wheel(0, input.delta_y);
+  } else if (input.kind === "key") {
+    await page.keyboard.press(input.key, { timeout });
+  } else if (input.kind === "text") {
+    await page.keyboard.type(input.text, { timeout, delay: 5 });
+  } else {
+    throw new Error("不支持的输入");
+  }
+  await page.waitForLoadState("domcontentloaded", { timeout: 1500 }).catch(() => {});
+  const violation = takeSessionViolation(session);
+  if (violation) {
+    return { ok: false, code: violation.code, detail: violation.detail };
+  }
+  const current = page.url();
+  if (current && current !== "about:blank" && !networkAllowed(policy, current, "GET")) {
+    return {
+      ok: false,
+      code: originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      detail: "登录后页面不在授权来源内",
+    };
+  }
+  return { ok: true, durationMs: performance.now() - started };
+}
+
+export async function verifyLoginIdentity(session, policy) {
+  const login = policy?.login;
+  if (!login) return { ok: false, code: "LOGIN_POLICY_MISSING" };
+  const page = session.page;
+  const current = page.url();
+  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+    return { ok: false, code: "SITE_NOT_ALLOWED" };
+  }
+  const violation = takeSessionViolation(session);
+  if (violation) return { ok: false, code: violation.code };
+  let identity;
+  try {
+    identity = await page.evaluate((identityPolicy) => {
+      const visibleText = (selector) => {
+        if (!selector) return null;
+        const el = document.querySelector(selector);
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") return null;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        return (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      };
+      return {
+        account: visibleText(identityPolicy.account_selector),
+        workspace: identityPolicy.workspace_selector
+          ? visibleText(identityPolicy.workspace_selector)
+          : null,
+      };
+    }, login.identity);
+  } catch {
+    return { ok: false, code: "IDENTITY_UNVERIFIABLE" };
+  }
+  const sensitivity = await hostedPageSensitivity(page, policy).catch(() => null);
+  if (sensitivity?.login === true) {
+    return { ok: false, code: "LOGIN_INCOMPLETE" };
+  }
+  if (identity.account !== login.identity.account) {
+    return { ok: false, code: "IDENTITY_MISMATCH" };
+  }
+  if (
+    login.identity.workspace_selector &&
+    identity.workspace !== login.identity.workspace
+  ) {
+    return { ok: false, code: "WORKSPACE_MISMATCH" };
+  }
+  return { ok: true, verified: true };
+}
+
 export async function executeHostedAction(session, policy, usage, action) {
   const pendingViolation = takeSessionViolation(session);
   if (pendingViolation) {
@@ -1246,7 +1439,7 @@ export async function executeHostedAction(session, policy, usage, action) {
     const href = hostedOpenUrl(policy, action.path);
     if (!href) return denied("DENIED_PATH", "打开路径不在授权站点入口范围内");
     const result = await executeAction(session, policy, usage, { type: "navigate", url: href });
-    return withHostedScreenshot(session, policy, result);
+    return hostedActionResult(session, policy, result, started);
   }
   if (action.type === "click") {
     let locator;
@@ -1286,7 +1479,7 @@ export async function executeHostedAction(session, policy, usage, action) {
         viewSafe: classification.viewSafe,
         sensitive: classification.sensitive,
       });
-      return await withHostedScreenshot(session, policy, result);
+      return await hostedActionResult(session, policy, result, started);
     } finally {
       await session.page
         .locator(selector)
@@ -1304,6 +1497,21 @@ export async function executeHostedAction(session, policy, usage, action) {
         originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
         `当前页面不在授权范围: ${sanitizeUrlForEvidence(current)}`,
       );
+    }
+    const beforeSensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+    if (policy?.login && beforeSensitivity?.login) {
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.LOGIN_REQUIRED,
+        code: beforeSensitivity.code || "SENSITIVE_PAGE",
+        detail: beforeSensitivity.reason || "疑似登录或敏感页面",
+        login_required: beforeSensitivity.login === true,
+        durationMs: performance.now() - started,
+        screenshot: missingScreenshot(
+          beforeSensitivity.code || "SENSITIVE_PAGE",
+          beforeSensitivity.reason || "疑似登录或敏感页面，未保存截图",
+        ),
+      };
     }
     let locator;
     try {
@@ -1325,6 +1533,21 @@ export async function executeHostedAction(session, policy, usage, action) {
     }
     const after = takeSessionViolation(session);
     if (after) return { ...after, durationMs: performance.now() - started };
+    const afterSensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+    if (policy?.login && afterSensitivity?.login) {
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.LOGIN_REQUIRED,
+        code: afterSensitivity.code || "SENSITIVE_PAGE",
+        detail: afterSensitivity.reason || "疑似登录或敏感页面",
+        login_required: afterSensitivity.login === true,
+        durationMs: performance.now() - started,
+        screenshot: missingScreenshot(
+          afterSensitivity.code || "SENSITIVE_PAGE",
+          afterSensitivity.reason || "疑似登录或敏感页面，未保存截图",
+        ),
+      };
+    }
     usage.steps = Number(usage.steps || 0) + 1;
     return withHostedScreenshot(session, policy, {
       ok: true,

@@ -133,7 +133,42 @@ function pathDenied(policy, url) {
   return matchesPrefix(url.pathname, policy.deniedPaths || []);
 }
 
-export function networkAllowed(policy, raw, method = "GET", { granted = false } = {}) {
+export function loginRequestAllowed(policy, raw, method = "GET") {
+  const login = policy.login;
+  if (!login) return false;
+  const url = parseHttpUrl(raw);
+  if (!url) return false;
+  const origins = login.allowed_origins?.length ? login.allowed_origins : policy.allowedOrigins;
+  if (!origins.includes(url.origin)) return false;
+  if (matchesPrefix(url.pathname, policy.networkDeniedPaths || ["/__admin"])) return false;
+  const normalized = typeof method === "string" && method.trim() !== "" ? method.toUpperCase() : null;
+  if (!normalized) return false;
+  if (SAFE_NETWORK_METHODS.has(normalized)) return true;
+  return (login.allowed_requests || []).some(
+    (rule) => rule.method === normalized && loginPathMatches(url.pathname, [rule.path]),
+  );
+}
+
+function loginPathMatches(pathname, rules) {
+  for (const rule of rules || []) {
+    if (rule === pathname) return true;
+    if (rule.endsWith("/*") && (pathname === rule.slice(0, -2) || pathname.startsWith(rule.slice(0, -1)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function loginPathAllowed(policy, pathname) {
+  return loginPathMatches(pathname, policy.login?.page_paths || []);
+}
+
+export function networkAllowed(
+  policy,
+  raw,
+  method = "GET",
+  { granted = false, login = false } = {},
+) {
   const url = parseHttpUrl(raw);
   if (!url) return false;
   if (!policy.allowedOrigins.includes(url.origin)) return false;
@@ -141,7 +176,8 @@ export function networkAllowed(policy, raw, method = "GET", { granted = false } 
   const normalized = typeof method === "string" && method.trim() !== "" ? method.toUpperCase() : null;
   if (!normalized) return false;
   if (SAFE_NETWORK_METHODS.has(normalized)) return true;
-  if (granted === true) return true;
+  if (login === true && loginRequestAllowed(policy, raw, normalized)) return true;
+  if (granted === true && login !== true) return true;
   const rules = policy.networkWriteRules || [];
   return rules.some((rule) => rule.method === normalized && rule.path === url.pathname);
 }
@@ -230,6 +266,7 @@ const HOSTED_POLICY_KEYS = new Set([
   "denied_paths",
   "deniedPaths",
   "capture",
+  "login",
 ]);
 
 function normalizeSelectorList(raw, label, maxItems = 20) {
@@ -304,6 +341,229 @@ function normalizePathList(raw, fallback) {
   return [...raw];
 }
 
+const LOGIN_POLICY_KEYS = new Set([
+  "page_paths",
+  "pagePaths",
+  "page_selectors",
+  "pageSelectors",
+  "allowed_origins",
+  "allowedOrigins",
+  "allowed_requests",
+  "allowedRequests",
+  "identity",
+]);
+
+function normalizeLoginPathList(raw, label, fallback = []) {
+  if (raw === undefined || raw === null) return [...fallback];
+  if (!Array.isArray(raw) || raw.length > 20) {
+    throw new Error(`${label} 必须是不超过 20 项的数组`);
+  }
+  return raw.map((item) => {
+    if (
+      typeof item !== "string" ||
+      !item.startsWith("/") ||
+      item.length > 2048 ||
+      item.includes("\\") ||
+      hasControlChars(item)
+    ) {
+      throw new Error(`${label} 包含无效路径`);
+    }
+    if (item !== "/*" && !item.endsWith("/*") && item.includes("*")) {
+      throw new Error(`${label} 路径只支持精确路径或 /* 前缀`);
+    }
+    return item;
+  });
+}
+
+function normalizeLoginRequests(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > 20) {
+    throw new Error("登录允许请求必须是不超过 20 项的数组");
+  }
+  return raw.map((rule) => {
+    if (
+      !rule ||
+      typeof rule !== "object" ||
+      Array.isArray(rule) ||
+      Object.keys(rule).sort().join(",") !== "method,path"
+    ) {
+      throw new Error("登录允许请求项必须包含 method 与 path");
+    }
+    if (typeof rule.method !== "string" || !/^[A-Za-z]{1,10}$/.test(rule.method)) {
+      throw new Error("登录允许请求的方法无效");
+    }
+    const method = rule.method.toUpperCase();
+    if (typeof rule.path !== "string" || !rule.path.startsWith("/") || rule.path.length > 2048) {
+      throw new Error("登录允许请求的路径无效");
+    }
+    if (hasControlChars(rule.path) || rule.path.includes("\\")) {
+      throw new Error("登录允许请求的路径无效");
+    }
+    return { method, path: rule.path };
+  });
+}
+
+function normalizeLoginIdentity(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("登录身份核验配置必须是对象");
+  }
+  const allowed = new Set([
+    "account_selector",
+    "accountSelector",
+    "account",
+    "workspace_selector",
+    "workspaceSelector",
+    "workspace",
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new Error(`登录身份核验配置包含未知字段: ${key}`);
+  }
+  const selector = (value, label) => {
+    if (
+      typeof value !== "string" ||
+      value.trim().length === 0 ||
+      value.length > 300 ||
+      hasControlChars(value)
+    ) {
+      throw new Error(`${label} 必须是有效的 CSS 选择器`);
+    }
+    return value.trim();
+  };
+  const text = (value, label, max) => {
+    if (typeof value !== "string" || value.trim().length === 0 || value.length > max) {
+      throw new Error(`${label} 无效`);
+    }
+    return value.trim();
+  };
+  const accountSelector = selector(
+    raw.account_selector ?? raw.accountSelector,
+    "account_selector",
+  );
+  const account = text(raw.account, "account", 200);
+  const workspaceSelectorRaw = raw.workspace_selector ?? raw.workspaceSelector;
+  const hasWorkspace = workspaceSelectorRaw !== undefined || raw.workspace !== undefined;
+  if (!hasWorkspace) {
+    return { account_selector: accountSelector, account, workspace_selector: null, workspace: null };
+  }
+  return {
+    account_selector: accountSelector,
+    account,
+    workspace_selector: selector(workspaceSelectorRaw, "workspace_selector"),
+    workspace: text(raw.workspace, "workspace", 200),
+  };
+}
+
+function normalizeLoginPolicy(raw, allowedOrigins) {
+  if (raw === undefined || raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("登录策略必须是对象");
+  }
+  for (const key of Object.keys(raw)) {
+    if (!LOGIN_POLICY_KEYS.has(key)) throw new Error(`登录策略包含未知字段: ${key}`);
+  }
+  const pagePaths = normalizeLoginPathList(raw.page_paths ?? raw.pagePaths, "page_paths");
+  const pageSelectors = normalizeSelectorList(
+    raw.page_selectors ?? raw.pageSelectors,
+    "page_selectors",
+  );
+  if (pagePaths.length === 0 && pageSelectors.length === 0) {
+    throw new Error("登录策略必须配置登录页路径或页面选择器");
+  }
+  const allowedRaw = normalizeOriginList(
+    raw.allowed_origins ?? raw.allowedOrigins,
+    "allowed_origins",
+  );
+  const loginOrigins = Array.from(new Set(allowedRaw.length > 0 ? allowedRaw : allowedOrigins));
+  for (const origin of loginOrigins) {
+    if (!allowedOrigins.includes(origin)) {
+      throw new Error("登录策略来源必须在站点授权来源内");
+    }
+  }
+  return {
+    page_paths: pagePaths,
+    page_selectors: pageSelectors,
+    allowed_origins: loginOrigins,
+    allowed_requests: normalizeLoginRequests(raw.allowed_requests ?? raw.allowedRequests),
+    identity: normalizeLoginIdentity(raw.identity),
+  };
+}
+
+export const LOGIN_KEYS = new Set([
+  "Enter",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "Space",
+]);
+
+export function validateLoginInput(input, viewport) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { ok: false, detail: "输入格式无效" };
+  }
+  const width = viewport?.width;
+  const height = viewport?.height;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return { ok: false, detail: "视口无效" };
+  }
+  const keys = Object.keys(input).sort();
+  const validPoint = (x, y) =>
+    Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < width && y < height;
+  if (input.kind === "click") {
+    if (keys.join(",") !== "kind,x,y" || !validPoint(input.x, input.y)) {
+      return { ok: false, detail: "点击坐标无效" };
+    }
+    return { ok: true, input: { kind: "click", x: input.x, y: input.y } };
+  }
+  if (input.kind === "scroll") {
+    if (
+      keys.join(",") !== "delta_y,kind,x,y" ||
+      !validPoint(input.x, input.y) ||
+      !Number.isInteger(input.delta_y) ||
+      Math.abs(input.delta_y) > 4000
+    ) {
+      return { ok: false, detail: "滚动输入无效" };
+    }
+    return {
+      ok: true,
+      input: { kind: "scroll", x: input.x, y: input.y, delta_y: input.delta_y },
+    };
+  }
+  if (input.kind === "key") {
+    if (keys.join(",") !== "key,kind" || typeof input.key !== "string") {
+      return { ok: false, detail: "按键输入无效" };
+    }
+    if (LOGIN_KEYS.has(input.key)) {
+      return { ok: true, input: { kind: "key", key: input.key } };
+    }
+    if (input.key.length === 1 && !hasControlChars(input.key)) {
+      return { ok: true, input: { kind: "key", key: input.key } };
+    }
+    return { ok: false, detail: "按键不受支持" };
+  }
+  if (input.kind === "text") {
+    if (keys.join(",") !== "kind,text" || typeof input.text !== "string") {
+      return { ok: false, detail: "文字输入无效" };
+    }
+    if (input.text.length === 0 || input.text.length > 256 || hasControlChars(input.text)) {
+      return { ok: false, detail: "文字输入无效" };
+    }
+    return { ok: true, input: { kind: "text", text: input.text } };
+  }
+  return { ok: false, detail: "输入类型不受支持" };
+}
+
 export function normalizeHostedPolicy(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("授权站点策略必须是对象");
@@ -333,6 +593,7 @@ export function normalizeHostedPolicy(raw) {
   const allowedOrigins = Array.from(new Set([entryOrigin, ...allowedRaw, ...dependency]));
   const deniedPaths = normalizePathList(raw.denied_paths ?? raw.deniedPaths, ["/__admin", "/api/"]);
   const capture = normalizeCapturePolicy(raw.capture);
+  const login = normalizeLoginPolicy(raw.login, allowedOrigins);
   return {
     entryUrl: entry.href,
     entryOrigin,
@@ -343,6 +604,7 @@ export function normalizeHostedPolicy(raw) {
     networkDeniedPaths: ["/__admin"],
     networkWriteRules: [],
     capture,
+    login,
     budget: { maxSteps: 1000, maxModelCalls: 0, maxDurationMs: 24 * 60 * 60 * 1000 },
   };
 }

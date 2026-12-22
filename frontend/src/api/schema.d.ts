@@ -57,6 +57,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/browser-sessions/{session_id}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Browser Login Status */
+        get: operations["get_browser_login_status_api_v1_browser_sessions__session_id__login_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-sessions/{session_id}/login/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Browser Login Control */
+        post: operations["revoke_browser_login_control_api_v1_browser_sessions__session_id__login_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/systems": {
         parameters: {
             query?: never;
@@ -686,6 +720,35 @@ export interface components {
          * @enum {string}
          */
         AttemptState: "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED";
+        /** BrowserLoginState */
+        BrowserLoginState: {
+            /** State */
+            state: string;
+            /** Generation */
+            generation: number;
+            /** Wait Expires Ms */
+            wait_expires_ms: number;
+            /** Total Deadline Ms */
+            total_deadline_ms: number;
+            /** Control Expires Ms */
+            control_expires_ms?: number | null;
+            /** Reconnect Until Ms */
+            reconnect_until_ms?: number | null;
+            /** Remaining Ms */
+            remaining_ms: number;
+            /** Can Take Over */
+            can_take_over: boolean;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** BrowserLoginStatus */
+        BrowserLoginStatus: {
+            /** Session Id */
+            session_id: string;
+            /** Login Supported */
+            login_supported: boolean;
+            login?: components["schemas"]["BrowserLoginState"] | null;
+        };
         /**
          * BrowserSessionRef
          * @description Temporary session reference bound to one task and execution epoch.
@@ -703,6 +766,12 @@ export interface components {
             lease_until_ms: number;
             /** Created Ms */
             created_ms: number;
+            /**
+             * Login Supported
+             * @default false
+             */
+            login_supported: boolean;
+            login?: components["schemas"]["BrowserLoginState"] | null;
         };
         /** BrowserTarget */
         BrowserTarget: {
@@ -1575,6 +1644,11 @@ export interface components {
             policy_version: string;
             decision: components["schemas"]["GateConclusion"];
         };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
         /** HealthCheck */
         HealthCheck: {
             /** Ok */
@@ -2250,6 +2324,19 @@ export interface components {
             content: components["schemas"]["ChecklistDraftContent"] | components["schemas"]["DiscoveryDraftContent"];
             source?: components["schemas"]["VersionSource"] | null;
         };
+        /** ValidationError */
+        ValidationError: {
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+            /** Input */
+            input?: unknown;
+            /** Context */
+            ctx?: Record<string, never>;
+        };
         /** ValueCheck */
         ValueCheck: {
             /** Id */
@@ -2442,6 +2529,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_browser_login_status_api_v1_browser_sessions__session_id__login_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserLoginStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_browser_login_control_api_v1_browser_sessions__session_id__login_revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserLoginStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

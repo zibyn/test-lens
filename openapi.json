@@ -164,6 +164,90 @@
         }
       }
     },
+    "/api/v1/browser-sessions/{session_id}/login": {
+      "get": {
+        "tags": [
+          "browser-stream"
+        ],
+        "summary": "Get Browser Login Status",
+        "operationId": "get_browser_login_status_api_v1_browser_sessions__session_id__login_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserLoginStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/browser-sessions/{session_id}/login/revoke": {
+      "post": {
+        "tags": [
+          "browser-stream"
+        ],
+        "summary": "Revoke Browser Login Control",
+        "operationId": "revoke_browser_login_control_api_v1_browser_sessions__session_id__login_revoke_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserLoginStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/systems": {
       "get": {
         "tags": [
@@ -2812,6 +2896,107 @@
         ],
         "title": "AttemptState"
       },
+      "BrowserLoginState": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "generation": {
+            "type": "integer",
+            "title": "Generation"
+          },
+          "wait_expires_ms": {
+            "type": "integer",
+            "title": "Wait Expires Ms"
+          },
+          "total_deadline_ms": {
+            "type": "integer",
+            "title": "Total Deadline Ms"
+          },
+          "control_expires_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Expires Ms"
+          },
+          "reconnect_until_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconnect Until Ms"
+          },
+          "remaining_ms": {
+            "type": "integer",
+            "title": "Remaining Ms"
+          },
+          "can_take_over": {
+            "type": "boolean",
+            "title": "Can Take Over"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "generation",
+          "wait_expires_ms",
+          "total_deadline_ms",
+          "remaining_ms",
+          "can_take_over"
+        ],
+        "title": "BrowserLoginState"
+      },
+      "BrowserLoginStatus": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "login_supported": {
+            "type": "boolean",
+            "title": "Login Supported"
+          },
+          "login": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserLoginState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "login_supported"
+        ],
+        "title": "BrowserLoginStatus"
+      },
       "BrowserSessionRef": {
         "properties": {
           "session_id": {
@@ -2837,6 +3022,21 @@
           "created_ms": {
             "type": "integer",
             "title": "Created Ms"
+          },
+          "login_supported": {
+            "type": "boolean",
+            "title": "Login Supported",
+            "default": false
+          },
+          "login": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserLoginState"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -5399,6 +5599,19 @@
         ],
         "title": "GateDecision"
       },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
       "HealthCheck": {
         "properties": {
           "ok": {
@@ -7764,6 +7977,46 @@
           "content"
         ],
         "title": "UpdateSuiteDraft"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
       },
       "ValueCheck": {
         "properties": {
