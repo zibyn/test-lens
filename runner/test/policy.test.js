@@ -367,6 +367,23 @@ test("托管站点策略的重置与清理钩子必须成对、使用 http/https
   });
   assert.equal(valid.resetUrl, `${origin}/reset`);
   assert.equal(valid.cleanupUrl, `${origin}/cleanup`);
+  const siteHooks = normalizeHostedPolicy({
+    ...base,
+    allowed_origins: [origin, "https://app.lens.test"],
+    reset_url: "https://app.lens.test/reset",
+    cleanup_url: "https://app.lens.test/cleanup",
+  });
+  assert.equal(siteHooks.resetUrl, "https://app.lens.test/reset");
+  assert.throws(
+    () =>
+      normalizeHostedPolicy({
+        ...base,
+        dependency_origins: ["https://static.lens.test"],
+        reset_url: "https://static.lens.test/reset",
+        cleanup_url: "https://static.lens.test/cleanup",
+      }),
+    { message: /重置|清理|钩子/ },
+  );
   const none = normalizeHostedPolicy(base);
   assert.equal(none.resetUrl, null);
   assert.equal(none.cleanupUrl, null);

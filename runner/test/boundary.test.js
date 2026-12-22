@@ -1054,3 +1054,277 @@ test("hosted_controls_snapshot_and_actions", async (t) => {
   assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
   assert.equal(stopped.json.cleanup.temp_removed, true);
 });
+
+test("hosted_failed_fill_and_select_redact_input_values", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const service = await startExecutor(t);
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-failed-redaction",
+    epoch: 1,
+    policy: hostedPolicy(site.origin),
+    deadline_ms: Date.now() + 30_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const act = (action) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+
+  let res = await act({ type: "open", path: "/form" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act({ type: "fill", target: { label: "重复输入" }, value: "FAILED-FILL-SECRET" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, false, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.code, "TARGET_AMBIGUOUS");
+  assert.equal(JSON.stringify(res.json).includes("FAILED-FILL-SECRET"), false);
+  let operation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "fill");
+  assert.equal(operation.value, "[redacted]");
+
+  res = await act({ type: "open", path: "/controls" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act({
+    type: "select",
+    target: { label: "重复选择" },
+    value: "FAILED-SELECT-VALUE",
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, false, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.code, "TARGET_AMBIGUOUS");
+  assert.equal(JSON.stringify(res.json).includes("FAILED-SELECT-VALUE"), false);
+  operation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "select");
+  assert.equal(operation.value, "[redacted]");
+
+  res = await act({
+    type: "select",
+    target: { label: "重复选择" },
+    label: "FAILED-SELECT-LABEL",
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, false, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.code, "TARGET_AMBIGUOUS");
+  assert.equal(JSON.stringify(res.json).includes("FAILED-SELECT-LABEL"), false);
+  operation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "select");
+  assert.equal(operation.label, "[redacted]");
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${session.session_id}/stop`,
+    { task_id: session.task_id, epoch: session.epoch },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
+});
+
+test("hosted_wait_target_timeout_and_delayed_nth", async (t) => {
+  const origin = await listen(t, (req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>等待测试页</title></head>
+      <body>
+        <label for="dup-a">重复输入</label>
+        <input id="dup-a" name="dup">
+        <label for="dup-b">重复输入</label>
+        <input id="dup-b" name="dup" style="display:none">
+        <script>
+          setTimeout(() => { document.getElementById("dup-b").style.display = "block"; }, 1200);
+        </script>
+      </body></html>`);
+  });
+  const service = await startExecutor(t);
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-wait-timeout",
+    epoch: 1,
+    policy: hostedPolicy(origin),
+    deadline_ms: Date.now() + 30_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const act = (action) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+
+  let res = await act({ type: "open", path: "/" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+
+  res = await act({
+    type: "wait",
+    target: { role: "textbox", name: "重复输入", nth: 1 },
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+
+  res = await act({
+    type: "wait",
+    target: { role: "button", name: "永不出现的按钮" },
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.result.ok, false, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.code, "WAIT_TIMEOUT");
+  assert.equal(res.json.result.stop_reason, "EXECUTION_ERROR");
+  const operation = [...res.json.operations]
+    .reverse()
+    .find((entry) => entry.kind === "action" && entry.action === "wait");
+  assert.equal(operation.code, "WAIT_TIMEOUT");
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${session.session_id}/stop`,
+    { task_id: session.task_id, epoch: session.epoch },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
+});
+
+test("hosted_snapshot_mixed_target_duplicates_emit_usable_nth", async (t) => {
+  const origin = await listen(t, (req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>混合重复控件</title></head>
+      <body>
+        <button type="button" data-testid="save-1"
+          onclick="document.getElementById('clicked').textContent='save-1'">保存</button>
+        <button type="button"
+          onclick="document.getElementById('clicked').textContent='plain'">保存</button>
+        <p id="clicked" data-testid="clicked">none</p>
+        <label for="pwd-1">密码</label>
+        <input id="pwd-1" data-testid="pwd-1" oninput="updateInputs()">
+        <label for="pwd-2">密码</label>
+        <input id="pwd-2" oninput="updateInputs()">
+        <p id="pwd-state" data-testid="pwd-state"></p>
+        <label for="city-1">城市</label>
+        <select id="city-1" data-testid="city-1" onchange="updateCity()">
+          <option value="a">甲</option>
+        </select>
+        <label for="city-2">城市</label>
+        <select id="city-2" onchange="updateCity()">
+          <option value="b">乙</option>
+        </select>
+        <p id="city-state" data-testid="city-state"></p>
+        <div role="textbox" aria-label="自定义输入" contenteditable="true"></div>
+        <div contenteditable="true" aria-label="富文本编辑"></div>
+        <script>
+          function updateInputs() {
+            document.getElementById("pwd-state").textContent =
+              document.getElementById("pwd-1").value + "|" + document.getElementById("pwd-2").value;
+          }
+          function updateCity() {
+            document.getElementById("city-state").textContent =
+              document.getElementById("city-1").value + "|" + document.getElementById("city-2").value;
+          }
+        </script>
+      </body></html>`);
+  });
+  const service = await startExecutor(t);
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-mixed-duplicates",
+    epoch: 1,
+    policy: hostedPolicy(origin),
+    deadline_ms: Date.now() + 30_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const act = (action) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+  const observe = () =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/observe`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+    });
+
+  let res = await act({ type: "open", path: "/" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await observe();
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  const snapshot = res.json.result;
+  assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
+  const elements = snapshot.elements;
+
+  const saveButtons = elements.filter((item) => item.label === "保存");
+  assert.equal(saveButtons.length, 2);
+  const saveTestid = saveButtons.find((item) => item.target.testid === "save-1");
+  assert.ok(saveTestid, "快照缺少带测试标识的保存按钮");
+  const plainSave = saveButtons.find((item) => !item.target.testid);
+  assert.ok(plainSave, "快照缺少无测试标识的保存按钮");
+  assert.equal(plainSave.target.role, "button");
+  assert.equal(plainSave.target.name, "保存");
+  assert.equal(plainSave.target.nth, 1);
+
+  res = await act({ type: "click", target: plainSave.target });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  let read = await act({ type: "read", target: { testid: "clicked" } });
+  assert.equal(read.json.result.text, "plain");
+  res = await act({ type: "click", target: saveTestid.target });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  read = await act({ type: "read", target: { testid: "clicked" } });
+  assert.equal(read.json.result.text, "save-1");
+
+  const pwdInputs = elements.filter((item) => item.label === "密码");
+  assert.equal(pwdInputs.length, 2);
+  const pwdTestid = pwdInputs.find((item) => item.target.testid === "pwd-1");
+  assert.ok(pwdTestid, "快照缺少带测试标识的密码输入框");
+  const plainPwd = pwdInputs.find((item) => !item.target.testid);
+  assert.ok(plainPwd, "快照缺少无测试标识的密码输入框");
+  assert.deepEqual(plainPwd.target, { role: "textbox", name: "密码", nth: 1 });
+  res = await act({ type: "fill", target: plainPwd.target, value: "第二个" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  read = await act({ type: "read", target: { testid: "pwd-state" } });
+  assert.equal(read.json.result.text, "|第二个");
+  res = await act({ type: "fill", target: pwdTestid.target, value: "第一个" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  read = await act({ type: "read", target: { testid: "pwd-state" } });
+  assert.equal(read.json.result.text, "第一个|第二个");
+
+  const citySelects = elements.filter((item) => item.label === "城市");
+  assert.equal(citySelects.length, 2);
+  const cityTestid = citySelects.find((item) => item.target.testid === "city-1");
+  assert.ok(cityTestid, "快照缺少带测试标识的城市下拉框");
+  const plainCity = citySelects.find((item) => !item.target.testid);
+  assert.ok(plainCity, "快照缺少无测试标识的城市下拉框");
+  assert.deepEqual(plainCity.target, { label: "城市", nth: 1 });
+  res = await act({ type: "select", target: plainCity.target, label: "乙" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  read = await act({ type: "read", target: { testid: "city-state" } });
+  assert.equal(read.json.result.text, "a|b");
+
+  const customInput = elements.find(
+    (item) => item.target?.role === "textbox" && item.target?.name === "自定义输入",
+  );
+  assert.ok(customInput, "快照缺少 role=textbox 控件");
+  const richText = elements.find((item) => item.label === "富文本编辑");
+  assert.ok(richText, "快照缺少 contenteditable 控件");
+  assert.equal(richText.target.label, "富文本编辑");
+  res = await act({ type: "fill", target: customInput.target, value: "自定义内容" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  read = await act({ type: "read", target: { label: "自定义输入" } });
+  assert.equal(read.json.result.text, "自定义内容");
+  res = await act({ type: "fill", target: richText.target, value: "富文本内容" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  read = await act({ type: "read", target: { label: "富文本编辑" } });
+  assert.equal(read.json.result.text, "富文本内容");
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${session.session_id}/stop`,
+    { task_id: session.task_id, epoch: session.epoch },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
+});
