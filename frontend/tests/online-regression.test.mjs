@@ -596,6 +596,41 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
   }, '最新编辑未保存')
   await orderPage.getByText(/草稿已保存/).waitFor()
   await orderPage.close()
+
+  await t.test('首次保存进行中放弃草稿会删除已创建的服务端草稿', async () => {
+    const racePage = await openPage()
+    const gate = Promise.withResolvers()
+    let postStarted = false
+    const postKeys = []
+    await racePage.route(/\/api\/v1\/suite-drafts$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      postStarted = true
+      postKeys.push(route.request().headers()['idempotency-key'])
+      await gate.promise
+      await route.continue()
+    })
+    await racePage.goto(`${root}suites`)
+    await racePage.getByLabel('测试集 ID').fill('abandon-race')
+    await racePage.getByLabel('清单名称', { exact: true }).fill('放弃中的草稿')
+    await waitUntil(() => postStarted, '首次草稿保存请求未发出')
+    await racePage.getByRole('button', { name: '放弃草稿' }).click()
+    await racePage.getByRole('button', { name: '确认放弃' }).click()
+    const postDone = racePage.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().endsWith('/api/v1/suite-drafts'),
+    )
+    gate.resolve()
+    assert.equal((await postDone).status(), 201)
+    await racePage.waitForFunction(() => document.querySelector('#suite-id')?.value === '')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    assert.equal(postKeys.length, 1)
+    const leftover = (await api.request('GET', '/api/v1/suite-drafts')).data.items.filter(
+      (item) => item.target_suite_id === 'abandon-race',
+    )
+    assert.deepEqual(leftover, [])
+    await racePage.close()
+  })
 })
 
 test('默认编辑器固定预览基准版本，外部发布后提交冲突并保留输入', async (t) => {

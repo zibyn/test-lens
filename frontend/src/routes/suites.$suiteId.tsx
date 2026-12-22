@@ -5,7 +5,6 @@ import {
   Fragment,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
@@ -48,8 +47,12 @@ import {
   type ChecklistTemplateState,
 } from '@/lib/checklist-template'
 import { DraftSaveError, useServerDraft } from '@/lib/discovery-draft'
-import { newIdempotencyKey } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
+import {
+  usePendingPublish,
+  type DraftPublishSubmission,
+  type PendingPublish,
+} from '@/lib/pending-publish'
 import { cn } from '@/lib/utils'
 
 type SuiteDefinition = components['schemas']['SuiteDefinition']
@@ -511,14 +514,8 @@ function SuiteVersionEditorCard({
   const [publishedVersion, setPublishedVersion] = useState<number | null>(null)
   const [discardOpen, setDiscardOpen] = useState(false)
   const [preparingPublish, setPreparingPublish] = useState(false)
-  const pendingPublishRef = useRef<{ fingerprint: string; key: string } | null>(null)
-  const pendingDraftPublishRef = useRef<{
-    fingerprint: string
-    draftId: string
-    expectedRevision: number
-    expectedVersion: number
-    key: string
-  } | null>(null)
+  const pendingVersionPublish = usePendingPublish<PendingPublish>()
+  const pendingDraftPublish = usePendingPublish<DraftPublishSubmission>()
   const templateValidation = useMemo(() => validateChecklist(templateState), [templateState])
   const serverDraft = useServerDraft<ChecklistTemplateState>(
     'checklist',
@@ -553,7 +550,7 @@ function SuiteVersionEditorCard({
         }),
       ),
     onSuccess: async (ref) => {
-      pendingPublishRef.current = null
+      pendingVersionPublish.clear()
       setFormError(null)
       setSpecError(null)
       setPublishedVersion(ref.version)
@@ -592,7 +589,7 @@ function SuiteVersionEditorCard({
         }),
       ),
     onSuccess: async (ref) => {
-      pendingDraftPublishRef.current = null
+      pendingDraftPublish.clear()
       setFormError(null)
       setSpecError(null)
       setShowTemplateErrors(false)
@@ -603,13 +600,13 @@ function SuiteVersionEditorCard({
     },
     onError: async (error) => {
       if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
-        pendingDraftPublishRef.current = null
+        pendingDraftPublish.clear()
         serverDraft.markConflict()
         setFormError('草稿已被更新，本次未发布。请重新核对并保留当前输入。')
         return
       }
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
-        pendingDraftPublishRef.current = null
+        pendingDraftPublish.clear()
         setFormError(CONFLICT_MESSAGE)
         await queryClient.invalidateQueries({ queryKey: ['suites', suiteId] })
         return
@@ -635,12 +632,10 @@ function SuiteVersionEditorCard({
       expectedVersion: base.expectedVersion,
       spec,
     })
-    const pending = pendingPublishRef.current
-    const submission =
-      pending !== null && pending.fingerprint === fingerprint
-        ? pending
-        : { fingerprint, key: newIdempotencyKey() }
-    pendingPublishRef.current = submission
+    const submission = pendingVersionPublish.resolve(fingerprint, (key) => ({
+      fingerprint,
+      key,
+    }))
     saveVersion.mutate({
       spec,
       expectedVersion: base.expectedVersion,
@@ -670,18 +665,13 @@ function SuiteVersionEditorCard({
         revision: saved.revision,
         baseVersion: saved.baseVersion,
       })
-      const pending = pendingDraftPublishRef.current
-      const submission =
-        pending !== null && pending.fingerprint === fingerprint
-          ? pending
-          : {
-              fingerprint,
-              draftId: saved.draftId,
-              expectedRevision: saved.revision,
-              expectedVersion: saved.baseVersion,
-              key: newIdempotencyKey(),
-            }
-      pendingDraftPublishRef.current = submission
+      const submission = pendingDraftPublish.resolve(fingerprint, (key) => ({
+        fingerprint,
+        draftId: saved.draftId,
+        expectedRevision: saved.revision,
+        expectedVersion: saved.baseVersion,
+        key,
+      }))
       publishDraft.mutate({
         draftId: submission.draftId,
         expectedRevision: submission.expectedRevision,

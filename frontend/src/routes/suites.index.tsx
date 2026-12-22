@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { ChecklistTemplateEditor, DraftSaveStatus } from '@/components/checklist-template'
@@ -45,8 +45,13 @@ import {
   useServerDraft,
   type ServerSuiteDraft,
 } from '@/lib/discovery-draft'
-import { ID_PATTERN, newIdempotencyKey } from '@/lib/exploration'
+import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
+import {
+  usePendingPublish,
+  type DraftPublishSubmission,
+  type PendingPublish,
+} from '@/lib/pending-publish'
 
 type SuiteDefinition = components['schemas']['SuiteDefinition']
 type ChecklistSuiteDraft = components['schemas']['ChecklistSuiteDraft']
@@ -105,7 +110,7 @@ function SuitesPage({
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [published, setPublished] = useState<{ suiteId: string; version: number } | null>(null)
-  const pendingPublishRef = useRef<{ fingerprint: string; key: string } | null>(null)
+  const pendingVersionPublish = usePendingPublish<PendingPublish>()
 
   const templateValidation = useMemo(
     () => validateChecklist(templateState),
@@ -113,13 +118,7 @@ function SuitesPage({
   )
   const [discardOpen, setDiscardOpen] = useState(false)
   const [preparingPublish, setPreparingPublish] = useState(false)
-  const pendingDraftPublishRef = useRef<{
-    fingerprint: string
-    draftId: string
-    expectedRevision: number
-    expectedVersion: number
-    key: string
-  } | null>(null)
+  const pendingDraftPublish = usePendingPublish<DraftPublishSubmission>()
   const serverDraft = useServerDraft<ChecklistTemplateState>(
     'checklist',
     {
@@ -166,7 +165,7 @@ function SuitesPage({
         }),
       ),
     onSuccess: async (ref) => {
-      pendingDraftPublishRef.current = null
+      pendingDraftPublish.clear()
       setFormError(null)
       setFieldErrors({})
       setShowTemplateErrors(false)
@@ -177,13 +176,13 @@ function SuitesPage({
     },
     onError: (error) => {
       if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
-        pendingDraftPublishRef.current = null
+        pendingDraftPublish.clear()
         serverDraft.markConflict()
         setFormError('草稿已被更新，本次未发布。请重新核对并保留当前输入。')
         return
       }
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
-        pendingDraftPublishRef.current = null
+        pendingDraftPublish.clear()
         setFormError(CONFLICT_MESSAGE)
         return
       }
@@ -213,7 +212,7 @@ function SuitesPage({
         }),
       ),
     onSuccess: async (ref) => {
-      pendingPublishRef.current = null
+      pendingVersionPublish.clear()
       setFormError(null)
       setFieldErrors({})
       setPublished({ suiteId: ref.id, version: ref.version })
@@ -236,12 +235,10 @@ function SuitesPage({
 
   function submit(suiteId: string, spec: SuiteDefinition) {
     const fingerprint = JSON.stringify({ suiteId, expectedVersion: 0, spec })
-    const pending = pendingPublishRef.current
-    const submission =
-      pending !== null && pending.fingerprint === fingerprint
-        ? pending
-        : { fingerprint, key: newIdempotencyKey() }
-    pendingPublishRef.current = submission
+    const submission = pendingVersionPublish.resolve(fingerprint, (key) => ({
+      fingerprint,
+      key,
+    }))
     saveVersion.mutate({
       suiteId,
       expectedVersion: 0,
@@ -262,18 +259,13 @@ function SuitesPage({
         revision: saved.revision,
         baseVersion: saved.baseVersion,
       })
-      const pending = pendingDraftPublishRef.current
-      const submission =
-        pending !== null && pending.fingerprint === fingerprint
-          ? pending
-          : {
-              fingerprint,
-              draftId: saved.draftId,
-              expectedRevision: saved.revision,
-              expectedVersion: saved.baseVersion,
-              key: newIdempotencyKey(),
-            }
-      pendingDraftPublishRef.current = submission
+      const submission = pendingDraftPublish.resolve(fingerprint, (key) => ({
+        fingerprint,
+        draftId: saved.draftId,
+        expectedRevision: saved.revision,
+        expectedVersion: saved.baseVersion,
+        key,
+      }))
       publishDraft.mutate({
         draftId: submission.draftId,
         expectedRevision: submission.expectedRevision,

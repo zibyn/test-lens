@@ -229,7 +229,6 @@ export function useServerDraft<C>(
           }
           try {
             const saved = await writeDraft(current)
-            if (mutedRef.current) break
             draftIdRef.current = saved.id
             setDraftId(saved.id)
             revisionRef.current = saved.revision
@@ -239,6 +238,7 @@ export function useServerDraft<C>(
             savedFingerprintRef.current = currentFingerprint
             setSavedFingerprint(currentFingerprint)
             setSaveError(null)
+            if (mutedRef.current) break
           } catch (error) {
             if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
               setConflict(true)
@@ -338,25 +338,33 @@ export function useServerDraft<C>(
       clearTimeout(timerRef.current)
       timerRef.current = null
     }
-    const id = draftIdRef.current
-    if (id !== null) {
-      const result = await api.DELETE('/api/v1/suite-drafts/{draft_id}', {
-        params: { path: { draft_id: id } },
-      })
-      if (!result.response.ok) {
-        const body = result.error as components['schemas']['Error'] | undefined
-        if (body && typeof body.code === 'string') {
-          throw new ApiError(result.response.status, body)
-        }
-        throw new ApiError(result.response.status, {
-          code: 'HTTP_ERROR',
-          message: `请求失败 (${result.response.status})`,
-          field: null,
-          retryable: false,
-        })
-      }
-    }
     mutedRef.current = true
+    try {
+      if (promiseRef.current !== null) {
+        await promiseRef.current
+      }
+      const id = draftIdRef.current
+      if (id !== null) {
+        const result = await api.DELETE('/api/v1/suite-drafts/{draft_id}', {
+          params: { path: { draft_id: id } },
+        })
+        if (!result.response.ok) {
+          const body = result.error as components['schemas']['Error'] | undefined
+          if (body && typeof body.code === 'string') {
+            throw new ApiError(result.response.status, body)
+          }
+          throw new ApiError(result.response.status, {
+            code: 'HTTP_ERROR',
+            message: `请求失败 (${result.response.status})`,
+            field: null,
+            retryable: false,
+          })
+        }
+      }
+    } catch (error) {
+      mutedRef.current = false
+      throw error
+    }
     draftIdRef.current = null
     revisionRef.current = null
     savedAtRef.current = null

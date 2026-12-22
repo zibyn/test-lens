@@ -50,7 +50,6 @@ import {
 import {
   FACT_ID_PATTERN,
   ID_PATTERN,
-  newIdempotencyKey,
   type Exploration,
   type ExplorationReview,
   type FactType,
@@ -58,6 +57,10 @@ import {
   type SuiteDefinition,
 } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
+import {
+  usePendingPublish,
+  type DraftPublishSubmission,
+} from '@/lib/pending-publish'
 
 type SuiteVersionRef = components['schemas']['SuiteVersionRef']
 
@@ -211,13 +214,7 @@ function DiscoveryDraftFormContent({
   const [formError, setFormError] = useState<string | null>(null)
   const [versionConflict, setVersionConflict] = useState(false)
   const [published, setPublished] = useState<{ id: string; version: number } | null>(null)
-  const pendingPublishRef = useRef<{
-    fingerprint: string
-    draftId: string
-    expectedRevision: number
-    expectedVersion: number
-    key: string
-  } | null>(null)
+  const pendingDraftPublish = usePendingPublish<DraftPublishSubmission>()
   const serverDraft = useServerDraft<DiscoveryDraft>(
     'discovery',
     {
@@ -334,7 +331,7 @@ function DiscoveryDraftFormContent({
       await serverDraft.discard()
       setFieldErrors({})
       setFormError(null)
-      pendingPublishRef.current = null
+      pendingDraftPublish.clear()
       onUnsavedChange(false)
       onDiscarded(draftId)
     } catch (error) {
@@ -376,7 +373,7 @@ function DiscoveryDraftFormContent({
         }),
       ),
     onSuccess: async (ref) => {
-      pendingPublishRef.current = null
+      pendingDraftPublish.clear()
       onUnsavedChange(false)
       setPublished(ref)
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
@@ -386,13 +383,13 @@ function DiscoveryDraftFormContent({
     },
     onError: (error) => {
       if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
-        pendingPublishRef.current = null
+        pendingDraftPublish.clear()
         serverDraft.markConflict()
         setFormError('任务草稿已被更新，本次未创建版本。请重新核对并保留当前输入。')
         return
       }
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
-        pendingPublishRef.current = null
+        pendingDraftPublish.clear()
         setFormError(null)
         setVersionConflict(true)
         void queryClient.invalidateQueries({ queryKey: ['suites', draft.suiteId.trim()] })
@@ -617,18 +614,13 @@ function DiscoveryDraftFormContent({
         revision: saved.revision,
         baseVersion: saved.baseVersion,
       })
-      const pending = pendingPublishRef.current
-      const submission =
-        pending !== null && pending.fingerprint === fingerprint
-          ? pending
-          : {
-              fingerprint,
-              draftId: saved.draftId,
-              expectedRevision: saved.revision,
-              expectedVersion: saved.baseVersion,
-              key: newIdempotencyKey(),
-            }
-      pendingPublishRef.current = submission
+      const submission = pendingDraftPublish.resolve(fingerprint, (key) => ({
+        fingerprint,
+        draftId: saved.draftId,
+        expectedRevision: saved.revision,
+        expectedVersion: saved.baseVersion,
+        key,
+      }))
       publishVersion.mutate({
         draftId: submission.draftId,
         expectedRevision: submission.expectedRevision,
