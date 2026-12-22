@@ -4282,6 +4282,11 @@
             ],
             "title": "Side"
           },
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
           "case_id": {
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
@@ -4378,6 +4383,7 @@
         "type": "object",
         "required": [
           "side",
+          "run_id",
           "case_id",
           "row_id",
           "rep",

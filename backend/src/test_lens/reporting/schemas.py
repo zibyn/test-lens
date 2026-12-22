@@ -29,6 +29,7 @@ class Delta(StrictModel):
 
 class RuleEvidence(StrictModel):
     side: Literal["baseline", "candidate"]
+    run_id: IdStr
     case_id: IdStr
     row_id: IdStr
     rep: int = Field(ge=1)

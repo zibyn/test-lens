@@ -482,7 +482,12 @@ async def create_comparison(run_id: str, payload: CompareRequest) -> CompareResu
             raise ApiError(422, "BASIS_MISMATCH", "基线试验数据不完整", "basis_run_id")
         try:
             changes = compare_items(current_items, basis_items)
-            rule_evidence = build_rule_evidence(current_items, basis_items)
+            rule_evidence = build_rule_evidence(
+                current_items,
+                basis_items,
+                current_run_id=run.id,
+                baseline_run_id=basis.id,
+            )
         except CompileError as exc:
             raise ApiError(422, exc.code, exc.message, exc.field) from exc
         partial_scope = run.selection_kind != "all" or basis.selection_kind != "all"

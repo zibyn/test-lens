@@ -1248,6 +1248,8 @@ export interface components {
              * @enum {string}
              */
             side: "baseline" | "candidate";
+            /** Run Id */
+            run_id: string;
             /** Case Id */
             case_id: string;
             /** Row Id */

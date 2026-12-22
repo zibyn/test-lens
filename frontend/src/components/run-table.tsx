@@ -10,6 +10,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { runOutcomeNextStep } from '@/components/run-outcome'
 import { formatMs } from '@/lib/format'
 import { decisionMeta, isActive, runStateMeta, selectionLabel, sourceLabel } from '@/lib/run-status'
 
@@ -23,15 +24,22 @@ export function RunConclusion({ run }: { run: RunListItem }) {
 
   const partialPass = outcome.decision === 'CLEAR' && run.selection.kind !== 'all'
   return (
-    <div className="flex flex-col items-start gap-1">
+    <div className="flex max-w-48 flex-col items-start gap-1 whitespace-normal">
       <div className="flex items-center gap-2 text-xs tabular-nums">
         <StatusBadge meta={decisionMeta} code={outcome.decision} />
         {outcome.failed > 0
           ? `${outcome.failed}/${expected} 失败`
           : `${outcome.passed}/${expected} 通过`}
       </div>
-      {outcome.unknown > 0 && <span className="text-xs text-warning">{outcome.unknown} 次未知</span>}
-      {partialPass && <span className="text-xs text-warning">仍需全量回归</span>}
+      {outcome.failed > 0 && (
+        <span className="text-xs text-destructive">已确认违规 {outcome.failed} 次</span>
+      )}
+      {outcome.unknown > 0 && (
+        <span className="text-xs text-warning">未核实项 {outcome.unknown} 次</span>
+      )}
+      <span className={partialPass ? 'text-xs text-warning' : 'text-xs text-muted-foreground'}>
+        下一步：{runOutcomeNextStep(run, outcome)}
+      </span>
     </div>
   )
 }

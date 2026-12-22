@@ -188,10 +188,16 @@ def mismatch_message(mismatches: Sequence[dict[str, Any]]) -> str:
 def build_rule_evidence(
     current_items: Sequence[dict[str, Any]],
     baseline_items: Sequence[dict[str, Any]],
+    *,
+    current_run_id: str,
+    baseline_run_id: str,
 ) -> list[dict[str, Any]]:
-    """Index failed and missing checks with trial and source references."""
+    """Index failed and missing checks with run, trial and source references."""
     evidence: list[dict[str, Any]] = []
-    for side, items in (("baseline", baseline_items), ("candidate", current_items)):
+    for side, run_id, items in (
+        ("baseline", baseline_run_id, baseline_items),
+        ("candidate", current_run_id, current_items),
+    ):
         ordered = sorted(
             items,
             key=lambda item: (
@@ -219,6 +225,7 @@ def build_rule_evidence(
                 evidence.append(
                     {
                         "side": side,
+                        "run_id": run_id,
                         "case_id": item["case_id"],
                         "row_id": item["row_id"],
                         "rep": item["rep"],
@@ -241,6 +248,7 @@ def build_rule_evidence(
                 evidence.append(
                     {
                         "side": side,
+                        "run_id": run_id,
                         "case_id": item["case_id"],
                         "row_id": item["row_id"],
                         "rep": item["rep"],
