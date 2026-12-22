@@ -55,11 +55,16 @@ class SandboxAdapter(EnvironmentAdapter):
 
     def capabilities(self) -> AdapterCapabilities:
         return AdapterCapabilities(
-            operations=registry.uses(),
+            operations=frozenset({"build.field@1", "text.inspect@1"}),
             allowed_connections=("sandbox",),
         )
 
     def create_environment(
-        self, build: dict[str, Any], config: dict[str, Any]
+        self,
+        build: dict[str, Any],
+        config: dict[str, Any],
+        target: dict[str, Any] | None = None,
     ) -> SandboxEnvironment:
+        if target is not None:
+            raise ValueError("sandbox 环境不接受目标配置")
         return SandboxEnvironment(build, config)

@@ -665,6 +665,568 @@
         }
       }
     },
+    "/api/v1/suite-drafts": {
+      "post": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "Create Suite Draft",
+        "operationId": "create_suite_draft_api_v1_suite_drafts_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ChecklistDraftCreate"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DiscoveryDraftCreate"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "checklist": "#/components/schemas/ChecklistDraftCreate",
+                    "discovery": "#/components/schemas/DiscoveryDraftCreate"
+                  }
+                },
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ChecklistSuiteDraft"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DiscoverySuiteDraft"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "kind",
+                    "mapping": {
+                      "checklist": "#/components/schemas/ChecklistSuiteDraft",
+                      "discovery": "#/components/schemas/DiscoverySuiteDraft"
+                    }
+                  },
+                  "title": "Response Create Suite Draft Api V1 Suite Drafts Post"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "List Suite Drafts",
+        "operationId": "list_suite_drafts_api_v1_suite_drafts_get",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DraftKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "source_exploration_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Exploration Id"
+            }
+          },
+          {
+            "name": "target_suite_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Suite Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuiteDraftList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/suite-drafts/{draft_id}": {
+      "get": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "Get Suite Draft",
+        "operationId": "get_suite_draft_api_v1_suite_drafts__draft_id__get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ChecklistSuiteDraft"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DiscoverySuiteDraft"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "kind",
+                    "mapping": {
+                      "checklist": "#/components/schemas/ChecklistSuiteDraft",
+                      "discovery": "#/components/schemas/DiscoverySuiteDraft"
+                    }
+                  },
+                  "title": "Response Get Suite Draft Api V1 Suite Drafts  Draft Id  Get"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "Update Suite Draft",
+        "operationId": "update_suite_draft_api_v1_suite_drafts__draft_id__put",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSuiteDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ChecklistSuiteDraft"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DiscoverySuiteDraft"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "kind",
+                    "mapping": {
+                      "checklist": "#/components/schemas/ChecklistSuiteDraft",
+                      "discovery": "#/components/schemas/DiscoverySuiteDraft"
+                    }
+                  },
+                  "title": "Response Update Suite Draft Api V1 Suite Drafts  Draft Id  Put"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "Abandon Suite Draft",
+        "operationId": "abandon_suite_draft_api_v1_suite_drafts__draft_id__delete",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/suite-drafts/{draft_id}/publish": {
+      "post": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "Publish Suite Draft",
+        "operationId": "publish_suite_draft_api_v1_suite_drafts__draft_id__publish_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishSuiteDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuiteVersionRef"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exploration-requests": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Create Exploration Request",
+        "operationId": "create_exploration_request_api_v1_exploration_requests_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveExplorationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "List Exploration Requests",
+        "operationId": "list_exploration_requests_api_v1_exploration_requests_get",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequestList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exploration-requests/{request_id}": {
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Get Exploration Request",
+        "operationId": "get_exploration_request_api_v1_exploration_requests__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/explorations": {
       "post": {
         "tags": [
@@ -1556,6 +2118,252 @@
           }
         }
       }
+    },
+    "/api/v1/findings": {
+      "post": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Create Finding",
+        "operationId": "create_finding_api_v1_findings_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "List Findings",
+        "operationId": "list_findings_api_v1_findings_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/findings/{finding_id}": {
+      "get": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Get Finding",
+        "operationId": "get_finding_api_v1_findings__finding_id__get",
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Finding Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/findings/{finding_id}/retests": {
+      "post": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Associate Retest",
+        "operationId": "associate_retest_api_v1_findings__finding_id__retests_post",
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Finding Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingRetestCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingRetest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1939,6 +2747,179 @@
         ],
         "title": "CheckResult"
       },
+      "ChecklistDraftContent": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Name",
+            "default": ""
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Goal",
+            "default": ""
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/ChecklistSampleDraft"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Samples"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ChecklistDraftContent"
+      },
+      "ChecklistDraftCreate": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "checklist",
+            "title": "Kind"
+          },
+          "target_suite_id": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Target Suite Id",
+            "default": ""
+          },
+          "base_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Base Version",
+            "default": 0
+          },
+          "content": {
+            "$ref": "#/components/schemas/ChecklistDraftContent"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "content"
+        ],
+        "title": "ChecklistDraftCreate"
+      },
+      "ChecklistSampleDraft": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Id",
+            "default": ""
+          },
+          "systemId": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Systemid",
+            "default": ""
+          },
+          "buildId": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Buildid",
+            "default": ""
+          },
+          "expectedBuild": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Expectedbuild",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ChecklistSampleDraft"
+      },
+      "ChecklistSuiteDraft": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "target_suite_id": {
+            "type": "string",
+            "title": "Target Suite Id"
+          },
+          "base_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Base Version"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuiteVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "updated_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Updated Ms"
+          },
+          "kind": {
+            "type": "string",
+            "const": "checklist",
+            "title": "Kind"
+          },
+          "content": {
+            "$ref": "#/components/schemas/ChecklistDraftContent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "target_suite_id",
+          "base_version",
+          "revision",
+          "created_ms",
+          "updated_ms",
+          "kind",
+          "content"
+        ],
+        "title": "ChecklistSuiteDraft"
+      },
       "CompareRequest": {
         "properties": {
           "basis_run_id": {
@@ -2118,6 +3099,361 @@
           "after_counts"
         ],
         "title": "Delta"
+      },
+      "DiscoveryCheckDraft": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Id",
+            "default": ""
+          },
+          "actual": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Actual",
+            "default": ""
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "gte",
+              "lte"
+            ],
+            "title": "Op"
+          },
+          "expectedMode": {
+            "type": "string",
+            "enum": [
+              "literal",
+              "row"
+            ],
+            "title": "Expectedmode"
+          },
+          "expectedLiteral": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Expectedliteral",
+            "default": ""
+          },
+          "expectedType": {
+            "type": "string",
+            "enum": [
+              "text",
+              "int",
+              "bool"
+            ],
+            "title": "Expectedtype"
+          },
+          "expectedRowKey": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Expectedrowkey",
+            "default": ""
+          },
+          "block": {
+            "type": "boolean",
+            "title": "Block"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "expectedMode",
+          "expectedType",
+          "block"
+        ],
+        "title": "DiscoveryCheckDraft"
+      },
+      "DiscoveryDraftContent": {
+        "properties": {
+          "suiteId": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Suiteid",
+            "default": ""
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Name",
+            "default": ""
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Goal",
+            "default": ""
+          },
+          "caseId": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Caseid",
+            "default": ""
+          },
+          "caseName": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Casename",
+            "default": ""
+          },
+          "binding": {
+            "type": "string",
+            "enum": [
+              "",
+              "external_sources"
+            ],
+            "title": "Binding",
+            "default": ""
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryRowDraft"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Rows"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoverySourceDraft"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Sources"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryCheckDraft"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Checks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DiscoveryDraftContent"
+      },
+      "DiscoveryDraftCreate": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "discovery",
+            "title": "Kind"
+          },
+          "target_suite_id": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Target Suite Id",
+            "default": ""
+          },
+          "base_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Base Version",
+            "default": 0
+          },
+          "content": {
+            "$ref": "#/components/schemas/DiscoveryDraftContent"
+          },
+          "source": {
+            "$ref": "#/components/schemas/VersionSource"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "content",
+          "source"
+        ],
+        "title": "DiscoveryDraftCreate"
+      },
+      "DiscoveryInputFieldDraft": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Key",
+            "default": ""
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "int",
+              "bool"
+            ],
+            "title": "Type"
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Value",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "DiscoveryInputFieldDraft"
+      },
+      "DiscoveryRowDraft": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Id",
+            "default": ""
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryInputFieldDraft"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DiscoveryRowDraft"
+      },
+      "DiscoverySourceDraft": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Name",
+            "default": ""
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoverySourceFieldDraft"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DiscoverySourceDraft"
+      },
+      "DiscoverySourceFieldDraft": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Name",
+            "default": ""
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "int",
+              "str",
+              "bool",
+              "number",
+              "scalar",
+              "json"
+            ],
+            "title": "Type"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "DiscoverySourceFieldDraft"
+      },
+      "DiscoverySuiteDraft": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "target_suite_id": {
+            "type": "string",
+            "title": "Target Suite Id"
+          },
+          "base_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Base Version"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuiteVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "updated_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Updated Ms"
+          },
+          "kind": {
+            "type": "string",
+            "const": "discovery",
+            "title": "Kind"
+          },
+          "content": {
+            "$ref": "#/components/schemas/DiscoveryDraftContent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "target_suite_id",
+          "base_version",
+          "revision",
+          "created_ms",
+          "updated_ms",
+          "kind",
+          "content"
+        ],
+        "title": "DiscoverySuiteDraft"
+      },
+      "DraftKind": {
+        "type": "string",
+        "enum": [
+          "checklist",
+          "discovery"
+        ],
+        "title": "DraftKind"
       },
       "Environment": {
         "properties": {
@@ -2370,6 +3706,18 @@
             "type": "string",
             "title": "Stop Reason"
           },
+          "exploration_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exploration Request Id"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -2418,6 +3766,36 @@
         ],
         "title": "Exploration"
       },
+      "ExplorationBudget": {
+        "properties": {
+          "max_steps": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Max Steps"
+          },
+          "max_model_calls": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Max Model Calls"
+          },
+          "max_duration_ms": {
+            "type": "integer",
+            "maximum": 3600000.0,
+            "minimum": 1.0,
+            "title": "Max Duration Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "max_steps",
+          "max_model_calls",
+          "max_duration_ms"
+        ],
+        "title": "ExplorationBudget"
+      },
       "ExplorationList": {
         "properties": {
           "items": {
@@ -2459,6 +3837,18 @@
           "stop_reason": {
             "type": "string",
             "title": "Stop Reason"
+          },
+          "exploration_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exploration Request Id"
           },
           "sources": {
             "items": {
@@ -2507,6 +3897,118 @@
         ],
         "title": "ExplorationListItem"
       },
+      "ExplorationRequest": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "authorized_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Authorized Origins"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/ExplorationBudget"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationRequestResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "goal",
+          "authorized_origins",
+          "budget",
+          "created_ms"
+        ],
+        "title": "ExplorationRequest"
+      },
+      "ExplorationRequestList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationRequest"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ExplorationRequestList"
+      },
+      "ExplorationRequestResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "stop_reason": {
+            "type": "string",
+            "title": "Stop Reason"
+          },
+          "latest_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "stop_reason",
+          "created_ms"
+        ],
+        "title": "ExplorationRequestResult"
+      },
       "ExplorationReview": {
         "properties": {
           "id": {
@@ -2542,6 +4044,620 @@
           "created_ms"
         ],
         "title": "ExplorationReview"
+      },
+      "Finding": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "review_note": {
+            "type": "string",
+            "title": "Review Note"
+          },
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FindingState"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/FindingOrigin"
+          },
+          "retests": {
+            "items": {
+              "$ref": "#/components/schemas/FindingRetest"
+            },
+            "type": "array",
+            "title": "Retests"
+          },
+          "full_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FullGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Next Actions"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "review_note",
+          "assignee",
+          "state",
+          "origin",
+          "retests",
+          "full_gate",
+          "next_actions",
+          "created_ms"
+        ],
+        "title": "Finding"
+      },
+      "FindingCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "UNKNOWN",
+              "SCORED",
+              "UNSCORED"
+            ],
+            "title": "Status"
+          },
+          "actual": {
+            "title": "Actual"
+          },
+          "expected": {
+            "title": "Expected"
+          },
+          "block": {
+            "type": "boolean",
+            "title": "Block"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "actual",
+          "expected",
+          "block",
+          "reason"
+        ],
+        "title": "FindingCheck"
+      },
+      "FindingCreate": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "trial_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Trial Id"
+          },
+          "check_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Check Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "review_note": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Review Note",
+            "default": ""
+          },
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "trial_id",
+          "check_id",
+          "title"
+        ],
+        "title": "FindingCreate"
+      },
+      "FindingList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "FindingList"
+      },
+      "FindingOrigin": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "trial_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Trial Id"
+          },
+          "check_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Check Id"
+          },
+          "case_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Case Id"
+          },
+          "row_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Row Id"
+          },
+          "rep": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Rep"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "system_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "System Id"
+          },
+          "build_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Build Id"
+          },
+          "build": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Build"
+          },
+          "build_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Commit"
+          },
+          "suite_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Suite Id"
+          },
+          "suite_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Suite Version"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "live",
+              "imported"
+            ],
+            "title": "Source"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          },
+          "repeats": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeats"
+          },
+          "conditions": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Conditions"
+          },
+          "check": {
+            "$ref": "#/components/schemas/FindingCheck"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/FindingCheck"
+            },
+            "type": "array",
+            "title": "Checks"
+          },
+          "facts": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Facts"
+          },
+          "row_values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Row Values"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "artifact_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+            },
+            "type": "array",
+            "title": "Artifact Ids"
+          },
+          "gate_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "trial_id",
+          "check_id",
+          "case_id",
+          "row_id",
+          "rep",
+          "verdict",
+          "system_id",
+          "build_id",
+          "build",
+          "build_commit",
+          "suite_id",
+          "suite_version",
+          "source",
+          "source_label",
+          "repeats",
+          "conditions",
+          "check",
+          "checks",
+          "facts",
+          "row_values",
+          "source_id",
+          "sources",
+          "evidence",
+          "artifact_ids",
+          "gate_decision",
+          "created_ms"
+        ],
+        "title": "FindingOrigin"
+      },
+      "FindingRetest": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "finding_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Finding Id"
+          },
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FindingState"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "all",
+              "selected",
+              "failed"
+            ],
+            "title": "Scope"
+          },
+          "build_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Build Id"
+          },
+          "build": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Build"
+          },
+          "build_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Commit"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "live",
+              "imported"
+            ],
+            "title": "Source"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          },
+          "repeats": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeats"
+          },
+          "trials": {
+            "items": {
+              "$ref": "#/components/schemas/RetestTrial"
+            },
+            "type": "array",
+            "title": "Trials"
+          },
+          "gate_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gate_policy_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gate Policy Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "finding_id",
+          "run_id",
+          "created_ms",
+          "state",
+          "scope",
+          "build_id",
+          "build",
+          "build_commit",
+          "source",
+          "source_label",
+          "repeats",
+          "trials",
+          "gate_decision",
+          "gate_policy_version"
+        ],
+        "title": "FindingRetest"
+      },
+      "FindingRetestCreate": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "title": "FindingRetestCreate"
+      },
+      "FindingState": {
+        "type": "string",
+        "enum": [
+          "OPEN",
+          "STILL_REPRODUCING",
+          "INSUFFICIENT_EVIDENCE",
+          "PARTIAL_NOT_REPRODUCED",
+          "FULL_VERIFIED"
+        ],
+        "title": "FindingState"
+      },
+      "FullGate": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/GateConclusion"
+          },
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version"
+          },
+          "passed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Passed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unknown"
+          },
+          "blocked": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Blocked"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "decision",
+          "policy_version",
+          "passed",
+          "failed",
+          "unknown",
+          "blocked"
+        ],
+        "title": "FullGate"
       },
       "GateConclusion": {
         "type": "string",
@@ -2877,6 +4993,27 @@
         ],
         "title": "Observation"
       },
+      "PublishSuiteDraft": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "expected_version"
+        ],
+        "title": "PublishSuiteDraft"
+      },
       "Result": {
         "properties": {
           "facts": {
@@ -2916,6 +5053,107 @@
           "blocked"
         ],
         "title": "Result"
+      },
+      "RetestTrial": {
+        "properties": {
+          "trial_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Trial Id"
+          },
+          "rep": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Rep"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Verdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/FindingCheck"
+            },
+            "type": "array",
+            "title": "Checks"
+          },
+          "facts": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Facts"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "artifact_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+            },
+            "type": "array",
+            "title": "Artifact Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "trial_id",
+          "rep",
+          "state",
+          "verdict",
+          "reason",
+          "checks",
+          "facts",
+          "source_id",
+          "sources",
+          "evidence",
+          "artifact_ids"
+        ],
+        "title": "RetestTrial"
       },
       "ReviewDecision": {
         "type": "string",
@@ -3004,6 +5242,11 @@
               "candidate"
             ],
             "title": "Side"
+          },
+          "run_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Run Id"
           },
           "case_id": {
             "type": "string",
@@ -3101,6 +5344,7 @@
         "type": "object",
         "required": [
           "side",
+          "run_id",
           "case_id",
           "row_id",
           "rep",
@@ -3485,6 +5729,18 @@
             "type": "array",
             "maxItems": 100,
             "title": "Missing Evidence"
+          },
+          "exploration_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exploration Request Id"
           }
         },
         "additionalProperties": false,
@@ -3495,6 +5751,45 @@
           "stop_reason"
         ],
         "title": "SaveExploration"
+      },
+      "SaveExplorationRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "authorized_origins": {
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Authorized Origins"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/ExplorationBudget"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "goal",
+          "authorized_origins",
+          "budget"
+        ],
+        "title": "SaveExplorationRequest"
       },
       "SaveExplorationReview": {
         "properties": {
@@ -3900,6 +6195,43 @@
           "versions"
         ],
         "title": "SuiteDetail"
+      },
+      "SuiteDraftList": {
+        "properties": {
+          "items": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ChecklistSuiteDraft"
+                },
+                {
+                  "$ref": "#/components/schemas/DiscoverySuiteDraft"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "kind",
+                "mapping": {
+                  "checklist": "#/components/schemas/ChecklistSuiteDraft",
+                  "discovery": "#/components/schemas/DiscoverySuiteDraft"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "SuiteDraftList"
       },
       "SuiteList": {
         "properties": {
@@ -4440,6 +6772,55 @@
           "CANCELLED"
         ],
         "title": "TrialState"
+      },
+      "UpdateSuiteDraft": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "target_suite_id": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Target Suite Id",
+            "default": ""
+          },
+          "base_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Base Version",
+            "default": 0
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChecklistDraftContent"
+              },
+              {
+                "$ref": "#/components/schemas/DiscoveryDraftContent"
+              }
+            ],
+            "title": "Content"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "content"
+        ],
+        "title": "UpdateSuiteDraft"
       },
       "ValueCheck": {
         "properties": {

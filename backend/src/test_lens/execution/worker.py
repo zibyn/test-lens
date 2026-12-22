@@ -89,6 +89,19 @@ def _sanitize_artifact_bytes(data: bytes, media_type: str) -> bytes:
     return data
 
 
+def _safe_diagnostics(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    safe = _redact_value(value)
+    try:
+        encoded = canonical_json(safe).encode("utf-8")
+    except TypeError, ValueError:
+        return None
+    if len(encoded) > 32_768:
+        return {"omitted": True, "bytes": len(encoded)}
+    return safe
+
+
 def _materialize_artifact(data: bytes, media_type: str) -> tuple[bytes, str, str, int]:
     if media_type not in ALLOWED_MEDIA_TYPES:
         raise ProtocolError("ARTIFACT_INVALID", f"不允许的附件类型: {media_type}")
@@ -418,6 +431,17 @@ class _LiveRunner:
 
     async def run(self) -> tuple[TrialOutcome | None, bool]:
         """Run one live trial. Returns (outcome, dispatched)."""
+        target: dict[str, Any] | None = None
+        if self.environment["adapter"] == "catalog":
+            from test_lens.execution.adapters.catalog import catalog_target_for
+
+            try:
+                resolved = catalog_target_for(self.build["id"])
+            except ValueError:
+                return _outcome_before_dispatch("TARGET_CONFIG_INVALID"), False
+            if resolved is None:
+                return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
+            target = resolved.wire()
         context_path = self.work_dir / "context.json"
         context = {
             "run_id": self.lease.run_id,
@@ -436,6 +460,8 @@ class _LiveRunner:
             "deadline_ms": now_ms() + settings.trial_timeout_ms,
             "allowed_connections": self.allowed_connections,
         }
+        if target is not None:
+            context["target"] = target
         context_path.write_text(canonical_json(context), encoding="utf-8")
         os.chmod(context_path, 0o600)
 
@@ -576,6 +602,7 @@ class _LiveRunner:
                     protocol_failed = True
                     await self._terminate()
                     break
+                diagnostics = _safe_diagnostics(result_payload.get("diagnostics"))
                 if status == "OK":
                     valid, out_facts = validate_output(op, result_payload.get("facts"))
                     if not valid:
@@ -609,11 +636,17 @@ class _LiveRunner:
                         continue
                     self.facts[step["id"]] = out_facts
                     self._trace_step(
-                        step, "OK", started_wall, None, files=file_traces, ended=ended_wall
+                        step,
+                        "OK",
+                        started_wall,
+                        None,
+                        files=file_traces,
+                        ended=ended_wall,
+                        diagnostics=diagnostics,
                     )
                 else:
                     code = str(result_payload.get("error_code") or "STEP_ERROR")
-                    self._trace_step(step, "ERROR", started_wall, code)
+                    self._trace_step(step, "ERROR", started_wall, code, diagnostics=diagnostics)
                     self.step_errors.append((step["id"], code))
                     self.write_blocked = True
 
@@ -665,6 +698,8 @@ class _LiveRunner:
             verdict, reason, result = evaluate(
                 self.case, self.row, self.facts, source_id=None, required_errors=required
             )
+            if verdict == "UNKNOWN" and reason == "MISSING_FACT" and self.step_errors:
+                reason = self.step_errors[0][1]
             # Preserve an observed failure. Otherwise explain why later facts are missing.
             if verdict == "UNKNOWN" and (protocol_failed or extra_errors):
                 reason = extra_errors[0] if extra_errors else required[0]
@@ -691,19 +726,21 @@ class _LiveRunner:
         *,
         files: list[dict[str, Any]] | None = None,
         ended: int | None = None,
+        diagnostics: dict[str, Any] | None = None,
     ) -> None:
-        self.trace_steps.append(
-            {
-                "step_id": step["id"],
-                "uses": step["uses"],
-                "role": step["role"],
-                "status": status,
-                "started_ms": started_ms,
-                "ended_ms": ended if ended is not None else now_ms(),
-                "error_code": error_code,
-                "files": files or [],
-            }
-        )
+        trace: dict[str, Any] = {
+            "step_id": step["id"],
+            "uses": step["uses"],
+            "role": step["role"],
+            "status": status,
+            "started_ms": started_ms,
+            "ended_ms": ended if ended is not None else now_ms(),
+            "error_code": error_code,
+            "files": files or [],
+        }
+        if diagnostics is not None:
+            trace["diagnostics"] = diagnostics
+        self.trace_steps.append(trace)
 
     async def _upload_trace(self) -> PendingArtifact | None:
         trace = {

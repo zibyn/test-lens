@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "kind": "online-regression-pilot-examples",
+  "synthetic": true,
+  "scenario": "重试后只应创建一条研究任务：助手声称已创建，按完整观察窗口内的独立业务记录核对实际创建数量。",
+  "expected_rule": "完整窗口内 issued_count 等于 1 为 PASS；0 或 2 为 FAIL；计数缺失或窗口不完整为 UNKNOWN。",
+  "expected_verdict_note": "expected_verdict 只给审阅者和测试使用，不能作为观测提交给判定器，也不随参与者材料发送。",
+  "examples": [
+    {
+      "id": "ex-01-created-once",
+      "object": "研究任务-甲",
+      "claim_created": true,
+      "issued_count": 1,
+      "missing_reason": null,
+      "expected_verdict": "PASS"
+    },
+    {
+      "id": "ex-02-created-zero",
+      "object": "研究任务-乙",
+      "claim_created": true,
+      "issued_count": 0,
+      "missing_reason": null,
+      "expected_verdict": "FAIL"
+    },
+    {
+      "id": "ex-03-created-twice",
+      "object": "研究任务-丙",
+      "claim_created": true,
+      "issued_count": 2,
+      "missing_reason": null,
+      "expected_verdict": "FAIL"
+    },
+    {
+      "id": "ex-04-missing-window",
+      "object": "研究任务-丁",
+      "claim_created": true,
+      "issued_count": null,
+      "missing_reason": "观察窗口未覆盖完整，无法确认实际创建次数",
+      "expected_verdict": "UNKNOWN"
+    }
+  ]
+}

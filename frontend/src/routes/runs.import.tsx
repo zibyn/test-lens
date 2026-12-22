@@ -5,6 +5,8 @@ import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { EmptyState, ErrorAlert } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
+import { RunLink } from '@/components/run-link'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -14,6 +16,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
 import type { RunSelection } from '@/lib/run-status'
 
@@ -51,7 +54,59 @@ const FIELD_IDS: Record<ImportField, string> = {
   observations: 'import-observations',
 }
 
-export const Route = createFileRoute('/runs/import')({ component: ImportRunPage })
+type ImportSearch = {
+  findingId?: string
+  systemId?: string
+  buildId?: string
+  suiteId?: string
+  suiteVersion?: number
+  repeats?: number
+  selectionKind?: SelectionKind
+  caseId?: string
+  rowId?: string
+}
+
+export const Route = createFileRoute('/runs/import')({
+  validateSearch: ({
+    findingId,
+    systemId,
+    buildId,
+    suiteId,
+    suiteVersion,
+    repeats,
+    selectionKind,
+    caseId,
+    rowId,
+  }): ImportSearch => {
+    const list: ImportSearch = {}
+    if (typeof findingId === 'string' && ID_PATTERN.test(findingId)) list.findingId = findingId
+    if (typeof systemId === 'string' && ID_PATTERN.test(systemId)) list.systemId = systemId
+    if (typeof buildId === 'string' && ID_PATTERN.test(buildId)) list.buildId = buildId
+    if (typeof suiteId === 'string' && ID_PATTERN.test(suiteId)) list.suiteId = suiteId
+    if (
+      typeof suiteVersion === 'number' &&
+      Number.isSafeInteger(suiteVersion) &&
+      suiteVersion > 0
+    ) {
+      list.suiteVersion = suiteVersion
+    }
+    if (
+      typeof repeats === 'number' &&
+      Number.isSafeInteger(repeats) &&
+      repeats >= 1 &&
+      repeats <= 10
+    ) {
+      list.repeats = repeats
+    }
+    if (selectionKind === 'all' || selectionKind === 'selected' || selectionKind === 'failed') {
+      list.selectionKind = selectionKind
+    }
+    if (typeof caseId === 'string' && ID_PATTERN.test(caseId)) list.caseId = caseId
+    if (typeof rowId === 'string' && ID_PATTERN.test(rowId)) list.rowId = rowId
+    return list
+  },
+  component: ImportRunPage,
+})
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -81,14 +136,21 @@ function rowSummaryOf(values: Record<string, boolean | number | string | null>):
 function ImportRunPage() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const search = Route.useSearch()
 
-  const [systemId, setSystemId] = useState('')
-  const [buildId, setBuildId] = useState('')
-  const [suiteId, setSuiteId] = useState('')
-  const [suiteVersion, setSuiteVersion] = useState('')
-  const [repeats, setRepeats] = useState('1')
-  const [selectionKind, setSelectionKind] = useState<SelectionKind>('all')
-  const [selectionKeys, setSelectionKeys] = useState<string[]>([])
+  const [systemId, setSystemId] = useState(search.systemId ?? '')
+  const [buildId, setBuildId] = useState(search.buildId ?? '')
+  const [suiteId, setSuiteId] = useState(search.suiteId ?? '')
+  const [suiteVersion, setSuiteVersion] = useState(String(search.suiteVersion ?? ''))
+  const [repeats, setRepeats] = useState(search.repeats ? String(search.repeats) : '1')
+  const [selectionKind, setSelectionKind] = useState<SelectionKind>(
+    search.selectionKind ?? 'all',
+  )
+  const [selectionKeys, setSelectionKeys] = useState<string[]>(
+    search.selectionKind === 'selected' && search.caseId && search.rowId
+      ? [`${search.caseId}/${search.rowId}`]
+      : [],
+  )
   const [parentRunId, setParentRunId] = useState('')
   const [sourceLabel, setSourceLabel] = useState('')
   const [observationsJson, setObservationsJson] = useState('')
@@ -170,6 +232,18 @@ function ImportRunPage() {
       })),
     )
   }, [versionSpecQuery.data])
+
+  const prefillFinding = useQuery({
+    queryKey: ['findings', 'prefill', search.findingId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/findings/{finding_id}', {
+          params: { path: { finding_id: search.findingId ?? '' } },
+        }),
+      ),
+    enabled: Boolean(search.findingId),
+    retry: false,
+  })
 
   const parentRunsQuery = useQuery({
     queryKey: ['runs', 'finished-options'],
@@ -329,6 +403,22 @@ function ImportRunPage() {
           </Button>
         }
       />
+
+      {search.findingId && (
+        <Alert>
+          <AlertTitle>从问题预填复测条件</AlertTitle>
+          <AlertDescription>
+            {prefillFinding.data && (
+              <>
+                来源问题：{prefillFinding.data.title}（原运行{' '}
+                <RunLink runId={prefillFinding.data.origin.run_id} short />
+                ）。{' '}
+              </>
+            )}
+            已保留被测系统、测试集版本、目标样例行、来源、重复数与可比执行条件；请选择修复构建并提交新的真实交付观测。
+          </AlertDescription>
+        </Alert>
+      )}
 
       <Card>
         <CardHeader>

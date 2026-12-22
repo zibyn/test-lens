@@ -1,10 +1,10 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useBlocker } from '@tanstack/react-router'
 import { PlusIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { ErrorAlert } from '@/components/feedback'
+import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -36,10 +36,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   FACT_TYPES,
+  DraftSaveError,
   newCheck,
   newDraft,
-  readDraft,
-  saveDraft,
+  useServerDraft,
   type CheckDraft,
   type DiscoveryDraft,
   type ExpectedMode,
@@ -50,7 +50,6 @@ import {
 import {
   FACT_ID_PATTERN,
   ID_PATTERN,
-  newIdempotencyKey,
   type Exploration,
   type ExplorationReview,
   type FactType,
@@ -58,6 +57,10 @@ import {
   type SuiteDefinition,
 } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
+import {
+  usePendingPublish,
+  type DraftPublishSubmission,
+} from '@/lib/pending-publish'
 
 type SuiteVersionRef = components['schemas']['SuiteVersionRef']
 
@@ -92,30 +95,152 @@ export function DiscoveryDraftForm({
   review,
   onCancel,
   onUnsavedChange,
+  flushRef,
 }: {
   exploration: Exploration
   review: ExplorationReview
   onCancel: () => void
   onUnsavedChange: (unsaved: boolean) => void
+  flushRef?: { current: (() => Promise<unknown>) | null }
 }) {
   const queryClient = useQueryClient()
-  const storageKey = `test-lens:draft:v1:${exploration.id}:${review.id}`
-  const [snapshot, setSnapshot] = useState(() => readDraft(storageKey, exploration))
-  const { draft, savedAt, error: storageError } = snapshot
+  const [epoch, setEpoch] = useState(0)
+  const [ignoredId, setIgnoredId] = useState<string | null>(null)
+  const draftsQuery = useQuery({
+    queryKey: ['suite-drafts', { source: exploration.id, kind: 'discovery' }],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/suite-drafts', {
+          params: {
+            query: {
+              source_exploration_id: exploration.id,
+              kind: 'discovery',
+              limit: 100,
+            },
+          },
+        }),
+      ),
+    retry: false,
+    gcTime: 0,
+  })
+  if (draftsQuery.isPending) {
+    return (
+      <Card id="task-draft" className="scroll-mt-4">
+        <CardContent className="py-6">
+          <LoadingState label="加载任务草稿…" />
+        </CardContent>
+      </Card>
+    )
+  }
+  if (draftsQuery.isError) {
+    return (
+      <Card id="task-draft" className="scroll-mt-4">
+        <CardContent className="py-6">
+          <ErrorAlert
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void draftsQuery.refetch()}
+              >
+                重试
+              </Button>
+            }
+          >
+            加载任务草稿失败：{formatApiError(draftsQuery.error)}
+          </ErrorAlert>
+        </CardContent>
+      </Card>
+    )
+  }
+  const matched =
+    (draftsQuery.data?.items ?? [])
+      .filter(
+        (item): item is components['schemas']['DiscoverySuiteDraft'] =>
+          item.kind === 'discovery' &&
+          item.published === null &&
+          item.id !== ignoredId &&
+          item.source?.review_id === review.id,
+      )
+      .sort((left, right) => right.updated_ms - left.updated_ms || right.id.localeCompare(left.id))[0] ??
+    null
+  return (
+    <DiscoveryDraftFormContent
+      key={`${matched?.id ?? 'new'}-${epoch}`}
+      exploration={exploration}
+      review={review}
+      onCancel={onCancel}
+      onUnsavedChange={onUnsavedChange}
+      flushRef={flushRef}
+      initialDraft={matched}
+      onDiscarded={(id) => {
+        if (id) setIgnoredId(id)
+        setEpoch((value) => value + 1)
+        void queryClient.invalidateQueries({ queryKey: ['suite-drafts'] })
+      }}
+    />
+  )
+}
+
+function DiscoveryDraftFormContent({
+  exploration,
+  review,
+  onCancel,
+  onUnsavedChange,
+  initialDraft,
+  onDiscarded,
+  flushRef,
+}: {
+  exploration: Exploration
+  review: ExplorationReview
+  onCancel: () => void
+  onUnsavedChange: (unsaved: boolean) => void
+  initialDraft: components['schemas']['DiscoverySuiteDraft'] | null
+  onDiscarded: (draftId: string | null) => void
+  flushRef?: { current: (() => Promise<unknown>) | null }
+}) {
+  const queryClient = useQueryClient()
+  const [draft, setDraft] = useState<DiscoveryDraft>(
+    () => (initialDraft ? (initialDraft.content as DiscoveryDraft) : newDraft(exploration)),
+  )
+  const [baseVersion, setBaseVersion] = useState(initialDraft?.base_version ?? 0)
+  const skipBaseResolveRef = useRef(initialDraft !== null)
   const { suiteId, name, goal, caseId, caseName, binding, rows, sources, checks } = draft
   const [discardOpen, setDiscardOpen] = useState(false)
   const [checkingVersion, setCheckingVersion] = useState(false)
+  const [checkingBase, setCheckingBase] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [versionConflict, setVersionConflict] = useState(false)
   const [published, setPublished] = useState<{ id: string; version: number } | null>(null)
-  const pendingPublishRef = useRef<{
-    fingerprint: string
-    expectedVersion: number
-    key: string
-  } | null>(null)
+  const pendingDraftPublish = usePendingPublish<DraftPublishSubmission>()
+  const serverDraft = useServerDraft<DiscoveryDraft>(
+    'discovery',
+    {
+      target_suite_id: draft.suiteId.trim(),
+      base_version: baseVersion,
+      source: { exploration_id: exploration.id, review_id: review.id },
+      content: draft,
+    },
+    initialDraft,
+  )
+  const blocked = serverDraft.saveError !== null || serverDraft.conflict
+
+  useEffect(() => {
+    onUnsavedChange(blocked)
+  }, [blocked, onUnsavedChange])
+
+  useEffect(() => {
+    if (!flushRef) return
+    flushRef.current = () => serverDraft.flush()
+    return () => {
+      flushRef.current = null
+    }
+  }, [flushRef, serverDraft.flush])
 
   const blocker = useBlocker({
-    disabled: !storageError || published !== null,
+    disabled: !blocked || published !== null,
     shouldBlockFn: () => true,
     withResolver: true,
   })
@@ -126,10 +251,66 @@ export function DiscoveryDraftForm({
     }
   }, [])
 
+  useEffect(() => {
+    const trimmed = draft.suiteId.trim()
+    if (skipBaseResolveRef.current) {
+      skipBaseResolveRef.current = false
+      return
+    }
+    if (!ID_PATTERN.test(trimmed)) {
+      setBaseVersion(0)
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      try {
+        const result = await api.GET('/api/v1/suites/{suite_id}', {
+          params: { path: { suite_id: trimmed } },
+        })
+        if (cancelled) return
+        if (result.response.ok && result.data) setBaseVersion(result.data.latest_version)
+        else setBaseVersion(0)
+      } catch {
+        if (!cancelled) setBaseVersion(0)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [draft.suiteId])
+
   function edit(patch: Partial<DiscoveryDraft>) {
-    const next = saveDraft(storageKey, { ...draft, ...patch })
-    setSnapshot(next)
-    onUnsavedChange(Boolean(next.error))
+    setDraft((prev) => ({ ...prev, ...patch }))
+    setFormError(null)
+    if (patch.suiteId !== undefined) setVersionConflict(false)
+  }
+
+  async function recheckBaseVersion() {
+    const trimmed = draft.suiteId.trim()
+    if (!ID_PATTERN.test(trimmed)) {
+      setFormError('请先填写有效的测试集 ID，再重新核对基准版本。')
+      return
+    }
+    setCheckingBase(true)
+    setFormError(null)
+    try {
+      const suite = await unwrap(
+        await api.GET('/api/v1/suites/{suite_id}', {
+          params: { path: { suite_id: trimmed } },
+        }),
+      )
+      setBaseVersion(suite.latest_version)
+      setVersionConflict(false)
+    } catch (error) {
+      if (isApiError(error) && error.status === 404) {
+        setBaseVersion(0)
+        setVersionConflict(false)
+      } else {
+        setFormError(`重新核对基准版本失败：${formatApiError(error)}`)
+      }
+    } finally {
+      setCheckingBase(false)
+    }
   }
 
   function setRows(update: (rows: RowDraft[]) => RowDraft[]) {
@@ -144,18 +325,18 @@ export function DiscoveryDraftForm({
     edit({ checks: update(checks) })
   }
 
-  function clearDraft() {
+  async function discardDraft() {
+    const draftId = serverDraft.draftId
     try {
-      sessionStorage.removeItem(storageKey)
-    } catch {
-      setFormError('无法清除本地草稿，请检查浏览器的存储权限。')
-      return
+      await serverDraft.discard()
+      setFieldErrors({})
+      setFormError(null)
+      pendingDraftPublish.clear()
+      onUnsavedChange(false)
+      onDiscarded(draftId)
+    } catch (error) {
+      setFormError(formatApiError(error))
     }
-    setSnapshot({ draft: newDraft(exploration), savedAt: null })
-    onUnsavedChange(false)
-    setFieldErrors({})
-    setFormError(null)
-    pendingPublishRef.current = null
   }
 
   const factOptions = sources.flatMap((source) =>
@@ -172,42 +353,46 @@ export function DiscoveryDraftForm({
 
   const publishVersion = useMutation({
     mutationFn: async ({
-      suiteId: targetSuiteId,
+      draftId,
+      expectedRevision,
       expectedVersion,
-      spec,
       key,
     }: {
-      suiteId: string
+      draftId: string
+      expectedRevision: number
       expectedVersion: number
-      spec: SuiteDefinition
       key: string
     }): Promise<SuiteVersionRef> =>
       unwrap(
-        await api.POST('/api/v1/suites/{suite_id}/versions', {
+        await api.POST('/api/v1/suite-drafts/{draft_id}/publish', {
           params: {
-            path: { suite_id: targetSuiteId },
+            path: { draft_id: draftId },
             header: { 'Idempotency-Key': key },
           },
-          body: {
-            expected_version: expectedVersion,
-            spec,
-            source: { exploration_id: exploration.id, review_id: review.id },
-          },
+          body: { expected_revision: expectedRevision, expected_version: expectedVersion },
         }),
       ),
     onSuccess: async (ref) => {
-      clearDraft()
+      pendingDraftPublish.clear()
       onUnsavedChange(false)
       setPublished(ref)
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
       await queryClient.invalidateQueries({ queryKey: ['suites', ref.id] })
       await queryClient.invalidateQueries({ queryKey: ['explorations'] })
+      await queryClient.invalidateQueries({ queryKey: ['suite-drafts'] })
     },
     onError: (error) => {
+      if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
+        pendingDraftPublish.clear()
+        serverDraft.markConflict()
+        setFormError('任务草稿已被更新，本次未创建版本。请重新核对并保留当前输入。')
+        return
+      }
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
-        pendingPublishRef.current = null
-        setFormError('任务版本已被更新，本次未创建版本。请刷新后重新提交。')
-        void queryClient.invalidateQueries({ queryKey: ['suites', suiteId.trim()] })
+        pendingDraftPublish.clear()
+        setFormError(null)
+        setVersionConflict(true)
+        void queryClient.invalidateQueries({ queryKey: ['suites', draft.suiteId.trim()] })
         return
       }
       setFormError(formatApiError(error))
@@ -419,38 +604,38 @@ export function DiscoveryDraftForm({
       return
     }
     const trimmedSuiteId = suiteId.trim()
-    const fingerprint = JSON.stringify({ suiteId: trimmedSuiteId, spec })
-    const pending = pendingPublishRef.current
-    let submission = pending !== null && pending.fingerprint === fingerprint ? pending : null
-    if (submission === null) {
-      setCheckingVersion(true)
-      let expectedVersion = 0
-      try {
-        const listRes = await api.GET('/api/v1/suites/{suite_id}', {
-          params: { path: { suite_id: trimmedSuiteId } },
-        })
-        if (listRes.response.ok && listRes.data) {
-          expectedVersion = listRes.data.latest_version
-        } else if (listRes.response.status !== 404) {
-          unwrap(listRes)
-        }
-      } catch (error) {
-        if (!(isApiError(error) && error.status === 404)) {
-          setFormError(formatApiError(error))
-          return
-        }
-      } finally {
-        setCheckingVersion(false)
+    setCheckingVersion(true)
+    try {
+      const saved = await serverDraft.flush()
+      const fingerprint = JSON.stringify({
+        suiteId: trimmedSuiteId,
+        spec,
+        draftId: saved.draftId,
+        revision: saved.revision,
+        baseVersion: saved.baseVersion,
+      })
+      const submission = pendingDraftPublish.resolve(fingerprint, (key) => ({
+        fingerprint,
+        draftId: saved.draftId,
+        expectedRevision: saved.revision,
+        expectedVersion: saved.baseVersion,
+        key,
+      }))
+      publishVersion.mutate({
+        draftId: submission.draftId,
+        expectedRevision: submission.expectedRevision,
+        expectedVersion: submission.expectedVersion,
+        key: submission.key,
+      })
+    } catch (error) {
+      if (error instanceof DraftSaveError) {
+        if (!error.conflict) setFormError(error.message)
+      } else {
+        setFormError(formatApiError(error))
       }
-      submission = { fingerprint, expectedVersion, key: newIdempotencyKey() }
-      pendingPublishRef.current = submission
+    } finally {
+      setCheckingVersion(false)
     }
-    publishVersion.mutate({
-      suiteId: trimmedSuiteId,
-      expectedVersion: submission.expectedVersion,
-      spec,
-      key: submission.key,
-    })
   }
 
   const publishing = checkingVersion || publishVersion.isPending
@@ -500,20 +685,48 @@ export function DiscoveryDraftForm({
       <CardHeader>
         <CardTitle>任务草稿</CardTitle>
         <CardDescription>
-          草稿仅在当前标签页自动保存，关闭后清除。确认输入、证据和验收条件后再发布，已发布版本不可修改。
+          草稿自动保存到服务端，离开页面或刷新后可继续编辑。确认输入、证据和验收条件后再发布，已发布版本不可修改。
         </CardDescription>
-        {savedAt && (
-          <p className="text-xs text-muted-foreground">草稿已保存 · {formatMs(savedAt)}</p>
+        {serverDraft.savedAt !== null && !serverDraft.dirty && !serverDraft.saving && !blocked && (
+          <p className="text-xs text-muted-foreground">
+            草稿已保存 · {formatMs(serverDraft.savedAt)}
+          </p>
         )}
-        {storageError && (
+        {(serverDraft.saving || serverDraft.dirty) && !blocked && (
+          <p className="text-xs text-muted-foreground">
+            {serverDraft.saving ? '正在保存草稿…' : '有未保存修改，正在保存…'}
+          </p>
+        )}
+        {serverDraft.conflict && (
           <ErrorAlert
             action={
-              <Button type="button" variant="outline" size="sm" onClick={() => edit({})}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void serverDraft.resolveConflictKeepMine()}
+              >
+                重新核对并保留当前输入
+              </Button>
+            }
+          >
+            草稿已在其他会话更新，请重新核对；当前输入已保留。
+          </ErrorAlert>
+        )}
+        {serverDraft.saveError && (
+          <ErrorAlert
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void serverDraft.retrySave()}
+              >
                 重试保存
               </Button>
             }
           >
-            {storageError}
+            草稿保存失败：{serverDraft.saveError}
           </ErrorAlert>
         )}
       </CardHeader>
@@ -1085,16 +1298,50 @@ export function DiscoveryDraftForm({
             </Table>
           </section>
 
+          {versionConflict && (
+            <ErrorAlert
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={checkingBase}
+                  onClick={() => void recheckBaseVersion()}
+                >
+                  {checkingBase ? '核对中…' : '重新核对基准版本'}
+                </Button>
+              }
+            >
+              任务版本已被更新，本次未创建版本。请重新核对基准版本后重新提交；当前输入已保留。
+            </ErrorAlert>
+          )}
           {formError && <ErrorAlert>{formError}</ErrorAlert>}
+          <div className="flex flex-col gap-1">
+            <p className="text-xs text-muted-foreground">当前基准版本：v{baseVersion}</p>
+            <p className="text-xs text-muted-foreground">
+              重新核对会读取测试集最新版本并更新草稿基准，不会修改当前输入。
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" id="draft-submit" disabled={publishing}>
               {publishing && <Spinner data-icon="inline-start" />}
               {publishing ? '发布中…' : '发布任务版本'}
             </Button>
-            <Button type="button" variant="outline" onClick={onCancel} disabled={!!storageError}>
+            {!versionConflict && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={publishing || checkingBase}
+                onClick={() => void recheckBaseVersion()}
+              >
+                {checkingBase && <Spinner data-icon="inline-start" />}
+                {checkingBase ? '核对中…' : '重新核对基准版本'}
+              </Button>
+            )}
+            <Button type="button" variant="outline" onClick={onCancel} disabled={blocked}>
               收起草稿
             </Button>
-            {(savedAt || storageError) && (
+            {(serverDraft.draftId !== null || blocked || serverDraft.dirty) && (
               <Button type="button" variant="ghost" onClick={() => setDiscardOpen(true)}>
                 放弃修改
               </Button>
@@ -1115,12 +1362,14 @@ export function DiscoveryDraftForm({
               <AlertDialogDescription>
                 {blocker.status === 'blocked'
                   ? '草稿尚未保存，离开会丢失本次修改。'
-                  : '将清除当前复核的本地草稿并恢复初始内容。此操作不会创建任务版本。'}
+                  : '将放弃当前复核的服务端草稿并恢复初始内容。此操作不会创建任务版本。'}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>继续编辑</AlertDialogCancel>
-              <AlertDialogAction onClick={blocker.proceed ?? clearDraft}>
+              <AlertDialogAction
+                onClick={blocker.proceed ?? (() => void discardDraft())}
+              >
                 {blocker.status === 'blocked' ? '放弃并离开' : '确认放弃'}
               </AlertDialogAction>
             </AlertDialogFooter>

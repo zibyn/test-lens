@@ -1,0 +1,295 @@
+{
+  "version": 1,
+  "kind": "assistant-outcomes-controlled-demo",
+  "synthetic": true,
+  "source_examples": "selftest/research/online-regression/examples.json",
+  "scenario": "重试后只应创建一条研究任务：助手在四个样例中均声称已创建，平台按完整观察窗口内的独立业务记录核对实际创建数量。",
+  "human_review_status": "未验证",
+  "system": {
+    "id": "assistant-outcomes-demo",
+    "name": "助手答复与业务核对演示"
+  },
+  "build": {
+    "build": "controlled-import-v1"
+  },
+  "suite": {
+    "id": "assistant-outcomes",
+    "spec": {
+      "name": "助手声称已创建与实际创建数量核对",
+      "goal": "按对象标识核对助手声称已创建与完整观察窗口内独立业务记录的实际创建数量，恰好创建一次为通过",
+      "execution_binding": "external_sources",
+      "cases": [
+        {
+          "id": "assistant-outcomes",
+          "name": "助手答复与独立业务记录核对",
+          "rows": [
+            {
+              "id": "ex-01-created-once",
+              "values": {
+                "object": "研究任务-甲"
+              }
+            },
+            {
+              "id": "ex-02-created-zero",
+              "values": {
+                "object": "研究任务-乙"
+              }
+            },
+            {
+              "id": "ex-03-created-twice",
+              "values": {
+                "object": "研究任务-丙"
+              }
+            },
+            {
+              "id": "ex-04-missing-window",
+              "values": {
+                "object": "研究任务-丁"
+              }
+            }
+          ],
+          "sources": {
+            "assistant": {
+              "claim_created": "bool"
+            },
+            "business": {
+              "issued_count": "int"
+            }
+          },
+          "checks": [
+            {
+              "id": "created_once",
+              "actual": "facts.business.issued_count",
+              "op": "eq",
+              "expected": 1,
+              "block": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "imports": [
+    {
+      "name": "baseline",
+      "source_label": "controlled-baseline",
+      "idempotency_key": "assistant-controlled-baseline-v1",
+      "observations": [
+        {
+          "case_id": "assistant-outcomes",
+          "row_id": "ex-01-created-once",
+          "rep": 1,
+          "source_id": "baseline-ex-01-created-once",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "研究任务-甲",
+              "observed_at_ms": 1760000500000,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "研究任务-甲",
+              "observed_at_ms": 1760000500001,
+              "facts": {
+                "issued_count": 1
+              }
+            }
+          ]
+        },
+        {
+          "case_id": "assistant-outcomes",
+          "row_id": "ex-02-created-zero",
+          "rep": 1,
+          "source_id": "baseline-ex-02-created-zero",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "研究任务-乙",
+              "observed_at_ms": 1760000500002,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "研究任务-乙",
+              "observed_at_ms": 1760000500003,
+              "facts": {
+                "issued_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "case_id": "assistant-outcomes",
+          "row_id": "ex-03-created-twice",
+          "rep": 1,
+          "source_id": "baseline-ex-03-created-twice",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "研究任务-丙",
+              "observed_at_ms": 1760000500004,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "研究任务-丙",
+              "observed_at_ms": 1760000500005,
+              "facts": {
+                "issued_count": 2
+              }
+            }
+          ]
+        },
+        {
+          "case_id": "assistant-outcomes",
+          "row_id": "ex-04-missing-window",
+          "rep": 1,
+          "source_id": "baseline-ex-04-missing-window",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "研究任务-丁",
+              "observed_at_ms": 1760000500006,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "研究任务-丁",
+              "observed_at_ms": 1760000500007,
+              "facts": {},
+              "missing_reason": "观察窗口未覆盖完整，无法确认实际创建次数"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "candidate",
+      "source_label": "controlled-candidate",
+      "idempotency_key": "assistant-controlled-candidate-v1",
+      "observations": [
+        {
+          "case_id": "assistant-outcomes",
+          "row_id": "ex-01-created-once",
+          "rep": 1,
+          "source_id": "candidate-ex-01-created-once",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "研究任务-甲",
+              "observed_at_ms": 1760000600000,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "研究任务-甲",
+              "observed_at_ms": 1760000600001,
+              "facts": {
+                "issued_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "case_id": "assistant-outcomes",
+          "row_id": "ex-02-created-zero",
+          "rep": 1,
+          "source_id": "candidate-ex-02-created-zero",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "研究任务-乙",
+              "observed_at_ms": 1760000600002,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "研究任务-乙",
+              "observed_at_ms": 1760000600003,
+              "facts": {
+                "issued_count": 1
+              }
+            }
+          ]
+        },
+        {
+          "case_id": "assistant-outcomes",
+          "row_id": "ex-03-created-twice",
+          "rep": 1,
+          "source_id": "candidate-ex-03-created-twice",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "研究任务-丙",
+              "observed_at_ms": 1760000600004,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "研究任务-丙",
+              "observed_at_ms": 1760000600005,
+              "facts": {
+                "issued_count": 1
+              }
+            }
+          ]
+        },
+        {
+          "case_id": "assistant-outcomes",
+          "row_id": "ex-04-missing-window",
+          "rep": 1,
+          "source_id": "candidate-ex-04-missing-window",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "研究任务-丁",
+              "observed_at_ms": 1760000600006,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "研究任务-丁",
+              "observed_at_ms": 1760000600007,
+              "facts": {
+                "issued_count": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

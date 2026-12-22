@@ -104,5 +104,13 @@ registry = Registry(
             roles=frozenset({"reader"}),
             read_only=True,
         ),
+        OpSpec(
+            name="catalog.lookup",
+            version=1,
+            args={"system_id": "str", "build_id": "str"},
+            outputs={"found": "bool", "build": "scalar", "query": "json"},
+            roles=frozenset({"reader"}),
+            read_only=True,
+        ),
     ]
 )

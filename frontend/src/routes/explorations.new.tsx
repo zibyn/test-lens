@@ -1,8 +1,9 @@
-import { useQuery } from '@tanstack/react-query'
-import { Link, createFileRoute } from '@tanstack/react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { DownloadIcon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
+import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
@@ -14,81 +15,72 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { downloadJson } from '@/lib/download'
-import { parseHttpUrl, type ExplorationListItem } from '@/lib/exploration'
+import {
+  explorationRequestDownload,
+  explorationRequestFile,
+  newIdempotencyKey,
+  parseHttpUrl,
+  requestStatusMeta,
+  reviewStatusMeta,
+  stopReasonMeta,
+} from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
 
-interface ExplorationRequest {
-  kind: 'exploration'
-  url: string
-  goal: string
-  authorized_origins: string[]
-  budget: {
-    max_steps: number
-    max_model_calls: number
-    max_duration_ms: number
-  }
+type SaveExplorationRequest = components['schemas']['SaveExplorationRequest']
+
+interface ExplorationNewSearch {
+  request?: string
 }
 
-type Generation =
-  | { status: 'initial' | 'changed' | 'pending' }
-  | {
-      status: 'ready'
-      request: ExplorationRequest
-      file: string
-      startedMs: number
-      baselineIds: ReadonlySet<string>
-      stopped: boolean
-    }
-
-export const Route = createFileRoute('/explorations/new')({ component: NewExplorationPage })
-
-const EXPLORATION_LIST_LIMIT = 100
+export const Route = createFileRoute('/explorations/new')({
+  validateSearch: (search: Record<string, unknown>): ExplorationNewSearch => ({
+    request:
+      typeof search.request === 'string' && search.request.length > 0
+        ? search.request
+        : undefined,
+  }),
+  component: NewExplorationPage,
+})
 
 function NewExplorationPage() {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const search = Route.useSearch()
+  const requestId = search.request ?? null
   const [url, setUrl] = useState('')
   const [goal, setGoal] = useState('')
   const [urlError, setUrlError] = useState<string | null>(null)
   const [goalError, setGoalError] = useState<string | null>(null)
-  const [generation, setGeneration] = useState<Generation>({ status: 'initial' })
-  const ready = generation.status === 'ready' ? generation : null
-  const waiting = ready !== null && !ready.stopped
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+  const [invalidated, setInvalidated] = useState(false)
+  const seqRef = useRef(0)
+  const attemptRef = useRef<{ body: string; key: string } | null>(null)
 
-  const explorations = useQuery({
-    queryKey: ['explorations', { limit: EXPLORATION_LIST_LIMIT, source: 'exploration-wait' }],
+  const requestQuery = useQuery({
+    queryKey: ['exploration-request', requestId],
     queryFn: async () =>
       unwrap(
-        await api.GET('/api/v1/explorations', {
-          params: { query: { limit: EXPLORATION_LIST_LIMIT } },
+        await api.GET('/api/v1/exploration-requests/{request_id}', {
+          params: { path: { request_id: requestId as string } },
         }),
       ),
-    enabled: ready !== null,
-    refetchInterval: waiting ? 3_000 : false,
+    enabled: requestId !== null,
+    refetchInterval: (query) => (query.state.data?.result == null ? 3_000 : false),
     refetchIntervalInBackground: true,
   })
-
-  const found: ExplorationListItem | undefined =
-    ready === null
-      ? undefined
-      : (explorations.data?.items ?? []).find(
-          (item) =>
-            !ready.baselineIds.has(item.id) &&
-            item.goal === ready.request.goal &&
-            item.url === ready.request.url,
-        )
-  const showWaiting = waiting && found === undefined
+  const current = requestId === null ? undefined : requestQuery.data
+  const result = current?.result ?? null
+  const showSaved = current !== undefined && !invalidated && !pending
   const apiUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8010'
 
-  async function snapshotExplorationIds(): Promise<Set<string>> {
-    try {
-      const list = await unwrap(
-        await api.GET('/api/v1/explorations', {
-          params: { query: { limit: EXPLORATION_LIST_LIMIT } },
-        }),
-      )
-      return new Set(list.items.map((item) => item.id))
-    } catch {
-      return new Set((explorations.data?.items ?? []).map((item) => item.id))
+  function markEdited() {
+    seqRef.current += 1
+    if (pending || requestId !== null) {
+      setInvalidated(true)
+      if (pending) setPending(false)
     }
+    setSaveError(null)
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -99,7 +91,7 @@ function NewExplorationPage() {
       !url.trim()
         ? '请填写探索网址'
         : parsed === null
-          ? '网址必须是有效的 http 或 https 地址'
+          ? '网址必须是有效的 http 或 https 地址，且不能包含账号或密码'
           : null
     const nextGoalError = trimmedGoal.length === 0 ? '请填写探索目标' : null
     setUrlError(nextUrlError)
@@ -113,8 +105,7 @@ function NewExplorationPage() {
       return
     }
     if (parsed === null) return
-    const nextRequest: ExplorationRequest = {
-      kind: 'exploration',
+    const body: SaveExplorationRequest = {
       url: parsed.href,
       goal: trimmedGoal,
       authorized_origins: [parsed.origin],
@@ -124,33 +115,44 @@ function NewExplorationPage() {
         max_duration_ms: 120_000,
       },
     }
-    const pending = { status: 'pending' } as const
-    setGeneration(pending)
-    const baselineIds = await snapshotExplorationIds()
-    const startedMs = Date.now()
-    const stamp = new Date(startedMs).toISOString().replace(/[-:.TZ]/g, '')
-    setGeneration((current) => {
-      if (current !== pending) return current
-      return {
-        status: 'ready',
-        request: nextRequest,
-        file: `explore-${stamp}.json`,
-        startedMs,
-        baselineIds,
-        stopped: false,
-      }
-    })
-  }
-
-  function invalidateRequest() {
-    if (generation.status !== 'initial') setGeneration({ status: 'changed' })
+    const bodyJson = JSON.stringify(body)
+    if (!attemptRef.current || attemptRef.current.body !== bodyJson) {
+      attemptRef.current = { body: bodyJson, key: newIdempotencyKey() }
+    }
+    const seq = ++seqRef.current
+    setPending(true)
+    setSaveError(null)
+    if (requestId !== null) setInvalidated(true)
+    try {
+      const response = await unwrap(
+        await api.POST('/api/v1/exploration-requests', {
+          body,
+          params: { header: { 'Idempotency-Key': attemptRef.current.key } },
+        }),
+      )
+      if (seq !== seqRef.current) return
+      queryClient.setQueryData(['exploration-request', response.id], response)
+      attemptRef.current = null
+      setPending(false)
+      setInvalidated(false)
+      setSaveError(null)
+      void navigate({
+        to: '/explorations/new',
+        search: { request: response.id },
+        replace: true,
+      })
+    } catch (error) {
+      if (seq !== seqRef.current) return
+      setPending(false)
+      setSaveError(formatApiError(error))
+    }
   }
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="探索网址"
-        description="填写网址和目标，下载请求后在项目中执行。结果提交后可在这里复核。"
+        description="填写网址和目标保存请求，随后可在探索列表中按编号找回并查看是否收到对应结果。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/explorations">返回探索记录</Link>
@@ -162,11 +164,11 @@ function NewExplorationPage() {
         <CardHeader>
           <CardTitle>描述要探索的页面</CardTitle>
           <CardDescription>
-            授权来源自动取目标网址的来源；动作范围、预算与浏览器隔离由本地受限执行器约束。
+            授权来源自动取目标网址的来源。保存请求不会访问目标站点，也不会自动开始执行。
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} onChange={invalidateRequest} className="flex flex-col gap-4">
+          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <FieldGroup className="grid gap-4">
               <Field data-invalid={urlError ? true : undefined}>
                 <FieldLabel htmlFor="exploration-url">网址</FieldLabel>
@@ -178,11 +180,14 @@ function NewExplorationPage() {
                   aria-invalid={urlError ? true : undefined}
                   autoComplete="off"
                   onChange={(event) => {
+                    markEdited()
                     setUrl(event.target.value)
                     setUrlError(null)
                   }}
                 />
-                <FieldDescription>只接受 http 或 https 地址，且需在授权范围内。</FieldDescription>
+                <FieldDescription>
+                  只接受 http 或 https 地址。请勿在链接中附带访问令牌、账号或密码；含账号密码的地址会被拒绝。
+                </FieldDescription>
                 <FieldError>{urlError}</FieldError>
               </Field>
               <Field data-invalid={goalError ? true : undefined}>
@@ -193,6 +198,7 @@ function NewExplorationPage() {
                   placeholder="展开工作台健康检查，查看 PostgreSQL、Redis 和 RustFS 的状态"
                   aria-invalid={goalError ? true : undefined}
                   onChange={(event) => {
+                    markEdited()
                     setGoal(event.target.value)
                     setGoalError(null)
                   }}
@@ -202,9 +208,9 @@ function NewExplorationPage() {
               </Field>
             </FieldGroup>
             <div className="flex flex-wrap items-center gap-3">
-              <Button type="submit" disabled={generation.status === 'pending'}>
-                {generation.status === 'pending' && <Spinner />}
-                生成探索请求
+              <Button type="submit" disabled={pending}>
+                {pending && <Spinner />}
+                保存探索请求
               </Button>
               <span className="text-xs text-muted-foreground">
                 已有正式任务？可直接到
@@ -215,133 +221,103 @@ function NewExplorationPage() {
               </span>
             </div>
           </form>
-          {generation.status === 'changed' && (
+          {invalidated && !pending && (
             <p role="status" className="mt-3 text-sm text-warning">
-              网址或目标已更改，请重新生成并下载请求。已下载的文件不会更新。
+              网址或目标已更改，请重新保存请求。已保存的请求不会更新。
             </p>
+          )}
+          {saveError && (
+            <div className="mt-3">
+              <ErrorAlert>保存探索请求失败：{saveError}</ErrorAlert>
+            </div>
           )}
         </CardContent>
       </Card>
 
-      {ready && (
+      {requestId !== null && requestQuery.isPending && !current && (
+        <LoadingState label="加载探索请求…" />
+      )}
+      {requestId !== null && requestQuery.isError && !current && (
+        <ErrorAlert
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void requestQuery.refetch()}
+            >
+              重试
+            </Button>
+          }
+        >
+          加载探索请求失败：{formatApiError(requestQuery.error)}
+        </ErrorAlert>
+      )}
+
+      {showSaved && current && (
         <Card>
           <CardHeader>
             <CardTitle className="flex flex-wrap items-center gap-2">
-              受限探索请求
-              <Badge variant="outline">{ready.file}</Badge>
+              探索请求
+              <Badge variant={requestStatusMeta(current).variant}>
+                {requestStatusMeta(current).label}
+              </Badge>
+              <Badge variant="outline">{explorationRequestFile(current)}</Badge>
             </CardTitle>
             <CardDescription>
               请求只包含目标网址、目标、授权来源与预算上限，不含脚本或额外凭据。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" onClick={() => downloadJson(ready.file, ready.request)}>
-                <DownloadIcon />
-                下载探索请求
-              </Button>
-              <CopyButton value={ready.file} label="复制文件名" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">项目侧执行命令</span>
-              <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-                {`node runner/bin/explore.js --request ${ready.file} --api-url ${apiUrl}`}
-              </pre>
-            </div>
-            <details>
-              <summary className="cursor-pointer text-xs text-muted-foreground">
-                查看请求内容
-              </summary>
-              <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-                {JSON.stringify(ready.request, null, 2)}
-              </pre>
-            </details>
-          </CardContent>
-        </Card>
-      )}
-
-      {ready && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex flex-wrap items-center gap-2">
-              执行结果
-              {showWaiting && <Badge variant="secondary">等待结果</Badge>}
-              {found && <Badge variant="success">已收到探索记录</Badge>}
-              {ready.stopped && !found && <Badge variant="outline">已停止等待</Badge>}
-            </CardTitle>
-            <CardDescription>
-              生成请求不会启动执行器。请在项目根目录运行上方命令。
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            {showWaiting && (
-              <>
-                <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
-                  <Spinner />
-                  <span>
-                    从 {formatMs(ready.startedMs)} 开始等待执行器提交结果。
-                  </span>
-                </div>
-                <div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setGeneration({ ...ready, stopped: true })}
-                  >
-                    停止等待
-                  </Button>
-                </div>
-              </>
-            )}
-            {ready.stopped && !found && (
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="text-sm text-muted-foreground">
-                  已停止等待。执行器稍后提交的记录仍会出现在探索列表中。
+            <div className="flex flex-col gap-1 rounded-lg border p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs text-muted-foreground" title={current.id}>
+                  {shortId(current.id)}
                 </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setGeneration({ ...ready, stopped: false })}
-                >
-                  重新等待结果
-                </Button>
+                <CopyButton value={current.id} label="复制请求编号" />
+                <span className="text-xs text-muted-foreground">
+                  保存时间：{formatMs(current.created_ms)}
+                </span>
               </div>
-            )}
-            {explorations.isError && (
-              <ErrorAlert
-                action={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void explorations.refetch()}
-                  >
-                    重试
-                  </Button>
-                }
-              >
-                查询探索结果失败：{formatApiError(explorations.error)}
-              </ErrorAlert>
-            )}
-            {found && (
+              <div className="break-all font-mono text-xs text-muted-foreground">
+                {current.url}
+              </div>
+              <div className="text-sm">{current.goal}</div>
+            </div>
+
+            {result === null ? (
+              <div className="flex flex-col gap-1 text-sm text-muted-foreground">
+                <span>已保存，未开始：平台仅保存了请求，执行器尚未提交对应结果。</span>
+                <span>结果提交后会按此请求编号显示在这里；当前不会访问目标站点。</span>
+              </div>
+            ) : (
               <div className="flex flex-col gap-2 rounded-lg border p-3">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span>已收到探索记录</span>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {shortId(found.id)}
-                  </span>
-                  <Badge variant="secondary">{found.steps_count} 步</Badge>
-                  <Badge variant={found.missing_evidence_count > 0 ? 'warning' : 'outline'}>
-                    缺证 {found.missing_evidence_count}
+                  <span>已收到结果</span>
+                  <Link
+                    to="/explorations/$explorationId"
+                    params={{ explorationId: result.id }}
+                    className="rounded-sm font-mono text-xs underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    title={result.id}
+                  >
+                    {shortId(result.id)}
+                  </Link>
+                  <CopyButton value={result.id} label="复制探索 ID" />
+                  <Badge variant={stopReasonMeta(result.stop_reason).variant}>
+                    {stopReasonMeta(result.stop_reason).label}
                   </Badge>
+                  <Badge variant={reviewStatusMeta(result.latest_review ?? null).variant}>
+                    {reviewStatusMeta(result.latest_review ?? null).label}
+                  </Badge>
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  收到结果时间：{formatMs(result.created_ms)}
                 </div>
                 <div>
                   <Button asChild>
                     <Link
                       to="/explorations/$explorationId"
-                      params={{ explorationId: found.id }}
+                      params={{ explorationId: result.id }}
                     >
                       打开探索记录并复核
                     </Link>
@@ -349,19 +325,43 @@ function NewExplorationPage() {
                 </div>
               </div>
             )}
-            {!found && ready.stopped && (
-              <EmptyState title="尚未收到匹配的探索记录" compact />
-            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                onClick={() =>
+                  downloadJson(explorationRequestFile(current), explorationRequestDownload(current))
+                }
+              >
+                <DownloadIcon />
+                下载探索请求
+              </Button>
+              <CopyButton value={explorationRequestFile(current)} label="复制文件名" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-xs text-muted-foreground">项目侧执行命令</span>
+              <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
+                {`node runner/bin/explore.js --request ${explorationRequestFile(current)} --api-url ${apiUrl}`}
+              </pre>
+            </div>
+            <details>
+              <summary className="cursor-pointer text-xs text-muted-foreground">
+                查看请求内容
+              </summary>
+              <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
+                {JSON.stringify(explorationRequestDownload(current), null, 2)}
+              </pre>
+            </details>
           </CardContent>
         </Card>
       )}
 
-      {generation.status === 'initial' && (
+      {!showSaved && requestId === null && !pending && !saveError && (
         <Card>
           <CardHeader>
-            <CardTitle>还没有可执行的探索请求</CardTitle>
+            <CardTitle>还没有已保存的探索请求</CardTitle>
             <CardDescription>
-              先填写网址和目标；执行器未连接时可以下载受限请求，稍后在项目侧运行并导回结果。
+              填写网址和目标并保存后，可随时回来查看、下载该请求，并在收到结果后复核。
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -369,8 +369,6 @@ function NewExplorationPage() {
           </CardContent>
         </Card>
       )}
-
-      {waiting && explorations.isPending && <LoadingState label="查询探索结果…" />}
     </div>
   )
 }

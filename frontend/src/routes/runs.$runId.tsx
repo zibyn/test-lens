@@ -13,9 +13,11 @@ import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { FindingCreateForm, FindingPanel } from '@/components/finding-panel'
 import { PageHeader } from '@/components/page-header'
 import { RetestRequest } from '@/components/retest-request'
 import { ReturnToRuns, RunLink } from '@/components/run-link'
+import { runOutcomeNextStep } from '@/components/run-outcome'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
@@ -73,6 +75,11 @@ type Counts = components['schemas']['Counts']
 type Summary = components['schemas']['Summary']
 type TrialDetail = components['schemas']['TrialDetail']
 type GateDecision = components['schemas']['GateDecision']
+type CompareResult = components['schemas']['CompareResult']
+type Comparison = components['schemas']['Comparison']
+type Delta = components['schemas']['Delta']
+type RuleEvidence = components['schemas']['RuleEvidence']
+type RunListItem = components['schemas']['RunListItem']
 
 export const Route = createFileRoute('/runs/$runId')({ component: RunDetailRoute })
 
@@ -117,6 +124,14 @@ function formatValue(value: unknown): string {
   } catch {
     return String(value)
   }
+}
+
+function formatFacts(facts: Record<string, unknown> | undefined): string {
+  const entries = Object.entries(facts ?? {})
+  if (entries.length === 0) {
+    return '—'
+  }
+  return entries.map(([key, value]) => `${key}=${formatValue(value)}`).join('；')
 }
 
 function reportPending(error: unknown) {
@@ -184,6 +199,8 @@ function RunDetailPage({ runId }: { runId: string }) {
       reportPending(query.state.error) ? activePollInterval() : false,
     refetchIntervalInBackground: true,
   })
+
+  const gateQuery = useRunGate(runId, terminal)
 
   const cancelRun = useMutation({
     mutationFn: async () =>
@@ -316,7 +333,7 @@ function RunDetailPage({ runId }: { runId: string }) {
           <Card>
             <CardHeader className="flex flex-wrap justify-between gap-3">
               <div className="flex min-w-0 flex-col gap-2">
-                {terminal ? <RunGate runId={runId} /> : <CardTitle>运行进度</CardTitle>}
+                {terminal ? <RunGate gateQuery={gateQuery} /> : <CardTitle>运行进度</CardTitle>}
                 <CardDescription className="break-all">
                   {run.system.name} / {run.build.build} · {run.suite.name} v{run.suite.version}
                 </CardDescription>
@@ -386,7 +403,16 @@ function RunDetailPage({ runId }: { runId: string }) {
                     汇总加载失败：{formatApiError(summaryQuery.error)}
                   </ErrorAlert>
                 ))}
-              {summaryQuery.data && <SummaryView summary={summaryQuery.data} />}
+              {summaryQuery.data && (
+                <>
+                  <RunResultSummary
+                    run={run}
+                    summary={summaryQuery.data}
+                    gate={gateQuery.data}
+                  />
+                  <SummaryView summary={summaryQuery.data} />
+                </>
+              )}
               <details open={active}>
                 <summary className="cursor-pointer text-sm font-medium">基本信息</summary>
                 <dl className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -435,6 +461,8 @@ function RunDetailPage({ runId }: { runId: string }) {
           </Card>
 
           {terminal && <BaselineComparison run={run} />}
+
+          {terminal && <FindingPanel run={run} />}
 
           <Card>
             <CardHeader>
@@ -674,8 +702,8 @@ function RowStateValue({ value }: { value: Stability }) {
   return <StatusBadge meta={rowStateMeta} code={value} />
 }
 
-function RunGate({ runId }: { runId: string }) {
-  const gateQuery = useQuery({
+function useRunGate(runId: string, enabled = true) {
+  return useQuery({
     queryKey: ['runs', runId, 'gate-decision'],
     queryFn: async () =>
       unwrap(
@@ -683,12 +711,46 @@ function RunGate({ runId }: { runId: string }) {
           params: { path: { run_id: runId } },
         }),
       ),
+    enabled,
     retry: false,
     refetchInterval: (query) =>
       reportPending(query.state.error) ? activePollInterval() : false,
     refetchIntervalInBackground: true,
   })
+}
 
+function RunResultSummary({
+  run,
+  summary,
+  gate,
+}: {
+  run: Run
+  summary: Summary
+  gate: GateDecision | undefined
+}) {
+  const totals = summary.totals
+  const nextStep = gate
+    ? runOutcomeNextStep(run, {
+        decision: gate.decision,
+        passed: totals.passed,
+        failed: totals.failed,
+        unknown: totals.unknown,
+      })
+    : '等待封存结论…'
+  return (
+    <div className="rounded-lg border bg-muted/20 p-4 text-sm">
+      <div className="font-medium">本次结果摘要</div>
+      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 tabular-nums">
+        <span>范围：{selectionLabel(run.selection)}</span>
+        <span>已确认违规：{totals.failed} 次（阻断 {totals.blocked} 次）</span>
+        <span>未核实项：{totals.unknown} 次</span>
+      </div>
+      <p className="mt-2 text-muted-foreground">下一步：{nextStep}</p>
+    </div>
+  )
+}
+
+function RunGate({ gateQuery }: { gateQuery: ReturnType<typeof useRunGate> }) {
   if (gateQuery.isPending || reportPending(gateQuery.error)) {
     return <LoadingState label="门禁结论加载中…" />
   }
@@ -764,6 +826,7 @@ function BaselineComparison({ run }: { run: Run }) {
   const options = items.filter((item) => item.mismatches.length === 0)
   const excluded = items.filter((item) => item.mismatches.length > 0)
   const selected = options.find((item) => item.id === baselineId)
+  const sameDeployment = (item: Pick<RunListItem, 'build'>) => item.build.id === run.build.id
 
   const compareMutation = useMutation({
     mutationFn: async (basisRunId: string) =>
@@ -774,13 +837,17 @@ function BaselineComparison({ run }: { run: Run }) {
         }),
       ),
   })
+  const comparison =
+    compareMutation.data && compareMutation.data.comparison.basis_run_id === baselineId
+      ? compareMutation.data
+      : undefined
 
   return (
     <Card>
       <CardHeader>
         <CardTitle>基线对比</CardTitle>
         <CardDescription>
-          选择与本次运行的测试集版本、样本和执行条件一致的基线，查看通过次数与门禁变化。
+          选择与本次运行的测试集版本、样本范围和重复数及执行条件一致的基线；同部署复跑与不同部署对照会分别标注。
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -832,8 +899,9 @@ function BaselineComparison({ run }: { run: Run }) {
                 <NativeSelectOption value="">请选择基线运行</NativeSelectOption>
                 {options.map((item) => (
                   <NativeSelectOption key={item.id} value={item.id}>
-                    {item.build.build} · {shortId(item.id)} · {selectionLabel(item.selection)} ·{' '}
-                    重复 {item.repeats} 次 · {formatMs(item.created_ms)}
+                    {sameDeployment(item) ? '同部署复跑' : '不同部署对照'} · {item.build.build} ·{' '}
+                    {shortId(item.id)} · {selectionLabel(item.selection)} · 重复 {item.repeats} 次 ·{' '}
+                    {formatMs(item.created_ms)}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
@@ -852,6 +920,20 @@ function BaselineComparison({ run }: { run: Run }) {
             该基线只覆盖局部范围，对比结果可用于定位问题，发布前仍需全量回归。
           </p>
         )}
+        {!comparison && !compareMutation.isPending && (
+          <div className="rounded-lg border border-dashed p-3 text-sm">
+            <div className="font-medium">尚未比较</div>
+            <p className="mt-1 text-muted-foreground">
+              当前只展示本次单次封存结论，不据此推断版本改善或退化。
+              {options.length > 0
+                ? '选择基线并计算对比后查看逐行差异与证据。'
+                : '没有满足条件的可比基线时不能做版本判断。'}
+            </p>
+          </div>
+        )}
+        {compareMutation.isPending && !comparison && (
+          <LoadingState label="计算对比中…" />
+        )}
         {excluded.length > 0 && (
           <details className="text-xs">
             <summary className="cursor-pointer text-muted-foreground">
@@ -862,10 +944,13 @@ function BaselineComparison({ run }: { run: Run }) {
                 <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
                   <RunLink runId={item.id} short />
                   <span className="break-all">
-                    {item.system.id}/{item.build.build} · {item.suite.id} v{item.suite.version} ·{' '}
+                    {sameDeployment(item) ? '同部署复跑' : '不同部署对照'} · {item.system.id}/
+                    {item.build.build} · {item.suite.id} v{item.suite.version} ·{' '}
                     {selectionLabel(item.selection)} · 重复 {item.repeats} 次
                   </span>
-                  <span className="text-muted-foreground">{item.mismatches.join('、')}不一致</span>
+                  <span className="text-muted-foreground">
+                    不可比较原因：{item.mismatches.join('、')}不一致
+                  </span>
                 </li>
               ))}
             </ul>
@@ -886,36 +971,205 @@ function BaselineComparison({ run }: { run: Run }) {
         {compareMutation.isError && (
           <ErrorAlert>对比失败：{formatApiError(compareMutation.error)}</ErrorAlert>
         )}
-        {compareMutation.data && (
-          <ComparisonView result={compareMutation.data} run={run} />
+        {comparison && selected && (
+          <ComparisonView
+            key={`${comparison.comparison.basis_run_id}:${comparison.comparison.created_ms}`}
+            result={comparison}
+            run={run}
+            baseline={selected}
+          />
         )}
       </CardContent>
     </Card>
   )
 }
 
+function formatRowCounts(counts: components['schemas']['RowCounts']): string {
+  return `通过 ${counts.passed}/${counts.planned}，失败 ${counts.failed}，未知 ${counts.unknown}`
+}
+
+function rowCheckLabels(evidence: RuleEvidence[], change: Delta): string[] {
+  return Array.from(
+    new Set(
+      evidence
+        .filter(
+          (entry) =>
+            entry.side === 'candidate' &&
+            entry.case_id === change.case_id &&
+            entry.row_id === change.row_id,
+        )
+        .map((entry) => `${entry.check_id} ${entry.status === 'FAIL' ? '失败' : '未核实'}`),
+    ),
+  )
+}
+
+function describeDelta(change: Delta, evidence: RuleEvidence[], status: 'FAIL' | 'UNKNOWN'): string {
+  const checks = Array.from(
+    new Set(
+      evidence
+        .filter(
+          (entry) =>
+            entry.side === 'candidate' &&
+            entry.status === status &&
+            entry.case_id === change.case_id &&
+            entry.row_id === change.row_id,
+        )
+        .map((entry) => entry.check_id),
+    ),
+  )
+  const checkText = checks.length > 0 ? `；检查 ${checks.join('、')}` : ''
+  return (
+    `${change.case_id}/${change.row_id}：基线 ${formatRowCounts(change.before_counts)} → ` +
+    `当前 ${formatRowCounts(change.after_counts)}${checkText}`
+  )
+}
+
+function comparisonNextStep({
+  decision,
+  hasNewViolation,
+  hasCandidateFailure,
+  hasGapIncrease,
+  hasCandidateGap,
+  hasBaselineGap,
+  partial,
+}: {
+  decision: string
+  hasNewViolation: boolean
+  hasCandidateFailure: boolean
+  hasGapIncrease: boolean
+  hasCandidateGap: boolean
+  hasBaselineGap: boolean
+  partial: boolean
+}): string {
+  const steps: string[] = []
+  const violation = hasNewViolation || hasCandidateFailure || decision === 'BLOCKED'
+  if (violation) {
+    steps.push(
+      decision === 'BLOCKED'
+        ? '明确阻断仍优先：先修复阻断或新增违规项后重新运行对比'
+        : '修复新增违规项后重新运行对比',
+    )
+  }
+  if (hasGapIncrease || hasCandidateGap) {
+    steps.push(
+      violation
+        ? '同时补齐列出的缺证，缺口不会因阻断而消失'
+        : '缺证增加：补充缺失证据或补跑未验证项（补证），结论保持未核实',
+    )
+  }
+  if (hasBaselineGap) {
+    steps.push('基线存在缺证：补齐基线证据或改用完整基线，不能据此放行')
+  }
+  if (partial) {
+    steps.push('运行全量范围回归；局部对比不能代替全量')
+  }
+  if (steps.length === 0) {
+    return decision === 'CLEAR'
+      ? '未发现新增违规或缺证，可继续观察。'
+      : '查看逐行变化与证据定位。'
+  }
+  return `${steps.join('；')}。`
+}
+
 function ComparisonView({
   result,
   run,
+  baseline,
 }: {
-  result: components['schemas']['CompareResult']
+  result: CompareResult
   run: Run
+  baseline: RunListItem
 }) {
   const { comparison, sealed_decision, comparison_decision } = result
   const evidence = comparison.rule_evidence
+  const changes = comparison.changes
   const [expanded, setExpanded] = useState<number | null>(null)
+  const [selectedChange, setSelectedChange] = useState<string | null>(null)
+  const newViolationChanges = changes.filter(
+    (change) => change.after_counts.failed > change.before_counts.failed,
+  )
+  const gapIncreaseChanges = changes.filter(
+    (change) => change.after_counts.unknown > change.before_counts.unknown,
+  )
+  const hasCandidateFailure = evidence.some(
+    (entry) => entry.side === 'candidate' && entry.status === 'FAIL',
+  )
+  const hasCandidateGap = evidence.some(
+    (entry) => entry.side === 'candidate' && entry.status === 'UNKNOWN',
+  )
+  const hasBaselineGap = evidence.some(
+    (entry) => entry.side === 'baseline' && entry.status === 'UNKNOWN',
+  )
+  const sameDeployment = baseline.build.id === run.build.id
+  const partial = run.selection.kind !== 'all' || baseline.selection.kind !== 'all'
+  const nextStep = comparisonNextStep({
+    decision: comparison_decision.decision,
+    hasNewViolation: newViolationChanges.length > 0,
+    hasCandidateFailure,
+    hasGapIncrease: gapIncreaseChanges.length > 0,
+    hasCandidateGap,
+    hasBaselineGap,
+    partial,
+  })
   return (
     <div className="flex flex-col gap-4 rounded-lg border p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm">
-          与基线 <RunLink runId={comparison.basis_run_id} /> 对比
+          <div>
+            候选运行 <RunLink runId={run.id} short /> 与基线{' '}
+            <RunLink runId={comparison.basis_run_id} /> 对比
+          </div>
+          <div className="mt-1 text-xs text-muted-foreground">
+            对照方式：{sameDeployment ? '同部署复跑（相同构建）' : '不同部署对照'} · 候选{' '}
+            {run.build.build}，基线 {baseline.build.build} · 范围 候选{' '}
+            {selectionLabel(run.selection)} / 基线 {selectionLabel(baseline.selection)}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-4">
           <GateBadge gate={sealed_decision} label="单次结论" />
           <GateBadge gate={comparison_decision} label="基线对比结论（对照基线）" />
         </div>
       </div>
-      {comparison.changes.length === 0 ? (
+      {partial && (
+        <p className="text-sm text-warning">
+          本次或基线为局部范围；局部对比只用于定位问题，发布前仍需全量回归。
+        </p>
+      )}
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="rounded-md border p-3">
+          <div className="text-sm font-medium">新增违规（{newViolationChanges.length} 行）</div>
+          {newViolationChanges.length === 0 ? (
+            <p className="mt-1 text-xs text-muted-foreground">无</p>
+          ) : (
+            <ul className="mt-2 flex flex-col gap-1 text-xs">
+              {newViolationChanges.map((change) => (
+                <li key={`${change.case_id}:${change.row_id}`}>
+                  {describeDelta(change, evidence, 'FAIL')}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="rounded-md border p-3">
+          <div className="text-sm font-medium">缺证增加（{gapIncreaseChanges.length} 行）</div>
+          {gapIncreaseChanges.length === 0 ? (
+            <p className="mt-1 text-xs text-muted-foreground">无</p>
+          ) : (
+            <ul className="mt-2 flex flex-col gap-1 text-xs">
+              {gapIncreaseChanges.map((change) => (
+                <li key={`${change.case_id}:${change.row_id}`}>
+                  {describeDelta(change, evidence, 'UNKNOWN')}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+      <div className="rounded-md border bg-muted/20 p-3 text-sm">
+        <span className="font-medium">下一步：</span>
+        {nextStep}
+      </div>
+      {changes.length === 0 ? (
         <EmptyState title="无行级计数变化" compact />
       ) : (
         <Table>
@@ -923,6 +1177,7 @@ function ComparisonView({
             <TableRow>
               <TableHead>用例</TableHead>
               <TableHead>行</TableHead>
+              <TableHead>变化的检查</TableHead>
               <TableHead>通过变化</TableHead>
               <TableHead>基线稳定性</TableHead>
               <TableHead>当前稳定性</TableHead>
@@ -931,28 +1186,74 @@ function ComparisonView({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {comparison.changes.map((change) => (
-              <TableRow key={`${change.case_id}:${change.row_id}`}>
-                <TableCell className="font-mono text-xs">{change.case_id}</TableCell>
-                <TableCell className="font-mono text-xs">{change.row_id}</TableCell>
-                <TableCell className="whitespace-nowrap font-medium tabular-nums">
-                  {change.before_counts.passed}/{change.before_counts.planned} →{' '}
-                  {change.after_counts.passed}/{change.after_counts.planned}
-                </TableCell>
-                <TableCell>
-                  <RowStateValue value={change.before} />
-                </TableCell>
-                <TableCell>
-                  <RowStateValue value={change.after} />
-                </TableCell>
-                <TableCell>
-                  <RowCountSummary counts={change.before_counts} />
-                </TableCell>
-                <TableCell>
-                  <RowCountSummary counts={change.after_counts} />
-                </TableCell>
-              </TableRow>
-            ))}
+            {changes.map((change) => {
+              const key = `${change.case_id}:${change.row_id}`
+              const selected = selectedChange === key
+              const checks = rowCheckLabels(evidence, change)
+              return (
+                <Fragment key={key}>
+                  <TableRow
+                    data-state={selected ? 'selected' : undefined}
+                    aria-expanded={selected}
+                    aria-label={`差异 ${change.case_id}/${change.row_id}`}
+                    tabIndex={0}
+                    className="cursor-pointer"
+                    onClick={() => setSelectedChange(selected ? null : key)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        setSelectedChange(selected ? null : key)
+                      }
+                    }}
+                  >
+                    <TableCell className="font-mono text-xs">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ChevronRightIcon
+                          className={cn(
+                            'size-3.5 shrink-0 text-muted-foreground transition-transform',
+                            selected && 'rotate-90',
+                          )}
+                        />
+                        {change.case_id}
+                      </span>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{change.row_id}</TableCell>
+                    <TableCell className="text-xs whitespace-normal">
+                      {checks.length > 0 ? checks.join('、') : '—'}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap font-medium tabular-nums">
+                      {change.before_counts.passed}/{change.before_counts.planned} →{' '}
+                      {change.after_counts.passed}/{change.after_counts.planned}
+                    </TableCell>
+                    <TableCell>
+                      <RowStateValue value={change.before} />
+                    </TableCell>
+                    <TableCell>
+                      <RowStateValue value={change.after} />
+                    </TableCell>
+                    <TableCell>
+                      <RowCountSummary counts={change.before_counts} />
+                    </TableCell>
+                    <TableCell>
+                      <RowCountSummary counts={change.after_counts} />
+                    </TableCell>
+                  </TableRow>
+                  {selected && (
+                    <TableRow>
+                      <TableCell colSpan={8} className="whitespace-normal bg-muted/30 p-4">
+                        <ChangeDetail
+                          key={`${change.case_id}:${change.row_id}`}
+                          change={change}
+                          evidence={evidence}
+                          run={run}
+                          comparison={comparison}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </Fragment>
+              )
+            })}
           </TableBody>
         </Table>
       )}
@@ -963,9 +1264,9 @@ function ComparisonView({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>侧</TableHead>
+                  <TableHead>侧 / 所属运行</TableHead>
                   <TableHead>试验</TableHead>
-                  <TableHead>规则与判定</TableHead>
+                  <TableHead>字段与判定</TableHead>
                   <TableHead>样本</TableHead>
                   <TableHead>实际 / 预期</TableHead>
                   <TableHead>定位</TableHead>
@@ -976,8 +1277,9 @@ function ComparisonView({
                 {evidence.map((entry, index) => (
                   <Fragment key={`${entry.side}:${entry.trial_id}:${entry.check_id}:${index}`}>
                     <TableRow>
-                      <TableCell className="text-xs">
-                        {entry.side === 'candidate' ? '候选' : '基线'}
+                      <TableCell className="text-xs whitespace-normal">
+                        <div>{entry.side === 'candidate' ? '候选' : '基线'}</div>
+                        <RunLink runId={entry.run_id} short />
                       </TableCell>
                       <TableCell>
                         <Button
@@ -1009,7 +1311,11 @@ function ComparisonView({
                         实际 {formatValue(entry.actual)}；预期 {formatValue(entry.expected)}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-xs">
-                        {entry.blocking ? '阻断' : '非阻断'}
+                        {entry.blocking
+                          ? entry.status === 'FAIL'
+                            ? '阻断'
+                            : '阻断规则（未成立）'
+                          : '非阻断'}
                         {entry.first_failure ? ' · 首次违反' : ''}
                         {entry.first_unknown ? ' · 首次缺证' : ''}
                       </TableCell>
@@ -1043,6 +1349,133 @@ function ComparisonView({
         </div>
       ) : null}
       <RetestRequest run={run} result={result} />
+    </div>
+  )
+}
+
+function ChangeDetail({
+  change,
+  evidence,
+  run,
+  comparison,
+}: {
+  change: Delta
+  evidence: RuleEvidence[]
+  run: Run
+  comparison: Comparison
+}) {
+  const rowEvidence = evidence.filter(
+    (entry) => entry.case_id === change.case_id && entry.row_id === change.row_id,
+  )
+  const defaultTrialId =
+    (rowEvidence.find((entry) => entry.side === 'candidate') ?? rowEvidence[0])?.trial_id ?? ''
+  const [trialId, setTrialId] = useState(defaultTrialId)
+  const activeEvidence =
+    rowEvidence.find((entry) => entry.trial_id === trialId) ??
+    rowEvidence.find((entry) => entry.trial_id === defaultTrialId) ??
+    rowEvidence[0]
+  const effectiveTrialId = activeEvidence?.trial_id ?? ''
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        <span>
+          所属运行：候选 <RunLink runId={run.id} short /> / 基线{' '}
+          <RunLink runId={comparison.basis_run_id} short />
+        </span>
+        <span>
+          用例 <span className="font-mono">{change.case_id}</span>
+        </span>
+        <span>
+          样例 <span className="font-mono">{change.row_id}</span>
+        </span>
+        <span>
+          基线计数 {formatRowCounts(change.before_counts)} → 当前计数{' '}
+          {formatRowCounts(change.after_counts)}
+        </span>
+      </div>
+      {rowEvidence.length === 0 ? (
+        <p className="text-xs text-muted-foreground">该行没有失败或缺证检查记录。</p>
+      ) : (
+        <>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>侧 / 所属运行</TableHead>
+                <TableHead>重复</TableHead>
+                <TableHead>字段（检查）</TableHead>
+                <TableHead>判定</TableHead>
+                <TableHead>预期</TableHead>
+                <TableHead>实际</TableHead>
+                <TableHead>证据或缺口</TableHead>
+                <TableHead>试验</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rowEvidence.map((entry, index) => (
+                <TableRow
+                  key={`${entry.side}:${entry.trial_id}:${entry.check_id}:${index}`}
+                  data-state={effectiveTrialId === entry.trial_id ? 'selected' : undefined}
+                >
+                  <TableCell className="text-xs whitespace-normal">
+                    <div>{entry.side === 'candidate' ? '候选' : '基线'}</div>
+                    <RunLink runId={entry.run_id} short />
+                  </TableCell>
+                  <TableCell className="tabular-nums">{entry.rep}</TableCell>
+                  <TableCell className="font-mono text-xs whitespace-normal">
+                    {entry.check_id}
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge meta={verdictMeta} code={entry.status} />
+                  </TableCell>
+                  <TableCell className="font-mono text-xs whitespace-normal wrap-anywhere">
+                    {formatValue(entry.expected)}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs whitespace-normal wrap-anywhere">
+                    {formatValue(entry.actual)}
+                  </TableCell>
+                  <TableCell className="text-xs whitespace-normal">
+                    <div>
+                      {entry.status === 'UNKNOWN' ? '缺证' : '证据'}
+                      {entry.reason ? ` · ${entry.reason}` : ''}
+                    </div>
+                    <div className="text-muted-foreground">
+                      {entry.source_id || entry.sources.join('、') || '无来源'}
+                      {entry.artifact_ids.length > 0
+                        ? ` · 附件 ${entry.artifact_ids.join('、')}`
+                        : ''}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <Button
+                      variant="link"
+                      size="xs"
+                      className="px-0 font-mono"
+                      aria-label={`查看差异试验 ${entry.trial_id}`}
+                      onClick={() => setTrialId(entry.trial_id)}
+                    >
+                      {shortId(entry.trial_id)}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {effectiveTrialId && (
+            <div className="flex flex-col gap-2 rounded-md border bg-background p-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium">试验详情</span>
+                <span className="font-mono">{effectiveTrialId}</span>
+                <CopyButton value={effectiveTrialId} label="复制试验 ID" />
+                <span className="text-muted-foreground">
+                  所属运行 {activeEvidence?.side === 'candidate' ? '候选' : '基线'}{' '}
+                  {activeEvidence?.run_id}
+                </span>
+              </div>
+              <TrialContent trialId={effectiveTrialId} />
+            </div>
+          )}
+        </>
+      )}
     </div>
   )
 }
@@ -1133,6 +1566,105 @@ function SummaryView({ summary }: { summary: Summary }) {
   )
 }
 
+interface TraceQuerySummary {
+  offset_start: number
+  offset_end: number
+  total: number | null
+  pages: number
+  scanned: number
+  complete: boolean
+  gap_reason: string | null
+}
+
+interface TraceDiagnosticStep {
+  step_id?: string
+  status?: string
+  error_code?: string | null
+  diagnostics?: {
+    sample?: { system_id?: string; build_id?: string }
+    found?: boolean
+    build?: string | null
+    query?: TraceQuerySummary
+  } | null
+}
+
+function TraceDiagnostics({ artifacts }: { artifacts: TrialDetail['artifacts'] }) {
+  const traceArtifact = artifacts.find((artifact) => artifact.step_id === 'trace')
+  const traceQuery = useQuery({
+    queryKey: ['artifacts', traceArtifact?.id, 'trace'],
+    enabled: traceArtifact !== undefined,
+    retry: false,
+    queryFn: async () => {
+      if (!traceArtifact) return null
+      const response = await fetch(`/api/v1/artifacts/${encodeURIComponent(traceArtifact.id)}`)
+      if (!response.ok) {
+        throw new Error(`加载追踪失败 (${response.status})`)
+      }
+      return (await response.json()) as { steps?: TraceDiagnosticStep[] }
+    },
+  })
+  if (!traceArtifact) return null
+  if (traceQuery.isError) {
+    return (
+      <Section title="查询范围与缺口">
+        <p className="text-xs text-muted-foreground">
+          追踪诊断加载失败：{formatApiError(traceQuery.error)}
+        </p>
+      </Section>
+    )
+  }
+  const steps = (traceQuery.data?.steps ?? []).filter((step) => step.diagnostics?.query)
+  if (steps.length === 0) return null
+  return (
+    <Section title="查询范围与缺口">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>步骤</TableHead>
+            <TableHead>查询范围</TableHead>
+            <TableHead>完整性</TableHead>
+            <TableHead>缺口原因</TableHead>
+            <TableHead>命中</TableHead>
+            <TableHead>诊断样例</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {steps.map((step, index) => {
+            const diagnostics = step.diagnostics
+            const query = diagnostics?.query
+            if (!diagnostics || !query) return null
+            const sample = diagnostics.sample
+            return (
+              <TableRow key={`${step.step_id ?? 'step'}:${index}`}>
+                <TableCell className="font-mono text-xs">
+                  {step.step_id ?? '—'}
+                  {step.status ? ` · ${step.status}` : ''}
+                </TableCell>
+                <TableCell className="whitespace-normal text-xs tabular-nums">
+                  offset {query.offset_start}–{query.offset_end} / total {query.total ?? '—'}
+                  （{query.pages} 页，已查 {query.scanned}）
+                </TableCell>
+                <TableCell className="text-xs">
+                  {query.complete ? '完整' : '未查完'}
+                </TableCell>
+                <TableCell className="font-mono text-xs">
+                  {query.gap_reason ?? step.error_code ?? '—'}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {diagnostics.found ? `命中 ${diagnostics.build ?? '—'}` : '未找到'}
+                </TableCell>
+                <TableCell className="font-mono text-xs whitespace-normal">
+                  {sample?.system_id ?? '—'} / {sample?.build_id ?? '—'}
+                </TableCell>
+              </TableRow>
+            )
+          })}
+        </TableBody>
+      </Table>
+    </Section>
+  )
+}
+
 function TrialContent({ trialId, active = false }: { trialId: string; active?: boolean }) {
   const trial = useQuery({
     queryKey: ['trials', trialId],
@@ -1166,6 +1698,7 @@ function TrialContent({ trialId, active = false }: { trialId: string; active?: b
 
 function TrialDetailSections({ detail }: { detail: TrialDetail }) {
   const { row, result, evidence = [], attempts, artifacts } = detail
+  const [findingCheckId, setFindingCheckId] = useState<string | null>(null)
 
   return (
     <div className="flex flex-col gap-6">
@@ -1218,6 +1751,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                     <TableHead>预期</TableHead>
                     <TableHead>阻断</TableHead>
                     <TableHead>原因</TableHead>
+                    <TableHead>操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1237,10 +1771,34 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                       <TableCell className="whitespace-normal text-xs text-muted-foreground">
                         {check.reason ?? '—'}
                       </TableCell>
+                      <TableCell className="text-xs whitespace-normal">
+                        {check.status === 'FAIL' ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => setFindingCheckId(check.id)}
+                          >
+                            建立问题
+                          </Button>
+                        ) : check.status === 'UNKNOWN' ? (
+                          <span className="text-warning">缺证项，请先补证</span>
+                        ) : (
+                          '—'
+                        )}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+            )}
+            {findingCheckId && (
+              <FindingCreateForm
+                key={`${detail.trial.id}:${findingCheckId}`}
+                runId={detail.trial.run_id}
+                trialId={detail.trial.id}
+                checkId={findingCheckId}
+              />
             )}
             <details>
               <summary className="cursor-pointer text-xs text-muted-foreground">
@@ -1254,6 +1812,8 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
         )}
       </Section>
 
+      <TraceDiagnostics artifacts={artifacts} />
+
       {evidence.length > 0 && (
         <Section title="观测证据">
           <Table>
@@ -1262,6 +1822,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                 <TableHead>步骤</TableHead>
                 <TableHead>来源</TableHead>
                 <TableHead>观测对象</TableHead>
+                <TableHead>事实</TableHead>
                 <TableHead>采集时间</TableHead>
                 <TableHead>本地附件引用</TableHead>
                 <TableHead>缺证原因</TableHead>
@@ -1274,6 +1835,9 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                   <TableCell className="font-mono text-xs">{entry.source}</TableCell>
                   <TableCell className="min-w-28 whitespace-normal wrap-anywhere">
                     {entry.object}
+                  </TableCell>
+                  <TableCell className="min-w-32 whitespace-normal break-all font-mono text-xs">
+                    {formatFacts(entry.facts)}
                   </TableCell>
                   <TableCell>{formatMs(entry.observed_at_ms)}</TableCell>
                   <TableCell className="whitespace-normal break-all font-mono text-xs">

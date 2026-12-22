@@ -161,6 +161,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/suite-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Suite Drafts */
+        get: operations["list_suite_drafts_api_v1_suite_drafts_get"];
+        put?: never;
+        /** Create Suite Draft */
+        post: operations["create_suite_draft_api_v1_suite_drafts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suite-drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Suite Draft */
+        get: operations["get_suite_draft_api_v1_suite_drafts__draft_id__get"];
+        /** Update Suite Draft */
+        put: operations["update_suite_draft_api_v1_suite_drafts__draft_id__put"];
+        post?: never;
+        /** Abandon Suite Draft */
+        delete: operations["abandon_suite_draft_api_v1_suite_drafts__draft_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suite-drafts/{draft_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish Suite Draft */
+        post: operations["publish_suite_draft_api_v1_suite_drafts__draft_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exploration-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Exploration Requests */
+        get: operations["list_exploration_requests_api_v1_exploration_requests_get"];
+        put?: never;
+        /** Create Exploration Request */
+        post: operations["create_exploration_request_api_v1_exploration_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exploration-requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Exploration Request */
+        get: operations["get_exploration_request_api_v1_exploration_requests__request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/explorations": {
         parameters: {
             query?: never;
@@ -401,6 +490,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Findings */
+        get: operations["list_findings_api_v1_findings_get"];
+        put?: never;
+        /** Create Finding */
+        post: operations["create_finding_api_v1_findings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/findings/{finding_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Finding */
+        get: operations["get_finding_api_v1_findings__finding_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/findings/{finding_id}/retests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Associate Retest */
+        post: operations["associate_retest_api_v1_findings__finding_id__retests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -514,6 +655,87 @@ export interface components {
             /** Reason */
             reason: string | null;
         };
+        /** ChecklistDraftContent */
+        ChecklistDraftContent: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Goal
+             * @default
+             */
+            goal: string;
+            /** Samples */
+            samples?: components["schemas"]["ChecklistSampleDraft"][];
+        };
+        /** ChecklistDraftCreate */
+        ChecklistDraftCreate: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "checklist";
+            /**
+             * Target Suite Id
+             * @default
+             */
+            target_suite_id: string;
+            /**
+             * Base Version
+             * @default 0
+             */
+            base_version: number;
+            content: components["schemas"]["ChecklistDraftContent"];
+            source?: components["schemas"]["VersionSource"] | null;
+        };
+        /** ChecklistSampleDraft */
+        ChecklistSampleDraft: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Systemid
+             * @default
+             */
+            systemId: string;
+            /**
+             * Buildid
+             * @default
+             */
+            buildId: string;
+            /**
+             * Expectedbuild
+             * @default
+             */
+            expectedBuild: string;
+        };
+        /** ChecklistSuiteDraft */
+        ChecklistSuiteDraft: {
+            /** Id */
+            id: string;
+            /** Target Suite Id */
+            target_suite_id: string;
+            /** Base Version */
+            base_version: number;
+            /** Revision */
+            revision: number;
+            source?: components["schemas"]["VersionSource"] | null;
+            published?: components["schemas"]["SuiteVersionRef"] | null;
+            /** Created Ms */
+            created_ms: number;
+            /** Updated Ms */
+            updated_ms: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "checklist";
+            content: components["schemas"]["ChecklistDraftContent"];
+        };
         /** CompareRequest */
         CompareRequest: {
             /** Basis Run Id */
@@ -574,6 +796,185 @@ export interface components {
             before_counts: components["schemas"]["RowCounts"];
             after_counts: components["schemas"]["RowCounts"];
         };
+        /** DiscoveryCheckDraft */
+        DiscoveryCheckDraft: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Actual
+             * @default
+             */
+            actual: string;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "eq" | "gte" | "lte";
+            /**
+             * Expectedmode
+             * @enum {string}
+             */
+            expectedMode: "literal" | "row";
+            /**
+             * Expectedliteral
+             * @default
+             */
+            expectedLiteral: string;
+            /**
+             * Expectedtype
+             * @enum {string}
+             */
+            expectedType: "text" | "int" | "bool";
+            /**
+             * Expectedrowkey
+             * @default
+             */
+            expectedRowKey: string;
+            /** Block */
+            block: boolean;
+        };
+        /** DiscoveryDraftContent */
+        DiscoveryDraftContent: {
+            /**
+             * Suiteid
+             * @default
+             */
+            suiteId: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Goal
+             * @default
+             */
+            goal: string;
+            /**
+             * Caseid
+             * @default
+             */
+            caseId: string;
+            /**
+             * Casename
+             * @default
+             */
+            caseName: string;
+            /**
+             * Binding
+             * @default
+             * @enum {string}
+             */
+            binding: "" | "external_sources";
+            /** Rows */
+            rows?: components["schemas"]["DiscoveryRowDraft"][];
+            /** Sources */
+            sources?: components["schemas"]["DiscoverySourceDraft"][];
+            /** Checks */
+            checks?: components["schemas"]["DiscoveryCheckDraft"][];
+        };
+        /** DiscoveryDraftCreate */
+        DiscoveryDraftCreate: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "discovery";
+            /**
+             * Target Suite Id
+             * @default
+             */
+            target_suite_id: string;
+            /**
+             * Base Version
+             * @default 0
+             */
+            base_version: number;
+            content: components["schemas"]["DiscoveryDraftContent"];
+            source: components["schemas"]["VersionSource"];
+        };
+        /** DiscoveryInputFieldDraft */
+        DiscoveryInputFieldDraft: {
+            /**
+             * Key
+             * @default
+             */
+            key: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "text" | "int" | "bool";
+            /**
+             * Value
+             * @default
+             */
+            value: string;
+        };
+        /** DiscoveryRowDraft */
+        DiscoveryRowDraft: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /** Fields */
+            fields?: components["schemas"]["DiscoveryInputFieldDraft"][];
+        };
+        /** DiscoverySourceDraft */
+        DiscoverySourceDraft: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Fields */
+            fields?: components["schemas"]["DiscoverySourceFieldDraft"][];
+        };
+        /** DiscoverySourceFieldDraft */
+        DiscoverySourceFieldDraft: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "int" | "str" | "bool" | "number" | "scalar" | "json";
+        };
+        /** DiscoverySuiteDraft */
+        DiscoverySuiteDraft: {
+            /** Id */
+            id: string;
+            /** Target Suite Id */
+            target_suite_id: string;
+            /** Base Version */
+            base_version: number;
+            /** Revision */
+            revision: number;
+            source?: components["schemas"]["VersionSource"] | null;
+            published?: components["schemas"]["SuiteVersionRef"] | null;
+            /** Created Ms */
+            created_ms: number;
+            /** Updated Ms */
+            updated_ms: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "discovery";
+            content: components["schemas"]["DiscoveryDraftContent"];
+        };
+        /**
+         * DraftKind
+         * @enum {string}
+         */
+        DraftKind: "checklist" | "discovery";
         /** Environment */
         Environment: {
             /** Id */
@@ -663,6 +1064,8 @@ export interface components {
             goal: string;
             /** Stop Reason */
             stop_reason: string;
+            /** Exploration Request Id */
+            exploration_request_id?: string | null;
             /** Sources */
             sources: string[];
             /** Steps */
@@ -673,6 +1076,15 @@ export interface components {
             reviews?: components["schemas"]["ExplorationReview"][];
             /** Created Ms */
             created_ms: number;
+        };
+        /** ExplorationBudget */
+        ExplorationBudget: {
+            /** Max Steps */
+            max_steps: number;
+            /** Max Model Calls */
+            max_model_calls: number;
+            /** Max Duration Ms */
+            max_duration_ms: number;
         };
         /** ExplorationList */
         ExplorationList: {
@@ -691,12 +1103,46 @@ export interface components {
             goal: string;
             /** Stop Reason */
             stop_reason: string;
+            /** Exploration Request Id */
+            exploration_request_id?: string | null;
             /** Sources */
             sources: string[];
             /** Steps Count */
             steps_count: number;
             /** Missing Evidence Count */
             missing_evidence_count: number;
+            latest_review?: components["schemas"]["ExplorationReview"] | null;
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** ExplorationRequest */
+        ExplorationRequest: {
+            /** Id */
+            id: string;
+            /** Url */
+            url: string;
+            /** Goal */
+            goal: string;
+            /** Authorized Origins */
+            authorized_origins: string[];
+            budget: components["schemas"]["ExplorationBudget"];
+            result?: components["schemas"]["ExplorationRequestResult"] | null;
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** ExplorationRequestList */
+        ExplorationRequestList: {
+            /** Items */
+            items: components["schemas"]["ExplorationRequest"][];
+            /** Total */
+            total: number;
+        };
+        /** ExplorationRequestResult */
+        ExplorationRequestResult: {
+            /** Id */
+            id: string;
+            /** Stop Reason */
+            stop_reason: string;
             latest_review?: components["schemas"]["ExplorationReview"] | null;
             /** Created Ms */
             created_ms: number;
@@ -712,6 +1158,195 @@ export interface components {
             reason: string;
             /** Created Ms */
             created_ms: number;
+        };
+        /** Finding */
+        Finding: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Review Note */
+            review_note: string;
+            /** Assignee */
+            assignee: string | null;
+            state: components["schemas"]["FindingState"];
+            origin: components["schemas"]["FindingOrigin"];
+            /** Retests */
+            retests: components["schemas"]["FindingRetest"][];
+            full_gate: components["schemas"]["FullGate"] | null;
+            /** Next Actions */
+            next_actions: string[];
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** FindingCheck */
+        FindingCheck: {
+            /** Id */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PASS" | "FAIL" | "UNKNOWN" | "SCORED" | "UNSCORED";
+            /** Actual */
+            actual: unknown;
+            /** Expected */
+            expected: unknown;
+            /** Block */
+            block: boolean;
+            /** Reason */
+            reason: string | null;
+        };
+        /** FindingCreate */
+        FindingCreate: {
+            /** Run Id */
+            run_id: string;
+            /** Trial Id */
+            trial_id: string;
+            /** Check Id */
+            check_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Review Note
+             * @default
+             */
+            review_note: string;
+            /** Assignee */
+            assignee?: string | null;
+        };
+        /** FindingList */
+        FindingList: {
+            /** Items */
+            items: components["schemas"]["Finding"][];
+            /** Total */
+            total: number;
+        };
+        /** FindingOrigin */
+        FindingOrigin: {
+            /** Run Id */
+            run_id: string;
+            /** Trial Id */
+            trial_id: string;
+            /** Check Id */
+            check_id: string;
+            /** Case Id */
+            case_id: string;
+            /** Row Id */
+            row_id: string;
+            /** Rep */
+            rep: number;
+            verdict: components["schemas"]["Verdict"];
+            /** System Id */
+            system_id: string;
+            /** Build Id */
+            build_id: string;
+            /** Build */
+            build: string;
+            /** Build Commit */
+            build_commit: string | null;
+            /** Suite Id */
+            suite_id: string;
+            /** Suite Version */
+            suite_version: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "live" | "imported";
+            /** Source Label */
+            source_label: string | null;
+            /** Repeats */
+            repeats: number;
+            /** Conditions */
+            conditions: {
+                [key: string]: unknown;
+            };
+            check: components["schemas"]["FindingCheck"];
+            /** Checks */
+            checks: components["schemas"]["FindingCheck"][];
+            /** Facts */
+            facts: {
+                [key: string]: unknown;
+            };
+            /** Row Values */
+            row_values: {
+                [key: string]: unknown;
+            };
+            /** Source Id */
+            source_id: string | null;
+            /** Sources */
+            sources: string[];
+            /** Evidence */
+            evidence: components["schemas"]["Evidence"][];
+            /** Artifact Ids */
+            artifact_ids: string[];
+            gate_decision: components["schemas"]["GateConclusion"] | null;
+            /** Created Ms */
+            created_ms: number;
+        };
+        /** FindingRetest */
+        FindingRetest: {
+            /** Id */
+            id: string;
+            /** Finding Id */
+            finding_id: string;
+            /** Run Id */
+            run_id: string;
+            /** Created Ms */
+            created_ms: number;
+            state: components["schemas"]["FindingState"];
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "all" | "selected" | "failed";
+            /** Build Id */
+            build_id: string;
+            /** Build */
+            build: string;
+            /** Build Commit */
+            build_commit: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "live" | "imported";
+            /** Source Label */
+            source_label: string | null;
+            /** Repeats */
+            repeats: number;
+            /** Trials */
+            trials: components["schemas"]["RetestTrial"][];
+            gate_decision: components["schemas"]["GateConclusion"] | null;
+            /** Gate Policy Version */
+            gate_policy_version: string | null;
+        };
+        /** FindingRetestCreate */
+        FindingRetestCreate: {
+            /** Run Id */
+            run_id: string;
+        };
+        /**
+         * FindingState
+         * @enum {string}
+         */
+        FindingState: "OPEN" | "STILL_REPRODUCING" | "INSUFFICIENT_EVIDENCE" | "PARTIAL_NOT_REPRODUCED" | "FULL_VERIFIED";
+        /** FullGate */
+        FullGate: {
+            /** Run Id */
+            run_id: string;
+            decision: components["schemas"]["GateConclusion"];
+            /** Policy Version */
+            policy_version: string;
+            /** Passed */
+            passed: number;
+            /** Failed */
+            failed: number;
+            /** Unknown */
+            unknown: number;
+            /** Blocked */
+            blocked: number;
         };
         /**
          * GateConclusion
@@ -802,6 +1437,13 @@ export interface components {
             /** Execution Failed */
             execution_failed?: boolean;
         };
+        /** PublishSuiteDraft */
+        PublishSuiteDraft: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Expected Version */
+            expected_version: number;
+        };
         /** Result */
         Result: {
             /** Facts */
@@ -814,6 +1456,32 @@ export interface components {
             source_id: string | null;
             /** Blocked */
             blocked: boolean;
+        };
+        /** RetestTrial */
+        RetestTrial: {
+            /** Trial Id */
+            trial_id: string;
+            /** Rep */
+            rep: number;
+            /** State */
+            state: string;
+            verdict: components["schemas"]["Verdict"] | null;
+            /** Reason */
+            reason: string | null;
+            /** Checks */
+            checks: components["schemas"]["FindingCheck"][];
+            /** Facts */
+            facts: {
+                [key: string]: unknown;
+            };
+            /** Source Id */
+            source_id: string | null;
+            /** Sources */
+            sources: string[];
+            /** Evidence */
+            evidence: components["schemas"]["Evidence"][];
+            /** Artifact Ids */
+            artifact_ids: string[];
         };
         /**
          * ReviewDecision
@@ -847,6 +1515,8 @@ export interface components {
              * @enum {string}
              */
             side: "baseline" | "candidate";
+            /** Run Id */
+            run_id: string;
             /** Case Id */
             case_id: string;
             /** Row Id */
@@ -967,6 +1637,18 @@ export interface components {
             steps?: components["schemas"]["Evidence"][];
             /** Missing Evidence */
             missing_evidence?: string[];
+            /** Exploration Request Id */
+            exploration_request_id?: string | null;
+        };
+        /** SaveExplorationRequest */
+        SaveExplorationRequest: {
+            /** Url */
+            url: string;
+            /** Goal */
+            goal: string;
+            /** Authorized Origins */
+            authorized_origins: string[];
+            budget: components["schemas"]["ExplorationBudget"];
         };
         /** SaveExplorationReview */
         SaveExplorationReview: {
@@ -1102,6 +1784,13 @@ export interface components {
             latest_version: number;
             /** Versions */
             versions: components["schemas"]["SuiteVersionSummary"][];
+        };
+        /** SuiteDraftList */
+        SuiteDraftList: {
+            /** Items */
+            items: (components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"])[];
+            /** Total */
+            total: number;
         };
         /** SuiteList */
         SuiteList: {
@@ -1271,6 +1960,24 @@ export interface components {
          * @enum {string}
          */
         TrialState: "READY" | "RUNNING" | "DONE" | "CANCELLED";
+        /** UpdateSuiteDraft */
+        UpdateSuiteDraft: {
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Target Suite Id
+             * @default
+             */
+            target_suite_id: string;
+            /**
+             * Base Version
+             * @default 0
+             */
+            base_version: number;
+            /** Content */
+            content: components["schemas"]["ChecklistDraftContent"] | components["schemas"]["DiscoveryDraftContent"];
+            source?: components["schemas"]["VersionSource"] | null;
+        };
         /** ValueCheck */
         ValueCheck: {
             /** Id */
@@ -1733,6 +2440,304 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuiteVersion"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_suite_drafts_api_v1_suite_drafts_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+                kind?: components["schemas"]["DraftKind"] | null;
+                source_exploration_id?: string | null;
+                target_suite_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteDraftList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_suite_draft_api_v1_suite_drafts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChecklistDraftCreate"] | components["schemas"]["DiscoveryDraftCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_suite_draft_api_v1_suite_drafts__draft_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    update_suite_draft_api_v1_suite_drafts__draft_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSuiteDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    abandon_suite_draft_api_v1_suite_drafts__draft_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    publish_suite_draft_api_v1_suite_drafts__draft_id__publish_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishSuiteDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteVersionRef"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_exploration_requests_api_v1_exploration_requests_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequestList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_exploration_request_api_v1_exploration_requests_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveExplorationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_exploration_request_api_v1_exploration_requests__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -2270,6 +3275,142 @@ export interface operations {
                 };
                 content: {
                     "text/markdown": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_findings_api_v1_findings_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_finding_api_v1_findings_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FindingCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Finding"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_finding_api_v1_findings__finding_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Finding"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    associate_retest_api_v1_findings__finding_id__retests_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FindingRetestCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingRetest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };

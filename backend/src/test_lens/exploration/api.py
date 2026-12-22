@@ -9,13 +9,46 @@ from test_lens.exploration import service
 from test_lens.exploration.schemas import (
     Exploration,
     ExplorationList,
+    ExplorationRequest,
+    ExplorationRequestList,
     ExplorationReview,
     SaveExploration,
+    SaveExplorationRequest,
     SaveExplorationReview,
 )
 from test_lens.shared.schemas import ID_PATTERN
 
 router = APIRouter(route_class=StrictAPIRoute, responses=ERROR_RESPONSE)
+
+
+@router.post(
+    "/exploration-requests",
+    response_model=ExplorationRequest,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_exploration_request(
+    payload: SaveExplorationRequest,
+    idempotency_key: Annotated[
+        str | None,
+        Header(alias="Idempotency-Key", min_length=8, max_length=128),
+    ] = None,
+) -> ExplorationRequest:
+    return await service.create_request(payload, idempotency_key)
+
+
+@router.get("/exploration-requests", response_model=ExplorationRequestList)
+async def list_exploration_requests(
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> ExplorationRequestList:
+    return await service.list_requests(offset, limit)
+
+
+@router.get("/exploration-requests/{request_id}", response_model=ExplorationRequest)
+async def get_exploration_request(
+    request_id: Annotated[str, Path(pattern=ID_PATTERN)],
+) -> ExplorationRequest:
+    return await service.get_request(request_id)
 
 
 @router.post(

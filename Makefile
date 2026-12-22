@@ -26,8 +26,8 @@ dev-web: ## 本地启动前端（http://localhost:5173）
 test: ## 后端测试（需要 infra 已启动）
 	cd backend && uv run pytest
 
-test-ux: ## 浏览器交互回归
-	node --test frontend/tests/*.test.mjs
+test-ux: ## 浏览器交互回归（测试文件串行，避免共用测试 Redis 库）
+	node --test --test-concurrency=1 frontend/tests/*.test.mjs
 
 lint: ## 前后端 lint 与格式检查
 	cd backend && uv run ruff check . && uv run ruff format --check .

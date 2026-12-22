@@ -18,51 +18,291 @@ test('探索请求和复核草稿', async (t) => {
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
   const button = name => page.getByRole('button', { name, exact: true })
-  const generate = button('生成探索请求')
+  const saveRequest = button('保存探索请求')
   const download = button('下载探索请求')
+  const getRequest = id =>
+    api.request('GET', `/api/v1/exploration-requests/${id}`).then(r => r.data)
+  async function downloadSaved() {
+    const event = page.waitForEvent('download')
+    await download.click()
+    const downloaded = await event
+    const name = downloaded.suggestedFilename()
+    const file = JSON.parse(await readFile(await downloaded.path(), 'utf8'))
+    return { name, file }
+  }
+  async function saveFromForm() {
+    const responsePromise = page.waitForResponse(
+      res =>
+        res.request().method() === 'POST' &&
+        res.url().endsWith('/api/v1/exploration-requests') &&
+        res.ok(),
+    )
+    await saveRequest.click()
+    const response = await responsePromise
+    const saved = await response.json()
+    await download.waitFor()
+    await page.waitForURL(url => url.href.includes(`request=${saved.id}`))
+    return saved
+  }
 
-  await t.test('改目标或网址后，下载、命令和等待状态一起失效', async () => {
+  await t.test('拒绝含账号密码的网址，改目标或网址后下载、命令和状态一起失效', async () => {
     await page.goto(root + 'explorations/new')
+    await page.getByText(/请勿在链接中附带访问令牌/).waitFor()
+    await page.getByLabel('网址').fill('https://user:pass@example.org/systems')
+    await page.getByLabel('目标').fill('凭证检查')
+    await saveRequest.click()
+    await page.getByText(/不能包含账号或密码/).waitFor()
+    assert.equal(await page.getByText('已保存，未开始', { exact: true }).count(), 0)
+    assert.equal(await download.count(), 0)
+
     await page.getByLabel('网址').fill(root)
     await page.getByLabel('目标').fill('初始目标')
-    for (const [key, value] of [['目标', '核对名称'], ['网址', 'https://example.org/systems']]) {
-      await generate.click()
-      await download.waitFor()
+    await saveRequest.click()
+    await download.waitFor()
+    assert.ok((await page.getByText('已保存，未开始', { exact: true }).count()) > 0)
+    for (const [key, value] of [
+      ['目标', '核对名称'],
+      ['网址', 'https://example.org/systems'],
+    ]) {
       await page.getByLabel(key).fill(value)
       assert.equal(await download.count(), 0)
       assert.equal(await page.getByText('项目侧执行命令').count(), 0)
-      assert.equal(await button('停止等待').count(), 0)
-      await page.getByText(/请重新生成/).waitFor()
+      assert.equal(await page.getByText('已保存，未开始', { exact: true }).count(), 0)
+      await page.getByText(/请重新保存/).waitFor()
+      await saveRequest.click()
+      await download.waitFor()
     }
-    await generate.click()
-    const pending = page.waitForEvent('download')
-    await download.click()
-    const file = JSON.parse(await readFile(await (await pending).path(), 'utf8'))
-    assert.equal(file.url, 'https://example.org/systems')
-    assert.equal(file.goal, '核对名称')
-    assert.deepEqual(file.authorized_origins, ['https://example.org'])
+    const saved = await downloadSaved()
+    const savedId = saved.name.slice('explore-'.length, -'.json'.length)
+    assert.match(savedId, /^req_/)
+    assert.equal(saved.file.exploration_request_id, savedId)
+    assert.equal(saved.file.url, 'https://example.org/systems')
+    assert.equal(saved.file.goal, '核对名称')
+    assert.deepEqual(saved.file.authorized_origins, ['https://example.org'])
+    await page.waitForURL(url => url.href.includes(`request=${savedId}`))
     await page.getByText('查看请求内容').click()
-    assert.deepEqual(JSON.parse(await page.locator('details pre').innerText()), file)
+    assert.deepEqual(JSON.parse(await page.locator('details pre').innerText()), saved.file)
+    assert.equal((await getRequest(savedId)).result, null)
+
+    await page.reload()
+    await download.waitFor()
+    await page.getByText('核对名称', { exact: true }).waitFor()
+    const reopened = await downloadSaved()
+    assert.equal(reopened.file.exploration_request_id, savedId)
   })
 
-  await t.test('请求生成期间编辑也能作废旧结果', async () => {
+  await t.test('请求保存期间编辑也能作废旧结果', async () => {
     await page.goto(root + 'explorations/new')
     await page.getByLabel('网址').fill(root)
     await page.getByLabel('目标').fill('旧目标')
-    const started = page.waitForRequest('**/api/v1/explorations?*')
+    const started = page.waitForRequest(
+      req => req.method() === 'POST' && req.url().endsWith('/api/v1/exploration-requests'),
+    )
     const resume = Promise.withResolvers()
-    await page.route('**/api/v1/explorations?*', async route => {
-      await resume.promise
-      await route.continue()
-    }, { times: 1 })
-    await generate.click()
+    await page.route(
+      '**/api/v1/exploration-requests',
+      async route => {
+        await resume.promise
+        await route.continue()
+      },
+      { times: 1 },
+    )
+    await saveRequest.click()
     await started
     await page.getByLabel('目标').fill('新目标')
-    const finished = page.waitForResponse('**/api/v1/explorations?*')
+    const finished = page.waitForResponse(
+      res =>
+        res.request().method() === 'POST' &&
+        res.url().endsWith('/api/v1/exploration-requests'),
+    )
     resume.resolve()
     await (await finished).finished()
-    await page.getByText(/请重新生成/).waitFor()
+    await page.waitForTimeout(150)
+    await page.getByText(/请重新保存/).waitFor()
+    assert.equal(await page.getByLabel('目标').inputValue(), '新目标')
     assert.equal(await download.count(), 0)
+    assert.equal(await page.getByText('已保存，未开始', { exact: true }).count(), 0)
+    assert.ok(!page.url().includes('request='))
+  })
+
+  await t.test('保存失败保留输入，同次重试复用幂等键，主动重新提交生成新编号', async () => {
+    await page.goto(root + 'explorations/new')
+    await page.getByLabel('网址').fill(root)
+    await page.getByLabel('目标').fill('保存失败重试')
+    const keys = []
+    const onRequest = req => {
+      if (req.method() === 'POST' && req.url().endsWith('/api/v1/exploration-requests')) {
+        keys.push(req.headers()['idempotency-key'])
+      }
+    }
+    page.on('request', onRequest)
+    await page.route(
+      '**/api/v1/exploration-requests',
+      route => {
+        if (route.request().method() === 'POST') return route.abort('failed')
+        return route.continue()
+      },
+      { times: 1 },
+    )
+    await saveRequest.click()
+    await page.getByText(/保存探索请求失败/).waitFor()
+    assert.equal(await page.getByLabel('网址').inputValue(), root)
+    assert.equal(await page.getByLabel('目标').inputValue(), '保存失败重试')
+    assert.equal(await page.getByText('已保存，未开始', { exact: true }).count(), 0)
+    assert.equal(await download.count(), 0)
+
+    const retryResponse = page.waitForResponse(
+      res =>
+        res.request().method() === 'POST' &&
+        res.url().endsWith('/api/v1/exploration-requests') &&
+        res.ok(),
+    )
+    await saveRequest.click()
+    const retried = await (await retryResponse).json()
+    await download.waitFor()
+    assert.equal(keys.length, 2)
+    assert.equal(keys[0], keys[1])
+
+    const resubmitResponse = page.waitForResponse(
+      res =>
+        res.request().method() === 'POST' &&
+        res.url().endsWith('/api/v1/exploration-requests') &&
+        res.ok(),
+    )
+    await saveRequest.click()
+    const resubmitted = await (await resubmitResponse).json()
+    await download.waitFor()
+    assert.equal(keys.length, 3)
+    assert.notEqual(keys[2], keys[0])
+    assert.notEqual(resubmitted.id, retried.id)
+    page.off('request', onRequest)
+  })
+
+  await t.test('两个同目标请求按编号各自下载、重开和倒序关联结果', async () => {
+    await page.goto(root + 'explorations/new')
+    await page.getByLabel('网址').fill(root)
+    await page.getByLabel('目标').fill('同一目标')
+    const requestA = await saveFromForm()
+    const savedA = await downloadSaved()
+    assert.equal(savedA.file.exploration_request_id, requestA.id)
+    assert.equal(savedA.file.goal, '同一目标')
+
+    const requestB = await saveFromForm()
+    assert.notEqual(requestB.id, requestA.id)
+    const savedB = await downloadSaved()
+    assert.equal(savedB.file.exploration_request_id, requestB.id)
+    assert.equal(savedB.file.url, requestA.url)
+
+    await page.reload()
+    await download.waitFor()
+    const reloadedB = await downloadSaved()
+    assert.equal(reloadedB.file.exploration_request_id, requestB.id)
+    await page.goto(root + 'explorations/new?request=' + requestA.id)
+    await download.waitFor()
+    const reopenedA = await downloadSaved()
+    assert.equal(reopenedA.file.exploration_request_id, requestA.id)
+
+    // 使用已知脱敏记录经公开接口交付：只验证编号关联与列表/页面展示，不证明真实浏览器执行。
+    const recordB = await api.submitExploration(
+      {
+        url: requestB.url,
+        goal: requestB.goal,
+        exploration_request_id: requestB.id,
+        stop_reason: 'GOAL_REACHED',
+        steps: [
+          {
+            source: 'ui',
+            step: 1,
+            object: 'systems',
+            observed_at_ms: Date.now(),
+            facts: { action: 'open', note: '第二个请求的脱敏记录' },
+            attachment_ref: null,
+            missing_reason: null,
+          },
+        ],
+        missing_evidence: [],
+      },
+      'ux-request-delivery-b',
+    )
+    assert.equal((await getRequest(requestA.id)).result, null)
+    assert.equal((await getRequest(requestB.id)).result.id, recordB.id)
+
+    await page.goto(root + 'explorations/new?request=' + requestA.id)
+    await page.getByText('已保存，未开始', { exact: true }).waitFor()
+    assert.equal(await page.getByText('已收到结果', { exact: true }).count(), 0)
+    await page.goto(root + 'explorations/new?request=' + requestB.id)
+    await page.getByText('已收到结果', { exact: true }).first().waitFor()
+    assert.equal(
+      await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
+      `/explorations/${recordB.id}`,
+    )
+    await page.getByText('目标到达', { exact: true }).waitFor()
+    await page.getByText('待复核', { exact: true }).waitFor()
+    await page.getByText(/保存时间：/).waitFor()
+    await page.getByText(/收到结果时间：/).waitFor()
+
+    const recordA = await api.submitExploration(
+      {
+        url: requestA.url,
+        goal: requestA.goal,
+        exploration_request_id: requestA.id,
+        stop_reason: 'GOAL_NOT_REACHED',
+        steps: [
+          {
+            source: 'ui',
+            step: 1,
+            object: 'systems',
+            observed_at_ms: Date.now(),
+            facts: { action: 'open', note: '第一个请求的脱敏记录' },
+            attachment_ref: null,
+            missing_reason: null,
+          },
+        ],
+        missing_evidence: [],
+      },
+      'ux-request-delivery-a',
+    )
+    assert.notEqual(recordA.id, recordB.id)
+    assert.equal((await getRequest(requestB.id)).result.id, recordB.id)
+    assert.equal((await getRequest(requestA.id)).result.id, recordA.id)
+    await page.reload()
+    await page.getByText('已收到结果', { exact: true }).first().waitFor()
+    assert.equal(
+      await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
+      `/explorations/${recordB.id}`,
+    )
+    await page.goto(root + 'explorations/new?request=' + requestA.id)
+    await page.getByText('已收到结果', { exact: true }).first().waitFor()
+    assert.equal(
+      await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
+      `/explorations/${recordA.id}`,
+    )
+  })
+
+  await t.test('请求与已封存记录分组并分别计数，状态可区分', async () => {
+    const requestsList = await api
+      .request('GET', '/api/v1/exploration-requests?limit=100')
+      .then(r => r.data)
+    const explorationsList = await api
+      .request('GET', '/api/v1/explorations?limit=100')
+      .then(r => r.data)
+    await page.goto(root + 'explorations')
+    await page.getByText('已保存的探索请求', { exact: true }).waitFor()
+    await page.getByText('已封存的探索记录', { exact: true }).waitFor()
+    await page.getByText(`共 ${requestsList.total} 条保存请求`, { exact: false }).waitFor()
+    await page
+      .getByText(`共 ${explorationsList.total} 条已封存探索记录`, { exact: false })
+      .waitFor()
+    const requestTable = page.locator('table').first()
+    assert.equal(await requestTable.getByRole('cell').filter({ hasText: '同一目标' }).count(), 2)
+    assert.ok((await page.getByText('已收到结果', { exact: true }).count()) >= 2)
+    assert.ok((await page.getByText('已保存，未开始', { exact: true }).count()) >= 1)
+    assert.ok((await page.getByText('目标到达', { exact: true }).count()) >= 1)
+    assert.ok((await page.getByText('未到达目标', { exact: true }).count()) >= 1)
+    const firstSameGoalRow = requestTable.getByRole('row').filter({ hasText: '同一目标' }).first()
+    await firstSameGoalRow.getByRole('link', { name: '查看请求' }).click()
+    await download.waitFor()
+    assert.ok(page.url().includes('request='))
   })
 
   const record = await api.submitExploration({
@@ -99,6 +339,12 @@ test('探索请求和复核草稿', async (t) => {
     assert.equal(await name.inputValue(), '标题检查')
     assert.equal(await input.inputValue(), '标题')
     assert.equal(await expected.inputValue(), '见微')
+    const freshContextPage = await browser.newPage()
+    await freshContextPage.goto(detail)
+    await freshContextPage.getByLabel('测试集 ID').waitFor()
+    assert.equal(await freshContextPage.getByLabel('测试集 ID').inputValue(), 'saved-draft')
+    assert.equal(await freshContextPage.getByLabel('任务名称').inputValue(), '标题检查')
+    await freshContextPage.close()
     await button('放弃修改').click()
     await button('确认放弃').click()
     await page.reload()
@@ -128,32 +374,146 @@ test('探索请求和复核草稿', async (t) => {
     await page.getByText('记录 2 项 · 步骤 1 项').waitFor()
     await page.goto(root + 'explorations')
     await page.getByText('1 步 · 缺证 3').waitFor()
+    await page.getByText('未关联请求').first().waitFor()
   })
 
-  await t.test('存储空间不足时保留输入并在离开前提醒', async () => {
+  await t.test('保存失败时保留输入、离开前提醒并可在重试后恢复', async () => {
     await page.goto(detail)
     await suiteId.waitFor()
-    await page.evaluate(() => {
-      const save = Storage.prototype.setItem
-      Storage.prototype.setItem = function (key, value) {
-        if (this === sessionStorage) {
-          Storage.prototype.setItem = save
-          throw new DOMException('Storage full', 'QuotaExceededError')
-        }
-        save.call(this, key, value)
+    const failDraftWrites = async (route) => {
+      const method = route.request().method()
+      if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
+        await route.abort('failed')
+        return
       }
-    })
-    await suiteId.fill('quota-test')
+      await route.continue()
+    }
+    await page.route('**/api/v1/suite-drafts**', failDraftWrites)
+    await suiteId.fill('retry-test')
     await page.getByText(/草稿保存失败/).waitFor()
     for (const action of ['驳回', '要求补证', '确认并生成草稿']) {
       assert.ok(await button(action).isDisabled(), action)
     }
     await page.getByRole('link', { name: '返回探索记录' }).click()
     await button('继续编辑').click()
-    assert.equal(await suiteId.inputValue(), 'quota-test')
+    assert.equal(await suiteId.inputValue(), 'retry-test')
+    await page.unroute('**/api/v1/suite-drafts**', failDraftWrites)
     await button('重试保存').click()
+    await page.getByText(/草稿已保存/).waitFor()
     assert.ok(await button('确认并生成草稿').isEnabled())
     await page.reload()
-    assert.equal(await suiteId.inputValue(), 'quota-test')
+    assert.equal(await suiteId.inputValue(), 'retry-test')
+  })
+
+  await t.test('版本冲突保留输入，显式重新核对基准后发布', async () => {
+    const conflictRecord = await api.submitExploration(
+      {
+        url: root,
+        goal: '冲突恢复核对',
+        stop_reason: 'GOAL_REACHED',
+        missing_evidence: [],
+        steps: [
+          {
+            source: 'ui',
+            step: 1,
+            object: 'page',
+            observed_at_ms: Date.now(),
+            facts: { title: '见微' },
+            missing_reason: null,
+          },
+        ],
+      },
+      'ux-explore-conflict',
+    )
+    const listDrafts = async () =>
+      (
+        await api.request(
+          'GET',
+          `/api/v1/suite-drafts?kind=discovery&source_exploration_id=${conflictRecord.id}&limit=100`,
+        )
+      ).data.items
+    const waitForDraft = async (predicate) => {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const draft = (await listDrafts()).find(
+          (item) => item.kind === 'discovery' && item.published === null,
+        )
+        if (draft && predicate(draft)) return draft
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      throw new Error('草稿未按预期保存')
+    }
+
+    await page.goto(root + 'explorations/' + conflictRecord.id)
+    await page.locator('#review-reason').fill('核对冲突恢复')
+    await button('确认并生成草稿').click()
+    await suiteId.waitFor()
+    await suiteId.fill('conflict-suite')
+    await name.fill('冲突恢复检查')
+    await input.fill('保留输入')
+    await expected.fill('见微')
+    await page.locator('#draft-binding').click()
+    await page.getByLabel('验收条件 1 事实字段').selectOption('facts.ui.title')
+    const draftBefore = await waitForDraft(
+      (draft) =>
+        draft.target_suite_id === 'conflict-suite' &&
+        draft.content.name === '冲突恢复检查' &&
+        draft.content.binding === 'external_sources' &&
+        draft.content.rows[0]?.fields[0]?.value === '保留输入' &&
+        draft.content.checks[0]?.expectedLiteral === '见微',
+    )
+    assert.equal(draftBefore.base_version, 0)
+
+    await api.saveSuiteVersion(
+      'conflict-suite',
+      {
+        name: '其他会话发布的任务',
+        goal: '占用测试集 v1',
+        execution_binding: 'external_sources',
+        cases: [
+          {
+            id: 'case-1',
+            name: '已有用例',
+            rows: [{ id: 'row-1', values: { title: '既有输入' } }],
+            sources: { ui: { title: 'str' } },
+            checks: [
+              {
+                id: 'check-1',
+                actual: 'facts.ui.title',
+                op: 'eq',
+                expected: '既有输入',
+                block: true,
+              },
+            ],
+          },
+        ],
+      },
+      0,
+    )
+
+    await button('发布任务版本').click()
+    await page.getByText(/任务版本已被更新，本次未创建版本/).waitFor()
+    assert.equal(await input.inputValue(), '保留输入')
+    assert.equal(await expected.inputValue(), '见微')
+    assert.equal(await name.inputValue(), '冲突恢复检查')
+    assert.equal((await waitForDraft((draft) => draft.base_version === 0)).base_version, 0)
+
+    const recheck = button('重新核对基准版本')
+    await recheck.waitFor()
+    await recheck.click()
+    await page.getByText('当前基准版本：v1', { exact: true }).waitFor()
+    const adoptedDraft = await waitForDraft((draft) => draft.base_version === 1)
+    assert.equal(adoptedDraft.target_suite_id, 'conflict-suite')
+    assert.equal(adoptedDraft.content.name, '冲突恢复检查')
+    assert.equal(adoptedDraft.content.rows[0].fields[0].key, 'title')
+    assert.equal(adoptedDraft.content.rows[0].fields[0].value, '保留输入')
+    assert.equal(adoptedDraft.content.checks[0].expectedLiteral, '见微')
+
+    await button('发布任务版本').click()
+    await page.getByText('任务版本已发布', { exact: true }).waitFor()
+    assert.equal((await api.getSuite('conflict-suite')).data.latest_version, 2)
+    const published = await api.getSuiteVersion('conflict-suite', 2)
+    assert.equal(published.data.spec.name, '冲突恢复检查')
+    assert.equal(published.data.spec.cases[0].rows[0].values.title, '保留输入')
+    assert.equal(published.data.spec.cases[0].checks[0].expected, '见微')
   })
 })

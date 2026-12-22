@@ -1475,6 +1475,222 @@ async def test_historical_external_facts_cannot_clear_comparison(client: AsyncCl
     ]
 
 
+async def test_comparison_failure_and_gap_refs(client: AsyncClient) -> None:
+    await create_system(client, "compare-refs")
+    baseline_build = await create_build(client, "compare-refs", "v1")
+    candidate_build = await create_build(client, "compare-refs", "v2")
+    spec = {
+        "name": "版本差异样例",
+        "cases": [
+            {
+                "id": "samples",
+                "name": "固定样例",
+                "rows": [
+                    {"id": "row-fail", "values": {"object": "sample-1", "expected": 0}},
+                    {"id": "row-gap", "values": {"object": "sample-2", "expected": 0}},
+                ],
+                "sources": {"business": {"count": "int"}},
+                "checks": [
+                    {
+                        "id": "count_matches",
+                        "actual": "facts.business.count",
+                        "op": "eq",
+                        "expected": {"$": "row.expected"},
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "compare", spec)
+
+    def observation(
+        row_id: str,
+        object_id: str,
+        count: int | None,
+        *,
+        source_id: str,
+        missing_reason: str | None = None,
+    ) -> dict[str, Any]:
+        evidence: dict[str, Any] = {
+            "source": "business",
+            "step": 1,
+            "object": object_id,
+            "observed_at_ms": 1760000300000,
+            "facts": {} if count is None else {"count": count},
+        }
+        if missing_reason is not None:
+            evidence["missing_reason"] = missing_reason
+        return {
+            "case_id": "samples",
+            "row_id": row_id,
+            "rep": 1,
+            "source_id": source_id,
+            "evidence": [evidence],
+        }
+
+    async def import_run(
+        build_id: str, label: str, observations: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        res = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "compare-refs",
+                "build_id": build_id,
+                "suite": {"id": "compare", "version": 1},
+                "repeats": 1,
+                "selection": {"kind": "all"},
+                "source_label": label,
+                "observations": observations,
+            },
+            headers={"Idempotency-Key": f"refs-{label}"},
+        )
+        assert res.status_code == 202, res.text
+        return res.json()
+
+    baseline = await import_run(
+        baseline_build["id"],
+        "baseline",
+        [
+            observation("row-fail", "sample-1", 0, source_id="baseline-business-1"),
+            observation("row-gap", "sample-2", 0, source_id="baseline-business-2"),
+        ],
+    )
+    candidate = await import_run(
+        candidate_build["id"],
+        "candidate",
+        [
+            observation("row-fail", "sample-1", 1, source_id="candidate-business-1"),
+            observation(
+                "row-gap",
+                "sample-2",
+                None,
+                source_id="candidate-business-2",
+                missing_reason="业务记录未返回",
+            ),
+        ],
+    )
+
+    baseline_trials = {
+        trial["row_id"]: trial
+        for trial in (await client.get(f"/api/v1/runs/{baseline['id']}/trials")).json()["items"]
+    }
+    candidate_trials = {
+        trial["row_id"]: trial
+        for trial in (await client.get(f"/api/v1/runs/{candidate['id']}/trials")).json()["items"]
+    }
+    assert {row: trial["verdict"] for row, trial in baseline_trials.items()} == {
+        "row-fail": "PASS",
+        "row-gap": "PASS",
+    }
+    assert {row: trial["verdict"] for row, trial in candidate_trials.items()} == {
+        "row-fail": "FAIL",
+        "row-gap": "UNKNOWN",
+    }
+
+    compared = await client.post(
+        f"/api/v1/runs/{candidate['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    body = compared.json()
+    assert body["sealed_decision"]["decision"] == "BLOCKED"
+    assert body["comparison_decision"]["decision"] == "BLOCKED"
+    assert body["comparison"]["changes"] == [
+        {
+            "case_id": "samples",
+            "row_id": "row-fail",
+            "before": "STABLE",
+            "after": "UNSTABLE",
+            "before_counts": {"planned": 1, "passed": 1, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 1, "passed": 0, "failed": 1, "unknown": 0},
+        },
+        {
+            "case_id": "samples",
+            "row_id": "row-gap",
+            "before": "STABLE",
+            "after": "INCOMPLETE",
+            "before_counts": {"planned": 1, "passed": 1, "failed": 0, "unknown": 0},
+            "after_counts": {"planned": 1, "passed": 0, "failed": 0, "unknown": 1},
+        },
+    ]
+    evidence = body["comparison"]["rule_evidence"]
+    assert [
+        (
+            entry["side"],
+            entry["run_id"],
+            entry["case_id"],
+            entry["row_id"],
+            entry["rep"],
+            entry["trial_id"],
+            entry["verdict"],
+            entry["check_id"],
+            entry["status"],
+            entry["reason"],
+        )
+        for entry in evidence
+    ] == [
+        (
+            "candidate",
+            candidate["id"],
+            "samples",
+            "row-fail",
+            1,
+            candidate_trials["row-fail"]["id"],
+            "FAIL",
+            "count_matches",
+            "FAIL",
+            "ASSERTION_FAILED",
+        ),
+        (
+            "candidate",
+            candidate["id"],
+            "samples",
+            "row-gap",
+            1,
+            candidate_trials["row-gap"]["id"],
+            "UNKNOWN",
+            "count_matches",
+            "UNKNOWN",
+            "MISSING_FACT",
+        ),
+    ]
+    fail_entry, gap_entry = evidence
+    assert (fail_entry["blocking"], fail_entry["first_failure"], fail_entry["first_unknown"]) == (
+        True,
+        True,
+        False,
+    )
+    assert (fail_entry["actual"], fail_entry["expected"]) == (1, 0)
+    assert (fail_entry["source_id"], fail_entry["sources"], fail_entry["artifact_ids"]) == (
+        "candidate-business-1",
+        ["business"],
+        [],
+    )
+    assert (gap_entry["blocking"], gap_entry["first_failure"], gap_entry["first_unknown"]) == (
+        True,
+        False,
+        True,
+    )
+    assert (gap_entry["actual"], gap_entry["expected"]) == (None, 0)
+    assert (gap_entry["source_id"], gap_entry["sources"], gap_entry["artifact_ids"]) == (
+        "candidate-business-2",
+        ["business"],
+        [],
+    )
+
+    fail_detail = (await client.get(f"/api/v1/trials/{candidate_trials['row-fail']['id']}")).json()
+    assert fail_detail["result"]["checks"][0]["status"] == "FAIL"
+    assert fail_detail["evidence"][0]["object"] == "sample-1"
+    assert fail_detail["evidence"][0]["facts"] == {"count": 1}
+    gap_detail = (await client.get(f"/api/v1/trials/{candidate_trials['row-gap']['id']}")).json()
+    assert gap_detail["trial"]["reason"] == "MISSING_FACT"
+    assert gap_detail["result"]["checks"][0]["status"] == "UNKNOWN"
+    assert gap_detail["evidence"][0]["object"] == "sample-2"
+    assert gap_detail["evidence"][0]["facts"] == {}
+    assert gap_detail["evidence"][0]["missing_reason"] == "业务记录未返回"
+
+
 async def test_evidence_comparability(client: AsyncClient) -> None:
     build = await _seed_repeat_suite(client)
     baseline = await _import_repeat_run(
