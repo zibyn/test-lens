@@ -1452,6 +1452,36 @@ export async function verifyLoginIdentity(session, policy) {
   return { ok: true, verified: true };
 }
 
+function hostedSensitivityStop(sensitivity, started) {
+  const login = sensitivity?.login === true;
+  const code = login
+    ? sensitivity.code || "LOGIN_REQUIRED"
+    : sensitivity?.sensitive || sensitivity?.uncertain || !sensitivity
+      ? "SENSITIVE_PAGE"
+      : "PAGE_NOT_ALLOWED";
+  const detail = login
+    ? sensitivity.reason || "需要手动登录，未采集页面内容"
+    : sensitivity?.sensitive
+      ? sensitivity.reason || "疑似登录或敏感页面，未采集页面内容"
+      : sensitivity?.uncertain || !sensitivity
+        ? "无法确认页面安全状态，未采集页面内容"
+        : "当前页面不在授权范围";
+  const reason = login
+    ? "需要手动登录，未保存截图"
+    : sensitivity?.sensitive
+      ? "疑似登录或敏感页面，未保存截图"
+      : "页面不允许读取，未保存截图";
+  return {
+    ok: false,
+    stop_reason: login ? STOP_REASONS.LOGIN_REQUIRED : STOP_REASONS.AUTHORIZATION_DENIED,
+    code,
+    detail,
+    login_required: login,
+    durationMs: performance.now() - started,
+    screenshot: missingScreenshot(code, reason),
+  };
+}
+
 export async function executeHostedAction(session, policy, usage, action) {
   const pendingViolation = takeSessionViolation(session);
   if (pendingViolation) {
@@ -1531,19 +1561,13 @@ export async function executeHostedAction(session, policy, usage, action) {
       );
     }
     const beforeSensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
-    if (policy?.login && beforeSensitivity?.login) {
-      return {
-        ok: false,
-        stop_reason: STOP_REASONS.LOGIN_REQUIRED,
-        code: beforeSensitivity.code || "SENSITIVE_PAGE",
-        detail: beforeSensitivity.reason || "疑似登录或敏感页面",
-        login_required: beforeSensitivity.login === true,
-        durationMs: performance.now() - started,
-        screenshot: missingScreenshot(
-          beforeSensitivity.code || "SENSITIVE_PAGE",
-          beforeSensitivity.reason || "疑似登录或敏感页面，未保存截图",
-        ),
-      };
+    if (
+      !beforeSensitivity ||
+      !beforeSensitivity.allowed ||
+      beforeSensitivity.uncertain ||
+      beforeSensitivity.sensitive
+    ) {
+      return hostedSensitivityStop(beforeSensitivity, started);
     }
     let locator;
     try {
@@ -1567,19 +1591,13 @@ export async function executeHostedAction(session, policy, usage, action) {
     const after = takeSessionViolation(session);
     if (after) return { ...after, durationMs: performance.now() - started };
     const afterSensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
-    if (policy?.login && afterSensitivity?.login) {
-      return {
-        ok: false,
-        stop_reason: STOP_REASONS.LOGIN_REQUIRED,
-        code: afterSensitivity.code || "SENSITIVE_PAGE",
-        detail: afterSensitivity.reason || "疑似登录或敏感页面",
-        login_required: afterSensitivity.login === true,
-        durationMs: performance.now() - started,
-        screenshot: missingScreenshot(
-          afterSensitivity.code || "SENSITIVE_PAGE",
-          afterSensitivity.reason || "疑似登录或敏感页面，未保存截图",
-        ),
-      };
+    if (
+      !afterSensitivity ||
+      !afterSensitivity.allowed ||
+      afterSensitivity.uncertain ||
+      afterSensitivity.sensitive
+    ) {
+      return hostedSensitivityStop(afterSensitivity, started);
     }
     usage.steps = Number(usage.steps || 0) + 1;
     return withHostedScreenshot(session, policy, {

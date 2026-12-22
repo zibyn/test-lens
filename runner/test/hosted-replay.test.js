@@ -18,7 +18,7 @@ before(async (t) => {
   t.after(() => browser.close());
 });
 
-async function startPage(t, html) {
+async function startPage(t, html, policyOverrides = {}) {
   const server = createServer((req, res) => {
     if (req.method !== "GET") {
       res.statusCode = 403;
@@ -38,6 +38,7 @@ async function startPage(t, html) {
   const policy = normalizeHostedPolicy({
     entry_url: `${origin}/`,
     allowed_origins: [origin],
+    ...policyOverrides,
   });
   const session = await createIsolatedSession(browser, policy, { hosted: true });
   t.after(() => stopSession(session));
@@ -102,6 +103,27 @@ test("stable_locator_after_reorder", async (t) => {
   });
   assert.equal(byRole.ok, true, JSON.stringify(byRole));
   assert.equal(byRole.text.trim(), "展开");
+});
+
+test("sensitive_page_blocks_read", async (t) => {
+  const { act } = await startPage(
+    t,
+    `<!doctype html>
+<html lang="zh-CN"><body>
+  <div id="billing">
+    <p data-testid="billing-secret">账单敏感信息 BILLING-SECRET</p>
+  </div>
+</body></html>`,
+    { capture: { region: "#billing", sensitive_page_selectors: ["#billing"] } },
+  );
+  const opened = await act({ type: "open", path: "/" });
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+
+  const read = await act({ type: "read", target: { testid: "billing-secret" } });
+  assert.equal(read.ok, false, JSON.stringify(read));
+  assert.equal(read.stop_reason, "AUTHORIZATION_DENIED");
+  assert.equal(read.code, "SENSITIVE_PAGE");
+  assert.equal(read.text, undefined);
 });
 
 test("ambiguous_locator_stops", async (t) => {

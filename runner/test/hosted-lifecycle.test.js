@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -38,15 +40,19 @@ function executorRequest(service, method, pathname, body) {
   }));
 }
 
-function hostedPolicy(origin) {
-  return { entry_url: `${origin}/`, allowed_origins: [origin] };
+function hostedPolicy(origin, overrides = {}) {
+  return { entry_url: `${origin}/`, allowed_origins: [origin], ...overrides };
 }
 
-async function prepare(service, origin, { taskId, epoch = 1, deadlineMs, leaseUntilMs }) {
+async function prepare(
+  service,
+  origin,
+  { taskId, epoch = 1, deadlineMs, leaseUntilMs, policy },
+) {
   const body = {
     task_id: taskId,
     epoch,
-    policy: hostedPolicy(origin),
+    policy: policy ?? hostedPolicy(origin),
     deadline_ms: deadlineMs ?? Date.now() + 30_000,
   };
   if (leaseUntilMs !== undefined) body.lease_until_ms = leaseUntilMs;
@@ -175,6 +181,94 @@ test("stale_epoch_stops_actions", async (t) => {
   response = await post(service, current, "stop");
   assert.equal(response.status, 200, JSON.stringify(response.json));
   assert.equal(response.json.cleanup.temp_removed, true);
+});
+
+test("sensitive_page_selector_blocks_read_and_click", async (t) => {
+  const server = createServer((req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(`<!doctype html>
+<html lang="zh-CN"><body>
+  <div id="billing">
+    <p data-testid="billing-secret">账单敏感信息 BILLING-SECRET</p>
+    <button type="button" data-testid="billing-action"
+      onclick="document.body.dataset.clicked='yes'">操作</button>
+  </div>
+</body></html>`);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const service = await startExecutor(t);
+  const prepared = await prepare(service, origin, {
+    taskId: "task-sensitive-selector",
+    policy: hostedPolicy(origin, {
+      capture: { region: "#billing", sensitive_page_selectors: ["#billing"] },
+    }),
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+
+  let response = await post(service, session, "actions", {
+    action: { type: "open", path: "/" },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.ok, true, JSON.stringify(response.json.result));
+
+  response = await post(service, session, "actions", {
+    action: { type: "read", target: { testid: "billing-secret" } },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.ok, false, JSON.stringify(response.json.result));
+  assert.equal(response.json.result.stop_reason, "AUTHORIZATION_DENIED");
+  assert.equal(response.json.result.code, "SENSITIVE_PAGE");
+  assert.equal("text" in response.json.result, false, "敏感页不得返回页面文字");
+  assert.doesNotMatch(JSON.stringify(response.json), /BILLING-SECRET/);
+
+  response = await post(service, session, "actions", {
+    action: { type: "click", target: { testid: "billing-action" } },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.ok, false, JSON.stringify(response.json.result));
+  assert.equal(response.json.result.stop_reason, "AUTHORIZATION_DENIED");
+  assert.equal(response.json.result.code, "SENSITIVE_PAGE");
+
+  response = await post(service, session, "stop");
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.cleanup.temp_removed, true);
+});
+
+test("finished_task_epochs_are_bounded", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const service = await startExecutor(t);
+
+  let response = await prepare(service, site.origin, { taskId: "task-old", epoch: 1 });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await post(service, response.json, "stop");
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+
+  for (let index = 0; index < 8; index += 1) {
+    const prepared = await prepare(service, site.origin, {
+      taskId: `task-recent-${index}`,
+      epoch: 1,
+    });
+    assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+    const stopped = await post(service, prepared.json, "stop");
+    assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  }
+
+  response = await prepare(service, site.origin, { taskId: "task-recent-7", epoch: 1 });
+  assert.equal(response.status, 409, JSON.stringify(response.json));
+  assert.equal(response.json.code, "CONFLICTING_EPOCH");
+
+  response = await prepare(service, site.origin, { taskId: "task-old", epoch: 1 });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await post(service, response.json, "stop");
+  assert.equal(response.status, 200, JSON.stringify(response.json));
 });
 
 test("cancel_releases_slot", async (t) => {

@@ -68,9 +68,10 @@ import {
   takeSessionViolation,
   verifyLoginIdentity,
 } from "../lib/browser.js";
-import { redactText } from "../lib/evidence.js";
+import { missingScreenshot, redactText } from "../lib/evidence.js";
 import {
   normalizeHostedPolicy,
+  STOP_REASONS,
   validateHostedAction,
   validateLoginInput,
 } from "../lib/policy.js";
@@ -82,6 +83,7 @@ const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const VIEW_FRAME_INTERVAL_MS = 350;
 const VIEW_HEARTBEAT_MS = 1500;
 const VIEWER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+const MAX_RETAINED_TASK_EPOCHS = 8;
 
 function sanitize(text, secrets = []) {
   let value = redactText(String(text ?? ""), 600).replace(
@@ -142,6 +144,26 @@ function readJsonBody(req) {
   });
 }
 
+function sensitivityDeniedResult(sensitivity) {
+  const code =
+    sensitivity?.sensitive || sensitivity?.uncertain || !sensitivity
+      ? "SENSITIVE_PAGE"
+      : "PAGE_NOT_ALLOWED";
+  const detail = sensitivity?.sensitive
+    ? sensitivity.reason || "疑似登录或敏感页面，已停止自动化"
+    : sensitivity?.uncertain || !sensitivity
+      ? "无法确认页面安全状态，已停止自动化"
+      : "当前页面不在授权范围";
+  return {
+    ok: false,
+    stop_reason: STOP_REASONS.AUTHORIZATION_DENIED,
+    code,
+    detail,
+    durationMs: 0,
+    screenshot: missingScreenshot(code, detail),
+  };
+}
+
 function makeExecutorInfo(browserVersion) {
   const version = `chromium ${browserVersion || "unknown"}`;
   return {
@@ -170,6 +192,14 @@ export async function startHostedExecutor({
   let preparing = false;
   const taskEpochs = new Map();
   const secrets = [token];
+
+  function rememberTaskEpoch(taskId, epoch) {
+    taskEpochs.delete(taskId);
+    taskEpochs.set(taskId, epoch);
+    while (taskEpochs.size > MAX_RETAINED_TASK_EPOCHS) {
+      taskEpochs.delete(taskEpochs.keys().next().value);
+    }
+  }
 
   async function preflight() {
     const dir = await mkdtemp(path.join(tmpRoot, "preflight-"));
@@ -715,7 +745,7 @@ export async function startHostedExecutor({
         };
         scheduleDeadline(session);
         activeSession = session;
-        taskEpochs.set(body.task_id, body.epoch);
+        rememberTaskEpoch(body.task_id, body.epoch);
         preparing = false;
         sendJson(res, 200, {
           session_id: sessionId,
@@ -775,18 +805,48 @@ export async function startHostedExecutor({
         return;
       }
       if (session.login) clearLogin(session);
-      if (session.policy?.login) {
+      let currentUrl = "";
+      try {
+        currentUrl = session.session.page.url();
+      } catch {
+        currentUrl = "";
+      }
+      if (currentUrl && currentUrl !== "about:blank") {
         const before = await hostedPageSensitivity(session.session.page, session.policy).catch(
           () => null,
         );
-        if (before?.login === true) {
-          enterLoginWait(session, Date.now());
-          sendJson(res, 409, {
-            code: "LOGIN_REQUIRED",
-            message: "等待人工登录，自动化已暂停",
-            login: loginPublic(session),
-          });
-          return;
+        if (
+          !before ||
+          !before.allowed ||
+          before.uncertain ||
+          before.sensitive
+        ) {
+          if (before?.login === true) {
+            enterLoginWait(session, Date.now());
+            sendJson(res, 409, {
+              code: "LOGIN_REQUIRED",
+              message: "等待人工登录，自动化已暂停",
+              login: loginPublic(session),
+            });
+            return;
+          }
+          // Navigating to an allowed entry path is how automation leaves a
+          // blocked or sensitive page; only non-navigation actions are denied.
+          if (body.action?.type !== "open") {
+            session.seq += 1;
+            session.usage.elapsedMs = Date.now() - session.startedMs;
+            sendJson(res, 200, {
+              session_id: session.id,
+              task_id: session.taskId,
+              epoch: session.epoch,
+              seq: session.seq,
+              deadline_ms: session.deadlineMs,
+              lease_until_ms: session.leaseUntilMs,
+              result: sensitivityDeniedResult(before),
+              login: loginPublic(session),
+            });
+            return;
+          }
         }
       }
       const checked = validateHostedAction(body.action);

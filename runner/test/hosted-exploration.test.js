@@ -182,4 +182,13 @@ test("login_stops_capture", async (t) => {
   assert.equal(policy.attachment_ref, null);
   assert.ok(policy.missing_reason);
   assert.ok(result.missing_evidence.some((note) => note.includes("登录")));
+  assert.equal(
+    result.missing_evidence.some((note) => /待后续|暂不支持自动处理|未开放/.test(note)),
+    false,
+    "停止原因不得再提示登录接管功能尚未提供",
+  );
+  assert.ok(
+    result.missing_evidence.some((note) => /手动登录|接管|敏感页面/.test(note)),
+    "停止原因应说明需要人工登录接管或页面属于敏感页面",
+  );
 });
