@@ -9,6 +9,9 @@ from conftest import (
     save_suite,
 )
 from httpx import AsyncClient
+from sqlalchemy import event
+
+from test_lens.shared.db import engine
 
 
 async def _seed_finding_suite(client: AsyncClient) -> dict[str, dict[str, Any]]:
@@ -720,3 +723,183 @@ async def test_full_retest_preserves_reports(client: AsyncClient) -> None:
     assert await _snapshot_run(client, origin["id"]) == origin_before
     assert await _snapshot_run(client, local_fix["id"]) == local_before
     assert await _snapshot_run(client, full_fix["id"]) == full_before
+
+
+async def test_retest_idempotency_key_scoped_to_finding(client: AsyncClient) -> None:
+    builds = await _seed_finding_suite(client)
+    origin = await _import_run(
+        client,
+        builds["v1"]["id"],
+        "origin-both-fail",
+        "finding-scope-key-origin-01",
+        observations=_row_observations("origin", [1, 1], [1, 1]),
+    )
+    trials = await _trials(client, origin["id"])
+    target_trial = next(t for t in trials if t["row_id"] == "target" and t["rep"] == 1)
+    other_trial = next(t for t in trials if t["row_id"] == "other" and t["rep"] == 1)
+    finding_ids: list[str] = []
+    for trial in (target_trial, other_trial):
+        res = await client.post(
+            "/api/v1/findings",
+            json={
+                "run_id": origin["id"],
+                "trial_id": trial["id"],
+                "check_id": "count_matches",
+                "title": f"问题-{trial['row_id']}",
+            },
+        )
+        assert res.status_code == 201, res.text
+        finding_ids.append(res.json()["id"])
+    fix = await _import_run(
+        client,
+        builds["v2"]["id"],
+        "shared-fix",
+        "finding-scope-key-fix-01",
+        observations=_row_observations("fix", [0, 0], [0, 0]),
+    )
+    first = await _associate(client, finding_ids[0], fix["id"], key="shared-retest-key")
+    assert first.status_code == 201, first.text
+    assert first.json()["finding_id"] == finding_ids[0]
+
+    conflict = await _associate(client, finding_ids[1], fix["id"], key="shared-retest-key")
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+    other_finding = (await client.get(f"/api/v1/findings/{finding_ids[1]}")).json()
+    assert other_finding["retests"] == []
+
+    linked = await _associate(client, finding_ids[1], fix["id"], key="second-finding-key")
+    assert linked.status_code == 201, linked.text
+    assert linked.json()["finding_id"] == finding_ids[1]
+
+
+async def test_retest_import_accepts_same_source_label(client: AsyncClient) -> None:
+    builds = await _seed_finding_suite(client)
+    origin = await _import_run(
+        client,
+        builds["v1"]["id"],
+        "ci-nightly",
+        "finding-same-label-origin-01",
+        observations=_row_observations("origin", [1, 1], [0, 0]),
+    )
+    trials = await _trials(client, origin["id"])
+    target_trial = next(t for t in trials if t["row_id"] == "target" and t["rep"] == 1)
+    created = await client.post(
+        "/api/v1/findings",
+        json={
+            "run_id": origin["id"],
+            "trial_id": target_trial["id"],
+            "check_id": "count_matches",
+            "title": "同来源标识新交付",
+        },
+    )
+    assert created.status_code == 201, created.text
+    finding_id = created.json()["id"]
+    await asyncio.sleep(0.01)
+    new_delivery = await _import_run(
+        client,
+        builds["v2"]["id"],
+        "ci-nightly",
+        "finding-same-label-fix-01",
+        selection=_selected_target(),
+        observations=_target_observations("newdelivery", [0, 0]),
+    )
+    res = await _associate(client, finding_id, new_delivery["id"])
+    assert res.status_code == 201, res.text
+    assert res.json()["source_label"] == "ci-nightly"
+    assert res.json()["state"] == "PARTIAL_NOT_REPRODUCED"
+
+
+async def test_findings_list_query_count_bounded(client: AsyncClient) -> None:
+    await create_system(client, "finding-sys")
+    builds = {
+        "v1": await create_build(client, "finding-sys", "v1"),
+        "v2": await create_build(client, "finding-sys", "v2"),
+    }
+    rows_spec = [
+        {"id": f"row{i}", "values": {"object": f"sample-{i}", "expected": 0}} for i in range(5)
+    ]
+    spec = {
+        "name": "多样例复验",
+        "cases": [
+            {
+                "id": "checks",
+                "name": "固定样例",
+                "rows": rows_spec,
+                "sources": {"business": {"count": "int"}},
+                "checks": [
+                    {
+                        "id": "count_matches",
+                        "actual": "facts.business.count",
+                        "op": "eq",
+                        "expected": {"$": "row.expected"},
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "finding-many", spec)
+
+    def observations(label: str, count: int) -> list[dict[str, Any]]:
+        return [
+            _observation(f"row{i}", f"sample-{i}", count, rep, f"{label}-row{i}-{rep}")
+            for i in range(5)
+            for rep in (1, 2)
+        ]
+
+    origin = await _import_run(
+        client,
+        builds["v1"]["id"],
+        "many-origin",
+        "finding-many-origin-01",
+        suite_id="finding-many",
+        observations=observations("origin", 1),
+    )
+    origin_trials = await _trials(client, origin["id"])
+    finding_ids: list[str] = []
+    for i in range(5):
+        trial = next(
+            item for item in origin_trials if item["row_id"] == f"row{i}" and item["rep"] == 1
+        )
+        res = await client.post(
+            "/api/v1/findings",
+            json={
+                "run_id": origin["id"],
+                "trial_id": trial["id"],
+                "check_id": "count_matches",
+                "title": f"问题-{i}",
+            },
+        )
+        assert res.status_code == 201, res.text
+        finding_ids.append(res.json()["id"])
+
+    for index in (1, 2):
+        fix = await _import_run(
+            client,
+            builds["v2"]["id"],
+            f"many-fix-{index}",
+            f"finding-many-fix-0{index}",
+            suite_id="finding-many",
+            observations=observations(f"fix{index}", 0),
+        )
+        for finding_id in finding_ids:
+            res = await _associate(client, finding_id, fix["id"])
+            assert res.status_code == 201, res.text
+
+    statements: list[str] = []
+
+    def record(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        res = await client.get("/api/v1/findings", params={"limit": 50})
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", record)
+    assert res.status_code == 200, res.text
+    payload = res.json()
+    assert payload["total"] == 5
+    assert len(payload["items"]) == 5
+    assert all(len(item["retests"]) == 2 for item in payload["items"])
+    assert all(item["state"] == "FULL_VERIFIED" for item in payload["items"])
+    assert len(statements) <= 20, f"{len(statements)} queries: {statements}"

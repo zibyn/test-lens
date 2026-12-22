@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,30 +77,161 @@ def _next_actions(state: FindingState) -> list[str]:
     return ["目标样例全量已核验；其他样例阻断时仍以全量门禁为准，单个问题解决不等于放行"]
 
 
-async def _origin_response(
-    session: AsyncSession,
-    finding: FindingModel,
-) -> FindingOrigin:
-    run = await session.get(RunModel, finding.origin_run_id)
-    trial = await session.get(TrialModel, finding.origin_trial_id)
-    assert run is not None and trial is not None
-    result = await session.get(TrialResultModel, trial.id)
-    assert result is not None
-    check = next(item for item in result.checks if item.get("id") == finding.origin_check_id)
-    suite = await session.get(SuiteVersionModel, (run.suite_id, run.suite_version))
-    report = await session.get(ReportModel, run.id)
-    observation = await session.get(
-        ObservationModel, (run.id, trial.case_id, trial.row_id, trial.rep)
-    )
-    artifacts = list(
+@dataclass
+class _FindingsData:
+    runs: dict[str, RunModel]
+    trials: dict[str, TrialModel]
+    results: dict[str, TrialResultModel]
+    suites: dict[tuple[str, int], SuiteVersionModel]
+    reports: dict[str, ReportModel]
+    observations: dict[tuple[str, str, str, int], ObservationModel]
+    artifacts_by_trial: dict[str, list[ArtifactModel]]
+    retests_by_finding: dict[str, list[FindingRetestModel]]
+    retest_trials: dict[tuple[str, str, str], list[TrialModel]]
+    summaries: dict[str, SummaryModel]
+
+
+async def _load_findings_data(session: AsyncSession, findings: list[FindingModel]) -> _FindingsData:
+    if not findings:
+        return _FindingsData({}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+    finding_ids = [finding.id for finding in findings]
+    retest_rows = list(
         (
             await session.scalars(
-                select(ArtifactModel)
-                .where(ArtifactModel.trial_id == trial.id)
-                .order_by(ArtifactModel.epoch, ArtifactModel.created_ms, ArtifactModel.id)
+                select(FindingRetestModel)
+                .where(FindingRetestModel.finding_id.in_(finding_ids))
+                .order_by(FindingRetestModel.created_ms, FindingRetestModel.id)
             )
         ).all()
     )
+    retests_by_finding: dict[str, list[FindingRetestModel]] = {}
+    for row in retest_rows:
+        retests_by_finding.setdefault(row.finding_id, []).append(row)
+
+    run_ids = {finding.origin_run_id for finding in findings} | {row.run_id for row in retest_rows}
+    runs = {
+        row.id: row
+        for row in (await session.scalars(select(RunModel).where(RunModel.id.in_(run_ids)))).all()
+    }
+    origin_trial_ids = {finding.origin_trial_id for finding in findings}
+    retest_keys = {
+        (row.run_id, finding.case_id, finding.row_id)
+        for finding in findings
+        for row in retests_by_finding.get(finding.id, [])
+    }
+    trial_filters = [TrialModel.id.in_(origin_trial_ids)]
+    if retest_keys:
+        trial_filters.append(
+            tuple_(TrialModel.run_id, TrialModel.case_id, TrialModel.row_id).in_(list(retest_keys))
+        )
+    trial_rows = list((await session.scalars(select(TrialModel).where(or_(*trial_filters)))).all())
+    trials = {row.id: row for row in trial_rows}
+    retest_trials: dict[tuple[str, str, str], list[TrialModel]] = {}
+    for row in sorted(trial_rows, key=lambda item: (item.rep, item.id)):
+        key = (row.run_id, row.case_id, row.row_id)
+        if key in retest_keys:
+            retest_trials.setdefault(key, []).append(row)
+    trial_ids = {row.id for row in trial_rows}
+    results = {
+        row.trial_id: row
+        for row in (
+            await session.scalars(
+                select(TrialResultModel).where(TrialResultModel.trial_id.in_(trial_ids))
+            )
+        ).all()
+    }
+    suite_keys = {
+        (runs[finding.origin_run_id].suite_id, runs[finding.origin_run_id].suite_version)
+        for finding in findings
+        if finding.origin_run_id in runs
+    }
+    suites = (
+        {
+            (row.suite_id, row.version): row
+            for row in (
+                await session.scalars(
+                    select(SuiteVersionModel).where(
+                        tuple_(SuiteVersionModel.suite_id, SuiteVersionModel.version).in_(
+                            list(suite_keys)
+                        )
+                    )
+                )
+            ).all()
+        }
+        if suite_keys
+        else {}
+    )
+    reports = {
+        row.run_id: row
+        for row in (
+            await session.scalars(select(ReportModel).where(ReportModel.run_id.in_(run_ids)))
+        ).all()
+    }
+    observation_keys = {
+        (finding.origin_run_id, finding.case_id, finding.row_id) for finding in findings
+    } | retest_keys
+    observations = {
+        (row.run_id, row.case_id, row.row_id, row.rep): row
+        for row in (
+            await session.scalars(
+                select(ObservationModel).where(
+                    tuple_(
+                        ObservationModel.run_id,
+                        ObservationModel.case_id,
+                        ObservationModel.row_id,
+                    ).in_(list(observation_keys))
+                )
+            )
+        ).all()
+    }
+    artifacts_by_trial: dict[str, list[ArtifactModel]] = {}
+    if trial_ids:
+        for row in (
+            await session.scalars(
+                select(ArtifactModel)
+                .where(ArtifactModel.trial_id.in_(trial_ids))
+                .order_by(ArtifactModel.epoch, ArtifactModel.created_ms, ArtifactModel.id)
+            )
+        ).all():
+            artifacts_by_trial.setdefault(row.trial_id, []).append(row)
+    retest_run_ids = {row.run_id for row in retest_rows}
+    summaries = (
+        {
+            row.run_id: row
+            for row in (
+                await session.scalars(
+                    select(SummaryModel).where(SummaryModel.run_id.in_(retest_run_ids))
+                )
+            ).all()
+        }
+        if retest_run_ids
+        else {}
+    )
+    return _FindingsData(
+        runs,
+        trials,
+        results,
+        suites,
+        reports,
+        observations,
+        artifacts_by_trial,
+        retests_by_finding,
+        retest_trials,
+        summaries,
+    )
+
+
+def _origin_response(data: _FindingsData, finding: FindingModel) -> FindingOrigin:
+    run = data.runs.get(finding.origin_run_id)
+    trial = data.trials.get(finding.origin_trial_id)
+    assert run is not None and trial is not None
+    result = data.results.get(trial.id)
+    assert result is not None
+    check = next(item for item in result.checks if item.get("id") == finding.origin_check_id)
+    suite = data.suites.get((run.suite_id, run.suite_version))
+    report = data.reports.get(run.id)
+    observation = data.observations.get((run.id, trial.case_id, trial.row_id, trial.rep))
+    artifacts = data.artifacts_by_trial.get(trial.id, [])
     sources, evidence = _observation_evidence(observation)
     plan = run.manifest["plan"]
     source = run.manifest["source"]
@@ -175,62 +307,19 @@ def _association_state(
     return FindingState.PARTIAL_NOT_REPRODUCED
 
 
-async def _build_retest(
-    session: AsyncSession, finding: FindingModel, retest: FindingRetestModel
+def _retest_payload(
+    data: _FindingsData, finding: FindingModel, retest: FindingRetestModel
 ) -> FindingRetest:
-    run = await session.get(RunModel, retest.run_id)
+    run = data.runs.get(retest.run_id)
     assert run is not None
-    report = await session.get(ReportModel, run.id)
-    trials = list(
-        (
-            await session.scalars(
-                select(TrialModel)
-                .where(
-                    TrialModel.run_id == run.id,
-                    TrialModel.case_id == finding.case_id,
-                    TrialModel.row_id == finding.row_id,
-                )
-                .order_by(TrialModel.rep, TrialModel.id)
-            )
-        ).all()
-    )
-    trial_ids = [trial.id for trial in trials]
-    result_rows = list(
-        (
-            await session.scalars(
-                select(TrialResultModel).where(TrialResultModel.trial_id.in_(trial_ids))
-            )
-        ).all()
-    )
-    results = {row.trial_id: row for row in result_rows}
-    observations = list(
-        (
-            await session.scalars(
-                select(ObservationModel).where(
-                    ObservationModel.run_id == run.id,
-                    ObservationModel.case_id == finding.case_id,
-                    ObservationModel.row_id == finding.row_id,
-                )
-            )
-        ).all()
-    )
-    observations_by_rep = {row.rep: row for row in observations}
-    artifacts = list(
-        (
-            await session.scalars(
-                select(ArtifactModel)
-                .where(ArtifactModel.trial_id.in_(trial_ids))
-                .order_by(ArtifactModel.epoch, ArtifactModel.created_ms, ArtifactModel.id)
-            )
-        ).all()
-    )
-    artifacts_by_trial: dict[str, list[ArtifactModel]] = {}
-    for artifact in artifacts:
-        artifacts_by_trial.setdefault(artifact.trial_id, []).append(artifact)
+    report = data.reports.get(run.id)
+    trials = data.retest_trials.get((run.id, finding.case_id, finding.row_id), [])
+    results = {trial.id: data.results[trial.id] for trial in trials if trial.id in data.results}
     trial_payloads = []
     for trial in trials:
         result = results.get(trial.id)
-        sources, evidence = _observation_evidence(observations_by_rep.get(trial.rep))
+        observation = data.observations.get((run.id, finding.case_id, finding.row_id, trial.rep))
+        sources, evidence = _observation_evidence(observation)
         trial_payloads.append(
             {
                 "trial_id": trial.id,
@@ -253,7 +342,7 @@ async def _build_retest(
                 "source_id": result.source_id if result is not None else None,
                 "sources": sources,
                 "evidence": evidence,
-                "artifact_ids": _artifact_ids(artifacts_by_trial.get(trial.id, [])),
+                "artifact_ids": _artifact_ids(data.artifacts_by_trial.get(trial.id, [])),
             }
         )
     plan = run.manifest["plan"]
@@ -277,24 +366,23 @@ async def _build_retest(
     )
 
 
-async def _finding_response(session: AsyncSession, finding: FindingModel) -> Finding:
-    origin = await _origin_response(session, finding)
-    retest_rows = list(
-        (
-            await session.scalars(
-                select(FindingRetestModel)
-                .where(FindingRetestModel.finding_id == finding.id)
-                .order_by(FindingRetestModel.created_ms, FindingRetestModel.id)
-            )
-        ).all()
-    )
-    retests = [await _build_retest(session, finding, row) for row in retest_rows]
+async def _build_retest(
+    session: AsyncSession, finding: FindingModel, retest: FindingRetestModel
+) -> FindingRetest:
+    data = await _load_findings_data(session, [finding])
+    return _retest_payload(data, finding, retest)
+
+
+def _finding_payload(data: _FindingsData, finding: FindingModel) -> Finding:
+    origin = _origin_response(data, finding)
+    retest_rows = data.retests_by_finding.get(finding.id, [])
+    retests = [_retest_payload(data, finding, row) for row in retest_rows]
     state = FindingState.OPEN if not retests else retests[-1].state
     full_gate: FullGate | None = None
     for item in reversed(retests):
         if item.scope != "all" or item.gate_decision is None or item.gate_policy_version is None:
             continue
-        summary = await session.get(SummaryModel, item.run_id)
+        summary = data.summaries.get(item.run_id)
         if summary is None:
             continue
         totals = summary.totals
@@ -320,6 +408,15 @@ async def _finding_response(session: AsyncSession, finding: FindingModel) -> Fin
         next_actions=_next_actions(state),
         created_ms=finding.created_ms,
     )
+
+
+async def _finding_responses(session: AsyncSession, findings: list[FindingModel]) -> list[Finding]:
+    data = await _load_findings_data(session, findings)
+    return [_finding_payload(data, finding) for finding in findings]
+
+
+async def _finding_response(session: AsyncSession, finding: FindingModel) -> Finding:
+    return (await _finding_responses(session, [finding]))[0]
 
 
 async def _replay_finding(key: str, request_sha: str) -> Finding | None:
@@ -466,7 +563,7 @@ async def list_findings(run_id: str | None, offset: int, limit: int) -> FindingL
                 )
             ).all()
         )
-        items = [await _finding_response(session, row) for row in rows]
+        items = await _finding_responses(session, rows)
     return FindingList(items=items, total=int(total or 0))
 
 
@@ -550,16 +647,9 @@ async def _validate_retest(
                 "导入来源只能关联问题创建后的新交付，不能将旧结果重新计为一次执行",
                 "run_id",
             )
-        if run.source_label == origin_run.source_label:
-            raise ApiError(
-                422,
-                "RETEST_MISMATCH",
-                "导入来源需使用新的来源标识作为新交付，不能将旧结果重新计为一次执行",
-                "run_id",
-            )
 
 
-async def _replay_retest(key: str, request_sha: str) -> FindingRetest | None:
+async def _replay_retest(key: str, finding_id: str, request_sha: str) -> FindingRetest | None:
     async with async_session_factory() as session:
         row = (
             await session.execute(
@@ -568,7 +658,7 @@ async def _replay_retest(key: str, request_sha: str) -> FindingRetest | None:
         ).scalar_one_or_none()
         if row is None:
             return None
-        if row.request_sha != request_sha:
+        if row.finding_id != finding_id or row.request_sha != request_sha:
             raise ApiError(
                 409,
                 "IDEMPOTENCY_CONFLICT",
@@ -583,10 +673,10 @@ async def _replay_retest(key: str, request_sha: str) -> FindingRetest | None:
 async def associate_retest(
     finding_id: str, payload: FindingRetestCreate, idempotency_key: str | None
 ) -> FindingRetest:
-    wire = payload.model_dump(mode="json")
+    wire = {"finding_id": finding_id, **payload.model_dump(mode="json")}
     request_sha = canonical_sha(wire) if idempotency_key is not None else None
     if idempotency_key is not None:
-        replayed = await _replay_retest(idempotency_key, request_sha or "")
+        replayed = await _replay_retest(idempotency_key, finding_id, request_sha or "")
         if replayed is not None:
             return replayed
     async with async_session_factory() as session:
@@ -637,7 +727,7 @@ async def associate_retest(
                 assert finding is not None
                 return await _build_retest(session, finding, existing)
             if idempotency_key is not None:
-                replayed = await _replay_retest(idempotency_key, request_sha or "")
+                replayed = await _replay_retest(idempotency_key, finding_id, request_sha or "")
                 if replayed is not None:
                     return replayed
         raise
