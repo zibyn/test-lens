@@ -1,6 +1,6 @@
 {
   "name": "展开健康检查",
-  "goal": "打开隔离部署的只读健康视图，展开后逐行核对 PostgreSQL、Redis、RustFS 的界面状态。",
+  "goal": "打开隔离部署的健康视图，展开后逐行核对 PostgreSQL、Redis、RustFS 的界面状态。",
   "execution_binding": "steps",
   "cases": [
     {

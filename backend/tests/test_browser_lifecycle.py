@@ -239,6 +239,8 @@ def _configure_target(
     allowed_users: list[str] | None = None,
     system_id: str = "test-lens",
     build_id: str | None = None,
+    reset_url: str | None = None,
+    cleanup_url: str | None = None,
 ) -> None:
     target: dict[str, Any] = {
         "id": target_id,
@@ -252,6 +254,10 @@ def _configure_target(
     }
     if build_id is not None:
         target["build_id"] = build_id
+    if reset_url is not None:
+        target["reset_url"] = reset_url
+    if cleanup_url is not None:
+        target["cleanup_url"] = cleanup_url
     monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
 
 
@@ -649,6 +655,359 @@ async def test_cancel_vs_complete(
     assert unchanged["trial"]["verdict"] == "UNKNOWN"
     report = await client.get(f"/api/v1/runs/{running_id}/reports/test")
     assert report.status_code == 200 and "运行状态：`CANCELLED`" in report.text
+
+
+async def test_reset_before_target_and_cleanup_after_trial(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("normal")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset",
+        cleanup_url=f"{site.origin}/cleanup",
+    )
+    created = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"], selection=_single_row_selection()),
+        headers={"Idempotency-Key": "lifecycle-hooks-success"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    await drain_run(run_id)
+
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert run["state"] == "FINISHED", run
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert trials[0]["verdict"] == "PASS"
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+
+    stats = site.stats()
+    assert stats["requests"] == ["POST /reset", "GET /selftest", "POST /cleanup"]
+    assert len(stats["resets"]) == 1 and len(stats["cleanups"]) == 1
+    dataset_id = stats["resets"][0]["dataset_id"]
+    assert dataset_id
+    assert stats["cleanups"][0]["dataset_id"] == dataset_id
+
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    reset_op = next(item for item in trace["operations"] if item.get("kind") == "reset")
+    cleanup_op = next(item for item in trace["operations"] if item.get("kind") == "cleanup")
+    assert reset_op["ok"] is True
+    assert reset_op["status"] == 200
+    assert reset_op["dataset_id"] == dataset_id
+    assert isinstance(reset_op["duration_ms"], int)
+    assert cleanup_op["ok"] is True
+    assert cleanup_op["status"] == 200
+    assert cleanup_op["dataset_id"] == dataset_id
+    assert trace["operations"][0]["kind"] == "reset"
+    assert trace["operations"][-1]["kind"] == "cleanup"
+
+
+async def test_reset_failure_skips_target_and_records_reason(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("normal")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset?fail=500",
+        cleanup_url=f"{site.origin}/cleanup",
+    )
+    created = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"], selection=_single_row_selection()),
+        headers={"Idempotency-Key": "lifecycle-hooks-reset-fail"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    await drain_run(run_id)
+
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert run["state"] == "FINISHED", run
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert trials[0]["verdict"] == "UNKNOWN"
+    assert trials[0]["reason"] == "ENVIRONMENT_PREPARE_FAILED"
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    stats = site.stats()
+    assert stats["requests"] == ["POST /reset?fail=500", "POST /cleanup"]
+    assert "GET /selftest" not in stats["requests"]
+    assert stats["resets"][0]["ok"] is False
+    assert stats["cleanups"][0]["dataset_id"] == stats["resets"][0]["dataset_id"]
+
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    reset_op = next(item for item in trace["operations"] if item.get("kind") == "reset")
+    cleanup_op = next(item for item in trace["operations"] if item.get("kind") == "cleanup")
+    assert reset_op["ok"] is False
+    assert reset_op["code"] == "RESET_FAILED"
+    assert reset_op["status"] == 500
+    assert "HTTP 500" in reset_op["detail"]
+    assert reset_op["dataset_id"] == cleanup_op["dataset_id"]
+    assert cleanup_op["ok"] is True
+    serialized = json.dumps(detail, ensure_ascii=False)
+    assert "SECRET-FAILURE-BODY" not in serialized
+    assert trace_res.content.decode("utf-8").find("SECRET-FAILURE-BODY") == -1
+
+
+async def test_cleanup_failure_keeps_trial_conclusion(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("normal")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset",
+        cleanup_url=f"{site.origin}/cleanup?fail=500",
+    )
+    created = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"], selection=_single_row_selection()),
+        headers={"Idempotency-Key": "lifecycle-hooks-cleanup-fail"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    await drain_run(run_id)
+
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert run["state"] == "FINISHED", run
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert trials[0]["verdict"] == "PASS"
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    assert detail["result"]["facts"]["status"] == {"text": "正常"}
+    stats = site.stats()
+    assert stats["requests"] == ["POST /reset", "GET /selftest", "POST /cleanup?fail=500"]
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    cleanup_op = next(item for item in trace["operations"] if item.get("kind") == "cleanup")
+    assert cleanup_op["ok"] is False
+    assert cleanup_op["code"] == "CLEANUP_FAILED"
+    assert cleanup_op["status"] == 500
+    assert "HTTP 500" in cleanup_op["detail"]
+    assert "SECRET-FAILURE-BODY" not in trace_res.content.decode("utf-8")
+
+
+async def test_cancel_calls_cleanup_hook(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("slow")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset",
+        cleanup_url=f"{site.origin}/cleanup",
+    )
+    created = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"], selection=_single_row_selection()),
+        headers={"Idempotency-Key": "lifecycle-hooks-cancel"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    lease = await claim_next("worker-hooks-cancel", now_ms())
+    assert lease is not None and lease.run_id == run_id
+    before = site.stats()["requests"].count("GET /expanded")
+    task = asyncio.create_task(process_lease(lease))
+    try:
+        await _wait_for_site_request_count(site, "GET /expanded", before + 1)
+        cancelled = await client.post(f"/api/v1/runs/{run_id}/cancel")
+        assert cancelled.status_code == 200
+        await asyncio.wait_for(task, timeout=25)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert run["state"] == "CANCELLED", run
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    stats = site.stats()
+    assert stats["resets"] and stats["cleanups"]
+    assert stats["resets"][0]["dataset_id"] == stats["cleanups"][0]["dataset_id"]
+    requests = stats["requests"]
+    assert requests.index("POST /reset") < requests.index("GET /selftest")
+    assert requests[-1] == "POST /cleanup"
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    cleanup_op = next(item for item in trace["operations"] if item.get("kind") == "cleanup")
+    assert cleanup_op["ok"] is True
+    assert cleanup_op["dataset_id"] == stats["cleanups"][0]["dataset_id"]
+
+
+async def test_timeout_calls_cleanup_hook(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("watch")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset",
+        cleanup_url=f"{site.origin}/cleanup",
+    )
+    monkeypatch.setattr(settings, "trial_timeout_ms", 2000)
+    created = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"], selection=_single_row_selection()),
+        headers={"Idempotency-Key": "lifecycle-hooks-timeout"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    await drain_run(run_id)
+
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert run["state"] == "FINISHED", run
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert trials[0]["verdict"] == "UNKNOWN"
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    stats = site.stats()
+    assert stats["resets"] and stats["cleanups"]
+    assert stats["resets"][0]["dataset_id"] == stats["cleanups"][0]["dataset_id"]
+    assert stats["requests"][0] == "POST /reset"
+    assert stats["requests"][-1] == "POST /cleanup"
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    cleanup_op = next(item for item in trace["operations"] if item.get("kind") == "cleanup")
+    assert cleanup_op["ok"] is True
+    assert cleanup_op["dataset_id"] == stats["cleanups"][0]["dataset_id"]
+
+
+async def test_executor_lost_calls_cleanup_hook(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("slow")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset",
+        cleanup_url=f"{site.origin}/cleanup",
+    )
+    monkeypatch.setattr(settings, "heartbeat_ms", 300)
+    created = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"], selection=_single_row_selection()),
+        headers={"Idempotency-Key": "lifecycle-hooks-executor-lost"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    lease = await claim_next("worker-hooks-lost", now_ms())
+    assert lease is not None and lease.run_id == run_id
+    before = site.stats()["requests"].count("POST /reset")
+    task = asyncio.create_task(process_lease(lease))
+    try:
+        await _wait_for_site_request_count(site, "POST /reset", before + 1)
+        await _wait_for_site_request_count(site, "GET /selftest", 1)
+        await _wait_for_site_request_count(site, "GET /expanded", 1)
+        # The executor becomes unreachable, so the next browser session renew fails and
+        # the worker reports executor loss.
+        monkeypatch.setattr(settings, "browser_executor_url", "http://127.0.0.1:1")
+        await asyncio.wait_for(task, timeout=25)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert run["state"] == "FINISHED", run
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert trials[0]["verdict"] == "UNKNOWN"
+    assert trials[0]["reason"] == "EFFECT_UNKNOWN"
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    assert detail["attempts"][0]["state"] == "EXPIRED"
+    assert detail["attempts"][0]["error_code"] == "EFFECT_UNKNOWN"
+
+    stats = site.stats()
+    assert len(stats["resets"]) == 1 and len(stats["cleanups"]) == 1
+    dataset_id = stats["resets"][0]["dataset_id"]
+    assert dataset_id
+    assert stats["cleanups"][0]["dataset_id"] == dataset_id
+    assert stats["requests"][-1] == "POST /cleanup"
+    trace_artifact = next(item for item in detail["artifacts"] if item["step_id"] == "trace")
+    trace_res = await client.get(f"/api/v1/artifacts/{trace_artifact['id']}")
+    trace = json.loads(trace_res.content.decode("utf-8"))
+    reset_op = next(item for item in trace["operations"] if item.get("kind") == "reset")
+    cleanup_op = next(item for item in trace["operations"] if item.get("kind") == "cleanup")
+    assert reset_op["dataset_id"] == dataset_id
+    assert reset_op["ok"] is True
+    assert cleanup_op["ok"] is True
+    assert cleanup_op["status"] == 200
+    assert cleanup_op["dataset_id"] == dataset_id
+
+
+async def test_hooks_are_frozen_in_run_snapshot(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("normal")
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset?tag=old",
+        cleanup_url=f"{site.origin}/cleanup?tag=old",
+    )
+    created = await client.post(
+        "/api/v1/runs",
+        json=_run_payload(build["id"], selection=_single_row_selection()),
+        headers={"Idempotency-Key": "lifecycle-hooks-frozen"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    _configure_target(
+        monkeypatch,
+        site_origin=site.origin,
+        build_id=build["id"],
+        reset_url=f"{site.origin}/reset?tag=new",
+        cleanup_url=f"{site.origin}/cleanup?tag=new",
+    )
+    await drain_run(run_id)
+
+    stats = site.stats()
+    assert stats["requests"] == [
+        "POST /reset?tag=old",
+        "GET /selftest",
+        "POST /cleanup?tag=old",
+    ]
 
 
 async def test_browser_session_lookup(

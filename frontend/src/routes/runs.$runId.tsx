@@ -1835,7 +1835,25 @@ function describeBrowserOperation(operation: BrowserOperation): string {
       const url = typeof operation.url === 'string' && operation.url ? ` → ${operation.url}` : ''
       const text =
         typeof operation.text === 'string' && operation.text ? ` 文本：${operation.text}` : ''
-      return `${action} ${target} ${outcome}${url}${text}`.trim()
+      const value =
+        typeof operation.value === 'string' && operation.value
+          ? ` ${action === 'select' ? '选项值' : '填写值'}：${operation.value}`
+          : ''
+      const optionLabel =
+        typeof operation.label === 'string' && operation.label
+          ? ` 选项文本：${operation.label}`
+          : ''
+      const checked =
+        typeof operation.checked === 'boolean'
+          ? ` 勾选：${operation.checked ? 'true' : 'false'}`
+          : ''
+      const waitPath =
+        typeof operation.path === 'string' && operation.path
+          ? ` 路径：${operation.path}`
+          : ''
+      const key =
+        typeof operation.key === 'string' && operation.key ? ` 按键：${operation.key}` : ''
+      return `${action} ${target} ${outcome}${url}${text}${value}${optionLabel}${checked}${waitPath}${key}`.trim()
     }
     case 'request':
     case 'response':
@@ -1847,6 +1865,27 @@ function describeBrowserOperation(operation: BrowserOperation): string {
         typeof operation.error === 'string' ? operation.error : '',
       ]
       return parts.filter(Boolean).join(' ')
+    }
+    case 'reset':
+    case 'cleanup': {
+      const label = kind === 'reset' ? '重置测试数据' : '清理测试数据'
+      const outcome =
+        operation.ok === true
+          ? '成功'
+          : `失败（${String(operation.code ?? 'ERROR')}）`
+      const dataset =
+        typeof operation.dataset_id === 'string' && operation.dataset_id
+          ? ` 数据集：${operation.dataset_id}`
+          : ''
+      const duration =
+        typeof operation.duration_ms === 'number'
+          ? ` 耗时：${operation.duration_ms}ms`
+          : ''
+      const detail =
+        typeof operation.detail === 'string' && operation.detail
+          ? ` 原因：${operation.detail}`
+          : ''
+      return `${label} ${outcome}${dataset}${duration}${detail}`.trim()
     }
     case 'navigation':
       return `导航到 ${String(operation.url ?? '')}`

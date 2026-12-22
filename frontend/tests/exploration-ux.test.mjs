@@ -516,4 +516,345 @@ test('探索请求和复核草稿', async (t) => {
     assert.equal(published.data.spec.cases[0].rows[0].values.title, '保留输入')
     assert.equal(published.data.spec.cases[0].checks[0].expected, '见微')
   })
+
+  await t.test('填写与按键步骤可在复核草稿中映射输入列并发布', async () => {
+    const fillRecord = await api.submitExploration(
+      {
+        url: root,
+        goal: '填写标题并提交表单',
+        stop_reason: 'GOAL_REACHED',
+        missing_evidence: [],
+        steps: [
+          {
+            source: 'ui',
+            step: 1,
+            object: '/form',
+            observed_at_ms: Date.now(),
+            facts: { action: 'open', path: '/form' },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 2,
+            object: '/form',
+            observed_at_ms: Date.now() + 1,
+            facts: {
+              action: 'fill',
+              path: '/form',
+              target: '标题',
+              locator: { testid: 'form-title' },
+              value: '订单 123',
+            },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 3,
+            object: '/form',
+            observed_at_ms: Date.now() + 2,
+            facts: { action: 'press', path: '/form', target: 'Enter', key: 'Enter' },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 4,
+            object: '/form',
+            observed_at_ms: Date.now() + 3,
+            facts: {
+              action: 'read',
+              path: '/form',
+              target: '标题结果',
+              locator: { testid: 'form-title-result' },
+              text: '订单 123',
+            },
+            missing_reason: null,
+          },
+        ],
+      },
+      'ux-explore-fill',
+    )
+    await page.goto(root + 'explorations/' + fillRecord.id)
+    await page.locator('#review-reason').fill('已核对填写与提交')
+    await button('确认并生成草稿').click()
+    await suiteId.waitFor()
+    await page.getByText('站点与浏览器步骤', { exact: true }).waitFor()
+    assert.equal(await page.getByLabel('第 2 步动作', { exact: true }).inputValue(), 'fill')
+    assert.equal(await page.getByLabel('第 2 步测试标识', { exact: true }).inputValue(), 'form-title')
+    assert.equal(await page.getByLabel('第 2 步填写值', { exact: true }).inputValue(), '订单 123')
+    assert.equal(await page.getByLabel('第 3 步动作', { exact: true }).inputValue(), 'press')
+    assert.equal(await page.getByLabel('第 3 步按键', { exact: true }).inputValue(), 'Enter')
+
+    await suiteId.fill('fill-publish')
+    await name.fill('填写并提交')
+    await page.getByRole('button', { name: '为输入行 1 添加输入字段' }).click()
+    await page.locator('#draft-row-0-key-0').fill('title')
+    await page.locator('#draft-row-0-value-0').fill('列订单')
+    await page.getByLabel('第 2 步填写值来源', { exact: true }).selectOption('row')
+    await page.getByLabel('第 2 步填写值输入列', { exact: true }).selectOption('title')
+    await page.getByLabel('验收条件 1 预期值').fill('订单 123')
+    await button('发布任务版本').click()
+    await page.getByText('任务版本已发布', { exact: true }).waitFor()
+    const version = await api.getSuiteVersion('fill-publish', 1)
+    const caseSpec = version.data.spec.cases[0]
+    assert.equal(caseSpec.rows[0].values.title, '列订单')
+    const fillStep = caseSpec.steps.find((step) => step.id === 'fill')
+    assert.equal(fillStep.uses, 'browser.fill@1')
+    assert.deepEqual(fillStep.args, { testid: 'form-title', value: { $: 'row.title' } })
+    const pressStep = caseSpec.steps.find((step) => step.id === 'press')
+    assert.equal(pressStep.uses, 'browser.press@1')
+    assert.deepEqual(pressStep.args, { key: 'Enter' })
+  })
+
+  await t.test('选择、勾选、悬停与等待步骤可在复核草稿中编辑并映射输入列后发布', async () => {
+    const controlsRecord = await api.submitExploration(
+      {
+        url: root,
+        goal: '选择城市、勾选、悬停并等待异步区域',
+        stop_reason: 'GOAL_REACHED',
+        missing_evidence: [],
+        steps: [
+          {
+            source: 'ui',
+            step: 1,
+            object: '/controls',
+            observed_at_ms: Date.now(),
+            facts: { action: 'open', path: '/controls' },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 2,
+            object: '/controls',
+            observed_at_ms: Date.now() + 1,
+            facts: {
+              action: 'select',
+              path: '/controls',
+              target: '城市',
+              locator: { testid: 'city-select' },
+              value: 'bj',
+            },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 3,
+            object: '/controls',
+            observed_at_ms: Date.now() + 2,
+            facts: {
+              action: 'select',
+              path: '/controls',
+              target: '城市',
+              locator: { testid: 'city-select' },
+              label: '北京',
+            },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 4,
+            object: '/controls',
+            observed_at_ms: Date.now() + 3,
+            facts: {
+              action: 'check',
+              path: '/controls',
+              target: '同意条款',
+              locator: { testid: 'agree-check' },
+              checked: true,
+            },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 5,
+            object: '/controls',
+            observed_at_ms: Date.now() + 4,
+            facts: {
+              action: 'hover',
+              path: '/controls',
+              target: '悬停菜单',
+              locator: { testid: 'hover-target' },
+            },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 6,
+            object: '/controls',
+            observed_at_ms: Date.now() + 5,
+            facts: {
+              action: 'wait',
+              path: '/controls',
+              target: '/async',
+              wait_path: '/async',
+            },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 7,
+            object: '/controls',
+            observed_at_ms: Date.now() + 6,
+            facts: {
+              action: 'wait',
+              path: '/controls',
+              target: '异步区域',
+              locator: { testid: 'async-region' },
+            },
+            missing_reason: null,
+          },
+          {
+            source: 'ui',
+            step: 8,
+            object: '/controls',
+            observed_at_ms: Date.now() + 7,
+            facts: {
+              action: 'read',
+              path: '/controls',
+              target: '控件状态',
+              locator: { testid: 'control-state' },
+              text: '状态文本',
+            },
+            missing_reason: null,
+          },
+        ],
+      },
+      'ux-explore-controls',
+    )
+    await page.goto(root + 'explorations/' + controlsRecord.id)
+    await page.locator('#review-reason').fill('已核对选择、勾选、悬停与等待')
+    await button('确认并生成草稿').click()
+    await suiteId.waitFor()
+    await page.getByText('站点与浏览器步骤', { exact: true }).waitFor()
+    assert.equal(await page.getByLabel('第 2 步动作', { exact: true }).inputValue(), 'select')
+    assert.equal(
+      await page.getByLabel('第 2 步测试标识', { exact: true }).inputValue(),
+      'city-select',
+    )
+    assert.equal(await page.getByLabel('第 2 步选项值', { exact: true }).inputValue(), 'bj')
+    assert.equal(await page.getByLabel('第 3 步动作', { exact: true }).inputValue(), 'select')
+    assert.equal(
+      await page.getByLabel('第 3 步选项匹配方式', { exact: true }).inputValue(),
+      'label',
+    )
+    assert.equal(await page.getByLabel('第 3 步选项值', { exact: true }).inputValue(), '北京')
+    assert.equal(await page.getByLabel('第 4 步动作', { exact: true }).inputValue(), 'check')
+    assert.equal(await page.getByLabel('第 4 步勾选状态', { exact: true }).inputValue(), 'true')
+    assert.equal(await page.getByLabel('第 5 步动作', { exact: true }).inputValue(), 'hover')
+    assert.equal(
+      await page.getByLabel('第 5 步测试标识', { exact: true }).inputValue(),
+      'hover-target',
+    )
+    assert.equal(await page.getByLabel('第 6 步动作', { exact: true }).inputValue(), 'wait')
+    assert.equal(await page.getByLabel('第 6 步等待方式', { exact: true }).inputValue(), 'path')
+    assert.equal(await page.getByLabel('第 6 步等待路径', { exact: true }).inputValue(), '/async')
+    assert.equal(await page.getByLabel('第 7 步动作', { exact: true }).inputValue(), 'wait')
+    assert.equal(
+      await page.getByLabel('第 7 步等待方式', { exact: true }).inputValue(),
+      'target',
+    )
+    assert.equal(
+      await page.getByLabel('第 7 步测试标识', { exact: true }).inputValue(),
+      'async-region',
+    )
+
+    await suiteId.fill('controls-publish')
+    await name.fill('控件与等待回放')
+    await page.getByRole('button', { name: '为输入行 1 添加输入字段' }).click()
+    await page.locator('#draft-row-0-key-0').fill('city')
+    await page.locator('#draft-row-0-value-0').fill('北京')
+    await page.getByRole('button', { name: '为输入行 1 添加输入字段' }).click()
+    await page.locator('#draft-row-0-key-1').fill('agree')
+    await page.locator('#draft-row-0-type-1').selectOption('bool')
+    await page.locator('#draft-row-0-value-1').selectOption('true')
+    await page.getByLabel('第 2 步选项值来源', { exact: true }).selectOption('row')
+    await page.getByLabel('第 2 步选项值输入列', { exact: true }).selectOption('city')
+    await page.getByLabel('第 4 步勾选值来源', { exact: true }).selectOption('row')
+    await page.getByLabel('第 4 步勾选值输入列', { exact: true }).selectOption('agree')
+    await page.getByLabel('验收条件 1 预期值').fill('状态文本')
+    await button('发布任务版本').click()
+    await page.getByText('任务版本已发布', { exact: true }).waitFor()
+    const version = await api.getSuiteVersion('controls-publish', 1)
+    const caseSpec = version.data.spec.cases[0]
+    assert.equal(caseSpec.rows[0].values.city, '北京')
+    assert.equal(caseSpec.rows[0].values.agree, true)
+    assert.deepEqual(
+      caseSpec.steps.map((step) => step.uses),
+      [
+        'browser.open@1',
+        'browser.select@1',
+        'browser.select@1',
+        'browser.check@1',
+        'browser.hover@1',
+        'browser.wait@1',
+        'browser.wait@1',
+        'browser.read@1',
+      ],
+    )
+    assert.deepEqual(caseSpec.steps[1].args, {
+      testid: 'city-select',
+      value: { $: 'row.city' },
+    })
+    assert.deepEqual(caseSpec.steps[2].args, {
+      testid: 'city-select',
+      option_label: '北京',
+    })
+    assert.deepEqual(caseSpec.steps[3].args, {
+      testid: 'agree-check',
+      checked: { $: 'row.agree' },
+    })
+    assert.deepEqual(caseSpec.steps[4].args, { testid: 'hover-target' })
+    assert.deepEqual(caseSpec.steps[5].args, { path: '/async' })
+    assert.deepEqual(caseSpec.steps[6].args, { testid: 'async-region' })
+  })
+
+  await t.test('探索详情显示重置与清理记录及失败原因', async () => {
+    const hookRecord = await api.submitExploration(
+      {
+        url: root,
+        goal: '展示托管数据钩子结果',
+        stop_reason: 'EXECUTION_ERROR',
+        missing_evidence: ['测试数据重置失败: HTTP 500'],
+        steps: [
+          {
+            source: 'environment',
+            step: 1,
+            object: 'ds-ux-hooks-1',
+            observed_at_ms: Date.now(),
+            facts: {
+              action: 'reset',
+              target: 'ds-ux-hooks-1',
+              ok: false,
+              status: 500,
+              duration_ms: 12,
+              dataset_id: 'ds-ux-hooks-1',
+              detail: '测试数据重置失败: HTTP 500',
+            },
+            attachment_ref: null,
+            missing_reason: '测试数据重置失败: HTTP 500',
+          },
+          {
+            source: 'environment',
+            step: 2,
+            object: 'ds-ux-hooks-1',
+            observed_at_ms: Date.now() + 1,
+            facts: {
+              action: 'cleanup',
+              target: 'ds-ux-hooks-1',
+              ok: true,
+              status: 200,
+              duration_ms: 8,
+              dataset_id: 'ds-ux-hooks-1',
+            },
+            attachment_ref: null,
+            missing_reason: null,
+          },
+        ],
+      },
+      'ux-explore-hooks',
+    )
+    await page.goto(root + 'explorations/' + hookRecord.id)
+    await page.getByText('测试数据重置失败: HTTP 500').first().waitFor()
+    await page.getByText('清理测试数据成功').waitFor()
+    assert.ok((await page.getByText('数据集 ds-ux-hooks-1').count()) > 0)
+  })
 })

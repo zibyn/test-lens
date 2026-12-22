@@ -853,6 +853,50 @@ export async function executeAction(session, policy, usage, action) {
           .first()
           .waitFor({ state: "visible", timeout: 6_000 });
       }
+    } else if (action.type === "press") {
+      const navigation = page
+        .waitForEvent("framenavigated", { timeout: 2_000 })
+        .then(() => true)
+        .catch(() => false);
+      await page.keyboard.press(action.key, { timeout: 5_000 });
+      await Promise.race([navigation, new Promise((resolve) => setTimeout(resolve, 300))]);
+      if (action.waitForLoadState !== false) {
+        await page.waitForLoadState("domcontentloaded", { timeout: 3_000 }).catch(() => {});
+      }
+    } else if (action.type === "select") {
+      const locator = page.locator(action.selector).first();
+      await locator.waitFor({ state: "visible", timeout: 5_000 });
+      const option =
+        action.optionLabel !== undefined
+          ? { label: String(action.optionLabel) }
+          : { value: String(action.value ?? "") };
+      await locator.selectOption(option, { timeout: 5_000 });
+    } else if (action.type === "check") {
+      const locator = page.locator(action.selector).first();
+      await locator.waitFor({ state: "visible", timeout: 5_000 });
+      if (action.checked === true) await locator.check({ timeout: 5_000 });
+      else await locator.uncheck({ timeout: 5_000 });
+    } else if (action.type === "hover") {
+      const locator = page.locator(action.selector).first();
+      await locator.waitFor({ state: "visible", timeout: 5_000 });
+      await locator.hover({ timeout: 5_000 });
+    } else if (action.type === "wait") {
+      if (typeof action.path === "string") {
+        const expected = new URL(action.path, `${policy.entryOrigin || "http://localhost"}/`);
+        await page.waitForURL(
+          (url) => {
+            if (policy.entryOrigin && url.origin !== policy.entryOrigin) return false;
+            if (url.pathname !== expected.pathname) return false;
+            return expected.search ? url.search === expected.search : true;
+          },
+          { timeout: 5_000 },
+        );
+      } else {
+        await page
+          .locator(action.selector)
+          .first()
+          .waitFor({ state: "visible", timeout: 5_000 });
+      }
     } else if (action.type === "finish") {
       // no browser action
     } else {
@@ -868,10 +912,13 @@ export async function executeAction(session, policy, usage, action) {
     const durationMs = performance.now() - started;
     const networkStop = takeSessionViolation(session);
     if (networkStop) return { ...networkStop, durationMs };
+    const waitTimeout =
+      action.type === "wait" &&
+      (error?.name === "TimeoutError" || /Timeout \d+ms exceeded/i.test(error?.message || ""));
     return {
       ok: false,
       stop_reason: STOP_REASONS.EXECUTION_ERROR,
-      code: "ACTION_FAILED",
+      code: waitTimeout ? "WAIT_TIMEOUT" : "ACTION_FAILED",
       detail: redactText(error.message || String(error), 300),
       durationMs,
     };
@@ -935,21 +982,47 @@ async function visibleHostedMatches(locator) {
   return visible;
 }
 
-async function locateHostedTarget(page, target) {
-  const locator = target.testid
-    ? page.getByTestId(target.testid)
-    : page.getByRole(target.role, { name: target.name, exact: true });
+function hostedTargetLocator(page, target) {
+  if (target.testid) return page.getByTestId(target.testid);
+  if (target.role) return page.getByRole(target.role, { name: target.name, exact: true });
+  if (target.label) return page.getByLabel(target.label, { exact: true });
+  if (target.placeholder) return page.getByPlaceholder(target.placeholder, { exact: true });
+  const error = new Error("目标定位方式无效");
+  error.code = "TARGET_NOT_FOUND";
+  throw error;
+}
+
+async function locateHostedTarget(page, target, { waitForVisible = false } = {}) {
+  const locator = hostedTargetLocator(page, target);
   const deadline = Date.now() + 5000;
+  const ready = (matches) => {
+    if (matches.length === 0) return false;
+    if (waitForVisible && Number.isInteger(target.nth)) return matches.length > target.nth;
+    return true;
+  };
   let visible = [];
   for (;;) {
     visible = await visibleHostedMatches(locator);
-    if (visible.length > 0 || Date.now() >= deadline) break;
+    if (ready(visible) || Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (waitForVisible && !ready(visible)) {
+    const error = new Error("等待目标可见超时");
+    error.code = "WAIT_TIMEOUT";
+    throw error;
   }
   if (visible.length === 0) {
     const error = new Error("未找到可见的目标控件");
     error.code = "TARGET_NOT_FOUND";
     throw error;
+  }
+  if (Number.isInteger(target.nth)) {
+    if (target.nth >= visible.length) {
+      const error = new Error("目标匹配序号超出可见控件数量");
+      error.code = "TARGET_NOT_FOUND";
+      throw error;
+    }
+    return visible[target.nth];
   }
   if (visible.length > 1) {
     const error = new Error(`匹配到 ${visible.length} 个可见控件，定位不唯一`);
@@ -989,8 +1062,8 @@ async function describeHostedElement(locator) {
   });
 }
 
-// Executes only structured read-only hosted actions. The server resolves the
-// target control, reclassifies it from the live DOM and enforces policy.
+// Executes structured hosted actions. The server resolves the target control,
+// reclassifies it from the live DOM and enforces policy.
 const HOSTED_MASK_SELECTOR = [
   '[data-policy="sensitive"]',
   "[data-sensitive]",
@@ -1111,8 +1184,11 @@ export async function snapshotHostedPage(page, policy) {
   let raw;
   try {
     raw = await page.evaluate(() => {
+      document.querySelectorAll("[data-testlens-snap-id]").forEach((el) => {
+        el.removeAttribute("data-testlens-snap-id");
+      });
       const selector =
-        'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [data-testid]';
+        'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="textbox"], [contenteditable]:not([contenteditable="false"]), [data-testid]';
       const nodes = Array.from(document.querySelectorAll(selector));
       const elements = [];
       for (const el of nodes) {
@@ -1122,20 +1198,29 @@ export async function snapshotHostedPage(page, policy) {
         if (rect.width <= 0 || rect.height <= 0) continue;
         if (style.display === "none" || style.visibility === "hidden") continue;
         if (el.closest("[hidden]")) continue;
+        const snapId = `s${elements.length}`;
+        el.setAttribute("data-testlens-snap-id", snapId);
         const tag = el.tagName.toLowerCase();
         const inputType =
           tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : null;
-        let label = el.getAttribute("aria-label") || "";
+        const labelTexts = el.labels
+          ? Array.from(el.labels)
+              .map((item) => (item.innerText || item.textContent || "").trim())
+              .filter(Boolean)
+          : [];
+        let label = el.getAttribute("aria-label") || labelTexts.join(" ");
         if (!label) {
           if (tag === "input" && ["submit", "button", "reset"].includes(inputType)) {
             label = el.value || "";
-          } else if (tag === "input" || tag === "textarea" || tag === "select") {
-            label = el.getAttribute("placeholder") || el.getAttribute("name") || inputType || "";
-          } else {
+          } else if (!["input", "textarea", "select"].includes(tag)) {
             label = (el.innerText || el.textContent || "").trim();
           }
         }
         label = label.replace(/\s+/g, " ").trim().slice(0, 120);
+        const placeholder = (el.getAttribute("placeholder") || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 120);
         let href = null;
         const rawHref = el.getAttribute("href");
         if (rawHref) {
@@ -1145,14 +1230,34 @@ export async function snapshotHostedPage(page, policy) {
             href = rawHref;
           }
         }
+        let checked = null;
+        if (tag === "input" && (inputType === "checkbox" || inputType === "radio")) {
+          checked = Boolean(el.checked);
+        } else if (["checkbox", "radio"].includes(el.getAttribute("role"))) {
+          checked = el.getAttribute("aria-checked") === "true";
+        }
+        const options =
+          tag === "select"
+            ? Array.from(el.options)
+                .slice(0, 20)
+                .map((option) => ({
+                  value: option.value,
+                  label: option.textContent || "",
+                }))
+            : null;
         elements.push({
+          snapId,
           tag,
           role: el.getAttribute("role"),
           type_attr: el.getAttribute("type"),
           input_type: inputType,
           label,
+          placeholder,
           href,
           disabled: Boolean(el.disabled) || el.getAttribute("aria-disabled") === "true",
+          readonly: Boolean(el.readOnly) || el.getAttribute("aria-readonly") === "true",
+          checked,
+          options,
           policy: el.dataset.policy || null,
           sensitive_attr: el.hasAttribute("data-sensitive"),
           in_form: Boolean(el.form),
@@ -1169,7 +1274,7 @@ export async function snapshotHostedPage(page, policy) {
   } catch {
     return { ok: false, code: "SNAPSHOT_FAILED", reason: "无法读取页面内容" };
   }
-  const elements = [];
+  const candidates = [];
   for (const element of raw.elements) {
     let hrefPath = null;
     if (element.href) {
@@ -1187,36 +1292,112 @@ export async function snapshotHostedPage(page, policy) {
       else if (element.tag === "summary") role = "summary";
       else if (element.tag === "input" && element.input_type === "checkbox") role = "checkbox";
       else if (element.tag === "input" && element.input_type === "radio") role = "radio";
+      else if (
+        element.tag === "textarea" ||
+        (element.tag === "input" &&
+          ["text", "email", "search", "tel", "url"].includes(element.input_type))
+      ) {
+        role = "textbox";
+      }
     }
     let target = null;
     if (typeof element.testid === "string" && TESTID_PATTERN.test(element.testid)) {
       target = { testid: element.testid };
-    } else if (role) {
+    } else if (role && element.label) {
       const checked = validateHostedTarget({ role, name: element.label });
       if (checked.ok) target = checked.target;
     }
+    if (!target && element.label) {
+      const checked = validateHostedTarget({ label: element.label });
+      if (checked.ok) target = checked.target;
+    }
+    if (!target && element.placeholder) {
+      const checked = validateHostedTarget({ placeholder: element.placeholder });
+      if (checked.ok) target = checked.target;
+    }
     if (!target) continue;
-    const classification = classifyControl(element);
-    elements.push({
-      index: elements.length,
-      tag: element.tag,
-      type: element.input_type,
-      label: redactText(element.label, 120),
-      href_path: hrefPath,
-      disabled: element.disabled,
-      target,
-      view_safe: classification.viewSafe,
-      sensitive: classification.sensitive,
+    candidates.push({
+      element,
+      hrefPath,
+      baseTarget: target,
+      target: { ...target },
+      snapId: element.snapId,
+      classification: classifyControl(element),
     });
   }
-  return {
-    ok: true,
-    sensitive: false,
-    path: raw.path || "/",
-    title: redactText(raw.title, 200),
-    text: redactText(raw.text, 2400),
-    elements,
-  };
+  try {
+    const matchesByKey = new Map();
+    for (const candidate of candidates) {
+      const key = JSON.stringify(candidate.baseTarget);
+      if (!matchesByKey.has(key)) {
+        let ids = [];
+        try {
+          const locator = hostedTargetLocator(page, candidate.baseTarget);
+          const matches = await visibleHostedMatches(locator);
+          for (const match of matches) {
+            ids.push(
+              await match
+                .evaluate((el) => el.getAttribute("data-testlens-snap-id"))
+                .catch(() => null),
+            );
+          }
+        } catch {
+          ids = [];
+        }
+        matchesByKey.set(key, ids);
+      }
+      const visibleIds = matchesByKey.get(key);
+      if (visibleIds.length > 1) {
+        const ownIndex = visibleIds.indexOf(candidate.snapId);
+        if (ownIndex >= 0) candidate.target.nth = ownIndex;
+      }
+    }
+    const elements = [];
+    for (const candidate of candidates) {
+      const { element, target } = candidate;
+      const entry = {
+        index: elements.length,
+        tag: element.tag,
+        type: element.input_type,
+        label: redactText(element.label, 120),
+        placeholder: redactText(element.placeholder, 120),
+        href_path: candidate.hrefPath,
+        disabled: element.disabled,
+        readonly: element.readonly,
+        target,
+        view_safe: candidate.classification.viewSafe,
+        sensitive: candidate.classification.sensitive,
+      };
+      if (element.checked !== null && element.checked !== undefined) {
+        entry.checked = Boolean(element.checked);
+      }
+      if (element.tag === "select" && !candidate.classification.sensitive) {
+        entry.options = (Array.isArray(element.options) ? element.options : [])
+          .slice(0, 20)
+          .map((option) => ({
+            value: redactText(String(option.value ?? ""), 120).slice(0, 120),
+            label: redactText(String(option.label ?? ""), 120).slice(0, 120),
+          }));
+      }
+      elements.push(entry);
+    }
+    return {
+      ok: true,
+      sensitive: false,
+      path: raw.path || "/",
+      title: redactText(raw.title, 200),
+      text: redactText(raw.text, 2400),
+      elements,
+    };
+  } finally {
+    await page
+      .evaluate(() => {
+        document.querySelectorAll("[data-testlens-snap-id]").forEach((el) => {
+          el.removeAttribute("data-testlens-snap-id");
+        });
+      })
+      .catch(() => {});
+  }
 }
 
 const MAX_VIEW_FRAME_BYTES = 512 * 1024;
@@ -1570,6 +1751,85 @@ function hostedSensitivityStop(sensitivity, started) {
   };
 }
 
+async function runHostedTargetAction(
+  session,
+  policy,
+  usage,
+  target,
+  started,
+  verb,
+  buildInternalAction,
+  { waitForVisible = false } = {},
+) {
+  let locator;
+  try {
+    locator = await locateHostedTarget(session.page, target, { waitForVisible });
+  } catch (error) {
+    const ambiguous = error?.code === "TARGET_AMBIGUOUS";
+    const timedOut = error?.code === "WAIT_TIMEOUT";
+    if (!ambiguous && !timedOut) {
+      const sensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+      if (
+        sensitivity &&
+        (!sensitivity.allowed || sensitivity.uncertain || sensitivity.sensitive)
+      ) {
+        return { stop: hostedSensitivityStop(sensitivity, started) };
+      }
+    }
+    return {
+      stop: {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: ambiguous
+          ? "TARGET_AMBIGUOUS"
+          : timedOut
+            ? "WAIT_TIMEOUT"
+            : "TARGET_NOT_FOUND",
+        detail: ambiguous
+          ? `匹配到多个可见控件，定位不唯一，拒绝猜测${verb}`
+          : timedOut
+            ? "等待目标可见超时"
+            : "未找到可见的目标控件",
+        durationMs: performance.now() - started,
+      },
+    };
+  }
+  let described;
+  try {
+    described = await describeHostedElement(locator);
+  } catch (error) {
+    return {
+      stop: {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: "ACTION_FAILED",
+        detail: redactText(error.message || String(error), 300),
+        durationMs: performance.now() - started,
+      },
+    };
+  }
+  const classification = classifyControl(described);
+  const tempId = `hosted-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const selector = `[data-testlens-id="${tempId}"]`;
+  try {
+    await locator.evaluate((el, id) => el.setAttribute("data-testlens-id", id), tempId);
+    const internal = buildInternalAction(selector, described, classification);
+    const result = await executeAction(session, policy, usage, internal);
+    const outcome = await hostedActionResult(session, policy, result, started);
+    return { outcome, classification, described };
+  } finally {
+    await session.page
+      .evaluate((id) => {
+        for (const el of document.querySelectorAll("[data-testlens-id]")) {
+          if (el.getAttribute("data-testlens-id") === id) {
+            el.removeAttribute("data-testlens-id");
+          }
+        }
+      }, tempId)
+      .catch(() => {});
+  }
+}
+
 async function _executeHostedAction(session, policy, usage, action) {
   const pendingViolation = takeSessionViolation(session);
   if (pendingViolation) {
@@ -1651,6 +1911,193 @@ async function _executeHostedAction(session, policy, usage, action) {
         .catch(() => {});
     }
   }
+  if (action.type === "fill") {
+    let locator;
+    try {
+      locator = await locateHostedTarget(session.page, action.target);
+    } catch (error) {
+      const ambiguous = error?.code === "TARGET_AMBIGUOUS";
+      if (!ambiguous) {
+        const sensitivity = await hostedPageSensitivity(session.page, policy).catch(() => null);
+        if (
+          sensitivity &&
+          (!sensitivity.allowed || sensitivity.uncertain || sensitivity.sensitive)
+        ) {
+          return hostedSensitivityStop(sensitivity, started);
+        }
+      }
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: ambiguous ? "TARGET_AMBIGUOUS" : "TARGET_NOT_FOUND",
+        detail: ambiguous
+          ? "匹配到多个可见控件，定位不唯一，拒绝猜测填写"
+          : "未找到可见的目标控件",
+        durationMs: performance.now() - started,
+      };
+    }
+    let described;
+    try {
+      described = await describeHostedElement(locator);
+    } catch (error) {
+      return {
+        ok: false,
+        stop_reason: STOP_REASONS.EXECUTION_ERROR,
+        code: "ACTION_FAILED",
+        detail: redactText(error.message || String(error), 300),
+        durationMs: performance.now() - started,
+      };
+    }
+    const classification = classifyControl(described);
+    const tempId = `hosted-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const selector = `[data-testlens-id="${tempId}"]`;
+    let outcome;
+    try {
+      await locator.evaluate((el, id) => el.setAttribute("data-testlens-id", id), tempId);
+      const result = await executeAction(session, policy, usage, {
+        type: "fill",
+        selector,
+        value: action.value,
+        label: described.label,
+        href: described.href,
+        viewSafe: classification.viewSafe,
+        sensitive: classification.sensitive,
+      });
+      outcome = await hostedActionResult(session, policy, result, started);
+    } finally {
+      await session.page
+        .evaluate((id) => {
+          for (const el of document.querySelectorAll("[data-testlens-id]")) {
+            if (el.getAttribute("data-testlens-id") === id) {
+              el.removeAttribute("data-testlens-id");
+            }
+          }
+        }, tempId)
+        .catch(() => {});
+    }
+    return {
+      ...outcome,
+      sensitive: classification.sensitive,
+      ...(outcome.ok
+        ? {
+            value: classification.sensitive
+              ? "[redacted]"
+              : redactText(String(action.value ?? ""), 1000),
+          }
+        : {}),
+    };
+  }
+  if (action.type === "select") {
+    const run = await runHostedTargetAction(
+      session,
+      policy,
+      usage,
+      action.target,
+      started,
+      "选择",
+      (selector, described, classification) => ({
+        type: "select",
+        selector,
+        value: action.value,
+        optionLabel: action.label,
+        label: described.label,
+        href: described.href,
+        viewSafe: classification.viewSafe,
+        sensitive: classification.sensitive,
+      }),
+    );
+    if (run.stop) return run.stop;
+    const { outcome, classification } = run;
+    return {
+      ...outcome,
+      sensitive: classification.sensitive,
+      ...(outcome.ok
+        ? action.value !== undefined
+          ? {
+              value: classification.sensitive
+                ? "[redacted]"
+                : redactText(String(action.value), 200).slice(0, 200),
+            }
+          : {
+              label: classification.sensitive
+                ? "[redacted]"
+                : redactText(String(action.label ?? ""), 200).slice(0, 200),
+            }
+        : {}),
+    };
+  }
+  if (action.type === "check") {
+    const run = await runHostedTargetAction(
+      session,
+      policy,
+      usage,
+      action.target,
+      started,
+      "勾选",
+      (selector, described, classification) => ({
+        type: "check",
+        selector,
+        checked: action.checked,
+        label: described.label,
+        href: described.href,
+        viewSafe: classification.viewSafe,
+        sensitive: classification.sensitive,
+      }),
+    );
+    if (run.stop) return run.stop;
+    return run.outcome;
+  }
+  if (action.type === "hover") {
+    const run = await runHostedTargetAction(
+      session,
+      policy,
+      usage,
+      action.target,
+      started,
+      "悬停",
+      (selector, described, classification) => ({
+        type: "hover",
+        selector,
+        label: described.label,
+        href: described.href,
+        viewSafe: classification.viewSafe,
+        sensitive: classification.sensitive,
+      }),
+    );
+    if (run.stop) return run.stop;
+    return run.outcome;
+  }
+  if (action.type === "wait") {
+    if (typeof action.path === "string") {
+      const result = await executeAction(session, policy, usage, {
+        type: "wait",
+        path: action.path,
+      });
+      return hostedActionResult(session, policy, {
+        ...result,
+        ...(result.ok ? { path: action.path } : {}),
+      }, started);
+    }
+    const run = await runHostedTargetAction(
+      session,
+      policy,
+      usage,
+      action.target,
+      started,
+      "等待",
+      (selector) => ({ type: "wait", selector }),
+      { waitForVisible: true },
+    );
+    if (run.stop) return run.stop;
+    return run.outcome;
+  }
+  if (action.type === "press") {
+    const result = await executeAction(session, policy, usage, {
+      type: "press",
+      key: action.key,
+    });
+    return hostedActionResult(session, policy, result, started);
+  }
   if (action.type === "read") {
     const current = session.page.url();
     if (!current || current === "about:blank") {
@@ -1728,10 +2175,13 @@ async function _executeHostedAction(session, policy, usage, action) {
 }
 
 function summarizeHostedAction(action, result) {
+  const pathTarget =
+    action?.type === "open" ||
+    (action?.type === "wait" && typeof action?.path === "string");
   const summary = {
     kind: "action",
     action: typeof action?.type === "string" ? action.type : null,
-    target: action?.type === "open" ? { path: action.path } : (action?.target ?? null),
+    target: pathTarget ? { path: action.path } : (action?.target ?? null),
     ok: result?.ok === true,
     code: result?.code ?? null,
     stop_reason: result?.stop_reason ?? null,
@@ -1745,6 +2195,30 @@ function summarizeHostedAction(action, result) {
   }
   if (action?.type === "read" && typeof result?.text === "string") {
     summary.text = redactText(result.text, 1000);
+  }
+  if (action?.type === "fill") {
+    summary.value =
+      result?.ok === true && result?.sensitive !== true
+        ? redactText(String(action?.value ?? ""), 1000)
+        : "[redacted]";
+  }
+  if (action?.type === "press") {
+    summary.key = typeof action?.key === "string" ? action.key : null;
+  }
+  if (action?.type === "select") {
+    const safe = result?.ok === true && result?.sensitive !== true;
+    if (typeof action?.value === "string") {
+      summary.value = safe ? redactText(action.value, 200).slice(0, 200) : "[redacted]";
+    }
+    if (typeof action?.label === "string") {
+      summary.label = safe ? redactText(action.label, 200).slice(0, 200) : "[redacted]";
+    }
+  }
+  if (action?.type === "check") {
+    summary.checked = action?.checked === true;
+  }
+  if (action?.type === "wait" && typeof action?.path === "string") {
+    summary.path = action.path;
   }
   return summary;
 }

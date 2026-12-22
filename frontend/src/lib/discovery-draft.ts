@@ -31,9 +31,21 @@ export interface CheckDraft {
 export const FACT_TYPES: FactType[] = ['int', 'str', 'bool', 'number', 'scalar', 'json']
 
 export type Binding = '' | 'external_sources' | 'steps'
-export type StepAction = '' | 'open' | 'click' | 'read'
-export type LocatorMode = '' | 'role' | 'testid'
-export type StepRole = '' | 'button' | 'link' | 'summary' | 'checkbox' | 'radio' | 'tab' | 'menuitem'
+export type StepAction = '' | 'open' | 'click' | 'read' | 'fill' | 'press' | 'select' | 'check' | 'hover' | 'wait'
+export type LocatorMode = '' | 'role' | 'testid' | 'label' | 'placeholder'
+export type FillValueMode = '' | 'literal' | 'row'
+export type OptionType = '' | 'value' | 'label'
+export type WaitMode = '' | 'target' | 'path'
+export type StepRole =
+  | ''
+  | 'button'
+  | 'link'
+  | 'summary'
+  | 'checkbox'
+  | 'radio'
+  | 'tab'
+  | 'menuitem'
+  | 'textbox'
 
 export const STEP_ROLES: Array<{ value: Exclude<StepRole, ''>; label: string }> = [
   { value: 'button', label: '按钮 button' },
@@ -43,12 +55,19 @@ export const STEP_ROLES: Array<{ value: Exclude<StepRole, ''>; label: string }> 
   { value: 'radio', label: '单选框 radio' },
   { value: 'tab', label: '标签页 tab' },
   { value: 'menuitem', label: '菜单项 menuitem' },
+  { value: 'textbox', label: '文本输入框 textbox' },
 ]
 
 export const ACTION_LABELS: Record<Exclude<StepAction, ''>, string> = {
   open: '打开',
   click: '点击',
   read: '读取文字',
+  fill: '填写',
+  press: '按键',
+  select: '选择',
+  check: '勾选',
+  hover: '悬停',
+  wait: '等待',
 }
 
 export interface StepDraft {
@@ -59,6 +78,15 @@ export interface StepDraft {
   role: StepRole | string
   name: string
   testid: string
+  label: string
+  placeholder: string
+  nth: number | null
+  valueMode: FillValueMode
+  value: string
+  valueRowKey: string
+  key: string
+  optionType: OptionType
+  waitMode: WaitMode
   observedText: string
 }
 
@@ -76,15 +104,72 @@ export interface DiscoveryDraft {
 }
 
 export function emptyStep(action: StepAction = 'read'): StepDraft {
+  const locatorDefault = ['click', 'fill', 'select', 'check', 'hover', 'wait'].includes(action)
   return {
     id: '',
     action,
     path: '',
-    locatorMode: action === 'click' ? 'role' : action === 'read' ? 'testid' : '',
+    locatorMode: locatorDefault ? 'role' : action === 'read' ? 'testid' : '',
     role: '',
     name: '',
     testid: '',
+    label: '',
+    placeholder: '',
+    nth: null,
+    valueMode: ['fill', 'select', 'check'].includes(action) ? 'literal' : '',
+    value: '',
+    valueRowKey: '',
+    key: '',
+    optionType: action === 'select' ? 'value' : '',
+    waitMode: action === 'wait' ? 'target' : '',
     observedText: '',
+  }
+}
+
+function locatorFields(locator: {
+  role?: string | null
+  name?: string | null
+  testid?: string | null
+  label?: string | null
+  placeholder?: string | null
+}) {
+  if (locator.testid) {
+    return {
+      locatorMode: 'testid' as const,
+      role: '',
+      name: '',
+      testid: locator.testid,
+      label: '',
+      placeholder: '',
+    }
+  }
+  if (locator.label) {
+    return {
+      locatorMode: 'label' as const,
+      role: '',
+      name: '',
+      testid: '',
+      label: locator.label,
+      placeholder: '',
+    }
+  }
+  if (locator.placeholder) {
+    return {
+      locatorMode: 'placeholder' as const,
+      role: '',
+      name: '',
+      testid: '',
+      label: '',
+      placeholder: locator.placeholder,
+    }
+  }
+  return {
+    locatorMode: 'role' as const,
+    role: locator.role ?? '',
+    name: locator.name ?? '',
+    testid: '',
+    label: '',
+    placeholder: '',
   }
 }
 
@@ -102,35 +187,77 @@ function replaySteps(exploration: Exploration): StepDraft[] {
     counts[action] = (counts[action] ?? 0) + 1
     return counts[action] === 1 ? action : `${action}-${counts[action]}`
   }
+  const blank = (action: Exclude<StepAction, ''>): StepDraft => ({
+    id: nextId(action),
+    action,
+    path: '',
+    locatorMode: '',
+    role: '',
+    name: '',
+    testid: '',
+    label: '',
+    placeholder: '',
+    nth: null,
+    valueMode: '',
+    value: '',
+    valueRowKey: '',
+    key: '',
+    optionType: '',
+    waitMode: '',
+    observedText: '',
+  })
   const steps: StepDraft[] = []
   for (const action of exploration.safe_actions ?? []) {
     if (action.action === 'open') {
-      steps.push({
-        id: nextId('open'),
-        action: 'open',
-        path: action.path ?? '',
-        locatorMode: '',
-        role: '',
-        name: '',
-        testid: '',
-        observedText: '',
-      })
+      steps.push({ ...blank('open'), path: action.path ?? '' })
       continue
     }
-    if (action.action !== 'click' && action.action !== 'read') continue
+    if (action.action === 'press') {
+      steps.push({ ...blank('press'), key: action.key ?? '' })
+      continue
+    }
+    if (action.action === 'wait' && action.path) {
+      steps.push({ ...blank('wait'), waitMode: 'path', path: action.path })
+      continue
+    }
+    if (
+      action.action !== 'click' &&
+      action.action !== 'read' &&
+      action.action !== 'fill' &&
+      action.action !== 'select' &&
+      action.action !== 'check' &&
+      action.action !== 'hover' &&
+      action.action !== 'wait'
+    ) {
+      continue
+    }
     const locator = action.locator
     if (!locator) continue
-    const useTestid = Boolean(locator.testid)
-    steps.push({
-      id: nextId(action.action),
-      action: action.action,
-      path: '',
-      locatorMode: useTestid ? 'testid' : 'role',
-      role: useTestid ? '' : (locator.role ?? ''),
-      name: useTestid ? '' : (locator.name ?? ''),
-      testid: useTestid ? locator.testid ?? '' : '',
-      observedText: action.action === 'read' ? observedReadText(exploration, action.step) : '',
-    })
+    const step: StepDraft = {
+      ...blank(action.action),
+      ...locatorFields(locator),
+      nth: locator.nth ?? null,
+    }
+    if (action.action === 'fill') {
+      step.valueMode = 'literal'
+      step.value = action.value ?? ''
+    }
+    if (action.action === 'select') {
+      step.optionType = action.label !== undefined && action.label !== null ? 'label' : 'value'
+      step.valueMode = 'literal'
+      step.value = action.label ?? action.value ?? ''
+    }
+    if (action.action === 'check') {
+      step.valueMode = 'literal'
+      step.value = action.checked === true ? 'true' : 'false'
+    }
+    if (action.action === 'wait') {
+      step.waitMode = 'target'
+    }
+    if (action.action === 'read') {
+      step.observedText = observedReadText(exploration, action.step)
+    }
+    steps.push(step)
   }
   return steps
 }
@@ -172,7 +299,7 @@ export function newDraft(exploration: Exploration): DiscoveryDraft {
       name: exploration.goal.slice(0, 80),
       goal: exploration.goal,
       caseId: 'case-1',
-      caseName: '确认的只读路径',
+      caseName: '确认的浏览器路径',
       binding: 'steps',
       rows: [{ id: 'row-1', fields: [] }],
       sources: [],
@@ -220,6 +347,15 @@ export function normalizeDraft(content: Partial<DiscoveryDraft>): DiscoveryDraft
           role: step.role ?? '',
           name: step.name ?? '',
           testid: step.testid ?? '',
+          label: step.label ?? '',
+          placeholder: step.placeholder ?? '',
+          nth: typeof step.nth === 'number' ? step.nth : null,
+          valueMode: step.valueMode ?? '',
+          value: step.value ?? '',
+          valueRowKey: step.valueRowKey ?? '',
+          key: step.key ?? '',
+          optionType: step.optionType ?? '',
+          waitMode: step.waitMode ?? '',
           observedText: step.observedText ?? '',
         }))
       : [],

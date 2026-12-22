@@ -39,7 +39,7 @@ node selftest/acceptance.mjs --manual /path/to/manual-acceptance.json
 | 智能探索（第三方模型） | `make verify-online-exploration` | 配置 `EXPLORATION_MODEL_*` 后由服务端调用兼容模型，保存步骤、停止原因、脱敏截图与复核入口；未配置时返回未验证 |
 | 只读实时观看 | `make verify-online-view` | 经部署代理的 WebSocket 观看、画面连续变化、断线重开、结束后拒绝重连与断网/过期控制 |
 | 登录接管 | `make verify-online-login` | 同一标签页等待登录、接管、断线重连换代、交还身份核验、错误身份保持暂停、取消与登录等待超时回收名额；真实站点登录默认未验证 |
-| 复核发布与复验 | `make verify-online-replay` | 从脱敏探索记录复核发布只读步骤、关闭模型后执行基线、制造显示变化、建立问题、局部与全量复验并核对旧报告不变 |
+| 复核发布与复验 | `make verify-online-replay` | 从脱敏探索记录复核发布浏览器步骤、关闭模型后执行基线、制造显示变化、建立问题、局部与全量复验并核对旧报告不变 |
 
 工程自测（`make lint`、`make typecheck`、`make test`、`make test-ux`、`make verify-decision`、`make self-test`、`runner` 测试）与上述验收命令分开记录，不互相替代。
 

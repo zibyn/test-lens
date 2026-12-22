@@ -16,7 +16,12 @@ from pydantic import ValidationError
 
 from test_lens.browser_handoff import end_login, fetch_login, open_login_wait
 from test_lens.config import settings
-from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
+from test_lens.execution.adapters.browser import (
+    ExecutorClientError,
+    HostedExecutorClient,
+    call_site_hook,
+    hook_dataset_id,
+)
 from test_lens.exploration import model as model_client
 from test_lens.exploration.access import ExplorationAccessError, authorize_execution_target
 from test_lens.exploration.execution import (
@@ -41,10 +46,17 @@ from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
+from test_lens.suites.registry import (
+    MAX_FILL_VALUE_LENGTH,
+    MAX_OPTION_TEXT_LENGTH,
+    valid_key_sequence,
+)
 
 logger = logging.getLogger(__name__)
 
-HOSTED_ROLES = frozenset({"button", "link", "summary", "checkbox", "radio", "tab", "menuitem"})
+HOSTED_ROLES = frozenset(
+    {"button", "link", "summary", "checkbox", "radio", "tab", "menuitem", "textbox"}
+)
 TESTID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 DENIED_CODES = frozenset(
     {
@@ -85,16 +97,18 @@ def _bounded_reason(value: Any, fallback: str, max_len: int = 500) -> str:
     return text or fallback
 
 
-def _valid_target(raw: Any) -> dict[str, str] | None:
+def _valid_target(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     keys = set(raw)
-    if keys == {"testid"}:
+    has_nth = "nth" in keys
+    base = keys - {"nth"}
+    normalized: dict[str, Any] | None = None
+    if base == {"testid"}:
         testid = raw.get("testid")
         if isinstance(testid, str) and TESTID_PATTERN.match(testid):
-            return {"testid": testid}
-        return None
-    if keys == {"role", "name"}:
+            normalized = {"testid": testid}
+    elif base == {"role", "name"}:
         role = raw.get("role")
         name = raw.get("name")
         if (
@@ -104,8 +118,31 @@ def _valid_target(raw: Any) -> dict[str, str] | None:
             and 0 < len(name.strip()) <= 120
             and _clip(name, 121) == name.strip()
         ):
-            return {"role": role, "name": name}
-    return None
+            normalized = {"role": role, "name": name}
+    elif base == {"label"}:
+        label = raw.get("label")
+        if (
+            isinstance(label, str)
+            and 0 < len(label.strip()) <= 120
+            and _clip(label, 121) == label.strip()
+        ):
+            normalized = {"label": label}
+    elif base == {"placeholder"}:
+        placeholder = raw.get("placeholder")
+        if (
+            isinstance(placeholder, str)
+            and 0 < len(placeholder.strip()) <= 120
+            and _clip(placeholder, 121) == placeholder.strip()
+        ):
+            normalized = {"placeholder": placeholder}
+    if normalized is None:
+        return None
+    if has_nth:
+        nth = raw.get("nth")
+        if type(nth) is not int or nth < 0 or nth > 9999:
+            return None
+        normalized["nth"] = nth
+    return normalized
 
 
 class _Cancelled(Exception):
@@ -185,6 +222,11 @@ class HostedExplorationRunner:
         self.executor_lost = False
         self.db_lease_lost = False
         self.deadline_reached = False
+        self.hooks: tuple[str, str] | None = None
+        self.dataset_id: str | None = None
+        self.reset_ok = False
+        self.cleanup_attempted = False
+        self.session_established = False
 
     def _login_supported(self) -> bool:
         return self.target is not None and self.target.login is not None
@@ -625,7 +667,7 @@ class HostedExplorationRunner:
         *,
         action_name: str,
         target_display: str,
-        locator: dict[str, str] | None,
+        locator: dict[str, Any] | None,
         attachment_ref: str | None,
         missing_reason: str | None,
         extra_facts: dict[str, Any],
@@ -633,10 +675,11 @@ class HostedExplorationRunner:
         step_no = len(self.evidence) + 1
         path = (self.current_path or "/")[:256]
         facts: dict[str, Any] = {"action": action_name, "path": self.current_path or "/"}
-        if action_name in ("click", "read"):
+        if locator is not None:
             facts["target"] = _clip(target_display, 200) or target_display
-            if locator is not None:
-                facts["locator"] = locator
+            facts["locator"] = locator
+        elif action_name in ("press", "wait"):
+            facts["target"] = _clip(target_display, 200) or target_display
         else:
             facts["target"] = path
         for key, value in extra_facts.items():
@@ -698,7 +741,9 @@ class HostedExplorationRunner:
         *,
         action_name: str,
         target_display: str,
-        locator: dict[str, str] | None,
+        locator: dict[str, Any] | None,
+        extra_facts: dict[str, Any] | None = None,
+        fill_sensitive: bool = False,
     ) -> ExplorationOutcome | None:
         login_retry_used = False
         while True:
@@ -777,23 +822,85 @@ class HostedExplorationRunner:
             except ValueError:
                 pass
         step_no = len(self.evidence) + 1
-        attachment_ref, missing_reason, extra_facts = await self._stage_screenshot(step_no, shot)
+        attachment_ref, missing_reason, screenshot_facts = await self._stage_screenshot(
+            step_no, shot
+        )
+        action_facts = dict(extra_facts or {})
+        action_facts.update(screenshot_facts)
         if action_name == "read":
             text = _clip(result.get("text"), 900, multiline=True)
             if text:
-                extra_facts["text"] = text
+                action_facts["text"] = text
+        if action_name == "fill":
+            raw_value = action.get("value")
+            result_value = result.get("value")
+            if isinstance(result_value, str):
+                value = result_value
+            elif fill_sensitive:
+                value = "[redacted]"
+            else:
+                value = _clip(raw_value if isinstance(raw_value, str) else "", 1000)
+            action_facts["value"] = value
+            if fill_sensitive or result.get("sensitive") is True:
+                action_facts["value"] = "[redacted]"
+                action_facts["sensitive"] = True
+        if action_name == "press":
+            key = action.get("key")
+            if isinstance(key, str):
+                action_facts["key"] = key
+        if action_name == "select":
+            if "value" in action:
+                raw_value = action.get("value")
+                result_value = result.get("value")
+                if isinstance(result_value, str):
+                    value = result_value
+                elif fill_sensitive:
+                    value = "[redacted]"
+                else:
+                    value = _clip(raw_value if isinstance(raw_value, str) else "", 200)
+                action_facts["value"] = value
+                if fill_sensitive or result.get("sensitive") is True:
+                    action_facts["value"] = "[redacted]"
+                    action_facts["sensitive"] = True
+            else:
+                raw_label = action.get("label")
+                result_label = result.get("label")
+                if isinstance(result_label, str):
+                    label_text = result_label
+                elif fill_sensitive:
+                    label_text = "[redacted]"
+                else:
+                    label_text = _clip(raw_label if isinstance(raw_label, str) else "", 200)
+                action_facts["label"] = label_text
+                if fill_sensitive or result.get("sensitive") is True:
+                    action_facts["label"] = "[redacted]"
+                    action_facts["sensitive"] = True
+        if action_name == "check":
+            action_facts["checked"] = action.get("checked") is True
+        if action_name == "wait":
+            if isinstance(action.get("path"), str):
+                action_facts["wait_path"] = _clip(action["path"], 1000)
         self._record_action(
             action_name=action_name,
             target_display=target_display,
             locator=locator,
             attachment_ref=attachment_ref,
             missing_reason=missing_reason,
-            extra_facts=extra_facts,
+            extra_facts=action_facts,
         )
         self.steps_executed += 1
         self.last_action = action_name
         await self._persist_progress()
-        if action_name in ("open", "click"):
+        if action_name in (
+            "open",
+            "click",
+            "fill",
+            "press",
+            "select",
+            "check",
+            "hover",
+            "wait",
+        ):
             # Give SPA state updates a brief settle before the next observation.
             await asyncio.sleep(0.15)
         return None
@@ -809,16 +916,28 @@ class HostedExplorationRunner:
         for element in page.get("elements", [])[:80]:
             if not isinstance(element, dict):
                 continue
-            elements.append(
-                {
-                    "index": element.get("index"),
-                    "tag": element.get("tag"),
-                    "type": element.get("type"),
-                    "label": element.get("label"),
-                    "href_path": element.get("href_path"),
-                    "disabled": bool(element.get("disabled")),
-                }
-            )
+            entry: dict[str, Any] = {
+                "index": element.get("index"),
+                "tag": element.get("tag"),
+                "type": element.get("type"),
+                "label": element.get("label"),
+                "placeholder": element.get("placeholder"),
+                "href_path": element.get("href_path"),
+                "disabled": bool(element.get("disabled")),
+                "readonly": bool(element.get("readonly")),
+            }
+            if isinstance(element.get("options"), list):
+                entry["options"] = [
+                    {
+                        "value": option.get("value"),
+                        "label": option.get("label"),
+                    }
+                    for option in element["options"][:20]
+                    if isinstance(option, dict)
+                ]
+            if isinstance(element.get("checked"), bool):
+                entry["checked"] = element["checked"]
+            elements.append(entry)
         state = {
             "goal": self.request.goal,
             "authorized_origins": list(self.request.authorized_origins),
@@ -1061,8 +1180,60 @@ class HostedExplorationRunner:
                         return outcome
                     previous_feedback = f"已执行 open，当前页面 {self.current_path}"
                     continue
-                if action_name in ("click", "read"):
-                    action_kind = "click" if action_name == "click" else "read"
+                if action_name == "press":
+                    key = parsed.get("key")
+                    if not isinstance(key, str) or not valid_key_sequence(key):
+                        previous_feedback = "按键必须是受支持的固定键名或组合键，请重新选择。"
+                        continue
+                    if self.steps_executed >= self.max_steps:
+                        return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
+                    await self._require_permission()
+                    outcome = await self._execute_action(
+                        {"type": "press", "key": key},
+                        action_name="press",
+                        target_display=key,
+                        locator=None,
+                    )
+                    if outcome is not None:
+                        return outcome
+                    previous_feedback = f"已执行 press，当前页面 {self.current_path}"
+                    continue
+                if action_name == "wait" and parsed.get("path") is not None:
+                    if parsed.get("index") is not None or parsed.get("element") is not None:
+                        previous_feedback = "等待动作只能在控件索引与站内路径中选择其一。"
+                        continue
+                    raw_path = parsed.get("path")
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        previous_feedback = "等待路径必须是当前站内路径，请重新选择。"
+                        continue
+                    try:
+                        wait_path = self._resolve_navigate_path({"path": raw_path})
+                    except _ResultStopped:
+                        previous_feedback = "等待路径必须是当前站内路径，请重新选择。"
+                        continue
+                    if self.steps_executed >= self.max_steps:
+                        return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
+                    await self._require_permission()
+                    outcome = await self._execute_action(
+                        {"type": "wait", "path": wait_path},
+                        action_name="wait",
+                        target_display=wait_path,
+                        locator=None,
+                    )
+                    if outcome is not None:
+                        return outcome
+                    previous_feedback = f"已执行 wait，当前页面 {self.current_path}"
+                    continue
+                if action_name in (
+                    "click",
+                    "read",
+                    "fill",
+                    "select",
+                    "check",
+                    "hover",
+                    "wait",
+                ):
+                    action_kind: str = str(action_name)
                     raw_index = parsed.get("index", parsed.get("element"))
                     if type(raw_index) is not int:
                         previous_feedback = (
@@ -1079,28 +1250,72 @@ class HostedExplorationRunner:
                     raw_target = element.get("target") if isinstance(element, dict) else None
                     target = _valid_target(raw_target)
                     if target is None:
-                        previous_feedback = "所选控件缺少稳定的角色名称或测试标识，请重新选择。"
+                        previous_feedback = (
+                            "所选控件缺少稳定的角色名称、标签、占位符或测试标识，请重新选择。"
+                        )
                         continue
+                    action_payload: dict[str, Any] = {"type": action_kind, "target": target}
+                    fill_sensitive = isinstance(element, dict) and element.get("sensitive") is True
+                    if action_kind == "fill":
+                        value = parsed.get("value")
+                        if (
+                            not isinstance(value, str)
+                            or len(value) > MAX_FILL_VALUE_LENGTH
+                            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+                        ):
+                            previous_feedback = "填写值必须是有效文本且不能超过长度上限。"
+                            continue
+                        action_payload["value"] = value
+                    if action_kind == "select":
+                        has_value = "value" in parsed
+                        has_label = "label" in parsed
+                        if has_value == has_label:
+                            previous_feedback = "选择动作必须提供选项值或选项文本之一。"
+                            continue
+                        option_key = "value" if has_value else "label"
+                        option_value = parsed.get(option_key)
+                        if (
+                            not isinstance(option_value, str)
+                            or len(option_value) == 0
+                            or len(option_value) > MAX_OPTION_TEXT_LENGTH
+                            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in option_value)
+                            or (option_key == "label" and not option_value.strip())
+                        ):
+                            previous_feedback = "选择项无效或超出长度上限，请重新选择。"
+                            continue
+                        action_payload[option_key] = option_value
+                    if action_kind == "check":
+                        checked_value = parsed.get("checked")
+                        if type(checked_value) is not bool:
+                            previous_feedback = "勾选状态必须是 true 或 false。"
+                            continue
+                        action_payload["checked"] = checked_value
                     if self.steps_executed >= self.max_steps:
                         return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
                     await self._require_permission()
                     raw_label = element.get("label") if isinstance(element, dict) else None
                     label = _clip(raw_label, 120)
                     display = label or str(
-                        target.get("name") or target.get("testid") or action_kind
+                        target.get("name")
+                        or target.get("testid")
+                        or target.get("label")
+                        or target.get("placeholder")
+                        or action_kind
                     )
                     outcome = await self._execute_action(
-                        {"type": action_kind, "target": target},
+                        action_payload,
                         action_name=action_kind,
                         target_display=display,
                         locator=target,
+                        fill_sensitive=fill_sensitive,
                     )
                     if outcome is not None:
                         return outcome
                     previous_feedback = f"已执行 {action_kind}，当前页面 {self.current_path}"
                     continue
                 previous_feedback = (
-                    f"未知动作 {str(action_name)}，只允许 navigate、click、read、finish。"
+                    f"未知动作 {str(action_name)}，只允许 navigate、click、read、fill、press、"
+                    "select、check、hover、wait、finish。"
                 )
             except _Cancelled:
                 return self._cancelled_outcome()
@@ -1134,7 +1349,73 @@ class HostedExplorationRunner:
             return self._cancelled_outcome()
         return None
 
+    def _record_hook(self, kind: str, result: dict[str, Any]) -> None:
+        step_no = len(self.evidence) + 1
+        dataset_id = str(result.get("dataset_id") or "")
+        facts: dict[str, Any] = {
+            "action": kind,
+            "target": dataset_id,
+            "ok": result.get("ok") is True,
+            "status": int(result.get("status") or 0),
+            "duration_ms": int(result.get("duration_ms") or 0),
+            "dataset_id": dataset_id,
+        }
+        detail = result.get("detail")
+        if isinstance(detail, str) and detail:
+            facts["detail"] = _clip(detail, 300)
+        missing_reason = None
+        if result.get("ok") is not True:
+            missing_reason = _bounded_reason(detail, "环境钩子失败")
+        try:
+            entry = Evidence.model_validate(
+                {
+                    "source": "environment",
+                    "step": step_no,
+                    "object": (dataset_id or kind)[:256],
+                    "observed_at_ms": now_ms(),
+                    "facts": facts,
+                    "attachment_ref": None,
+                    "missing_reason": missing_reason,
+                }
+            ).model_dump(mode="json")
+        except ValidationError:
+            return
+        self.evidence.append(entry)
+
+    async def _finish_cleanup_hook(self) -> None:
+        if not self.hooks or not self.dataset_id or self.cleanup_attempted:
+            return
+        if not (self.reset_ok or self.session_established):
+            return
+        self.cleanup_attempted = True
+        _reset_url, cleanup_url = self.hooks
+        try:
+            result = await call_site_hook("cleanup", cleanup_url, self.dataset_id)
+        except Exception:  # noqa: BLE001 - cleanup must not hide the exploration result
+            result = {
+                "ok": False,
+                "status": 0,
+                "duration_ms": 0,
+                "dataset_id": self.dataset_id,
+                "code": "CLEANUP_FAILED",
+                "detail": "清理失败: 未知原因",
+            }
+        self._record_hook("cleanup", result)
+        if result.get("ok") is not True:
+            self._add_missing(_bounded_reason(result.get("detail"), "清理失败"))
+
     async def run(self) -> ExplorationOutcome | None:
+        outcome: ExplorationOutcome | None = None
+        try:
+            outcome = await self._run()
+        finally:
+            await self._finish_cleanup_hook()
+        if outcome is not None:
+            outcome.steps = list(self.evidence)
+            outcome.missing_evidence = list(self.missing_evidence)
+        return outcome
+
+    async def _run(self) -> ExplorationOutcome | None:
         try:
             await self._require_permission()
         except _AccessDenied as exc:
@@ -1149,6 +1430,9 @@ class HostedExplorationRunner:
         self.deadline_ms = now_wall + min(self.max_duration_ms, 290_000)
         lease_until = min(now_wall + settings.lease_ms, self.deadline_ms)
         assert self.target is not None
+        if self.target.reset_url and self.target.cleanup_url:
+            self.hooks = (self.target.reset_url, self.target.cleanup_url)
+            self.dataset_id = hook_dataset_id(self.lease.request_id)
         policy = self.target.hosted_policy()
         try:
             prepared = await self._wait(
@@ -1180,6 +1464,7 @@ class HostedExplorationRunner:
                 _ExecutorFailure("PROTOCOL_ERROR", "浏览器执行器准备响应不匹配")
             )
         self.session_id = session_id
+        self.session_established = True
         self.seq = 0
         self.lease_until_ms = lease_until
         executor = prepared.get("executor")
@@ -1209,6 +1494,16 @@ class HostedExplorationRunner:
         self.session_row_opened = True
         self.start_monitor()
         try:
+            if self.hooks and self.dataset_id is not None:
+                reset_url, _cleanup_url = self.hooks
+                reset_result = await call_site_hook("reset", reset_url, self.dataset_id)
+                self._record_hook("reset", reset_result)
+                if reset_result.get("ok") is not True:
+                    self._add_missing(
+                        _bounded_reason(reset_result.get("detail"), "测试数据重置失败")
+                    )
+                    return self._outcome("EXECUTION_ERROR", "ENVIRONMENT_PREPARE_FAILED")
+                self.reset_ok = True
             outcome = await self._loop()
             return outcome
         finally:

@@ -13,10 +13,13 @@ from typing import Any, Literal, NoReturn
 from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.errors import CompileError
 from test_lens.suites.registry import (
+    MAX_FILL_VALUE_LENGTH,
+    MAX_OPTION_TEXT_LENGTH,
     USES_PATTERN,
     AdapterCapabilities,
     OpSpec,
     Registry,
+    valid_key_sequence,
     value_matches,
 )
 from test_lens.suites.registry import registry as default_registry
@@ -118,7 +121,9 @@ class CompiledRun:
 
 FACT_ID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 FACT_TYPES = frozenset({"int", "str", "bool", "number", "scalar", "json"})
-HOSTED_ROLES = frozenset({"button", "link", "summary", "checkbox", "radio", "tab", "menuitem"})
+HOSTED_ROLES = frozenset(
+    {"button", "link", "summary", "checkbox", "radio", "tab", "menuitem", "textbox"}
+)
 TESTID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
@@ -134,27 +139,96 @@ def _valid_internal_path(value: str) -> bool:
     )
 
 
+def _valid_target_text(value: str) -> bool:
+    return (
+        bool(value.strip())
+        and len(value) <= 120
+        and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    )
+
+
 def _validate_browser_args(uses: str, args: dict[str, Any], field_path: str) -> None:
     if uses == "browser.open@1":
         path = args.get("path")
         if isinstance(path, str) and not _valid_internal_path(path):
             _fail("VALIDATION_ERROR", "打开路径必须是站内路径", f"{field_path}.path")
         return
-    if uses not in ("browser.click@1", "browser.read@1"):
+    if uses == "browser.press@1":
+        key = args.get("key")
+        if isinstance(key, str) and not valid_key_sequence(key):
+            _fail("VALIDATION_ERROR", "按键必须是支持的固定键名或组合键", f"{field_path}.key")
         return
-    if "testid" in args:
+    if uses not in (
+        "browser.click@1",
+        "browser.read@1",
+        "browser.fill@1",
+        "browser.select@1",
+        "browser.check@1",
+        "browser.hover@1",
+        "browser.wait@1",
+    ):
+        return
+    if uses == "browser.wait@1" and set(args) == {"path"}:
+        path = args.get("path")
+        if isinstance(path, str) and not _valid_internal_path(path):
+            _fail("VALIDATION_ERROR", "等待路径必须是站内路径", f"{field_path}.path")
+        return
+    extra_keys = {"nth"}
+    if uses == "browser.fill@1":
+        extra_keys.add("value")
+    elif uses == "browser.select@1":
+        extra_keys |= {"value", "option_label"}
+    elif uses == "browser.check@1":
+        extra_keys |= {"checked"}
+    locator_keys = set(args) - extra_keys
+    if locator_keys == {"testid"}:
         testid = args["testid"]
         if isinstance(testid, str) and TESTID_PATTERN.fullmatch(testid) is None:
             _fail("VALIDATION_ERROR", "测试标识格式无效", f"{field_path}.testid")
-        return
-    role = args.get("role")
-    name = args.get("name")
-    if isinstance(role, str) and role not in HOSTED_ROLES:
-        _fail("VALIDATION_ERROR", f"控件角色不受支持: {role}", f"{field_path}.role")
-    if isinstance(name, str) and (
-        not name.strip() or len(name) > 120 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
-    ):
-        _fail("VALIDATION_ERROR", "控件名称无效", f"{field_path}.name")
+    elif locator_keys == {"role", "name"}:
+        role = args.get("role")
+        name = args.get("name")
+        if isinstance(role, str) and role not in HOSTED_ROLES:
+            _fail("VALIDATION_ERROR", f"控件角色不受支持: {role}", f"{field_path}.role")
+        if isinstance(name, str) and not _valid_target_text(name):
+            _fail("VALIDATION_ERROR", "控件名称无效", f"{field_path}.name")
+    elif locator_keys == {"label"}:
+        label = args.get("label")
+        if isinstance(label, str) and not _valid_target_text(label):
+            _fail("VALIDATION_ERROR", "控件标签无效", f"{field_path}.label")
+    elif locator_keys == {"placeholder"}:
+        placeholder = args.get("placeholder")
+        if isinstance(placeholder, str) and not _valid_target_text(placeholder):
+            _fail("VALIDATION_ERROR", "控件占位符无效", f"{field_path}.placeholder")
+    else:
+        _fail("VALIDATION_ERROR", "控件定位参数无效", f"{field_path}")
+    if "nth" in args:
+        nth = args["nth"]
+        if isinstance(nth, int) and not (0 <= nth <= 9999):
+            _fail("VALIDATION_ERROR", "控件匹配序号无效", f"{field_path}.nth")
+    if uses == "browser.fill@1":
+        value = args.get("value")
+        if isinstance(value, str) and (
+            len(value) > MAX_FILL_VALUE_LENGTH
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+        ):
+            _fail("VALIDATION_ERROR", "填写值无效或超出长度上限", f"{field_path}.value")
+    if uses == "browser.select@1":
+        for option_key in ("value", "option_label"):
+            if option_key not in args:
+                continue
+            option = args.get(option_key)
+            if isinstance(option, str) and (
+                len(option) == 0
+                or len(option) > MAX_OPTION_TEXT_LENGTH
+                or (option_key == "option_label" and not option.strip())
+                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in option)
+            ):
+                _fail(
+                    "VALIDATION_ERROR",
+                    "选择项无效或超出长度上限",
+                    f"{field_path}.{option_key}",
+                )
 
 
 @dataclass
@@ -345,6 +419,42 @@ def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> di
                         afield,
                     )
             _validate_browser_args(uses, args, f"{sfield}.args")
+            if uses == "browser.fill@1" and _is_var_ref(args.get("value")):
+                ref = args["value"]["$"]
+                if isinstance(ref, str) and ref.startswith("row."):
+                    key = ref.split(".", 1)[1]
+                    for row in rows:
+                        row_value = row["values"][key]
+                        if isinstance(row_value, str) and (
+                            len(row_value) > MAX_FILL_VALUE_LENGTH
+                            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in row_value)
+                        ):
+                            _fail(
+                                "VALIDATION_ERROR",
+                                "填写值无效或超出长度上限",
+                                f"{sfield}.args.value",
+                            )
+            if uses == "browser.select@1":
+                for option_key in ("value", "option_label"):
+                    option_value = args.get(option_key)
+                    if not _is_var_ref(option_value):
+                        continue
+                    ref = option_value["$"]
+                    if isinstance(ref, str) and ref.startswith("row."):
+                        key = ref.split(".", 1)[1]
+                        for row in rows:
+                            row_value = row["values"][key]
+                            if isinstance(row_value, str) and (
+                                len(row_value) == 0
+                                or len(row_value) > MAX_OPTION_TEXT_LENGTH
+                                or (option_key == "option_label" and not row_value.strip())
+                                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in row_value)
+                            ):
+                                _fail(
+                                    "VALIDATION_ERROR",
+                                    "选择项无效或超出长度上限",
+                                    f"{sfield}.args.{option_key}",
+                                )
             if "when" in step and step["when"] is not None:
                 when = step["when"]
                 wfield = f"{sfield}.when.path"

@@ -324,9 +324,9 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
       {(exploration.safe_actions ?? []).length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle>已复核的安全动作</CardTitle>
+            <CardTitle>已复核的浏览器动作</CardTitle>
             <CardDescription>
-              仅保留稳定的角色名称或测试标识，不含临时页面序号，可供后续回放复核使用。
+              仅保留稳定的动作、定位与参数，不含临时页面序号，可供后续回放复核使用。
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -335,24 +335,49 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
                 <TableRow>
                   <TableHead>步骤</TableHead>
                   <TableHead>动作</TableHead>
-                  <TableHead>路径 / 定位</TableHead>
+                  <TableHead>路径 / 定位 / 参数</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(exploration.safe_actions ?? []).map((action) => (
-                  <TableRow key={`${action.step}:${action.action}`}>
-                    <TableCell className="tabular-nums">{action.step}</TableCell>
-                    <TableCell>
-                      <Badge variant="secondary">{action.action}</Badge>
-                    </TableCell>
-                    <TableCell className="whitespace-normal break-all font-mono text-xs">
-                      {action.path ??
-                        (action.locator?.testid
-                          ? `testid=${action.locator.testid}`
-                          : `role=${action.locator?.role ?? ''} name=${action.locator?.name ?? ''}`)}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {(exploration.safe_actions ?? []).map((action) => {
+                  const locator = action.locator
+                  const nth = locator?.nth !== null && locator?.nth !== undefined ? ` nth=${locator.nth}` : ''
+                  const target = locator?.testid
+                    ? `testid=${locator.testid}`
+                    : locator?.label
+                      ? `label=${locator.label}`
+                      : locator?.placeholder
+                        ? `placeholder=${locator.placeholder}`
+                        : locator
+                          ? `role=${locator.role ?? ''} name=${locator.name ?? ''}`
+                          : ''
+                  const detail =
+                    action.path ??
+                    (action.key
+                      ? `key=${action.key}`
+                      : action.action === 'fill'
+                        ? `${target}${nth} value=${action.value ?? ''}`
+                        : action.action === 'select'
+                          ? `${target}${nth} ${
+                              action.label !== null && action.label !== undefined
+                                ? `option_label=${action.label}`
+                                : `value=${action.value ?? ''}`
+                            }`
+                          : action.action === 'check'
+                            ? `${target}${nth} checked=${action.checked === true ? 'true' : 'false'}`
+                            : `${target}${nth}`)
+                  return (
+                    <TableRow key={`${action.step}:${action.action}`}>
+                      <TableCell className="tabular-nums">{action.step}</TableCell>
+                      <TableCell>
+                        <Badge variant="secondary">{action.action}</Badge>
+                      </TableCell>
+                      <TableCell className="whitespace-normal break-all font-mono text-xs">
+                        {detail}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
               </TableBody>
             </Table>
           </CardContent>

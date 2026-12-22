@@ -155,6 +155,7 @@ const STOP_DETAIL_LABELS: Record<string, string> = {
   EFFECT_UNKNOWN: '执行器失联，未核实部分结果未知',
   START_FAILED: '执行启动失败',
   WORKER_OFFLINE: 'Worker 不在线',
+  ENVIRONMENT_PREPARE_FAILED: '环境准备失败：测试数据重置未完成',
 }
 
 export function stopDetailText(
@@ -245,12 +246,21 @@ export function evidenceAction(step: Evidence): string {
   if (Array.isArray(facts.actions)) {
     return facts.actions.map((item) => String(item)).join(' → ')
   }
+  if (facts.action === 'reset' || facts.action === 'cleanup') {
+    const label = facts.action === 'reset' ? '重置测试数据' : '清理测试数据'
+    if (facts.ok === true) return `${label}成功`
+    if (typeof facts.detail === 'string' && facts.detail) return facts.detail
+    return `${label}失败`
+  }
   if (typeof facts.action === 'string') return facts.action
   return '—'
 }
 
 export function evidenceTarget(step: Evidence): string {
   const facts = step.facts ?? {}
+  if (typeof facts.dataset_id === 'string' && facts.dataset_id.length > 0) {
+    return `数据集 ${facts.dataset_id}`
+  }
   if (typeof facts.target === 'string' && facts.target.length > 0) return facts.target
   if (typeof facts.path === 'string' && facts.path.length > 0) return facts.path
   return '—'

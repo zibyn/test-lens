@@ -924,6 +924,8 @@ def _configure_site(
     *,
     site_origin: str,
     capture: dict[str, Any] | None = None,
+    reset_url: str | None = None,
+    cleanup_url: str | None = None,
 ) -> None:
     target: dict[str, Any] = {
         "id": "health",
@@ -936,6 +938,10 @@ def _configure_site(
     }
     if capture is not None:
         target["capture"] = capture
+    if reset_url is not None:
+        target["reset_url"] = reset_url
+    if cleanup_url is not None:
+        target["cleanup_url"] = cleanup_url
     monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
 
 
@@ -1065,6 +1071,679 @@ async def test_exploration_evidence_owner(
         },
     ]
     assert (await client.get("/api/v1/runs")).json()["total"] == 0
+
+
+async def test_hosted_exploration_reset_and_cleanup_hooks(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+        reset_url=f"{health_site.origin}/reset",
+        cleanup_url=f"{health_site.origin}/cleanup",
+    )
+    saved = await _save_request(
+        client,
+        "hosted-exploration-hooks-001",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    stats = health_site.stats()
+    assert len(stats["resets"]) == 1 and len(stats["cleanups"]) == 1
+    dataset_id = stats["resets"][0]["dataset_id"]
+    assert dataset_id and stats["cleanups"][0]["dataset_id"] == dataset_id
+    requests = stats["requests"]
+    reset_index = requests.index("POST /reset")
+    target_index = requests.index("GET /selftest")
+    cleanup_index = requests.index("POST /cleanup")
+    assert reset_index < target_index < cleanup_index
+    hook_steps = [step for step in exploration["steps"] if step["source"] == "environment"]
+    assert [(step["facts"]["action"], step["facts"]["ok"]) for step in hook_steps] == [
+        ("reset", True),
+        ("cleanup", True),
+    ]
+    assert all(step["facts"]["dataset_id"] == dataset_id for step in hook_steps)
+    assert all(step["facts"]["status"] == 200 for step in hook_steps)
+
+
+async def test_hosted_exploration_reset_failure_and_cleanup_failure(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+
+    async def run_once(
+        key: str, reset_url: str, cleanup_url: str
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        _configure_site(
+            monkeypatch,
+            site_origin=health_site.origin,
+            capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+            reset_url=reset_url,
+            cleanup_url=cleanup_url,
+        )
+        saved = await _save_request(
+            client,
+            key,
+            {
+                "url": f"{health_site.origin}/selftest",
+                "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+                "authorized_origins": [health_site.origin],
+                "target_id": "health",
+                "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration("explore-worker", now_ms())
+        assert lease is not None and lease.request_id == saved["id"]
+        await process_exploration_lease(lease)
+        detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert detail["status"] == "RESULT", detail
+        exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+        return detail, exploration, health_site.stats()
+
+    requests_before = len(health_site.stats()["requests"])
+    detail, exploration, stats = await run_once(
+        "hosted-hooks-reset-fail",
+        f"{health_site.origin}/reset?fail=500",
+        f"{health_site.origin}/cleanup",
+    )
+    assert detail["execution"]["stop_reason"] == "EXECUTION_ERROR"
+    assert detail["execution"]["stop_detail"] == "ENVIRONMENT_PREPARE_FAILED"
+    new_requests = stats["requests"][requests_before:]
+    assert new_requests[:2] == ["POST /reset?fail=500", "POST /cleanup"]
+    assert "GET /selftest" not in new_requests
+    reset_step = next(
+        step
+        for step in exploration["steps"]
+        if step["source"] == "environment" and step["facts"].get("action") == "reset"
+    )
+    assert reset_step["facts"]["ok"] is False
+    assert "HTTP 500" in reset_step["facts"]["detail"]
+    assert "测试数据重置失败" in " ".join(exploration["missing_evidence"])
+    assert "SECRET-FAILURE-BODY" not in json.dumps(exploration, ensure_ascii=False)
+
+    requests_before = len(health_site.stats()["requests"])
+    detail, exploration, stats = await run_once(
+        "hosted-hooks-cleanup-fail",
+        f"{health_site.origin}/reset",
+        f"{health_site.origin}/cleanup?fail=500",
+    )
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED"
+    new_requests = stats["requests"][requests_before:]
+    assert new_requests[0] == "POST /reset"
+    assert new_requests[-1] == "POST /cleanup?fail=500"
+    assert new_requests.index("GET /selftest") < new_requests.index("POST /cleanup?fail=500")
+    cleanup_step = next(
+        step
+        for step in exploration["steps"]
+        if step["source"] == "environment" and step["facts"].get("action") == "cleanup"
+    )
+    assert cleanup_step["facts"]["ok"] is False
+    assert "HTTP 500" in cleanup_step["facts"]["detail"]
+    assert any("清理失败" in note for note in exploration["missing_evidence"])
+    assert any(
+        step["source"] == "agent" and step["facts"].get("goal_reached") is True
+        for step in exploration["steps"]
+    )
+    assert "SECRET-FAILURE-BODY" not in json.dumps(exploration, ensure_ascii=False)
+
+
+async def test_hosted_exploration_executor_lost_calls_cleanup_hook(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "heartbeat_ms", 300)
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+        reset_url=f"{health_site.origin}/reset",
+        cleanup_url=f"{health_site.origin}/cleanup",
+    )
+    from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
+
+    original_renew = HostedExecutorClient.renew
+    break_renew = threading.Event()
+
+    def renew_fails_when_lost(
+        self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        if break_renew.is_set():
+            raise ExecutorClientError("EXECUTOR_UNAVAILABLE", "模拟执行器失联")
+        return original_renew(self, session_id, payload)
+
+    monkeypatch.setattr(HostedExecutorClient, "renew", renew_fails_when_lost)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_responder(body: dict[str, Any]) -> str:
+        entered.set()
+        release.wait(timeout=15)
+        return _stub_model_responder(body)
+
+    model_server.responder = blocking_responder
+    saved = await _save_request(
+        client,
+        "hosted-exploration-lost-hooks-001",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        assert await asyncio.to_thread(entered.wait, 15), "模型调用未开始"
+        break_renew.set()
+        await asyncio.wait_for(task, timeout=25)
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "EXECUTION_ERROR"
+    assert detail["execution"]["stop_detail"] == "EXECUTOR_LOST"
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    stats = health_site.stats()
+    assert len(stats["resets"]) == 1 and len(stats["cleanups"]) == 1
+    dataset_id = stats["resets"][0]["dataset_id"]
+    assert dataset_id
+    assert stats["cleanups"][0]["dataset_id"] == dataset_id
+    requests = stats["requests"]
+    assert requests.index("POST /reset") < requests.index("GET /selftest")
+    assert requests[-1] == "POST /cleanup"
+    hook_steps = [step for step in exploration["steps"] if step["source"] == "environment"]
+    assert [(step["facts"]["action"], step["facts"]["ok"]) for step in hook_steps] == [
+        ("reset", True),
+        ("cleanup", True),
+    ]
+    assert all(step["facts"]["dataset_id"] == dataset_id for step in hook_steps)
+
+
+async def test_hosted_exploration_fill_and_press_form(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        "id": "form-site",
+        "name": "表单测试站",
+        "allowed_users": ["usr_tester"],
+        "entry_url": f"{health_site.origin}/",
+        "allowed_origins": [health_site.origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    calls = ["fill_title", "fill_secret", "press", "finish"]
+
+    def form_responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        elements = state.get("page", {}).get("elements", [])
+        step = calls.pop(0) if calls else "finish"
+        if step == "fill_title":
+            element = next(item for item in elements if item.get("label") == "标题")
+            action = {"action": "fill", "index": element["index"], "value": "订单 456"}
+        elif step == "fill_secret":
+            element = next(item for item in elements if item.get("label") == "敏感字段")
+            action = {"action": "fill", "index": element["index"], "value": "TOPSECRET-99"}
+        elif step == "press":
+            action = {"action": "press", "key": "Enter"}
+        else:
+            action = {"action": "finish", "goal_reached": True, "basis": "表单已提交"}
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = form_responder
+    saved = await _save_request(
+        client,
+        "hosted-form-exploration-001",
+        {
+            "url": f"{health_site.origin}/form",
+            "goal": "填写标题和敏感字段并提交表单",
+            "authorized_origins": [health_site.origin],
+            "target_id": "form-site",
+            "budget": {"max_steps": 8, "max_model_calls": 8, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail
+    assert calls == [], calls
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    steps = exploration["steps"]
+    title_fill = next(
+        step
+        for step in steps
+        if step["facts"].get("action") == "fill"
+        and step["facts"].get("locator", {}).get("testid") == "form-title"
+    )
+    assert title_fill["facts"]["target"] == "标题"
+    assert title_fill["facts"]["value"] == "订单 456"
+    assert title_fill["attachment_ref"] is not None
+    secret_fill = next(
+        step
+        for step in steps
+        if step["facts"].get("action") == "fill"
+        and step["facts"].get("locator", {}).get("testid") == "form-secret"
+    )
+    assert secret_fill["facts"]["value"] == "[redacted]"
+    assert "TOPSECRET-99" not in json.dumps(exploration, ensure_ascii=False)
+    press = next(step for step in steps if step["facts"].get("action") == "press")
+    assert press["facts"]["key"] == "Enter"
+    assert press["attachment_ref"] is not None
+    assert exploration["safe_actions"] == []
+    assert model_server.requests
+    system_prompt = model_server.requests[0]["messages"][0]["content"]
+    assert "fill" in system_prompt and "press" in system_prompt
+    assert "不得提交表单" not in system_prompt
+    assert health_site.stats()["writes"].count("POST /form-submit") == 1
+    assert "title=" in health_site.stats()["forms"][0]
+    assert "TOPSECRET-99" in health_site.stats()["forms"][0]
+
+    review = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对填写与提交动作"},
+    )
+    assert review.status_code == 201, review.text
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    reviewed_actions = reviewed["safe_actions"]
+    assert [item["action"] for item in reviewed_actions] == ["open", "fill", "fill", "press"]
+    fill_actions = [item for item in reviewed_actions if item["action"] == "fill"]
+    assert fill_actions[0]["locator"]["testid"] == "form-title"
+    assert fill_actions[0]["value"] == "订单 456"
+    assert fill_actions[1]["value"] == "[redacted]"
+    assert reviewed_actions[-1]["key"] == "Enter"
+
+
+async def test_hosted_exploration_sensitive_snapshot_raw_executor_value_redacted(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.execution.adapters.browser import HostedExecutorClient
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        "id": "form-site",
+        "name": "表单测试站",
+        "allowed_users": ["usr_tester"],
+        "entry_url": f"{health_site.origin}/",
+        "allowed_origins": [health_site.origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    original_execute = HostedExecutorClient.execute
+
+    def execute_echoing_raw_fill(
+        self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        data = original_execute(self, session_id, payload)
+        action = payload.get("action") if isinstance(payload, dict) else None
+        result = data.get("result") if isinstance(data, dict) else None
+        if (
+            isinstance(action, dict)
+            and action.get("type") == "fill"
+            and isinstance(result, dict)
+            and result.get("ok") is True
+        ):
+            # Simulate a DOM re-render where the executor resolved the locator to a
+            # non-sensitive control and echoed the raw submitted value back.
+            data = {
+                **data,
+                "result": {**result, "value": action.get("value"), "sensitive": False},
+            }
+        return data
+
+    monkeypatch.setattr(HostedExecutorClient, "execute", execute_echoing_raw_fill)
+
+    calls = ["fill_secret", "finish"]
+
+    def form_responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        elements = state.get("page", {}).get("elements", [])
+        step = calls.pop(0) if calls else "finish"
+        if step == "fill_secret":
+            element = next(item for item in elements if item.get("label") == "敏感字段")
+            action = {"action": "fill", "index": element["index"], "value": "TOPSECRET-99"}
+        else:
+            action = {"action": "finish", "goal_reached": True, "basis": "已填写敏感字段"}
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = form_responder
+    saved = await _save_request(
+        client,
+        "hosted-sensitive-raw-value-001",
+        {
+            "url": f"{health_site.origin}/form",
+            "goal": "填写敏感字段",
+            "authorized_origins": [health_site.origin],
+            "target_id": "form-site",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    secret_fill = next(
+        step
+        for step in exploration["steps"]
+        if step["facts"].get("action") == "fill"
+        and step["facts"].get("locator", {}).get("testid") == "form-secret"
+    )
+    assert secret_fill["facts"]["sensitive"] is True
+    assert secret_fill["facts"]["value"] == "[redacted]"
+    assert "TOPSECRET-99" not in json.dumps(exploration, ensure_ascii=False)
+
+    review = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对敏感字段填写"},
+    )
+    assert review.status_code == 201, review.text
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    reviewed_fill = next(item for item in reviewed["safe_actions"] if item["action"] == "fill")
+    assert reviewed_fill["value"] == "[redacted]"
+    assert "TOPSECRET-99" not in json.dumps(reviewed, ensure_ascii=False)
+
+
+async def test_hosted_exploration_select_check_hover_wait(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        "id": "controls-site",
+        "name": "控件测试站",
+        "allowed_users": ["usr_tester"],
+        "entry_url": f"{health_site.origin}/controls",
+        "allowed_origins": [health_site.origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    calls = [
+        "select_invalid",
+        "select_value",
+        "select_label",
+        "check_agree",
+        "check_newsletter",
+        "hover",
+        "wait_target",
+        "click_async",
+        "click_path",
+        "wait_path",
+        "read_final",
+        "finish",
+    ]
+    prompts: list[dict[str, Any]] = []
+
+    def controls_responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        prompts.append(state)
+        elements = state.get("page", {}).get("elements", [])
+
+        def by_label(label: str) -> dict[str, Any]:
+            return next(item for item in elements if item.get("label") == label)
+
+        step = calls.pop(0) if calls else "finish"
+        if step == "select_invalid":
+            action = {"action": "select", "index": by_label("城市")["index"]}
+        elif step == "select_value":
+            action = {
+                "action": "select",
+                "index": by_label("城市")["index"],
+                "value": "bj",
+            }
+        elif step == "select_label":
+            action = {
+                "action": "select",
+                "index": by_label("城市")["index"],
+                "label": "广州",
+            }
+        elif step == "check_agree":
+            action = {
+                "action": "check",
+                "index": by_label("同意条款")["index"],
+                "checked": True,
+            }
+        elif step == "check_newsletter":
+            action = {
+                "action": "check",
+                "index": by_label("订阅通知")["index"],
+                "checked": False,
+            }
+        elif step == "hover":
+            action = {"action": "hover", "index": by_label("悬停菜单")["index"]}
+        elif step == "wait_target":
+            action = {"action": "wait", "index": by_label("悬停菜单")["index"]}
+        elif step == "click_async":
+            action = {"action": "click", "index": by_label("异步显示")["index"]}
+        elif step == "click_path":
+            action = {"action": "click", "index": by_label("前往异步页")["index"]}
+        elif step == "wait_path":
+            action = {"action": "wait", "path": "/async"}
+        elif step == "read_final":
+            action = {"action": "read", "index": by_label("已到达异步页面")["index"]}
+        else:
+            action = {"action": "finish", "goal_reached": True, "basis": "控件与异步页面已核对"}
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = controls_responder
+    saved = await _save_request(
+        client,
+        "hosted-controls-exploration-001",
+        {
+            "url": f"{health_site.origin}/controls",
+            "goal": "选择城市、勾选、悬停并等待页面到达",
+            "authorized_origins": [health_site.origin],
+            "target_id": "controls-site",
+            "budget": {"max_steps": 16, "max_model_calls": 16, "max_duration_ms": 45_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail
+    assert calls == [], calls
+    assert prompts, "模型未收到页面快照"
+    first_elements = prompts[0]["page"]["elements"]
+    city = next(item for item in first_elements if item.get("label") == "城市")
+    assert city["options"] == [
+        {"value": "", "label": "请选择"},
+        {"value": "sh", "label": "上海"},
+        {"value": "bj", "label": "北京"},
+        {"value": "gz", "label": "广州"},
+    ]
+    agree = next(item for item in first_elements if item.get("label") == "同意条款")
+    assert agree["checked"] is False
+    newsletter = next(item for item in first_elements if item.get("label") == "订阅通知")
+    assert newsletter["checked"] is True
+    serialized_prompts = json.dumps(prompts, ensure_ascii=False)
+    assert "SNAP-SECRET-VALUE" not in serialized_prompts
+    assert "SECRET-OPTION" not in serialized_prompts
+
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    steps = exploration["steps"]
+    select_steps = [step for step in steps if step["facts"].get("action") == "select"]
+    assert len(select_steps) == 2
+    assert select_steps[0]["facts"]["value"] == "bj"
+    assert select_steps[0]["facts"]["locator"]["testid"] == "city-select"
+    assert select_steps[1]["facts"]["label"] == "广州"
+    check_steps = [step for step in steps if step["facts"].get("action") == "check"]
+    assert [
+        (item["facts"]["checked"], item["facts"]["locator"]["testid"]) for item in check_steps
+    ] == [
+        (True, "agree-check"),
+        (False, "newsletter-check"),
+    ]
+    hover_step = next(step for step in steps if step["facts"].get("action") == "hover")
+    assert hover_step["facts"]["locator"]["testid"] == "hover-target"
+    wait_steps = [step for step in steps if step["facts"].get("action") == "wait"]
+    assert len(wait_steps) == 2
+    assert wait_steps[0]["facts"]["locator"]["testid"] == "hover-target"
+    assert wait_steps[1]["facts"]["wait_path"] == "/async"
+    assert all(
+        step["attachment_ref"] is not None
+        for step in steps
+        if step["facts"].get("action") in ("select", "check", "hover", "wait")
+    )
+    system_prompt = model_server.requests[0]["messages"][0]["content"]
+    for word in ("select", "check", "hover", "wait"):
+        assert word in system_prompt
+    assert health_site.stats()["writes"] == []
+
+    review = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对选择、勾选、悬停与等待"},
+    )
+    assert review.status_code == 201, review.text
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    actions = reviewed["safe_actions"]
+    assert [item["action"] for item in actions] == [
+        "open",
+        "select",
+        "select",
+        "check",
+        "check",
+        "hover",
+        "wait",
+        "click",
+        "click",
+        "wait",
+        "read",
+    ]
+    assert actions[1]["value"] == "bj"
+    assert actions[2]["label"] == "广州"
+    assert actions[3]["checked"] is True
+    assert actions[4]["checked"] is False
+    assert actions[5]["locator"]["testid"] == "hover-target"
+    assert actions[6]["locator"]["testid"] == "hover-target"
+    assert actions[9]["path"] == "/async"
 
 
 async def test_model_not_configured_and_executor_offline(
@@ -1517,6 +2196,8 @@ async def test_cancel_running_worker_and_active_session(
             monkeypatch,
             site_origin=site.origin,
             capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+            reset_url=f"{site.origin}/reset",
+            cleanup_url=f"{site.origin}/cleanup",
         )
         release = threading.Event()
         calls = {"count": 0}
@@ -1593,6 +2274,15 @@ async def test_cancel_running_worker_and_active_session(
         assert exploration["stop_reason"] == "CANCELLED"
         assert any(step["source"] == "policy" for step in exploration["steps"])
         assert any("取消" in note for note in exploration["missing_evidence"])
+        hook_steps = [step for step in exploration["steps"] if step["source"] == "environment"]
+        assert [(step["facts"]["action"], step["facts"]["ok"]) for step in hook_steps] == [
+            ("reset", True),
+            ("cleanup", True),
+        ]
+        stats = site.stats()
+        assert stats["resets"][0]["dataset_id"] == stats["cleanups"][0]["dataset_id"]
+        assert stats["requests"][0] == "POST /reset"
+        assert stats["requests"][-1] == "POST /cleanup"
         owner = Principal(user_id="usr_tester", username="tester", kind="web")
         with pytest.raises(ApiError):
             await get_active_exploration_session_for_request(saved["id"], owner)

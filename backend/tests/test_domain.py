@@ -495,4 +495,17 @@ def test_sandbox_exposes_only_read_only_metadata_operations() -> None:
     sandbox = get_adapter("sandbox")
     assert sandbox is not None
     assert sandbox.capabilities().operations == {"build.field@1", "text.inspect@1"}
-    assert all(op.read_only for op in registry.all())
+    write_operations = (
+        "browser.click@1",
+        "browser.fill@1",
+        "browser.press@1",
+        "browser.select@1",
+        "browser.check@1",
+    )
+    assert all(op.read_only for op in registry.all() if op.uses not in write_operations)
+    for uses in write_operations:
+        op = registry.get(uses)
+        assert op is not None and op.read_only is False
+    for uses in ("browser.hover@1", "browser.wait@1"):
+        op = registry.get(uses)
+        assert op is not None and op.read_only is True

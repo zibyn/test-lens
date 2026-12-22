@@ -112,16 +112,37 @@ class ExplorationArtifact(StrictModel):
 
 
 class SafeLocator(StrictModel):
-    role: Literal["button", "link", "summary", "checkbox", "radio", "tab", "menuitem"] | None = None
+    role: (
+        Literal[
+            "button",
+            "link",
+            "summary",
+            "checkbox",
+            "radio",
+            "tab",
+            "menuitem",
+            "textbox",
+        ]
+        | None
+    ) = None
     name: str | None = Field(default=None, max_length=120)
     testid: str | None = Field(default=None, max_length=128)
+    label: str | None = Field(default=None, max_length=120, exclude_if=lambda value: value is None)
+    placeholder: str | None = Field(
+        default=None, max_length=120, exclude_if=lambda value: value is None
+    )
+    nth: int | None = Field(default=None, ge=0, le=9999, exclude_if=lambda value: value is None)
 
 
 class SafeAction(StrictModel):
     step: int = Field(ge=1)
-    action: Literal["open", "click", "read"]
+    action: Literal["open", "click", "read", "fill", "press", "select", "check", "hover", "wait"]
     path: str | None = Field(default=None, min_length=1, max_length=2048)
     locator: SafeLocator | None = None
+    value: str | None = Field(default=None, max_length=1000, exclude_if=lambda value: value is None)
+    label: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
+    checked: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    key: str | None = Field(default=None, max_length=32, exclude_if=lambda value: value is None)
 
 
 class Exploration(StrictModel):

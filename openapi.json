@@ -4016,7 +4016,13 @@
               "",
               "open",
               "click",
-              "read"
+              "read",
+              "fill",
+              "press",
+              "select",
+              "check",
+              "hover",
+              "wait"
             ],
             "title": "Action",
             "default": ""
@@ -4032,7 +4038,9 @@
             "enum": [
               "",
               "role",
-              "testid"
+              "testid",
+              "label",
+              "placeholder"
             ],
             "title": "Locatormode",
             "default": ""
@@ -4053,6 +4061,79 @@
             "type": "string",
             "maxLength": 200,
             "title": "Testid",
+            "default": ""
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Label",
+            "default": ""
+          },
+          "placeholder": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Placeholder",
+            "default": ""
+          },
+          "nth": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9999.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nth"
+          },
+          "valueMode": {
+            "type": "string",
+            "enum": [
+              "",
+              "literal",
+              "row"
+            ],
+            "title": "Valuemode",
+            "default": ""
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Value",
+            "default": ""
+          },
+          "valueRowKey": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Valuerowkey",
+            "default": ""
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Key",
+            "default": ""
+          },
+          "optionType": {
+            "type": "string",
+            "enum": [
+              "",
+              "value",
+              "label"
+            ],
+            "title": "Optiontype",
+            "default": ""
+          },
+          "waitMode": {
+            "type": "string",
+            "enum": [
+              "",
+              "target",
+              "path"
+            ],
+            "title": "Waitmode",
             "default": ""
           },
           "observedText": {
@@ -6727,7 +6808,13 @@
             "enum": [
               "open",
               "click",
-              "read"
+              "read",
+              "fill",
+              "press",
+              "select",
+              "check",
+              "hover",
+              "wait"
             ],
             "title": "Action"
           },
@@ -6753,6 +6840,53 @@
                 "type": "null"
               }
             ]
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
           }
         },
         "additionalProperties": false,
@@ -6776,7 +6910,8 @@
                   "checkbox",
                   "radio",
                   "tab",
-                  "menuitem"
+                  "menuitem",
+                  "textbox"
                 ]
               },
               {
@@ -6808,6 +6943,43 @@
               }
             ],
             "title": "Testid"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "placeholder": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placeholder"
+          },
+          "nth": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9999.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nth"
           }
         },
         "additionalProperties": false,

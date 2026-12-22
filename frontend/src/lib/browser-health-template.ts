@@ -4,7 +4,7 @@ export type SuiteDefinition = components['schemas']['SuiteDefinition']
 
 export const BROWSER_HEALTH_TEMPLATE_NAME = '展开健康检查'
 export const BROWSER_HEALTH_TEMPLATE_GOAL =
-  '打开隔离部署的只读健康视图，展开后逐行核对 PostgreSQL、Redis、RustFS 的界面状态。'
+  '打开隔离部署的健康视图，展开后逐行核对 PostgreSQL、Redis、RustFS 的界面状态。'
 export const BROWSER_HEALTH_CASE_ID = 'health'
 export const BROWSER_HEALTH_CASE_NAME = '逐行核对依赖状态'
 export const BROWSER_HEALTH_EXPECTED = '正常'

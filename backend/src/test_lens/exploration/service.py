@@ -47,6 +47,7 @@ from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory, is_lock_error, set_lock_timeout
 from test_lens.shared.errors import ApiError
 from test_lens.shared.ids import new_id
+from test_lens.suites.registry import valid_key_sequence
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +80,7 @@ def _artifact_response(row: ExplorationArtifactModel) -> dict[str, Any]:
 def replay_safe_actions(
     steps: list[dict[str, Any]], latest_decision: str | None
 ) -> list[SafeAction]:
-    """Replayable read-only actions from confirmed exploration steps."""
+    """Replayable browser actions from confirmed exploration steps."""
     if latest_decision != "CONFIRMED":
         return []
     actions: list[SafeAction] = []
@@ -90,9 +91,18 @@ def replay_safe_actions(
         step_no = step.get("step")
         if not isinstance(step_no, int) or step_no < 1:
             continue
-        if action in ("open", "navigate", "click", "read"):
-            pass
-        else:
+        if action not in (
+            "open",
+            "navigate",
+            "click",
+            "read",
+            "fill",
+            "press",
+            "select",
+            "check",
+            "hover",
+            "wait",
+        ):
             continue
         if action in ("open", "navigate"):
             path = facts.get("path")
@@ -103,6 +113,32 @@ def replay_safe_actions(
                     )
                 )
             continue
+        if action == "press":
+            key = facts.get("key")
+            if not isinstance(key, str) or not valid_key_sequence(key):
+                continue
+            actions.append(
+                SafeAction.model_validate(
+                    {"step": step_no, "action": "press", "path": None, "locator": None, "key": key}
+                )
+            )
+            continue
+        if action == "wait":
+            wait_path = facts.get("wait_path")
+            if (
+                isinstance(wait_path, str)
+                and wait_path.startswith("/")
+                and not wait_path.startswith("//")
+                and "\n" not in wait_path
+                and "\\" not in wait_path
+                and len(wait_path) <= 2048
+            ):
+                actions.append(
+                    SafeAction.model_validate(
+                        {"step": step_no, "action": "wait", "path": wait_path, "locator": None}
+                    )
+                )
+                continue
         locator = facts.get("locator")
         if not isinstance(locator, dict):
             continue
@@ -112,19 +148,45 @@ def replay_safe_actions(
                     "role": locator.get("role"),
                     "name": locator.get("name"),
                     "testid": locator.get("testid"),
+                    "label": locator.get("label"),
+                    "placeholder": locator.get("placeholder"),
+                    "nth": locator.get("nth"),
                 }
             )
         except ValueError:
             continue
         has_testid = bool(parsed_locator.testid)
         has_role = bool(parsed_locator.role and parsed_locator.name)
-        if not has_testid and not has_role:
+        has_label = bool(parsed_locator.label)
+        has_placeholder = bool(parsed_locator.placeholder)
+        if not has_testid and not has_role and not has_label and not has_placeholder:
             continue
-        actions.append(
-            SafeAction.model_validate(
-                {"step": step_no, "action": action, "path": None, "locator": parsed_locator}
-            )
-        )
+        payload: dict[str, Any] = {
+            "step": step_no,
+            "action": action,
+            "path": None,
+            "locator": parsed_locator,
+        }
+        if action == "fill":
+            value = facts.get("value")
+            if not isinstance(value, str):
+                value = ""
+            payload["value"] = value
+        if action == "select":
+            value = facts.get("value")
+            label = facts.get("label")
+            if isinstance(value, str):
+                payload["value"] = value
+            elif isinstance(label, str):
+                payload["label"] = label
+            else:
+                continue
+        if action == "check":
+            checked = facts.get("checked")
+            if type(checked) is not bool:
+                continue
+            payload["checked"] = checked
+        actions.append(SafeAction.model_validate(payload))
     return actions
 
 

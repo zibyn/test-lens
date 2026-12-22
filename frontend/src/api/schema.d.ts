@@ -1173,7 +1173,7 @@ export interface components {
              * @default
              * @enum {string}
              */
-            action: "" | "open" | "click" | "read";
+            action: "" | "open" | "click" | "read" | "fill" | "press" | "select" | "check" | "hover" | "wait";
             /**
              * Path
              * @default
@@ -1184,7 +1184,7 @@ export interface components {
              * @default
              * @enum {string}
              */
-            locatorMode: "" | "role" | "testid";
+            locatorMode: "" | "role" | "testid" | "label" | "placeholder";
             /**
              * Role
              * @default
@@ -1200,6 +1200,51 @@ export interface components {
              * @default
              */
             testid: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Placeholder
+             * @default
+             */
+            placeholder: string;
+            /** Nth */
+            nth?: number | null;
+            /**
+             * Valuemode
+             * @default
+             * @enum {string}
+             */
+            valueMode: "" | "literal" | "row";
+            /**
+             * Value
+             * @default
+             */
+            value: string;
+            /**
+             * Valuerowkey
+             * @default
+             */
+            valueRowKey: string;
+            /**
+             * Key
+             * @default
+             */
+            key: string;
+            /**
+             * Optiontype
+             * @default
+             * @enum {string}
+             */
+            optionType: "" | "value" | "label";
+            /**
+             * Waitmode
+             * @default
+             * @enum {string}
+             */
+            waitMode: "" | "target" | "path";
             /**
              * Observedtext
              * @default
@@ -1981,19 +2026,33 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "open" | "click" | "read";
+            action: "open" | "click" | "read" | "fill" | "press" | "select" | "check" | "hover" | "wait";
             /** Path */
             path?: string | null;
             locator?: components["schemas"]["SafeLocator"] | null;
+            /** Value */
+            value?: string | null;
+            /** Label */
+            label?: string | null;
+            /** Checked */
+            checked?: boolean | null;
+            /** Key */
+            key?: string | null;
         };
         /** SafeLocator */
         SafeLocator: {
             /** Role */
-            role?: ("button" | "link" | "summary" | "checkbox" | "radio" | "tab" | "menuitem") | null;
+            role?: ("button" | "link" | "summary" | "checkbox" | "radio" | "tab" | "menuitem" | "textbox") | null;
             /** Name */
             name?: string | null;
             /** Testid */
             testid?: string | null;
+            /** Label */
+            label?: string | null;
+            /** Placeholder */
+            placeholder?: string | null;
+            /** Nth */
+            nth?: number | null;
         };
         /** SaveExploration */
         SaveExploration: {

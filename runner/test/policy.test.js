@@ -344,7 +344,7 @@ test("托管站点策略放行全部网络请求，动作仅接受结构化操�
     { type: "navigate", url: "https://lens.test/" },
     { type: "click", target: { selector: "#x" } },
     { type: "click", target: { role: "button", name: "提交" }, grant: "write" },
-    { type: "fill", target: { testid: "name" }, value: "x" },
+    { type: "fill", target: { testid: "name" } },
     { type: "submit", target: { testid: "form" } },
     { type: "evaluate", script: "document.cookie" },
     { type: "open", path: "//evil.test/" },
@@ -355,6 +355,48 @@ test("托管站点策略放行全部网络请求，动作仅接受结构化操�
     { type: "read", target: { testid: "a", role: "button", name: "b" } },
   ]) {
     assert.equal(validateHostedAction(bad).ok, false, JSON.stringify(bad));
+  }
+});
+
+test("托管站点策略的重置与清理钩子必须成对、使用 http/https 且位于授权来源内", () => {
+  const base = { entry_url: `${origin}/`, allowed_origins: [origin] };
+  const valid = normalizeHostedPolicy({
+    ...base,
+    reset_url: `${origin}/reset`,
+    cleanup_url: `${origin}/cleanup`,
+  });
+  assert.equal(valid.resetUrl, `${origin}/reset`);
+  assert.equal(valid.cleanupUrl, `${origin}/cleanup`);
+  const siteHooks = normalizeHostedPolicy({
+    ...base,
+    allowed_origins: [origin, "https://app.lens.test"],
+    reset_url: "https://app.lens.test/reset",
+    cleanup_url: "https://app.lens.test/cleanup",
+  });
+  assert.equal(siteHooks.resetUrl, "https://app.lens.test/reset");
+  assert.throws(
+    () =>
+      normalizeHostedPolicy({
+        ...base,
+        dependency_origins: ["https://static.lens.test"],
+        reset_url: "https://static.lens.test/reset",
+        cleanup_url: "https://static.lens.test/cleanup",
+      }),
+    { message: /重置|清理|钩子/ },
+  );
+  const none = normalizeHostedPolicy(base);
+  assert.equal(none.resetUrl, null);
+  assert.equal(none.cleanupUrl, null);
+  for (const invalid of [
+    { reset_url: `${origin}/reset` },
+    { cleanup_url: `${origin}/cleanup` },
+    { reset_url: "ftp://lens.test/reset", cleanup_url: `${origin}/cleanup` },
+    { reset_url: "http://user:pass@lens.test/reset", cleanup_url: `${origin}/cleanup` },
+    { reset_url: `${origin}/reset`, cleanup_url: "https://outside.test/cleanup" },
+  ]) {
+    assert.throws(() => normalizeHostedPolicy({ ...base, ...invalid }), {
+      message: /重置|清理|钩子/,
+    });
   }
 });
 
@@ -377,6 +419,46 @@ test("实际连接地址拒绝元数据和非法地址，端口由授权来源�
     networkAllowed(defaultPolicy({ allowedOrigins: ["https://lens.test:8443"] }), "https://lens.test:8443/x"),
     true,
   );
+});
+
+test("托管动作接受填写、按键、扩展定位和重复控件序号", () => {
+  const filled = validateHostedAction({ type: "fill", target: { testid: "form-title" }, value: "张三" });
+  assert.deepEqual(filled, {
+    ok: true,
+    action: { type: "fill", target: { testid: "form-title" }, value: "张三" },
+  });
+  for (const target of [
+    { role: "textbox", name: "标题" },
+    { label: "标题" },
+    { placeholder: "请输入标题" },
+    { testid: "form-title", nth: 0 },
+  ]) {
+    const checked = validateHostedAction({ type: "fill", target, value: "值" });
+    assert.equal(checked.ok, true, JSON.stringify(target));
+    assert.deepEqual(checked.action.target, target);
+  }
+  assert.deepEqual(validateHostedAction({ type: "press", key: "Enter" }), {
+    ok: true,
+    action: { type: "press", key: "Enter" },
+  });
+  for (const key of ["Tab", "Control+A", "Shift+Tab", "Control+Shift+Enter"]) {
+    assert.equal(validateHostedAction({ type: "press", key }).ok, true, key);
+  }
+  for (const bad of [
+    { type: "fill", target: { testid: "form-title" } },
+    { type: "fill", target: { testid: "form-title" }, value: "x".repeat(1001) },
+    { type: "fill", target: { role: "div", name: "标题" }, value: "x" },
+    { type: "fill", target: { label: "" }, value: "x" },
+    { type: "fill", target: { testid: "form-title", nth: -1 }, value: "x" },
+    { type: "fill", target: { testid: "form-title", nth: 1.5 }, value: "x" },
+    { type: "fill", target: { testid: "form-title" }, value: "x", extra: true },
+    { type: "press", key: "" },
+    { type: "press", key: "Enter and then Tab" },
+    { type: "press", key: "x".repeat(40) },
+    { type: "press", key: "Enter", target: { testid: "form-title" } },
+  ]) {
+    assert.equal(validateHostedAction(bad).ok, false, JSON.stringify(bad));
+  }
 });
 
 test("托管登录身份核验接受省略或为空的独立工作空间字段", () => {
@@ -413,4 +495,58 @@ test("托管登录身份核验接受省略或为空的独立工作空间字段",
       }),
     /workspace_selector/,
   );
+});
+
+test("托管动作接受选择、勾选、悬停与等待，并拒绝不合规参数", () => {
+  assert.deepEqual(
+    validateHostedAction({ type: "select", target: { testid: "city" }, value: "sh" }),
+    { ok: true, action: { type: "select", target: { testid: "city" }, value: "sh" } },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "select", target: { label: "城市" }, label: "上海" }),
+    { ok: true, action: { type: "select", target: { label: "城市" }, label: "上海" } },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "check", target: { role: "checkbox", name: "同意" }, checked: true }),
+    {
+      ok: true,
+      action: { type: "check", target: { role: "checkbox", name: "同意" }, checked: true },
+    },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "hover", target: { role: "menuitem", name: "更多" } }),
+    { ok: true, action: { type: "hover", target: { role: "menuitem", name: "更多" } } },
+  );
+  assert.deepEqual(
+    validateHostedAction({ type: "wait", target: { testid: "async-region" } }),
+    { ok: true, action: { type: "wait", target: { testid: "async-region" } } },
+  );
+  assert.deepEqual(validateHostedAction({ type: "wait", path: "/async" }), {
+    ok: true,
+    action: { type: "wait", path: "/async" },
+  });
+  for (const bad of [
+    { type: "select", target: { testid: "city" } },
+    { type: "select", target: { testid: "city" }, value: "" },
+    { type: "select", target: { testid: "city" }, label: "  " },
+    { type: "select", target: { testid: "city" }, value: "x".repeat(201) },
+    { type: "select", target: { testid: "city" }, value: "sh", label: "上海" },
+    { type: "select", target: { testid: "city" }, value: "sh", extra: true },
+    { type: "select", target: { testid: "city" }, value: "a\u0000b" },
+    { type: "select", value: "sh" },
+    { type: "check", target: { testid: "agree" } },
+    { type: "check", target: { testid: "agree" }, checked: "true" },
+    { type: "check", target: { testid: "agree" }, checked: true, extra: true },
+    { type: "hover", target: { testid: "menu" }, extra: true },
+    { type: "hover" },
+    { type: "wait" },
+    { type: "wait", target: { testid: "region" }, path: "/async" },
+    { type: "wait", path: "async" },
+    { type: "wait", path: "//evil.test/" },
+    { type: "wait", path: "/ok\\secret" },
+    { type: "wait", path: "/" + "a".repeat(2048) },
+    { type: "wait", target: { testid: "region" }, extra: true },
+  ]) {
+    assert.equal(validateHostedAction(bad).ok, false, JSON.stringify(bad));
+  }
 });

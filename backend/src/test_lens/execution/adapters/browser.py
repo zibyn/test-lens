@@ -1,4 +1,4 @@
-"""Hosted browser environment: read-only steps through the private executor."""
+"""Hosted browser environment: structured browser steps through the private executor."""
 
 from __future__ import annotations
 
@@ -7,10 +7,13 @@ import contextlib
 import json
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections import deque
 from typing import Any
+
+import httpx
 
 from test_lens.config import settings
 from test_lens.execution.adapters.base import (
@@ -22,8 +25,78 @@ from test_lens.execution.adapters.base import (
 from test_lens.suites.registry import AdapterCapabilities, args_match, registry
 
 ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-BROWSER_OPERATIONS = frozenset({"browser.open@1", "browser.click@1", "browser.read@1"})
+BROWSER_OPERATIONS = frozenset(
+    {
+        "browser.open@1",
+        "browser.click@1",
+        "browser.read@1",
+        "browser.fill@1",
+        "browser.press@1",
+        "browser.select@1",
+        "browser.check@1",
+        "browser.hover@1",
+        "browser.wait@1",
+    }
+)
 _DEFAULT_TIMEOUT_MS = 20_000
+_SITE_HOOK_TIMEOUT_S = 15.0
+
+
+def hook_dataset_id(owner_id: str) -> str:
+    """Stable dataset identifier shared by a reset and its cleanup."""
+    return f"ds-{owner_id}"[:40]
+
+
+def target_hook_urls(policy: Any) -> tuple[str, str] | None:
+    if not isinstance(policy, dict):
+        return None
+    reset_url = policy.get("reset_url")
+    cleanup_url = policy.get("cleanup_url")
+    if isinstance(reset_url, str) and reset_url and isinstance(cleanup_url, str) and cleanup_url:
+        return reset_url, cleanup_url
+    return None
+
+
+async def call_site_hook(kind: str, url: str, dataset_id: str) -> dict[str, Any]:
+    """POST one reset/cleanup hook and return a bounded, credential-free record."""
+    started = time.monotonic()
+    status = 0
+    ok = False
+    failure: str | None = None
+    try:
+        async with httpx.AsyncClient(
+            timeout=_SITE_HOOK_TIMEOUT_S, follow_redirects=False
+        ) as client:
+            response = await client.post(url, json={"dataset_id": dataset_id})
+            status = response.status_code
+            body_ok = True
+            if response.content:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict) and payload.get("ok") is False:
+                    body_ok = False
+            ok = 200 <= status < 300 and body_ok
+            if not ok:
+                suffix = "" if body_ok else " 服务端返回失败"
+                failure = f"HTTP {status}{suffix}"
+    except httpx.TimeoutException:
+        failure = "请求超时"
+    except httpx.HTTPError:
+        failure = "无法连接钩子地址"
+    duration_ms = round((time.monotonic() - started) * 1000)
+    record: dict[str, Any] = {
+        "ok": ok,
+        "status": status,
+        "duration_ms": duration_ms,
+        "dataset_id": dataset_id,
+    }
+    if not ok:
+        label = "测试数据重置失败" if kind == "reset" else "清理失败"
+        record["code"] = "RESET_FAILED" if kind == "reset" else "CLEANUP_FAILED"
+        record["detail"] = f"{label}: {failure or '未知原因'}"
+    return record
 
 
 class ExecutorClientError(Exception):
@@ -402,6 +475,7 @@ def _result_error_code(uses: str, result: dict[str, Any]) -> str:
         "UNCLASSIFIED_CONTROL_DENIED",
         "SENSITIVE_PAGE",
         "PAGE_NOT_ALLOWED",
+        "WAIT_TIMEOUT",
     }:
         return code
     return "STEP_ERROR"
@@ -550,13 +624,48 @@ class BrowserEnvironment(TrialEnvironment):
             raise StepFailure("INVALID_ARGS")
         if uses == "browser.open@1":
             action: dict[str, Any] = {"type": "open", "path": args["path"]}
-        elif uses in ("browser.click@1", "browser.read@1"):
-            target = (
-                {"testid": args["testid"]}
-                if "testid" in args
-                else {"role": args["role"], "name": args["name"]}
-            )
-            action = {"type": "click" if uses == "browser.click@1" else "read", "target": target}
+        elif uses == "browser.wait@1" and "path" in args:
+            action = {"type": "wait", "path": args["path"]}
+        elif uses in (
+            "browser.click@1",
+            "browser.read@1",
+            "browser.fill@1",
+            "browser.select@1",
+            "browser.check@1",
+            "browser.hover@1",
+            "browser.wait@1",
+        ):
+            if "testid" in args:
+                target: dict[str, Any] = {"testid": args["testid"]}
+            elif "role" in args:
+                target = {"role": args["role"], "name": args["name"]}
+            elif "label" in args:
+                target = {"label": args["label"]}
+            else:
+                target = {"placeholder": args["placeholder"]}
+            if "nth" in args:
+                target["nth"] = args["nth"]
+            action_kind = {
+                "browser.click@1": "click",
+                "browser.read@1": "read",
+                "browser.fill@1": "fill",
+                "browser.select@1": "select",
+                "browser.check@1": "check",
+                "browser.hover@1": "hover",
+                "browser.wait@1": "wait",
+            }[uses]
+            action = {"type": action_kind, "target": target}
+            if action_kind == "fill":
+                action["value"] = args["value"]
+            if action_kind == "select":
+                if "value" in args:
+                    action["value"] = args["value"]
+                else:
+                    action["label"] = args["option_label"]
+            if action_kind == "check":
+                action["checked"] = args["checked"]
+        elif uses == "browser.press@1":
+            action = {"type": "press", "key": args["key"]}
         else:
             raise StepFailure("UNKNOWN_OPERATOR")
         try:
@@ -609,6 +718,54 @@ class BrowserEnvironment(TrialEnvironment):
             return StepOutcome(
                 "OK",
                 {"clicked": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.fill@1":
+            return StepOutcome(
+                "OK",
+                {"filled": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.press@1":
+            return StepOutcome(
+                "OK",
+                {"pressed": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.select@1":
+            return StepOutcome(
+                "OK",
+                {"selected": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.check@1":
+            return StepOutcome(
+                "OK",
+                {"checked": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.hover@1":
+            return StepOutcome(
+                "OK",
+                {"hovered": True},
+                media=media,
+                operations=list(self.operations),
+                login_required=login_required,
+            )
+        if uses == "browser.wait@1":
+            return StepOutcome(
+                "OK",
+                {"waited": True},
                 media=media,
                 operations=list(self.operations),
                 login_required=login_required,

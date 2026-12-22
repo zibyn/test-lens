@@ -2,7 +2,7 @@
   "source": "isolated-site",
   "note": "隔离站点经授权保存的脱敏探索记录；用于 09 发布与复验验收，不替代 06 的真实模型验收。",
   "url": "http://127.0.0.1:9/selftest",
-  "goal": "展开健康检查并核对 PostgreSQL、Redis 和 RustFS 的状态",
+  "goal": "操作检查模式、核对标记与帮助提示，展开健康检查并核对 PostgreSQL、Redis 和 RustFS 的状态",
   "stop_reason": "GOAL_REACHED",
   "steps": [
     {
@@ -23,6 +23,56 @@
       "object": "/selftest",
       "observed_at_ms": 1760000000001,
       "facts": {
+        "action": "select",
+        "path": "/selftest",
+        "target": "检查模式",
+        "locator": {
+          "testid": "health-mode"
+        },
+        "value": "strict"
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 3,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000002,
+      "facts": {
+        "action": "check",
+        "path": "/selftest",
+        "target": "已核对",
+        "locator": {
+          "testid": "health-ack"
+        },
+        "checked": true
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 4,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000003,
+      "facts": {
+        "action": "hover",
+        "path": "/selftest",
+        "target": "帮助提示",
+        "locator": {
+          "testid": "health-hover"
+        }
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 5,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000004,
+      "facts": {
         "action": "click",
         "path": "/selftest",
         "target": "展开",
@@ -36,9 +86,25 @@
     },
     {
       "source": "ui",
-      "step": 3,
+      "step": 6,
       "object": "/selftest",
-      "observed_at_ms": 1760000000002,
+      "observed_at_ms": 1760000000005,
+      "facts": {
+        "action": "wait",
+        "path": "/selftest",
+        "target": "健康检查结果",
+        "locator": {
+          "testid": "health-checks"
+        }
+      },
+      "attachment_ref": null,
+      "missing_reason": null
+    },
+    {
+      "source": "ui",
+      "step": 7,
+      "object": "/selftest",
+      "observed_at_ms": 1760000000006,
       "facts": {
         "action": "read",
         "path": "/selftest",
@@ -53,9 +119,9 @@
     },
     {
       "source": "ui",
-      "step": 4,
+      "step": 8,
       "object": "/selftest",
-      "observed_at_ms": 1760000000003,
+      "observed_at_ms": 1760000000007,
       "facts": {
         "action": "read",
         "path": "/selftest",
@@ -70,9 +136,9 @@
     },
     {
       "source": "ui",
-      "step": 5,
+      "step": 9,
       "object": "/selftest",
-      "observed_at_ms": 1760000000004,
+      "observed_at_ms": 1760000000008,
       "facts": {
         "action": "read",
         "path": "/selftest",
@@ -87,13 +153,13 @@
     },
     {
       "source": "agent",
-      "step": 6,
+      "step": 10,
       "object": "/selftest",
-      "observed_at_ms": 1760000000005,
+      "observed_at_ms": 1760000000009,
       "facts": {
         "action": "finish",
         "goal_reached": true,
-        "goal_basis": "展开后三项状态均显示正常"
+        "goal_basis": "控件已操作，展开后三项状态均显示正常"
       },
       "attachment_ref": null,
       "missing_reason": null
