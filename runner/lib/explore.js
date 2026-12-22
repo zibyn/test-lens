@@ -215,7 +215,8 @@ export async function runExploration(request, options = {}) {
     return entry;
   };
 
-  const LOGIN_MESSAGE = "疑似登录或敏感页面，暂不支持自动处理（待后续登录接管功能开放）";
+  const LOGIN_MESSAGE =
+    "疑似登录或敏感页面，已停止自动探索；站点配置了登录时需在工作台手动登录接管后继续，敏感页面不自动采集";
 
   const captureShot = async (page, ref) => {
     try {
