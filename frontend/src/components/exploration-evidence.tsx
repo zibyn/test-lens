@@ -660,9 +660,10 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
                       </TableCell>
                       <TableCell className="whitespace-normal text-xs">
                         <div>{evidenceAction(step)}</div>
-                        {step.facts?.action === 'read' &&
+                        {step.facts?.ok !== false &&
+                          step.facts?.action === 'read' &&
                           typeof step.facts?.text === 'string' &&
-                          step.facts.text && (
+                          step.facts.text.trim() && (
                             <div className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
                               读取值：{step.facts.text}
                             </div>

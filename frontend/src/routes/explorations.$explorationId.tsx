@@ -93,9 +93,25 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
       setPendingDecision(body.decision)
       setReviewError(null)
     },
-    onSuccess: async (_review, { body }) => {
+    onSuccess: async (review, { body }) => {
       pendingReviewRef.current = null
       setReason((current) => (current.trim() === body.reason ? '' : current))
+      queryClient.setQueryData<Exploration>(['explorations', explorationId], (current) => {
+        if (!current) return current
+        const existing = current.reviews ?? []
+        const reviews = existing.some((item) => item.id === review.id)
+          ? existing
+          : [...existing, review]
+        return {
+          ...current,
+          reviews,
+          report: {
+            ...current.report,
+            review_status: review.decision,
+            latest_review_id: review.id,
+          },
+        }
+      })
       setDraftVisible(body.decision === 'CONFIRMED')
       const parentRequestId =
         queryClient.getQueryData<Exploration>(['explorations', explorationId])

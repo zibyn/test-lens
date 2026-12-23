@@ -1083,6 +1083,40 @@ test('探索复核与草稿', async (t) => {
     await page.locator('#task-draft').getByText('补充人工操作对应的步骤').waitFor()
   })
 
+  await t.test('失败的读取步骤不显示为读取值，成功读取仍显示脱敏值', async () => {
+    const now = Date.now()
+    const record = await seedExploration({
+      url: root,
+      goal: '核对失败读取不冒充读值',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: now,
+          facts: { action: 'read', target: 'Redis', text: '正常' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'ui',
+          step: 2,
+          object: '/selftest',
+          observed_at_ms: now + 1,
+          facts: { action: 'read', ok: false, code: 'TARGET_NOT_FOUND', text: '未完成的读取' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    await page.goto(root + 'explorations/' + record)
+    await page.getByText('观察记录', { exact: true }).waitFor()
+    await page.getByText('读取值：正常', { exact: true }).waitFor()
+    assert.equal(await page.getByText('读取值：未完成的读取', { exact: true }).count(), 0)
+  })
+
   await t.test('历史结果可复核，当前决定与旧记录分开且无请求时不出现重做链接', async () => {
     const history = await loadHistorySamples({
       databaseUrl: platform.databaseUrl,

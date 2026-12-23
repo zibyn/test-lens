@@ -123,6 +123,92 @@ test('探索复核确认资格与保留操作', async (t) => {
     assert.equal((await api.request('GET', '/api/v1/suites')).data.total, 0)
   })
 
+  await t.test('从已确认切到要求补证时立即移除旧确认入口，刷新失败也不残留', async () => {
+    const seeded = await seedExploration({
+      url: root,
+      goal: '核对切换补证后的旧入口',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: Date.now(),
+          facts: { action: 'read', target: 'Redis', text: '正常' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+      reviews: [{ decision: 'CONFIRMED', reason: '先前确认' }],
+    })
+    const seededId = seeded.exploration_id
+    await page.goto(root + 'explorations/' + seededId)
+    await page.getByLabel('测试集 ID').waitFor()
+
+    let notifyDetailRequested
+    const detailRequested = new Promise((resolve) => {
+      notifyDetailRequested = resolve
+    })
+    let releaseDetail
+    const detailGate = new Promise((resolve) => {
+      releaseDetail = resolve
+    })
+    let holdDetails = true
+    const pendingHolds = []
+    const holdDetail = (route) => {
+      if (route.request().method() !== 'GET' || !holdDetails) {
+        return route.continue()
+      }
+      notifyDetailRequested()
+      const held = (async () => {
+        await detailGate
+        try {
+          await route.abort('failed')
+        } catch {
+          // The page or route may already be torn down after a failed assertion.
+        }
+      })()
+      pendingHolds.push(held)
+      return held
+    }
+    await page.route(`**/api/v1/explorations/${seededId}`, holdDetail)
+    try {
+      await page.locator('#review-reason').fill('请补充截图')
+      await button('要求补证').click()
+      await detailRequested
+      await page.waitForFunction(
+        () => document.querySelector('#review-reason')?.value === '',
+      )
+      assert.equal(await page.getByText('任务草稿已折叠', { exact: true }).count(), 0)
+      assert.equal(await button('继续编辑草稿').count(), 0)
+      assert.equal(
+        await page
+          .locator('span[data-review-status]')
+          .filter({ hasText: '当前：已确认' })
+          .count(),
+        0,
+      )
+      await page
+        .locator('span[data-review-status="NEEDS_EVIDENCE"]')
+        .filter({ hasText: '当前：需补证' })
+        .waitFor()
+      releaseDetail()
+      await page.getByText(/加载失败/).waitFor()
+      assert.equal(await page.getByText('任务草稿已折叠', { exact: true }).count(), 0)
+      assert.equal(await button('继续编辑草稿').count(), 0)
+      assert.deepEqual(
+        (await api.getExploration(seededId)).reviews.map((item) => item.decision),
+        ['CONFIRMED', 'NEEDS_EVIDENCE'],
+      )
+    } finally {
+      holdDetails = false
+      releaseDetail()
+      await Promise.allSettled(pendingHolds)
+      await page.unroute(`**/api/v1/explorations/${seededId}`, holdDetail)
+    }
+  })
+
   await t.test('旧响应缺字段仍可提交；遭拒时保留输入且不打开新草稿', async () => {
     const race = await seedExploration({
       url: root,
