@@ -12,6 +12,7 @@ from conftest import (
     fixture,
     save_suite,
 )
+from history_samples import seed_history_sample
 from httpx import AsyncClient
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -575,17 +576,13 @@ async def test_exploration_missing_evidence_count(
         }
         for reason in reasons
     ]
-    response = await client.post(
-        "/api/v1/explorations",
-        json={
-            "url": "http://localhost/suites",
-            "goal": "确认版本定义",
-            "stop_reason": "goal_not_reached",
-            "missing_evidence": notes,
-            "steps": steps,
-        },
+    await seed_history_sample(
+        url="http://localhost/suites",
+        goal="确认版本定义",
+        stop_reason="goal_not_reached",
+        missing_evidence=notes,
+        steps=steps,
     )
-    assert response.status_code == 201, response.text
     listed = (await client.get("/api/v1/explorations")).json()
     assert listed["items"][0]["missing_evidence_count"] == expected
 
@@ -1994,13 +1991,14 @@ async def test_discovery_review_to_version(client: AsyncClient) -> None:
         ],
         "missing_evidence": ["移动端截图"],
     }
-    created = await client.post(
-        "/api/v1/explorations",
-        json=exploration_body,
-        headers={"Idempotency-Key": "discovery-exp-001"},
+    seeded = await seed_history_sample(
+        url=exploration_body["url"],
+        goal=exploration_body["goal"],
+        stop_reason=exploration_body["stop_reason"],
+        steps=exploration_body["steps"],
+        missing_evidence=exploration_body["missing_evidence"],
     )
-    assert created.status_code == 201, created.text
-    exploration = created.json()
+    exploration = (await client.get(f"/api/v1/explorations/{seeded['exploration_id']}")).json()
 
     rejected = await client.post(
         f"/api/v1/explorations/{exploration['id']}/reviews",

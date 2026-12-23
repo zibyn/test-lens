@@ -40,7 +40,7 @@ async function createUser(databaseUrl, redisUrl, username, userId, passwordFile)
   )
 }
 
-test('两个账号看到各自的站点，退出后不保留上个账号数据，旧链接被拒绝', async (t) => {
+test('两个账号共享站点配置，退出后不保留上个账号数据，旧链接需重新登录', async (t) => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'test-lens-access-'))
   t.after(() => rm(tempDir, { recursive: true, force: true }))
   const alicePassword = await writePassword(tempDir, 'alice', 'alice-password-1')
@@ -49,7 +49,6 @@ test('两个账号看到各自的站点，退出后不保留上个账号数据�
     {
       id: 'site-a',
       name: '站点甲',
-      allowed_users: ['usr_alice'],
       entry_url: 'https://site-a.example/app/',
       allowed_origins: ['https://site-a.example'],
       dependency_origins: ['https://static.site-a.example'],
@@ -58,7 +57,6 @@ test('两个账号看到各自的站点，退出后不保留上个账号数据�
     {
       id: 'site-b',
       name: '站点乙',
-      allowed_users: ['usr_bob'],
       entry_url: 'https://site-b.example/',
       allowed_origins: ['https://site-b.example'],
       login_mode: 'manual',
@@ -70,6 +68,12 @@ test('两个账号看到各自的站点，退出后不保留上个账号数据�
     env: {
       ...process.env,
       BROWSER_TARGETS: JSON.stringify(targets),
+      HOSTED_BROWSER_ENABLED: 'false',
+      EXPLORATION_MODEL_BASE_URL: '',
+      EXPLORATION_MODEL_NAME: '',
+      EXPLORATION_MODEL_API_KEY: '',
+      TEST_LENS_MODEL_COMMAND: '',
+      TEST_LENS_WORKER_LOOP: '',
       SESSION_COOKIE_SECURE: 'false',
     },
     prepare: async ({ databaseUrl, redisUrl }) => {
@@ -107,8 +111,9 @@ test('两个账号看到各自的站点，退出后不保留上个账号数据�
   await login('alice', 'alice-password-1')
   await page.goto(`${root}targets`)
   await page.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
-  assert.equal(await page.getByText('站点乙').count(), 0)
+  await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
   assert.equal(await page.getByText('免登录', { exact: true }).count(), 1)
+  assert.equal(await page.getByText('手动登录', { exact: true }).count(), 1)
 
   await page.goto(`${root}explorations/new?target=site-a`)
   await page.getByLabel('授权站点').waitFor()
@@ -126,6 +131,10 @@ test('两个账号看到各自的站点，退出后不保留上个账号数据�
   await page.waitForURL((url) => url.searchParams.get('request') === saved.id)
   await page.getByText('确认站点甲入口', { exact: true }).first().waitFor()
 
+  const sessionCookie = (await page.context().cookies(root)).find(
+    (cookie) => cookie.name === 'test_lens_session',
+  )
+  assert.ok(sessionCookie, '登录后应存在会话 Cookie')
   await page.getByRole('button', { name: '退出登录', exact: true }).click()
   await page.waitForURL((url) => url.pathname === '/login')
   await page.getByLabel('用户名').waitFor()
@@ -134,16 +143,19 @@ test('两个账号看到各自的站点，退出后不保留上个账号数据�
     await page.evaluate(() => window.sessionStorage.length + window.localStorage.length),
     0,
   )
+  const revoked = await fetch(`${platform.baseUrl}/api/v1/session`, {
+    headers: { Cookie: `${sessionCookie.name}=${sessionCookie.value}` },
+  })
+  assert.equal(revoked.status, 401, '退出登录后旧会话应失效')
 
-  // 重新打开旧链接时需要重新登录；切换用户后旧账号请求被拒绝。
+  // 重新打开旧链接时需要重新登录；共享站点和请求对另一账号仍可读。
   await page.goto(`${root}explorations/new?request=${saved.id}`)
   await page.waitForURL((url) => url.pathname === '/login')
   await login('bob', 'bob-password-1')
   await page.goto(`${root}explorations/new?request=${saved.id}`)
-  await page.getByText(/加载探索请求失败/).waitFor()
-  assert.equal(await page.getByText('确认站点甲入口').count(), 0)
+  await page.getByText('确认站点甲入口', { exact: true }).first().waitFor()
+  assert.equal(await page.getByText(/加载探索请求失败/).count(), 0)
   await page.goto(`${root}targets`)
+  await page.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
   await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
-  assert.equal(await page.getByText('站点甲').count(), 0)
-  assert.equal(await page.getByText('手动登录', { exact: true }).count(), 1)
 })

@@ -26,7 +26,6 @@ const SYSTEM_ID = "test-lens";
 const BUILD_ID = "bld_login_v1";
 const SUITE_ID = "login-check";
 const USER_ID = "usr_verify";
-const OTHER_ID = "usr_other";
 const USERNAME = "verify";
 const PASSWORD = "verify-password-1";
 const OTHER_USERNAME = "other";
@@ -338,7 +337,6 @@ async function main() {
       {
         id: "login-site",
         name: "隔离登录站",
-        allowed_users: [USER_ID, OTHER_ID],
         entry_url: `${site.origin}/login`,
         allowed_origins: [site.origin],
         dependency_origins: [],
@@ -370,6 +368,10 @@ async function main() {
         BROWSER_EXECUTOR_TOKEN: token,
         BROWSER_TARGETS: JSON.stringify(targets),
         HOSTED_BROWSER_ENABLED: "true",
+        EXPLORATION_MODEL_BASE_URL: "",
+        EXPLORATION_MODEL_NAME: "",
+        EXPLORATION_MODEL_API_KEY: "",
+        TEST_LENS_WORKER_LOOP: "",
         SESSION_COOKIE_SECURE: "false",
         CORS_ORIGINS: frontendUrl,
         TEST_LENS_MODEL_COMMAND: "",
@@ -504,11 +506,21 @@ async function main() {
     );
     const stillRunning = await api.getRun(wrongRun);
     assert.equal(stillRunning.state, "RUNNING", "错误身份不得恢复运行");
-    const foreign = await otherApi.request("GET", `/api/v1/runs/${wrongRun}/browser-session`, {
-      expect: [404],
+    const sharedSession = await otherApi.request(
+      "GET",
+      `/api/v1/runs/${wrongRun}/browser-session`,
+      { expect: [200] },
+    );
+    assert.equal(sharedSession.data.session_id, wrongRef.session_id);
+    const sharedRun = await otherApi.request("GET", `/api/v1/runs/${wrongRun}`, {
+      expect: [200],
     });
-    assert.equal(foreign.status, 404);
-    await otherApi.request("GET", `/api/v1/runs/${wrongRun}`, { expect: [200, 404] });
+    assert.equal(sharedRun.data.state, "RUNNING", "其他登录账号可共享查看运行");
+    await otherApi.request("DELETE", "/api/v1/session", { expect: [204] });
+    const revoked = await otherApi.request("GET", `/api/v1/runs/${wrongRun}`, {
+      expect: [401],
+    });
+    assert.equal(revoked.status, 401, "退出登录后的会话应失效");
     const cancelled = await api.request("POST", `/api/v1/runs/${wrongRun}/cancel`, {
       expect: [200],
     });
@@ -517,7 +529,7 @@ async function main() {
     assert.equal(cancelledRun.state, "CANCELLED");
     await waitSlotAvailable(executor, 15_000);
     console.log(
-      `[通过] 错误身份保持暂停并拒绝其他用户，取消后回收会话与浏览器名额（运行 ${shortId(wrongRun)}）`,
+      `[通过] 错误身份保持暂停，共享账号可读且退出后会话失效，取消后回收会话与浏览器名额（运行 ${shortId(wrongRun)}）`,
     );
 
     // 3) 等待登录超时：回收会话与名额，未核验业务为未知。

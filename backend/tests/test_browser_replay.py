@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from conftest import create_build, create_environment, create_system, save_suite
+from history_samples import seed_history_sample
 from httpx import AsyncClient
 
 from test_lens.config import settings
@@ -64,22 +65,15 @@ def _exploration_steps() -> list[dict[str, Any]]:
     ]
 
 
-async def _create_exploration(
-    client: AsyncClient, key: str = "replay-exploration-01"
-) -> dict[str, Any]:
-    res = await client.post(
-        "/api/v1/explorations",
-        json={
-            "url": "http://127.0.0.1:9/selftest",
-            "goal": "展开健康检查并核对 Redis 状态",
-            "stop_reason": "GOAL_REACHED",
-            "steps": _exploration_steps(),
-            "missing_evidence": [],
-        },
-        headers={"Idempotency-Key": key},
+async def _create_exploration() -> dict[str, Any]:
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/selftest",
+        goal="展开健康检查并核对 Redis 状态",
+        stop_reason="GOAL_REACHED",
+        steps=_exploration_steps(),
+        missing_evidence=[],
     )
-    assert res.status_code == 201, res.text
-    return res.json()
+    return {"id": seeded["exploration_id"]}
 
 
 async def _review(
@@ -157,7 +151,7 @@ def _replay_content(**overrides: Any) -> dict[str, Any]:
 
 
 async def test_only_confirmed_steps_publish(client: AsyncClient) -> None:
-    exploration = await _create_exploration(client)
+    exploration = await _create_exploration()
     rejected = await _review(client, exploration["id"], "REJECTED", "replay-reject-01")
     rejected_source = {"exploration_id": exploration["id"], "review_id": rejected["id"]}
     denied = await client.post(
@@ -338,7 +332,7 @@ async def test_only_confirmed_steps_publish(client: AsyncClient) -> None:
 
 
 async def test_replay_requires_confirmed_expected_value(client: AsyncClient) -> None:
-    exploration = await _create_exploration(client, key="replay-expected-exploration-01")
+    exploration = await _create_exploration()
     review = await _review(client, exploration["id"], "CONFIRMED", "replay-expected-confirm-01")
     source = {"exploration_id": exploration["id"], "review_id": review["id"]}
 
@@ -462,7 +456,7 @@ async def test_replay_requires_confirmed_expected_value(client: AsyncClient) -> 
 
 
 async def test_replay_locator_variants(client: AsyncClient) -> None:
-    exploration = await _create_exploration(client, key="replay-variants-exploration-01")
+    exploration = await _create_exploration()
     review = await _review(client, exploration["id"], "CONFIRMED", "replay-variants-confirm-01")
     source = {"exploration_id": exploration["id"], "review_id": review["id"]}
     content = _replay_content(
@@ -534,89 +528,84 @@ async def test_replay_locator_variants(client: AsyncClient) -> None:
 
 
 async def test_replay_fill_press_draft_and_publish(client: AsyncClient) -> None:
-    res = await client.post(
-        "/api/v1/explorations",
-        json={
-            "url": "http://127.0.0.1:9/form",
-            "goal": "填写标题并提交表单",
-            "stop_reason": "GOAL_REACHED",
-            "steps": [
-                {
-                    "source": "ui",
-                    "step": 1,
-                    "object": "/form",
-                    "observed_at_ms": 1760000000000,
-                    "facts": {"action": "open", "path": "/form"},
-                    "attachment_ref": None,
-                    "missing_reason": None,
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/form",
+        goal="填写标题并提交表单",
+        stop_reason="GOAL_REACHED",
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/form",
+                "observed_at_ms": 1760000000000,
+                "facts": {"action": "open", "path": "/form"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 2,
+                "object": "/form",
+                "observed_at_ms": 1760000000001,
+                "facts": {
+                    "action": "fill",
+                    "path": "/form",
+                    "target": "标题",
+                    "locator": {"testid": "form-title"},
+                    "value": "原始标题",
                 },
-                {
-                    "source": "ui",
-                    "step": 2,
-                    "object": "/form",
-                    "observed_at_ms": 1760000000001,
-                    "facts": {
-                        "action": "fill",
-                        "path": "/form",
-                        "target": "标题",
-                        "locator": {"testid": "form-title"},
-                        "value": "原始标题",
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 3,
+                "object": "/form",
+                "observed_at_ms": 1760000000002,
+                "facts": {
+                    "action": "fill",
+                    "path": "/form",
+                    "target": "敏感字段",
+                    "locator": {"label": "敏感字段", "nth": 1},
+                    "value": "[redacted]",
+                    "sensitive": True,
                 },
-                {
-                    "source": "ui",
-                    "step": 3,
-                    "object": "/form",
-                    "observed_at_ms": 1760000000002,
-                    "facts": {
-                        "action": "fill",
-                        "path": "/form",
-                        "target": "敏感字段",
-                        "locator": {"label": "敏感字段", "nth": 1},
-                        "value": "[redacted]",
-                        "sensitive": True,
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 4,
+                "object": "/form",
+                "observed_at_ms": 1760000000003,
+                "facts": {
+                    "action": "press",
+                    "path": "/form",
+                    "target": "Enter",
+                    "key": "Enter",
                 },
-                {
-                    "source": "ui",
-                    "step": 4,
-                    "object": "/form",
-                    "observed_at_ms": 1760000000003,
-                    "facts": {
-                        "action": "press",
-                        "path": "/form",
-                        "target": "Enter",
-                        "key": "Enter",
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 5,
+                "object": "/form",
+                "observed_at_ms": 1760000000004,
+                "facts": {
+                    "action": "read",
+                    "path": "/form",
+                    "target": "标题结果",
+                    "locator": {"testid": "form-title-result"},
+                    "text": "列值",
                 },
-                {
-                    "source": "ui",
-                    "step": 5,
-                    "object": "/form",
-                    "observed_at_ms": 1760000000004,
-                    "facts": {
-                        "action": "read",
-                        "path": "/form",
-                        "target": "标题结果",
-                        "locator": {"testid": "form-title-result"},
-                        "text": "列值",
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
-                },
-            ],
-            "missing_evidence": [],
-        },
-        headers={"Idempotency-Key": "replay-fill-exploration-01"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+        missing_evidence=[],
     )
-    assert res.status_code == 201, res.text
-    exploration = res.json()
+    exploration = {"id": seeded["exploration_id"]}
     review = await _review(client, exploration["id"], "CONFIRMED", "replay-fill-confirm-01")
     source = {"exploration_id": exploration["id"], "review_id": review["id"]}
     reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
@@ -829,131 +818,126 @@ async def test_replay_fill_press_draft_and_publish(client: AsyncClient) -> None:
 
 
 async def test_replay_select_check_hover_wait_draft_and_publish(client: AsyncClient) -> None:
-    res = await client.post(
-        "/api/v1/explorations",
-        json={
-            "url": "http://127.0.0.1:9/controls",
-            "goal": "选择城市、勾选并等待异步区域",
-            "stop_reason": "GOAL_REACHED",
-            "steps": [
-                {
-                    "source": "ui",
-                    "step": 1,
-                    "object": "/controls",
-                    "observed_at_ms": 1760000000000,
-                    "facts": {"action": "open", "path": "/controls"},
-                    "attachment_ref": None,
-                    "missing_reason": None,
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/controls",
+        goal="选择城市、勾选并等待异步区域",
+        stop_reason="GOAL_REACHED",
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/controls",
+                "observed_at_ms": 1760000000000,
+                "facts": {"action": "open", "path": "/controls"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 2,
+                "object": "/controls",
+                "observed_at_ms": 1760000000001,
+                "facts": {
+                    "action": "select",
+                    "path": "/controls",
+                    "target": "城市",
+                    "locator": {"label": "城市"},
+                    "value": "sh",
                 },
-                {
-                    "source": "ui",
-                    "step": 2,
-                    "object": "/controls",
-                    "observed_at_ms": 1760000000001,
-                    "facts": {
-                        "action": "select",
-                        "path": "/controls",
-                        "target": "城市",
-                        "locator": {"label": "城市"},
-                        "value": "sh",
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 3,
+                "object": "/controls",
+                "observed_at_ms": 1760000000002,
+                "facts": {
+                    "action": "select",
+                    "path": "/controls",
+                    "target": "城市选择",
+                    "locator": {"testid": "city-select"},
+                    "label": "北京",
                 },
-                {
-                    "source": "ui",
-                    "step": 3,
-                    "object": "/controls",
-                    "observed_at_ms": 1760000000002,
-                    "facts": {
-                        "action": "select",
-                        "path": "/controls",
-                        "target": "城市选择",
-                        "locator": {"testid": "city-select"},
-                        "label": "北京",
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 4,
+                "object": "/controls",
+                "observed_at_ms": 1760000000003,
+                "facts": {
+                    "action": "check",
+                    "path": "/controls",
+                    "target": "同意条款",
+                    "locator": {"role": "checkbox", "name": "同意条款"},
+                    "checked": True,
                 },
-                {
-                    "source": "ui",
-                    "step": 4,
-                    "object": "/controls",
-                    "observed_at_ms": 1760000000003,
-                    "facts": {
-                        "action": "check",
-                        "path": "/controls",
-                        "target": "同意条款",
-                        "locator": {"role": "checkbox", "name": "同意条款"},
-                        "checked": True,
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 5,
+                "object": "/controls",
+                "observed_at_ms": 1760000000004,
+                "facts": {
+                    "action": "hover",
+                    "path": "/controls",
+                    "target": "悬停菜单",
+                    "locator": {"testid": "hover-target"},
                 },
-                {
-                    "source": "ui",
-                    "step": 5,
-                    "object": "/controls",
-                    "observed_at_ms": 1760000000004,
-                    "facts": {
-                        "action": "hover",
-                        "path": "/controls",
-                        "target": "悬停菜单",
-                        "locator": {"testid": "hover-target"},
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 6,
+                "object": "/controls",
+                "observed_at_ms": 1760000000005,
+                "facts": {
+                    "action": "wait",
+                    "path": "/controls",
+                    "target": "/async",
+                    "wait_path": "/async",
                 },
-                {
-                    "source": "ui",
-                    "step": 6,
-                    "object": "/controls",
-                    "observed_at_ms": 1760000000005,
-                    "facts": {
-                        "action": "wait",
-                        "path": "/controls",
-                        "target": "/async",
-                        "wait_path": "/async",
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 7,
+                "object": "/async",
+                "observed_at_ms": 1760000000006,
+                "facts": {
+                    "action": "wait",
+                    "path": "/async",
+                    "target": "异步区域",
+                    "locator": {"testid": "async-region"},
                 },
-                {
-                    "source": "ui",
-                    "step": 7,
-                    "object": "/async",
-                    "observed_at_ms": 1760000000006,
-                    "facts": {
-                        "action": "wait",
-                        "path": "/async",
-                        "target": "异步区域",
-                        "locator": {"testid": "async-region"},
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 8,
+                "object": "/controls",
+                "observed_at_ms": 1760000000007,
+                "facts": {
+                    "action": "read",
+                    "path": "/controls",
+                    "target": "控件状态",
+                    "locator": {"testid": "control-state"},
+                    "text": "状态文本",
                 },
-                {
-                    "source": "ui",
-                    "step": 8,
-                    "object": "/controls",
-                    "observed_at_ms": 1760000000007,
-                    "facts": {
-                        "action": "read",
-                        "path": "/controls",
-                        "target": "控件状态",
-                        "locator": {"testid": "control-state"},
-                        "text": "状态文本",
-                    },
-                    "attachment_ref": None,
-                    "missing_reason": None,
-                },
-            ],
-            "missing_evidence": [],
-        },
-        headers={"Idempotency-Key": "replay-controls-exploration-01"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+        missing_evidence=[],
     )
-    assert res.status_code == 201, res.text
-    exploration = res.json()
+    exploration = {"id": seeded["exploration_id"]}
     review = await _review(client, exploration["id"], "CONFIRMED", "replay-controls-confirm-01")
     source = {"exploration_id": exploration["id"], "review_id": review["id"]}
     reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
@@ -2425,7 +2409,7 @@ async def test_retest_keeps_original_report(
 
 
 async def test_replay_rejects_unexecutable_steps(client: AsyncClient) -> None:
-    exploration = await _create_exploration(client, key="replay-unsafe-exploration-01")
+    exploration = await _create_exploration()
     review = await _review(client, exploration["id"], "CONFIRMED", "replay-unsafe-confirm-01")
     source = {"exploration_id": exploration["id"], "review_id": review["id"]}
 
@@ -2507,27 +2491,22 @@ async def test_replay_rejects_unexecutable_steps(client: AsyncClient) -> None:
     assert rejected.json()["field"] in ("content.checks", "content.steps")
     assert "文本读取步骤" in rejected.json()["message"]
 
-    empty_exploration_res = await client.post(
-        "/api/v1/explorations",
-        json={
-            "url": "http://127.0.0.1:9/selftest",
-            "goal": "只有说明没有可回放动作",
-            "stop_reason": "GOAL_NOT_REACHED",
-            "steps": [
-                {
-                    "source": "agent",
-                    "step": 1,
-                    "object": "/selftest",
-                    "observed_at_ms": 1760000000000,
-                    "facts": {"action": "finish", "goal_reached": False},
-                }
-            ],
-            "missing_evidence": [],
-        },
-        headers={"Idempotency-Key": "replay-empty-exploration-01"},
+    empty_seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/selftest",
+        goal="只有说明没有可回放动作",
+        stop_reason="GOAL_NOT_REACHED",
+        steps=[
+            {
+                "source": "agent",
+                "step": 1,
+                "object": "/selftest",
+                "observed_at_ms": 1760000000000,
+                "facts": {"action": "finish", "goal_reached": False},
+            }
+        ],
+        missing_evidence=[],
     )
-    assert empty_exploration_res.status_code == 201, empty_exploration_res.text
-    empty_exploration = empty_exploration_res.json()
+    empty_exploration = {"id": empty_seeded["exploration_id"]}
     empty_review = await _review(
         client, empty_exploration["id"], "CONFIRMED", "replay-empty-confirm-01"
     )

@@ -2,14 +2,31 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { launchChromium } from '../../runner/lib/browser.js'
+import { loadHistorySamples } from '../../runner/lib/history-samples.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
 import { serveFrontend } from './serve.mjs'
 
 test('探索请求和复核草稿', async (t) => {
-  const platform = await startIsolatedPlatform({ label: 'exploration_ux' })
+  const platform = await startIsolatedPlatform({
+    label: 'exploration_ux',
+    env: {
+      ...process.env,
+      BROWSER_TARGETS: '[]',
+      HOSTED_BROWSER_ENABLED: 'false',
+      EXPLORATION_MODEL_BASE_URL: '',
+      EXPLORATION_MODEL_NAME: '',
+      EXPLORATION_MODEL_API_KEY: '',
+      TEST_LENS_MODEL_COMMAND: '',
+      TEST_LENS_WORKER_LOOP: '',
+    },
+  })
   t.after(() => platform.stop())
   const api = new PlatformClient(platform.baseUrl)
+  async function seedExploration(spec) {
+    const seeded = await loadHistorySamples({ databaseUrl: platform.databaseUrl, ...spec })
+    return seeded.exploration_id
+  }
   const server = await serveFrontend(platform.baseUrl)
   t.after(() => server.close())
   const root = server.resolvedUrls.local[0]
@@ -203,29 +220,26 @@ test('探索请求和复核草稿', async (t) => {
     assert.equal(reopenedA.file.exploration_request_id, requestA.id)
 
     // 使用已知脱敏记录经公开接口交付：只验证编号关联与列表/页面展示，不证明真实浏览器执行。
-    const recordB = await api.submitExploration(
-      {
-        url: requestB.url,
-        goal: requestB.goal,
-        exploration_request_id: requestB.id,
-        stop_reason: 'GOAL_REACHED',
-        steps: [
-          {
-            source: 'ui',
-            step: 1,
-            object: 'systems',
-            observed_at_ms: Date.now(),
-            facts: { action: 'open', note: '第二个请求的脱敏记录' },
-            attachment_ref: null,
-            missing_reason: null,
-          },
-        ],
-        missing_evidence: [],
-      },
-      'ux-request-delivery-b',
-    )
+    const recordB = await seedExploration({
+      request_id: requestB.id,
+      url: requestB.url,
+      goal: requestB.goal,
+      stop_reason: 'GOAL_REACHED',
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: 'systems',
+          observed_at_ms: Date.now(),
+          facts: { action: 'open', note: '第二个请求的脱敏记录' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+      missing_evidence: [],
+    })
     assert.equal((await getRequest(requestA.id)).result, null)
-    assert.equal((await getRequest(requestB.id)).result.id, recordB.id)
+    assert.equal((await getRequest(requestB.id)).result.id, recordB)
 
     await page.goto(root + 'explorations/new?request=' + requestA.id)
     await page.getByText('已保存，未开始', { exact: true }).waitFor()
@@ -234,48 +248,45 @@ test('探索请求和复核草稿', async (t) => {
     await page.getByText('已收到结果', { exact: true }).first().waitFor()
     assert.equal(
       await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
-      `/explorations/${recordB.id}`,
+      `/explorations/${recordB}`,
     )
     await page.getByText('目标到达', { exact: true }).waitFor()
     await page.getByText('待复核', { exact: true }).waitFor()
     await page.getByText(/保存时间：/).waitFor()
     await page.getByText(/收到结果时间：/).waitFor()
 
-    const recordA = await api.submitExploration(
-      {
-        url: requestA.url,
-        goal: requestA.goal,
-        exploration_request_id: requestA.id,
-        stop_reason: 'GOAL_NOT_REACHED',
-        steps: [
-          {
-            source: 'ui',
-            step: 1,
-            object: 'systems',
-            observed_at_ms: Date.now(),
-            facts: { action: 'open', note: '第一个请求的脱敏记录' },
-            attachment_ref: null,
-            missing_reason: null,
-          },
-        ],
-        missing_evidence: [],
-      },
-      'ux-request-delivery-a',
-    )
-    assert.notEqual(recordA.id, recordB.id)
-    assert.equal((await getRequest(requestB.id)).result.id, recordB.id)
-    assert.equal((await getRequest(requestA.id)).result.id, recordA.id)
+    const recordA = await seedExploration({
+      request_id: requestA.id,
+      url: requestA.url,
+      goal: requestA.goal,
+      stop_reason: 'GOAL_NOT_REACHED',
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: 'systems',
+          observed_at_ms: Date.now(),
+          facts: { action: 'open', note: '第一个请求的脱敏记录' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+      missing_evidence: [],
+    })
+    assert.notEqual(recordA, recordB)
+    assert.equal((await getRequest(requestB.id)).result.id, recordB)
+    assert.equal((await getRequest(requestA.id)).result.id, recordA)
     await page.reload()
     await page.getByText('已收到结果', { exact: true }).first().waitFor()
     assert.equal(
       await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
-      `/explorations/${recordB.id}`,
+      `/explorations/${recordB}`,
     )
     await page.goto(root + 'explorations/new?request=' + requestA.id)
     await page.getByText('已收到结果', { exact: true }).first().waitFor()
     assert.equal(
       await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
-      `/explorations/${recordA.id}`,
+      `/explorations/${recordA}`,
     )
   })
 
@@ -305,15 +316,15 @@ test('探索请求和复核草稿', async (t) => {
     assert.ok(page.url().includes('request='))
   })
 
-  const record = await api.submitExploration({
+  const record = await seedExploration({
     url: root, goal: '核对标题', stop_reason: 'GOAL_REACHED',
     missing_evidence: ['操作录像', '操作录像', '回执'],
     steps: [{
       source: 'ui', step: 1, object: 'page', observed_at_ms: Date.now(),
       facts: { title: '见微' }, missing_reason: '未采集截图',
     }],
-  }, 'ux-explore')
-  const detail = root + 'explorations/' + record.id
+  })
+  const detail = root + 'explorations/' + record
   await page.goto(detail)
   await page.locator('#review-reason').fill('已核对标题')
   await button('确认并生成草稿').click()
@@ -406,30 +417,27 @@ test('探索请求和复核草稿', async (t) => {
   })
 
   await t.test('版本冲突保留输入，显式重新核对基准后发布', async () => {
-    const conflictRecord = await api.submitExploration(
-      {
-        url: root,
-        goal: '冲突恢复核对',
-        stop_reason: 'GOAL_REACHED',
-        missing_evidence: [],
-        steps: [
-          {
-            source: 'ui',
-            step: 1,
-            object: 'page',
-            observed_at_ms: Date.now(),
-            facts: { title: '见微' },
-            missing_reason: null,
-          },
-        ],
-      },
-      'ux-explore-conflict',
-    )
+    const conflictRecord = await seedExploration({
+      url: root,
+      goal: '冲突恢复核对',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: 'page',
+          observed_at_ms: Date.now(),
+          facts: { title: '见微' },
+          missing_reason: null,
+        },
+      ],
+    })
     const listDrafts = async () =>
       (
         await api.request(
           'GET',
-          `/api/v1/suite-drafts?kind=discovery&source_exploration_id=${conflictRecord.id}&limit=100`,
+          `/api/v1/suite-drafts?kind=discovery&source_exploration_id=${conflictRecord}&limit=100`,
         )
       ).data.items
     const waitForDraft = async (predicate) => {
@@ -443,7 +451,7 @@ test('探索请求和复核草稿', async (t) => {
       throw new Error('草稿未按预期保存')
     }
 
-    await page.goto(root + 'explorations/' + conflictRecord.id)
+    await page.goto(root + 'explorations/' + conflictRecord)
     await page.locator('#review-reason').fill('核对冲突恢复')
     await button('确认并生成草稿').click()
     await suiteId.waitFor()
@@ -518,8 +526,7 @@ test('探索请求和复核草稿', async (t) => {
   })
 
   await t.test('填写与按键步骤可在复核草稿中映射输入列并发布', async () => {
-    const fillRecord = await api.submitExploration(
-      {
+    const fillRecord = await seedExploration({
         url: root,
         goal: '填写标题并提交表单',
         stop_reason: 'GOAL_REACHED',
@@ -570,10 +577,8 @@ test('探索请求和复核草稿', async (t) => {
             missing_reason: null,
           },
         ],
-      },
-      'ux-explore-fill',
-    )
-    await page.goto(root + 'explorations/' + fillRecord.id)
+    })
+    await page.goto(root + 'explorations/' + fillRecord)
     await page.locator('#review-reason').fill('已核对填写与提交')
     await button('确认并生成草稿').click()
     await suiteId.waitFor()
@@ -606,8 +611,7 @@ test('探索请求和复核草稿', async (t) => {
   })
 
   await t.test('选择、勾选、悬停与等待步骤可在复核草稿中编辑并映射输入列后发布', async () => {
-    const controlsRecord = await api.submitExploration(
-      {
+    const controlsRecord = await seedExploration({
         url: root,
         goal: '选择城市、勾选、悬停并等待异步区域',
         stop_reason: 'GOAL_REACHED',
@@ -717,10 +721,8 @@ test('探索请求和复核草稿', async (t) => {
             missing_reason: null,
           },
         ],
-      },
-      'ux-explore-controls',
-    )
-    await page.goto(root + 'explorations/' + controlsRecord.id)
+    })
+    await page.goto(root + 'explorations/' + controlsRecord)
     await page.locator('#review-reason').fill('已核对选择、勾选、悬停与等待')
     await button('确认并生成草稿').click()
     await suiteId.waitFor()
@@ -808,8 +810,7 @@ test('探索请求和复核草稿', async (t) => {
   })
 
   await t.test('探索详情显示重置与清理记录及失败原因', async () => {
-    const hookRecord = await api.submitExploration(
-      {
+    const hookRecord = await seedExploration({
         url: root,
         goal: '展示托管数据钩子结果',
         stop_reason: 'EXECUTION_ERROR',
@@ -849,10 +850,8 @@ test('探索请求和复核草稿', async (t) => {
             missing_reason: null,
           },
         ],
-      },
-      'ux-explore-hooks',
-    )
-    await page.goto(root + 'explorations/' + hookRecord.id)
+    })
+    await page.goto(root + 'explorations/' + hookRecord)
     await page.getByText('测试数据重置失败: HTTP 500').first().waitFor()
     await page.getByText('清理测试数据成功').waitFor()
     assert.ok((await page.getByText('数据集 ds-ux-hooks-1').count()) > 0)

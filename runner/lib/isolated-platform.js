@@ -178,6 +178,20 @@ export async function startIsolatedPlatform({
   prepare = null,
   isolatedTestMode = true,
 } = {}) {
+  // Isolated test mode must not inherit local site, model or worker settings.
+  const isolatedEnv =
+    isolatedTestMode
+      ? {
+          ...env,
+          BROWSER_TARGETS: "[]",
+          HOSTED_BROWSER_ENABLED: "false",
+          EXPLORATION_MODEL_BASE_URL: "",
+          EXPLORATION_MODEL_NAME: "",
+          EXPLORATION_MODEL_API_KEY: "",
+          TEST_LENS_MODEL_COMMAND: "",
+          TEST_LENS_WORKER_LOOP: "",
+        }
+      : env;
   const python = path.join(BACKEND_DIR, ".venv", "bin", "python");
   const alembic = path.join(BACKEND_DIR, ".venv", "bin", "alembic");
   if (!existsSync(python) || !existsSync(alembic)) {
@@ -196,7 +210,7 @@ export async function startIsolatedPlatform({
   const baseQuery = await runCommand(
     python,
     ["-c", "from test_lens.config import settings; print(settings.database_url)"],
-    { cwd: BACKEND_DIR, env, timeoutMs: 15_000 },
+    { cwd: BACKEND_DIR, env: isolatedEnv, timeoutMs: 15_000 },
   );
   const baseDbUrl = baseQuery.stdout.trim().split("\n").pop();
   if (!baseDbUrl) {
@@ -209,7 +223,7 @@ export async function startIsolatedPlatform({
   if (!/^[a-z0-9_]+$/.test(dbName)) throw new Error("临时数据库名无效");
   const tempUrl = baseDbUrl.replace(/\/[^/?]+(?=\?|$)/, `/${dbName}`);
   const redisUrl = env.TEST_LENS_ISOLATED_REDIS_URL || "redis://localhost:6379/14";
-  const commonEnv = { ...env, VERIFY_BASE_DB_URL: baseDbUrl, VERIFY_TEMP_DB: dbName };
+  const commonEnv = { ...isolatedEnv, VERIFY_BASE_DB_URL: baseDbUrl, VERIFY_TEMP_DB: dbName };
 
   await dbCommand(python, DDL_SCRIPT, { ...commonEnv, VERIFY_DB_ACTION: "create" });
   let child = null;
@@ -219,7 +233,7 @@ export async function startIsolatedPlatform({
   try {
     await runCommand(alembic, ["upgrade", "head"], {
       cwd: BACKEND_DIR,
-      env: { ...env, DATABASE_URL: tempUrl, REDIS_URL: redisUrl },
+      env: { ...isolatedEnv, DATABASE_URL: tempUrl, REDIS_URL: redisUrl },
       timeoutMs: 60_000,
     });
     if (prepare) {
@@ -233,7 +247,7 @@ export async function startIsolatedPlatform({
       {
         cwd: BACKEND_DIR,
         env: {
-          ...env,
+          ...isolatedEnv,
           DATABASE_URL: tempUrl,
           REDIS_URL: redisUrl,
           LOG_LEVEL: "WARNING",
@@ -267,7 +281,7 @@ export async function startIsolatedPlatform({
       throw new Error(`${error.message}${childLog ? `: ${sanitizeError(childLog.slice(-400))}` : ""}`);
     }
     const workerEnv = {
-      ...env,
+      ...isolatedEnv,
       DATABASE_URL: tempUrl,
       REDIS_URL: redisUrl,
       TEST_LENS_WORKER_LOOP: "1",

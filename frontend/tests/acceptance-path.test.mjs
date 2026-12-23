@@ -58,7 +58,7 @@ async function waitUntil(check, message, timeoutMs = 30_000) {
   throw new Error(`${message}${lastError ? `: ${lastError.message}` : ''}`)
 }
 
-test('普通用户从登录到复验的网页路径，保留旧报告并拒绝另一账号访问', async (t) => {
+test('普通用户从登录到复验的网页路径，保留旧报告并共享访问且退出撤销会话', async (t) => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'test-lens-acceptance-'))
   t.after(() => rm(tempDir, { recursive: true, force: true }))
   const alicePassword = await writePassword(tempDir, 'alice', 'alice-password-1')
@@ -67,7 +67,6 @@ test('普通用户从登录到复验的网页路径，保留旧报告并拒绝�
     {
       id: 'site-a',
       name: '站点甲',
-      allowed_users: ['usr_alice'],
       entry_url: 'https://site-a.example/app/',
       allowed_origins: ['https://site-a.example'],
       login_mode: 'none',
@@ -75,7 +74,6 @@ test('普通用户从登录到复验的网页路径，保留旧报告并拒绝�
     {
       id: 'site-b',
       name: '站点乙',
-      allowed_users: ['usr_bob'],
       entry_url: 'https://site-b.example/',
       allowed_origins: ['https://site-b.example'],
       login_mode: 'manual',
@@ -88,6 +86,12 @@ test('普通用户从登录到复验的网页路径，保留旧报告并拒绝�
     env: {
       ...process.env,
       BROWSER_TARGETS: JSON.stringify(targets),
+      HOSTED_BROWSER_ENABLED: 'false',
+      EXPLORATION_MODEL_BASE_URL: '',
+      EXPLORATION_MODEL_NAME: '',
+      EXPLORATION_MODEL_API_KEY: '',
+      TEST_LENS_MODEL_COMMAND: '',
+      TEST_LENS_WORKER_LOOP: '',
       SESSION_COOKIE_SECURE: 'false',
     },
     prepare: async ({ databaseUrl, redisUrl }) => {
@@ -169,14 +173,14 @@ test('普通用户从登录到复验的网页路径，保留旧报告并拒绝�
   page.setDefaultTimeout(20_000)
   page.setDefaultNavigationTimeout(20_000)
 
-  // 匿名访问受保护页面先进入登录入口；登录后只看到本人获准站点。
+  // 匿名访问受保护页面先进入登录入口；登录后看到共享站点。
   await page.goto(`${root}runs`, { waitUntil: 'domcontentloaded' })
   await page.waitForURL((url) => url.pathname === '/login')
   await loginPage(page, 'alice', 'alice-password-1')
   await page.goto(`${root}targets`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
-  assert.equal(await page.getByText('站点乙').count(), 0)
-  console.log('[通过] 普通浏览器登录后按账号显示获准站点')
+  await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
+  console.log('[通过] 普通浏览器登录后显示共享站点')
 
   // 模型未配置时仍可从网页发布并运行已发布的无模型回归。
   await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`, {
@@ -256,21 +260,33 @@ test('普通用户从登录到复验的网页路径，保留旧报告并拒绝�
   assert.equal(await api.getReport(originRunId, 'analysis'), originReportBefore)
   console.log('[通过] 关闭工作台重新登录后仍可查看运行、问题与复验记录')
 
-  // 用户乙无法从列表、复制链接直接访问甲的运行或报告。
+  // 用户乙共享站点与运行；退出后旧会话失效，无效会话被拒绝。
   const bobContext = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   t.after(() => bobContext.close())
   const bobPage = await bobContext.newPage()
   bobPage.setDefaultTimeout(20_000)
   await loginPage(bobPage, 'bob', 'bob-password-1')
   await bobPage.goto(`${root}targets`, { waitUntil: 'domcontentloaded' })
+  await bobPage.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
   await bobPage.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
-  assert.equal(await bobPage.getByText('站点甲').count(), 0)
   await bobPage.goto(`${root}runs/${originRunId}`, { waitUntil: 'domcontentloaded' })
-  await bobPage.getByText(/加载失败/).waitFor()
-  assert.equal(await bobPage.getByText('提交号过短导致失败').count(), 0)
-  assert.equal(await bobPage.getByText('本次结果摘要', { exact: true }).count(), 0)
+  await bobPage.getByText('提交号过短导致失败').first().waitFor()
+  await bobPage.getByText('本次结果摘要', { exact: true }).waitFor()
   await bobPage.goto(`${root}runs`, { waitUntil: 'domcontentloaded' })
-  await bobPage.getByText('还没有评测运行', { exact: true }).waitFor()
-  assert.equal(await bobPage.getByText(originRunId.slice(0, 12)).count(), 0)
-  console.log('[通过] 用户乙无法通过列表或复制链接访问甲的运行与报告')
+  await bobPage.getByText(originRunId.slice(0, 12)).first().waitFor()
+  const bobCookie = (await bobContext.cookies(root)).find(
+    (cookie) => cookie.name === 'test_lens_session',
+  )
+  assert.ok(bobCookie, '登录后应存在会话 Cookie')
+  await bobPage.getByRole('button', { name: '退出登录', exact: true }).click()
+  await bobPage.waitForURL((url) => url.pathname === '/login')
+  const revoked = await fetch(`${platform.baseUrl}/api/v1/runs/${originRunId}`, {
+    headers: { Cookie: `${bobCookie.name}=${bobCookie.value}` },
+  })
+  assert.equal(revoked.status, 401, '退出登录后旧会话应失效')
+  const invalid = await fetch(`${platform.baseUrl}/api/v1/runs/${originRunId}`, {
+    headers: { Cookie: 'test_lens_session=invalid' },
+  })
+  assert.equal(invalid.status, 401, '无效会话应被拒绝')
+  console.log('[通过] 用户乙共享查看甲的运行与报告，退出后旧会话失效且无效会话被拒绝')
 })

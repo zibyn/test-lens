@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from history_samples import seed_history_sample
 from httpx import AsyncClient
 
 from test_lens.config import settings
@@ -60,7 +61,10 @@ def cookie_name(response) -> str:
     return cookie_value(response).split("=", 1)[0]
 
 
-async def test_session_revocation(anonymous_client: AsyncClient, tmp_path: Path) -> None:
+async def test_session_revocation(
+    anonymous_client: AsyncClient, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "session_cookie_secure", True)
     user_id = create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
 
     login = await anonymous_client.post(
@@ -341,14 +345,16 @@ async def test_shared_records_without_owner_isolation(
     assert created.status_code == 201, created.text
     request = created.json()
 
-    linked_body = {**_exploration_body(request), "exploration_request_id": request["id"]}
-    exploration_res = await alice.post(
-        "/api/v1/explorations",
-        json=linked_body,
-        headers={"Idempotency-Key": "shared-exploration-key-1"},
+    linked = await seed_history_sample(
+        exploration_id="exp_shared_linked01",
+        request_id=request["id"],
+        url=request["url"],
+        goal=request["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=_exploration_body(request)["steps"],
+        missing_evidence=[],
     )
-    assert exploration_res.status_code == 201, exploration_res.text
-    exploration = exploration_res.json()
+    exploration = {"id": linked["exploration_id"]}
     review = await alice.post(
         f"/api/v1/explorations/{exploration['id']}/reviews",
         json={"decision": "CONFIRMED", "reason": "已核对页面标题"},
@@ -381,14 +387,17 @@ async def test_shared_records_without_owner_isolation(
     assert draft.status_code == 201, draft.text
     draft_id = draft.json()["id"]
 
-    unlinked_body = _exploration_body(request, "独立结果")
-    unlinked = await alice.post(
-        "/api/v1/explorations",
-        json=unlinked_body,
-        headers={"Idempotency-Key": "shared-unlinked-key-1"},
+    unlinked = await seed_history_sample(
+        exploration_id="exp_shared_unlinked01",
+        url=request["url"],
+        goal=request["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=_exploration_body(request, "独立结果")["steps"],
+        missing_evidence=[],
+        owner_user_id="usr_alice",
     )
-    assert unlinked.status_code == 201, unlinked.text
-    unlinked_id = unlinked.json()["id"]
+    unlinked_id = unlinked["exploration_id"]
+    assert (await bob.get(f"/api/v1/explorations/{unlinked_id}")).status_code == 200
 
     # 任何登录账号都可以读取与复核已有资源。
     assert (await alice.get(f"/api/v1/exploration-requests/{request['id']}")).status_code == 200
@@ -420,21 +429,7 @@ async def test_shared_records_without_owner_isolation(
     )
     assert conflict_request.status_code == 409, conflict_request.text
     assert conflict_request.json()["code"] == "IDEMPOTENCY_CONFLICT"
-    same_key_exploration = await bob.post(
-        "/api/v1/explorations",
-        json=unlinked_body,
-        headers={"Idempotency-Key": "shared-unlinked-key-1"},
-    )
-    assert same_key_exploration.status_code == 201, same_key_exploration.text
-    assert same_key_exploration.json()["id"] == unlinked_id
-
-    # 其他账号可以继续写入同一资源与来源。
-    bob_exploration = await bob.post(
-        "/api/v1/explorations",
-        json={**_exploration_body(request), "exploration_request_id": request["id"]},
-        headers={"Idempotency-Key": "shared-exploration-key-2"},
-    )
-    assert bob_exploration.status_code == 201, bob_exploration.text
+    # 其他账号可以继续复核同一资源并基于同一来源创建草稿。
     bob_review = await bob.post(
         f"/api/v1/explorations/{exploration['id']}/reviews",
         json={"decision": "CONFIRMED", "reason": "跨账号复核"},
@@ -455,28 +450,15 @@ async def test_shared_records_without_owner_isolation(
     assert (await bob.get("/api/v1/suite-drafts")).json()["total"] == 2
 
     # 无主历史记录同样可读写。
-    await anonymous_client.get("/api/health")
-    from sqlalchemy import text
-
-    from test_lens.shared.db import engine
-
-    async with engine.begin() as conn:
-        await conn.execute(
-            text(
-                "INSERT INTO explorations (id, url, goal, stop_reason, steps, missing_evidence, "
-                "created_ms) VALUES (:id, :url, :goal, :stop, CAST(:steps AS jsonb), "
-                "CAST(:missing AS jsonb), :created_ms)"
-            ),
-            {
-                "id": "exp_legacy001",
-                "url": request["url"],
-                "goal": request["goal"],
-                "stop": "GOAL_REACHED",
-                "steps": json.dumps(_exploration_body(request)["steps"], ensure_ascii=False),
-                "missing": "[]",
-                "created_ms": 1760000000000,
-            },
-        )
+    await seed_history_sample(
+        exploration_id="exp_legacy001",
+        url=request["url"],
+        goal=request["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=_exploration_body(request)["steps"],
+        missing_evidence=[],
+        owner_user_id=None,
+    )
     assert (await alice.get("/api/v1/explorations/exp_legacy001")).status_code == 200
     assert (await bob.get("/api/v1/explorations/exp_legacy001")).status_code == 200
     assert (await bob.get("/api/v1/explorations")).json()["total"] == 3

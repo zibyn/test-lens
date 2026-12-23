@@ -7,6 +7,7 @@ import { serveFrontend } from "../../frontend/tests/serve.mjs";
 import { prepareRegression } from "../../selftest/run.mjs";
 import suite from "../../selftest/suite.json" with { type: "json" };
 import { launchChromium } from "../lib/browser.js";
+import { loadHistorySamples } from "../lib/history-samples.js";
 import { startIsolatedPlatform } from "../lib/isolated-platform.js";
 import { PlatformClient } from "../lib/platform.js";
 import { runRegression } from "../lib/regression.js";
@@ -52,7 +53,19 @@ function runCompare(args) {
 }
 
 async function main() {
-  const instance = await startIsolatedPlatform({ label: "decision" });
+  const instance = await startIsolatedPlatform({
+    label: "decision",
+    env: {
+      ...process.env,
+      BROWSER_TARGETS: "[]",
+      HOSTED_BROWSER_ENABLED: "false",
+      EXPLORATION_MODEL_BASE_URL: "",
+      EXPLORATION_MODEL_NAME: "",
+      EXPLORATION_MODEL_API_KEY: "",
+      TEST_LENS_MODEL_COMMAND: "",
+      TEST_LENS_WORKER_LOOP: "",
+    },
+  });
   try {
     const { baseUrl } = instance;
     const platform = new PlatformClient(baseUrl);
@@ -274,20 +287,17 @@ async function main() {
     });
 
     await checkAsync("探索记录不能作为发布依据", async () => {
-      const res = await platform.request("POST", "/api/v1/explorations", {
-        body: {
-          url: baseUrl + "/docs",
-          goal: "查看系统登记接口",
-          stop_reason: "goal_reached",
-          steps: [],
-          missing_evidence: [],
-        },
-        headers: { "Idempotency-Key": "decision-exploration-01" },
-        expect: [201],
+      const exploration = await loadHistorySamples({
+        databaseUrl: instance.databaseUrl,
+        url: baseUrl + "/docs",
+        goal: "查看系统登记接口",
+        stop_reason: "goal_reached",
+        steps: [],
+        missing_evidence: [],
       });
       const result = runCompare([
         "--run",
-        res.data.id,
+        exploration.exploration_id,
         "--baseline",
         baselineBlocked.id,
         "--api-url",
@@ -295,7 +305,7 @@ async function main() {
       ]);
       assert(result.status === 2, `探索记录应返回 2，实际 ${result.status}`);
       assert(result.json && result.json.summary_zh.includes("探索"), "摘要未说明探索记录不能作为发布依据");
-      return `探索 ${res.data.id} 被拒绝为发布依据`;
+      return `探索 ${exploration.exploration_id} 被拒绝为发布依据`;
     });
 
   } finally {

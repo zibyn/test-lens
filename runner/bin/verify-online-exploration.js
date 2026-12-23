@@ -223,7 +223,6 @@ async function main() {
       {
         id: "health",
         name: "见微健康检查",
-        allowed_users: [USER_ID],
         entry_url: `${frontendUrl}/selftest`,
         allowed_origins: [frontendUrl],
         dependency_origins: [],

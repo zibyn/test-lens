@@ -3,6 +3,7 @@ import json
 from typing import Any
 
 from conftest import save_suite
+from history_samples import seed_history_sample
 from httpx import AsyncClient
 
 
@@ -450,27 +451,24 @@ def _discovery_spec() -> dict[str, Any]:
 
 
 async def test_stale_source_rejected(client: AsyncClient) -> None:
-    exploration_res = await client.post(
-        "/api/v1/explorations",
-        json={
-            "url": "http://127.0.0.1:9/suites",
-            "goal": "核对测试集版本历史",
-            "stop_reason": "goal_not_reached",
-            "steps": [],
-            "missing_evidence": [],
-        },
-        headers={"Idempotency-Key": "stale-source-exploration-01"},
+    exploration_goal = "核对测试集版本历史"
+    exploration_steps: list[dict[str, Any]] = []
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/suites",
+        goal=exploration_goal,
+        stop_reason="goal_not_reached",
+        steps=exploration_steps,
+        missing_evidence=[],
     )
-    assert exploration_res.status_code == 201, exploration_res.text
-    exploration = exploration_res.json()
+    exploration_id = seeded["exploration_id"]
     confirm1_res = await client.post(
-        f"/api/v1/explorations/{exploration['id']}/reviews",
+        f"/api/v1/explorations/{exploration_id}/reviews",
         json={"decision": "CONFIRMED", "reason": "确认需要核对版本数"},
         headers={"Idempotency-Key": "stale-source-confirm-01"},
     )
     assert confirm1_res.status_code == 201, confirm1_res.text
     confirm1 = confirm1_res.json()
-    source1 = {"exploration_id": exploration["id"], "review_id": confirm1["id"]}
+    source1 = {"exploration_id": exploration_id, "review_id": confirm1["id"]}
 
     incomplete_content = {
         "suiteId": "discovery-draft",
@@ -502,7 +500,7 @@ async def test_stale_source_rejected(client: AsyncClient) -> None:
     assert created["content"] == incomplete_content
 
     filtered = await client.get(
-        "/api/v1/suite-drafts", params={"source_exploration_id": exploration["id"]}
+        "/api/v1/suite-drafts", params={"source_exploration_id": exploration_id}
     )
     assert filtered.status_code == 200, filtered.text
     assert filtered.json() == {"items": [created], "total": 1}
@@ -526,7 +524,7 @@ async def test_stale_source_rejected(client: AsyncClient) -> None:
 
     # A newer non-confirmed review makes the draft source stale.
     rejected_res = await client.post(
-        f"/api/v1/explorations/{exploration['id']}/reviews",
+        f"/api/v1/explorations/{exploration_id}/reviews",
         json={"decision": "REJECTED", "reason": "先补充证据"},
         headers={"Idempotency-Key": "stale-source-reject-01"},
     )
@@ -544,7 +542,7 @@ async def test_stale_source_rejected(client: AsyncClient) -> None:
 
     # Even when a newer confirmation exists, the draft still points at the old review.
     confirm2_res = await client.post(
-        f"/api/v1/explorations/{exploration['id']}/reviews",
+        f"/api/v1/explorations/{exploration_id}/reviews",
         json={"decision": "CONFIRMED", "reason": "重新确认版本数"},
         headers={"Idempotency-Key": "stale-source-confirm-02"},
     )
@@ -558,7 +556,7 @@ async def test_stale_source_rejected(client: AsyncClient) -> None:
     assert still_stale.status_code == 409, still_stale.text
     assert still_stale.json()["code"] == "REVIEW_NOT_CONFIRMED"
 
-    source2 = {"exploration_id": exploration["id"], "review_id": confirm2["id"]}
+    source2 = {"exploration_id": exploration_id, "review_id": confirm2["id"]}
     resourced = await client.put(
         f"/api/v1/suite-drafts/{created['id']}",
         json={
@@ -585,9 +583,9 @@ async def test_stale_source_rejected(client: AsyncClient) -> None:
     draft_after = (await client.get(f"/api/v1/suite-drafts/{created['id']}")).json()
     assert draft_after["published"] == {"id": "discovery-draft", "version": 1}
     assert draft_after["content"] == content
-    original = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
-    assert original["goal"] == exploration["goal"]
-    assert original["steps"] == exploration["steps"]
+    original = (await client.get(f"/api/v1/explorations/{exploration_id}")).json()
+    assert original["goal"] == exploration_goal
+    assert original["steps"] == exploration_steps
     assert [item["decision"] for item in original["reviews"]] == [
         "CONFIRMED",
         "REJECTED",

@@ -378,7 +378,6 @@ async function main() {
       {
         id: "health",
         name: "见微健康检查",
-        allowed_users: [USER_ID],
         entry_url: `${frontendUrl}/selftest`,
         allowed_origins: [frontendUrl],
         dependency_origins: [],
@@ -390,7 +389,6 @@ async function main() {
       {
         id: TASKSITE_ABNORMAL,
         name: "故障对照（异常）",
-        allowed_users: [USER_ID],
         entry_url: `${abnormalSite.origin}/selftest`,
         allowed_origins: [abnormalSite.origin],
         dependency_origins: [],
@@ -401,7 +399,6 @@ async function main() {
       {
         id: TASKSITE_MISSING,
         name: "故障对照（缺证）",
-        allowed_users: [USER_ID],
         entry_url: `${missingSite.origin}/selftest`,
         allowed_origins: [missingSite.origin],
         dependency_origins: [],
@@ -412,7 +409,6 @@ async function main() {
       {
         id: TASKSITE_SLOW,
         name: "慢速验证站点",
-        allowed_users: [USER_ID],
         entry_url: `${slowSite.origin}/selftest`,
         allowed_origins: [slowSite.origin],
         dependency_origins: [],
@@ -432,6 +428,10 @@ async function main() {
         BROWSER_EXECUTOR_TOKEN: token,
         BROWSER_TARGETS: JSON.stringify(targets),
         HOSTED_BROWSER_ENABLED: "true",
+        EXPLORATION_MODEL_BASE_URL: "",
+        EXPLORATION_MODEL_NAME: "",
+        EXPLORATION_MODEL_API_KEY: "",
+        TEST_LENS_WORKER_LOOP: "",
         SESSION_COOKIE_SECURE: "false",
         CORS_ORIGINS: frontendUrl,
         TEST_LENS_MODEL_COMMAND: "",
@@ -591,19 +591,30 @@ async function main() {
 
       const otherApi = new PlatformClient(platform.baseUrl);
       await otherApi.signIn({ username: "other", password: "other-password-1" });
-      const denied = await fetch(`${platform.baseUrl}/api/v1/artifacts/${statusShot.id}`, {
+      const shared = await fetch(`${platform.baseUrl}/api/v1/artifacts/${statusShot.id}`, {
         headers: { Authorization: `Bearer ${otherApi.token}` },
       });
-      assert.equal(denied.status, 404);
-      const deniedBytes = Buffer.from(await denied.arrayBuffer());
-      assert.notEqual(deniedBytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-      assert.ok(deniedBytes.length < 512, "越权响应不得包含截图字节");
+      assert.equal(shared.status, 200);
+      const sharedBytes = Buffer.from(await shared.arrayBuffer());
+      assert.equal(
+        createHash("sha256").update(sharedBytes).digest("hex"),
+        statusShot.sha256,
+        "共享账号读回的截图摘要不一致",
+      );
+      await otherApi.request("DELETE", "/api/v1/session", { expect: [204] });
+      const revoked = await fetch(`${platform.baseUrl}/api/v1/artifacts/${statusShot.id}`, {
+        headers: { Authorization: `Bearer ${otherApi.token}` },
+      });
+      assert.equal(revoked.status, 401, "退出登录后的会话应被拒绝");
+      const revokedBytes = Buffer.from(await revoked.arrayBuffer());
+      assert.notEqual(revokedBytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+      assert.ok(revokedBytes.length < 512, "无效会话响应不得包含截图字节");
     } finally {
       await otherComputer.close();
     }
     console.log("[通过] 正常三行：3 条 PASS、单一运行与单一报告，页面与目标实际记录一致");
-    console.log("[通过] 重启执行器后新会话仍可回读同一张脱敏截图，链接、摘要与权限均校验");
-    console.log("[通过] 另一账号无法读取截图字节，仅收到拒绝响应");
+    console.log("[通过] 重启执行器后新会话仍可回读同一张脱敏截图，链接与摘要一致");
+    console.log("[通过] 另一账号可共享读取截图字节，退出后旧会话被拒绝");
 
     const abnormalPage = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     const abnormalActual = await readTargetPage(

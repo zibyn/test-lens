@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { serveFrontend } from "../../frontend/tests/serve.mjs";
 import { launchChromium } from "../lib/browser.js";
 import { redactSecrets } from "../lib/evidence.js";
+import { loadHistorySamples } from "../lib/history-samples.js";
 import { startIsolatedPlatform } from "../lib/isolated-platform.js";
 import { PlatformClient } from "../lib/platform.js";
 import { startTestSite } from "../testsite/site.mjs";
@@ -281,6 +282,7 @@ async function main() {
   let browser = null;
   const site = await startTestSite({ host: "127.0.0.1", port: 0, healthMode: "normal" });
   try {
+    const url = adaptedUrl(loaded.record.url, site.origin);
     executor = await startExecutor();
     const frontendPort = await freePort();
     const frontendUrl = `http://127.0.0.1:${frontendPort}`;
@@ -288,7 +290,6 @@ async function main() {
       {
         id: "health",
         name: "回放健康检查",
-        allowed_users: [USER_ID],
         entry_url: `${site.origin}/selftest`,
         allowed_origins: [site.origin],
         dependency_origins: [],
@@ -307,6 +308,7 @@ async function main() {
         EXPLORATION_MODEL_NAME: "",
         EXPLORATION_MODEL_API_KEY: "",
         TEST_LENS_MODEL_COMMAND: "",
+        TEST_LENS_WORKER_LOOP: "",
         TEST_LENS_ISOLATED_REDIS_URL: "redis://localhost:6379/10",
         BROWSER_EXECUTOR_URL: executor.url,
         BROWSER_EXECUTOR_TOKEN: token,
@@ -323,6 +325,21 @@ async function main() {
           { ...process.env, DATABASE_URL: databaseUrl, REDIS_URL: redisUrl },
           60_000,
         );
+        await loadHistorySamples({
+          databaseUrl,
+          redisUrl,
+          exploration_id: "exp_verify_replay01",
+          request_id: "req_verify_replay01",
+          create_request: true,
+          url,
+          goal: loaded.record.goal,
+          stop_reason: loaded.record.stop_reason,
+          steps: loaded.record.steps,
+          missing_evidence: loaded.record.missing_evidence,
+          authorized_origins: [site.origin],
+          budget: { max_steps: 8, max_model_calls: 8, max_duration_ms: 30_000 },
+          target_id: "health",
+        });
       },
     });
     frontend = await serveFrontend(platform.baseUrl, { port: frontendPort });
@@ -351,33 +368,10 @@ async function main() {
       expect: [201],
     });
 
-    // Start from an authorized, redacted exploration record saved in the workbench.
-    const url = adaptedUrl(loaded.record.url, site.origin);
-    const request = await api.request("POST", "/api/v1/exploration-requests", {
-      body: {
-        url,
-        goal: loaded.record.goal,
-        authorized_origins: [site.origin],
-        budget: { max_steps: 8, max_model_calls: 8, max_duration_ms: 30_000 },
-        target_id: "health",
-      },
-      headers: { "Idempotency-Key": "verify-replay-exploration-request-01" },
-      expect: [201],
-    });
-    const exploration = await api.request("POST", "/api/v1/explorations", {
-      body: {
-        url,
-        goal: loaded.record.goal,
-        stop_reason: loaded.record.stop_reason,
-        steps: loaded.record.steps,
-        missing_evidence: loaded.record.missing_evidence,
-        exploration_request_id: request.data.id,
-      },
-      headers: { "Idempotency-Key": "verify-replay-exploration-record-01" },
-      expect: [201],
-    });
-    const explorationId = exploration.data.id;
-    assert.equal(exploration.data.safe_actions.length, 0, "复核前不得暴露可回放动作");
+    // Start from an authorized, redacted exploration record loaded into the isolated database.
+    const explorationId = "exp_verify_replay01";
+    const exploration = await api.getExploration(explorationId);
+    assert.equal(exploration.safe_actions.length, 0, "复核前不得暴露可回放动作");
     console.log(`[来源] ${sourceLabel}`);
 
     const { browser: launched } = await launchChromium();

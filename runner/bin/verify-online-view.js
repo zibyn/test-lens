@@ -296,7 +296,6 @@ async function main() {
       {
         id: "health",
         name: "见微健康检查",
-        allowed_users: [USER_ID],
         entry_url: `${site.origin}/selftest`,
         allowed_origins: [site.origin],
         dependency_origins: [],
@@ -317,6 +316,10 @@ async function main() {
         BROWSER_EXECUTOR_TOKEN: token,
         BROWSER_TARGETS: JSON.stringify(targets),
         HOSTED_BROWSER_ENABLED: "true",
+        EXPLORATION_MODEL_BASE_URL: "",
+        EXPLORATION_MODEL_NAME: "",
+        EXPLORATION_MODEL_API_KEY: "",
+        TEST_LENS_WORKER_LOOP: "",
         SESSION_COOKIE_SECURE: "false",
         CORS_ORIGINS: frontendUrl,
         TEST_LENS_MODEL_COMMAND: "",

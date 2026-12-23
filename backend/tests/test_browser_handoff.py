@@ -1551,11 +1551,8 @@ async def test_revoked_exploration_browser_session_reference_rejected(
                     break
             await asyncio.sleep(0.05)
         assert ref is not None, "探索未进入等待登录"
-        monkeypatch.setattr(
-            settings,
-            "browser_targets",
-            json.dumps([{**target, "allowed_users": ["usr_other"]}], ensure_ascii=False),
-        )
+        # 真实撤站后，已打开的浏览器会话引用不再可解析。
+        monkeypatch.setattr(settings, "browser_targets", "[]")
         revoked = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
         assert revoked.status_code == 404, revoked.text
     finally:

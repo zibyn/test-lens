@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { launchChromium } from '../../runner/lib/browser.js'
+import { loadHistorySamples } from '../../runner/lib/history-samples.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
 import { runRegression } from '../../runner/lib/regression.js'
@@ -38,7 +39,19 @@ test('授权动作或设置测试数据路径时，必须同时提供同源的�
 })
 
 test('探索发布的版本可执行只读回归，系统更名后能导出失败行并复测', async (t) => {
-  const platform = await startIsolatedPlatform({ label: 'workbench' })
+  const platform = await startIsolatedPlatform({
+    label: 'workbench',
+    env: {
+      ...process.env,
+      BROWSER_TARGETS: '[]',
+      HOSTED_BROWSER_ENABLED: 'false',
+      EXPLORATION_MODEL_BASE_URL: '',
+      EXPLORATION_MODEL_NAME: '',
+      EXPLORATION_MODEL_API_KEY: '',
+      TEST_LENS_MODEL_COMMAND: '',
+      TEST_LENS_WORKER_LOOP: '',
+    },
+  })
   t.after(() => platform.stop())
   const api = new PlatformClient(platform.baseUrl)
   const server = await serveFrontend(platform.baseUrl)
@@ -56,14 +69,16 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
   await page.goto(url)
   const name = await page.getByRole('heading', { name: 'Test Lens', exact: true }).innerText()
   const step = { source: 'system', step: 1, object: 'test-lens', observed_at_ms: Date.now() }
-  const exploration = await api.submitExploration({
+  const exploration = await loadHistorySamples({
+    databaseUrl: platform.databaseUrl,
     url,
     goal: '确认被测系统名称为 Test Lens',
     stop_reason: 'GOAL_REACHED',
     steps: [{ ...step, facts: { name } }],
-  }, 'check-exploration')
+    missing_evidence: [],
+  })
 
-  await page.goto(root + 'explorations/' + exploration.id)
+  await page.goto(root + 'explorations/' + exploration.exploration_id)
   await page.locator('#review-reason').fill('系统详情页显示登记的系统名称')
   await page.getByRole('button', { name: '确认并生成草稿' }).click()
   await page.locator('#draft-binding').click()

@@ -1,6 +1,7 @@
 import json
 from typing import Any
 
+from history_samples import seed_history_sample
 from httpx import AsyncClient
 from sqlalchemy import text
 
@@ -197,17 +198,17 @@ async def test_legacy_unlinked_result(client: AsyncClient) -> None:
         ],
         "missing_evidence": ["移动端截图"],
     }
-    created = await client.post(
-        "/api/v1/explorations",
-        json=legacy_body,
-        headers={"Idempotency-Key": "legacy-cli-001"},
+    seeded = await seed_history_sample(
+        url=saved_request["url"],
+        goal=saved_request["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=legacy_body["steps"],
+        missing_evidence=legacy_body["missing_evidence"],
     )
-    assert created.status_code == 201, created.text
-    legacy = created.json()
-    assert legacy["exploration_request_id"] is None
-    assert legacy["id"].startswith("exp_")
+    legacy_id = seeded["exploration_id"]
+    assert legacy_id.startswith("exp_")
 
-    fetched = await client.get(f"/api/v1/explorations/{legacy['id']}")
+    fetched = await client.get(f"/api/v1/explorations/{legacy_id}")
     assert fetched.status_code == 200, fetched.text
     assert fetched.json()["exploration_request_id"] is None
 
@@ -217,11 +218,11 @@ async def test_legacy_unlinked_result(client: AsyncClient) -> None:
 
     # 无编号记录仍可正常复核。
     review = await client.post(
-        f"/api/v1/explorations/{legacy['id']}/reviews",
+        f"/api/v1/explorations/{legacy_id}/reviews",
         json={"decision": "NEEDS_EVIDENCE", "reason": "需要补充移动端截图"},
     )
     assert review.status_code == 201, review.text
-    reviewed = (await client.get(f"/api/v1/explorations/{legacy['id']}")).json()
+    reviewed = (await client.get(f"/api/v1/explorations/{legacy_id}")).json()
     assert [item["reason"] for item in reviewed["reviews"]] == ["需要补充移动端截图"]
 
     # 即使网址与目标相同，无编号记录也不会被归到已保存请求名下。
@@ -377,17 +378,20 @@ async def test_request_listing_pagination(client: AsyncClient) -> None:
     assert third_res.status_code == 201, third_res.text
     third = third_res.json()
 
-    second_result = await client.post(
-        "/api/v1/explorations",
-        json=_result_payload(second, "GOAL_REACHED", "列表结果"),
+    second_result = await seed_history_sample(
+        request_id=second["id"],
+        url=second["url"],
+        goal=second["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=_result_payload(second, "GOAL_REACHED", "列表结果")["steps"],
+        missing_evidence=[],
     )
-    assert second_result.status_code == 201, second_result.text
 
     page_one = (await client.get("/api/v1/exploration-requests?limit=2")).json()
     assert page_one["total"] == 3
     assert [item["id"] for item in page_one["items"]] == [third["id"], second["id"]]
     assert page_one["items"][0]["result"] is None
-    assert page_one["items"][1]["result"]["id"] == second_result.json()["id"]
+    assert page_one["items"][1]["result"]["id"] == second_result["exploration_id"]
 
     page_two = (await client.get("/api/v1/exploration-requests?limit=2&offset=2")).json()
     assert page_two["total"] == 3
