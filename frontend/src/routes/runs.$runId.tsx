@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ChevronRightIcon, DownloadIcon, XIcon } from 'lucide-react'
 import {
   Fragment,
@@ -53,6 +53,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
 import {
   activePollInterval,
@@ -92,7 +93,24 @@ function newIdempotencyKey(): string {
   return `key-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
-export const Route = createFileRoute('/runs/$runId')({ component: RunDetailRoute })
+type RunDetailSearch = {
+  associateFailed?: boolean
+  findingId?: string
+}
+
+export const Route = createFileRoute('/runs/$runId')({
+  validateSearch: ({ associateFailed, findingId }): RunDetailSearch => {
+    if (
+      associateFailed !== true ||
+      typeof findingId !== 'string' ||
+      !ID_PATTERN.test(findingId)
+    ) {
+      return {}
+    }
+    return { associateFailed: true, findingId }
+  },
+  component: RunDetailRoute,
+})
 
 const TRIALS_PAGE_SIZE = 50
 
@@ -170,6 +188,7 @@ function RunDetailRoute() {
 function RunDetailPage({ runId }: { runId: string }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const search = Route.useSearch()
 
   const [verdictFilter, setVerdictFilter] = useState<Verdict | 'ALL'>('ALL')
   const [offset, setOffset] = useState(0)
@@ -200,6 +219,18 @@ function RunDetailPage({ runId }: { runId: string }) {
       return state && isActive(state) ? activePollInterval() : false
     },
     refetchIntervalInBackground: true,
+  })
+
+  const associateFinding = useQuery({
+    queryKey: ['findings', 'prefill', search.findingId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/findings/{finding_id}', {
+          params: { path: { finding_id: search.findingId ?? '' } },
+        }),
+      ),
+    enabled: Boolean(search.associateFailed && search.findingId),
+    retry: false,
   })
 
   const run = runQuery.data
@@ -378,6 +409,23 @@ function RunDetailPage({ runId }: { runId: string }) {
         }
       />
 
+      {search.associateFailed && (
+        <ErrorAlert
+          action={
+            associateFinding.data ? (
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/runs/$runId" params={{ runId: associateFinding.data.origin.run_id }}>
+                  返回原运行手动关联
+                </Link>
+              </Button>
+            ) : undefined
+          }
+        >
+          新运行已创建，但自动关联到问题失败，本次运行状态不受影响。请返回原运行的问题面板，用“关联复测运行”手动关联本次运行，无需重新创建。
+          {associateFinding.isError &&
+            `（原问题信息加载失败：${formatApiError(associateFinding.error)}）`}
+        </ErrorAlert>
+      )}
       {cancelRun.isError && (
         <ErrorAlert>取消失败：{formatApiError(cancelRun.error)}</ErrorAlert>
       )}

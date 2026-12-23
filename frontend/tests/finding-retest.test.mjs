@@ -145,6 +145,16 @@ test('从失败建立问题，完成局部与全量复验并回看旧证据', as
 
   await page.getByRole('link', { name: '预填局部复测（目标行）' }).click()
   await page.getByText('从问题预填复测条件', { exact: true }).waitFor()
+  const prefillAlertText = await page
+    .getByRole('alert')
+    .filter({ hasText: '从问题预填复测条件' })
+    .innerText()
+  assert.match(
+    prefillAlertText,
+    /已保留被测系统、测试集版本、目标样例行、来源、重复数与可比执行条件/,
+  )
+  assert.match(prefillAlertText, /可选用原构建或新登记构建，提交后自动关联到该问题/)
+  assert.doesNotMatch(prefillAlertText, /请选择修复构建后提交/)
   await waitUntil(
     async () =>
       (await page.getByLabel('被测系统', { exact: true }).inputValue()) === SYSTEM_ID &&
@@ -166,8 +176,7 @@ test('从失败建立问题，完成局部与全量复验并回看旧证据', as
 
   await page.goto(`${root}runs/${origin.id}`)
   await page.getByText('复验目标行长度失败', { exact: true }).waitFor()
-  await page.getByLabel('已创建的复测运行 ID').fill(localRunId)
-  await page.getByRole('button', { name: '关联运行' }).click()
+  await page.getByText('复验关联记录（1）', { exact: true }).waitFor()
   await page.getByText('局部未复现（待全量）').first().waitFor()
   const localCardText = await page
     .locator('section')
@@ -196,8 +205,7 @@ test('从失败建立问题，完成局部与全量复验并回看旧证据', as
 
   await page.goto(`${root}runs/${origin.id}`)
   await page.getByText('复验目标行长度失败', { exact: true }).waitFor()
-  await page.getByLabel('已创建的复测运行 ID').fill(fullRunId)
-  await page.getByRole('button', { name: '关联运行' }).click()
+  await page.getByText('复验关联记录（2）', { exact: true }).waitFor()
   await page.getByText('全量已核验', { exact: true }).first().waitFor()
   await page.getByText('全量门禁', { exact: true }).first().waitFor()
   await page
@@ -355,4 +363,164 @@ test('同一试验的两项失败检查可分别建立问题', async (t) => {
   })
   const checkIds = findings.data.items.map((finding) => finding.origin.check.id).sort()
   assert.deepEqual(checkIds, [firstCheckId, secondCheckId].sort())
+})
+
+test('自动关联失败时保留已创建运行并可从原问题手动关联', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'finding_associate_fail',
+    worker: true,
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await api.createSystem({ id: 'retest-assoc-fail', name: '关联失败应用' })
+  const v1 = (await api.createBuild('retest-assoc-fail', { build: 'v1' })).data
+  const v2 = (await api.createBuild('retest-assoc-fail', { build: 'v2', commit: 'b123456' })).data
+  await api.saveSuiteVersion('retest-assoc-fail', {
+    name: '自动关联失败样例',
+    cases: [
+      {
+        id: 'checks',
+        name: '固定样例',
+        rows: [{ id: 'target', values: { field: 'commit', min_length: 7 } }],
+        steps: [
+          {
+            id: 'read',
+            uses: 'build.field@1',
+            role: 'reader',
+            args: { field: { $: 'row.field' } },
+            timeout_ms: 10000,
+          },
+          {
+            id: 'inspect',
+            uses: 'text.inspect@1',
+            role: 'reader',
+            args: { text: { $: 'facts.read.text' } },
+            timeout_ms: 10000,
+          },
+        ],
+        checks: [
+          {
+            id: 'present',
+            actual: 'facts.inspect.present',
+            op: 'eq',
+            expected: true,
+            block: true,
+          },
+          {
+            id: 'length',
+            actual: 'facts.inspect.length',
+            op: 'gte',
+            expected: { $: 'row.min_length' },
+            block: true,
+          },
+        ],
+      },
+    ],
+  })
+
+  const origin = (
+    await api.request('POST', '/api/v1/runs', {
+      body: {
+        system_id: 'retest-assoc-fail',
+        build_id: v1.id,
+        environment_id: 'sandbox',
+        suite: { id: 'retest-assoc-fail', version: 1 },
+        repeats: 1,
+        selection: { kind: 'all' },
+      },
+      headers: { 'Idempotency-Key': 'assoc-fail-origin' },
+      expect: [202],
+    })
+  ).data
+  await waitUntil(
+    async () => (await api.getRun(origin.id)).state === 'FINISHED',
+    '隔离 Worker 未在时限内完成运行',
+  )
+
+  await page.goto(`${root}runs/${origin.id}`)
+  await page.getByText('本次结果摘要', { exact: true }).waitFor()
+  await page.getByRole('row').filter({ hasText: 'target' }).first().click()
+  await page.getByRole('button', { name: '建立问题' }).first().click()
+  await page.getByLabel('问题标题', { exact: true }).fill('关联失败目标行')
+  await page.getByRole('button', { name: '保存问题' }).click()
+  await page.getByText('关联失败目标行', { exact: true }).waitFor()
+  const finding = (
+    await api.request('GET', `/api/v1/findings?run_id=${origin.id}`, { expect: [200] })
+  ).data.items[0]
+  const runsBefore = (
+    await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })
+  ).data.total
+
+  const retestsPattern = '**/api/v1/findings/*/retests'
+  let failedOnce = false
+  await page.route(retestsPattern, async (route) => {
+    if (route.request().method() === 'POST' && !failedOnce) {
+      failedOnce = true
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 'INTERNAL_ERROR',
+          message: '自动关联暂时失败',
+          field: null,
+          retryable: true,
+        }),
+      })
+      return
+    }
+    await route.continue()
+  })
+
+  await page.getByRole('link', { name: '预填局部复测（目标行）' }).click()
+  await page.getByText('从问题预填复测条件', { exact: true }).waitFor()
+  await waitUntil(
+    async () => (await page.getByLabel('构建版本', { exact: true }).inputValue()) === v1.id,
+    '局部复测预填构建未加载',
+  )
+  await page.getByLabel('构建版本', { exact: true }).selectOption(v2.id)
+  await page.getByRole('button', { name: '开始运行' }).click()
+  await page.waitForURL(/\/runs\/run_/)
+  const retestRunId = page.url().split('/runs/')[1].split(/[?#]/)[0]
+  assert.notEqual(retestRunId, origin.id)
+
+  await page.getByText(/新运行已创建，但自动关联到问题失败/).waitFor()
+  await page.getByText(retestRunId, { exact: true }).first().waitFor()
+  const manualLink = page.getByRole('link', { name: '返回原运行手动关联' })
+  await manualLink.waitFor()
+  assert.match(await manualLink.getAttribute('href'), new RegExp(`/runs/${origin.id}`))
+
+  const unassociated = (
+    await api.request('GET', `/api/v1/findings/${finding.id}`, { expect: [200] })
+  ).data
+  assert.equal(unassociated.retests.length, 0)
+  const runsAfter = (
+    await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })
+  ).data.total
+  assert.equal(runsAfter, runsBefore + 1)
+  await waitUntil(
+    async () => (await api.getRun(retestRunId)).state === 'FINISHED',
+    '关联失败后保留的复测运行未完成',
+  )
+
+  await page.unroute(retestsPattern)
+  await manualLink.click()
+  await page.waitForURL(new RegExp(`/runs/${origin.id}(?:$|[?#])`))
+  await page.getByText('关联失败目标行', { exact: true }).waitFor()
+  await page.getByLabel('已创建的复测运行 ID').fill(retestRunId)
+  await page.getByRole('button', { name: '关联运行' }).click()
+  await page.getByText('复验关联记录（1）', { exact: true }).waitFor()
+  await page.getByText('局部未复现（待全量）').first().waitFor()
 })

@@ -442,17 +442,49 @@ function RunsPage() {
   }
 
   const createRun = useMutation({
-    mutationFn: async ({ body, key }: { body: LiveRunRequest; key: string }) =>
-      unwrap(
+    mutationFn: async ({
+      body,
+      key,
+      findingId,
+    }: {
+      body: LiveRunRequest
+      key: string
+      findingId?: string
+    }) => {
+      const run = await unwrap(
         await api.POST('/api/v1/runs', {
           params: { header: { 'Idempotency-Key': key } },
           body,
         }),
-      ),
-    onSuccess: (run) => {
+      )
+      if (!findingId) return { run, associateError: null as unknown }
+      try {
+        await unwrap(
+          await api.POST('/api/v1/findings/{finding_id}/retests', {
+            params: { path: { finding_id: findingId } },
+            body: { run_id: run.id },
+          }),
+        )
+        return { run, associateError: null as unknown }
+      } catch (error) {
+        return { run, associateError: error }
+      }
+    },
+    onSuccess: ({ run, associateError }) => {
       pendingKeyRef.current = null
       void queryClient.invalidateQueries({ queryKey: ['runs'] })
-      void navigate({ to: '/runs/$runId', params: { runId: run.id } })
+      if (search.findingId) {
+        void queryClient.invalidateQueries({ queryKey: ['findings'] })
+      }
+      if (associateError && search.findingId) {
+        void navigate({
+          to: '/runs/$runId',
+          params: { runId: run.id },
+          search: { associateFailed: true, findingId: search.findingId },
+        })
+        return
+      }
+      void navigate({ to: '/runs/$runId', params: { runId: run.id }, search: {} })
     },
     onError: (error) => {
       if (isApiError(error) && error.field) {
@@ -533,7 +565,7 @@ function RunsPage() {
     if (!pendingKeyRef.current || pendingKeyRef.current.body !== bodyJson) {
       pendingKeyRef.current = { body: bodyJson, key: newIdempotencyKey() }
     }
-    createRun.mutate({ body, key: pendingKeyRef.current.key })
+    createRun.mutate({ body, key: pendingKeyRef.current.key, findingId: search.findingId })
   }
 
   const runItems = runs.data?.items ?? []
@@ -572,7 +604,7 @@ function RunsPage() {
                 ）。{' '}
               </>
             )}
-            已保留被测系统、测试集版本、目标样例行、来源、重复数与可比执行条件；请选择修复构建后提交。
+            已保留被测系统、测试集版本、目标样例行、来源、重复数与可比执行条件；可选用原构建或新登记构建，提交后自动关联到该问题。
           </AlertDescription>
         </Alert>
       )}
