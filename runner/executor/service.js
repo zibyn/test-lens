@@ -66,12 +66,15 @@ import {
   captureLoginFrame,
   captureViewFrame,
   createIsolatedSession,
+  disposeLiveMask,
   executeHostedAction,
   hostedPageSensitivity,
   launchChromium,
   PLAYWRIGHT_VERSION,
   recordSessionOperation,
+  showLiveMask,
   snapshotHostedPage,
+  startLiveFrameSource,
   stopSession,
   takeSessionViolation,
   verifyLoginIdentity,
@@ -89,6 +92,8 @@ const MAX_BODY_BYTES = 64 * 1024;
 const MAX_SESSION_MS = 300_000;
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const VIEW_FRAME_INTERVAL_MS = 350;
+const LOGIN_VIEW_FRAME_INTERVAL_MS = 120;
+const LOGIN_SEED_GRACE_MS = 150;
 const VIEW_HEARTBEAT_MS = 1500;
 const VIEWER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 const BASE_RETAINED_TASK_EPOCHS = 8;
@@ -319,6 +324,14 @@ export async function startHostedExecutor({
     });
     if (session.session?.networkState) session.session.networkState.loginActive = true;
     session.viewState = null;
+    session.liveVerified = null;
+    session.loginSafeVersion = null;
+    session.loginSentVersion = 0;
+    session.loginSeedAt = null;
+    session.loginSeeded = false;
+    if (session.liveMaskVisible) {
+      releaseMask(session);
+    }
     return session.login;
   }
 
@@ -326,6 +339,11 @@ export async function startHostedExecutor({
     session.login = null;
     if (session.session?.networkState) session.session.networkState.loginActive = false;
     session.viewState = null;
+    session.liveVerified = null;
+    session.loginSafeVersion = null;
+    session.loginSentVersion = 0;
+    session.loginSeedAt = null;
+    session.loginSeeded = false;
   }
 
   function freezeLogin(session, reason = null) {
@@ -385,18 +403,82 @@ export async function startHostedExecutor({
     }
   }
 
+  async function ensureLiveSource(session) {
+    if (session.liveSource) return session.liveSource;
+    if (session.liveSourceStarting) return session.liveSourceStarting;
+    session.liveSourceStarting = (async () => {
+      const loginActive = Boolean(session.login && session.login.phase !== "verified");
+      if (!loginActive) {
+        // The mask must already be painted before the first screencast frame
+        // can arrive, otherwise an unmasked frame could slip past the checks.
+        if (session.maskClear) await session.maskClear;
+        session.liveMaskVisible = true;
+        const masked = await showLiveMask(session.session.page, session.policy);
+        if (!masked) {
+          session.liveMaskVisible = false;
+          return null;
+        }
+      }
+      const source = await startLiveFrameSource(session.session.page);
+      if (
+        session.stopped ||
+        session.stopping ||
+        session.viewEnded ||
+        session.viewers.size === 0
+      ) {
+        source.close().catch(() => {});
+        return null;
+      }
+      session.liveSource = source;
+      return source;
+    })()
+      .catch(() => null)
+      .finally(() => {
+        session.liveSourceStarting = null;
+      });
+    return session.liveSourceStarting;
+  }
+
+  function stopLiveSource(session) {
+    const source = session.liveSource;
+    session.liveSource = null;
+    if (source) source.close().catch(() => {});
+  }
+
+  function queueMaskDispose(session) {
+    const page = session.session?.page;
+    const previous = session.maskClear || Promise.resolve();
+    session.maskClear = previous
+      .then(() => disposeLiveMask(page))
+      .catch(() => {});
+    return session.maskClear;
+  }
+
+  function releaseMask(session) {
+    if (!session.liveMaskVisible) return;
+    session.liveMaskVisible = false;
+    void queueMaskDispose(session);
+  }
+
   function removeViewer(viewer) {
     if (viewer.ended) return;
     viewer.ended = true;
     const session = viewer.session;
     session.viewers.delete(viewer);
-    if (session.viewers.size === 0) stopViewLoop(session);
+    if (session.viewers.size === 0) {
+      stopViewLoop(session);
+      stopLiveSource(session);
+      releaseMask(session);
+      session.liveVerified = null;
+    }
   }
 
   function endViewers(session) {
     if (!session || session.viewEnded) return;
     session.viewEnded = true;
     stopViewLoop(session);
+    stopLiveSource(session);
+    releaseMask(session);
     const message = {
       type: "state",
       seq: session.viewSeq,
@@ -420,6 +502,7 @@ export async function startHostedExecutor({
     if (session.viewTimer) return;
     const tick = async () => {
       session.viewTimer = null;
+      const startedAt = Date.now();
       if (
         session.stopped ||
         session.stopping ||
@@ -433,6 +516,20 @@ export async function startHostedExecutor({
         session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
         return;
       }
+      const scheduleNext = (interval) => {
+        if (
+          session.viewers.size > 0 &&
+          !session.stopped &&
+          !session.stopping &&
+          sessions.get(session.id) === session &&
+          !session.viewEnded
+        ) {
+          session.viewTimer = setTimeout(
+            tick,
+            Math.max(0, interval - (Date.now() - startedAt)),
+          );
+        }
+      };
       if (session.login && session.login.phase !== "verified") {
         const now = Date.now();
         const viewport = viewportFor(session);
@@ -452,54 +549,93 @@ export async function startHostedExecutor({
           if (controller) {
             sendViewerState(controller, "controlling", viewport, { login: loginPublic(session) });
             session.viewBusy = true;
-            let frame;
+            let frame = null;
             try {
-              frame = await captureLoginFrame(session.session.page, session.policy);
+              const live = await ensureLiveSource(session);
+              if (session.viewers.size === 0 || session.viewEnded) {
+                scheduleNext(LOGIN_VIEW_FRAME_INTERVAL_MS);
+                return;
+              }
+              if (session.loginSafeVersion === null) {
+                session.liveMaskVisible = false;
+                await queueMaskDispose(session);
+                session.loginSafeVersion = live ? live.currentVersion() : 0;
+                if (session.loginSeedAt === null) session.loginSeedAt = Date.now();
+              }
+              if (live) {
+                const latest = live.latest();
+                if (
+                  latest &&
+                  latest.version > session.loginSafeVersion &&
+                  latest.version > session.loginSentVersion
+                ) {
+                  frame = latest;
+                  session.loginSentVersion = latest.version;
+                  session.loginSeeded = true;
+                } else if (!session.loginSeeded) {
+                  if (session.loginSeedAt === null) session.loginSeedAt = Date.now();
+                  if (Date.now() - session.loginSeedAt >= LOGIN_SEED_GRACE_MS) {
+                    const seeded = await live.captureJpeg();
+                    if (seeded) {
+                      frame = seeded;
+                      session.loginSeeded = true;
+                      if (Number.isSafeInteger(seeded.frame_version)) {
+                        session.loginSentVersion = Math.max(
+                          session.loginSentVersion,
+                          seeded.frame_version,
+                        );
+                      }
+                    }
+                  }
+                }
+              } else {
+                const fallback = await captureLoginFrame(session.session.page, session.policy);
+                if (fallback.state === "controlling") frame = fallback;
+              }
             } catch {
-              frame = { state: "unavailable", viewport };
+              frame = null;
             } finally {
               session.viewBusy = false;
             }
-            if (
-              frame.state === "controlling" &&
-              !controller.ended &&
-              activeLoginController(session)
-            ) {
+            if (frame && !controller.ended && activeLoginController(session)) {
               const seq = session.viewSeq + 1;
               session.viewSeq = seq;
               writeViewLine(controller, {
                 type: "frame",
                 seq,
-                media_type: frame.media_type,
+                media_type: "image/jpeg",
                 data_base64: frame.data_base64,
                 bytes: frame.bytes,
-                viewport: frame.viewport,
+                viewport: frame.viewport || viewport,
               });
+              session.viewSentMs = Date.now();
             }
           }
         }
-        if (
-          session.viewers.size > 0 &&
-          !session.stopped &&
-          !session.stopping &&
-          sessions.get(session.id) === session &&
-          !session.viewEnded
-        ) {
-          session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
-        }
+        scheduleNext(LOGIN_VIEW_FRAME_INTERVAL_MS);
         return;
       }
       session.viewBusy = true;
       let frame;
       try {
-        frame = await captureViewFrame(session.session.page, session.policy);
+        const live = await ensureLiveSource(session);
+        if (session.maskClear) await session.maskClear;
+        if (live) session.liveMaskVisible = true;
+        frame = await captureViewFrame(
+          session.session.page,
+          session.policy,
+          live,
+          session.liveVerified,
+        );
+        if (frame.state !== "live") releaseMask(session);
       } catch {
         frame = { state: "unavailable", viewport: viewportFor(session) };
+        releaseMask(session);
       } finally {
         session.viewBusy = false;
       }
       if (frame.state === "waiting_login" && frame.login_required) {
-        enterLoginWait(session, now);
+        enterLoginWait(session, Date.now());
       }
       if (
         session.stopped ||
@@ -512,6 +648,22 @@ export async function startHostedExecutor({
       }
       const now = Date.now();
       if (frame.state === "live") {
+        if (!frame.reused) {
+          session.liveVerified = {
+            data_base64: frame.data_base64,
+            bytes: frame.bytes,
+            version: Number.isSafeInteger(frame.frame_version) ? frame.frame_version : 0,
+          };
+        } else if (
+          session.liveVerified &&
+          Number.isSafeInteger(frame.frame_version) &&
+          session.liveVerified.version !== frame.frame_version
+        ) {
+          session.liveVerified = {
+            ...session.liveVerified,
+            version: frame.frame_version,
+          };
+        }
         if (session.viewState !== "live") {
           session.viewState = "live";
           const stateMessage = {
@@ -522,47 +674,53 @@ export async function startHostedExecutor({
           };
           for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
         }
-        const seq = session.viewSeq + 1;
-        session.viewSeq = seq;
-        const frameMessage = {
-          type: "frame",
-          seq,
-          media_type: frame.media_type,
-          data_base64: frame.data_base64,
-          bytes: frame.bytes,
-          viewport: frame.viewport,
-        };
-        for (const viewer of session.viewers) writeViewLine(viewer, frameMessage);
-        session.viewSentMs = now;
-      } else if (session.viewState !== frame.state) {
-        session.viewState = frame.state;
-        const stateMessage = {
-          type: "state",
-          seq: session.viewSeq,
-          state: frame.state,
-          viewport: frame.viewport,
-        };
-        for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
-        session.viewSentMs = now;
-      } else if (now - session.viewSentMs >= VIEW_HEARTBEAT_MS) {
-        const stateMessage = {
-          type: "state",
-          seq: session.viewSeq,
-          state: frame.state,
-          viewport: frame.viewport,
-        };
-        for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
-        session.viewSentMs = now;
+        if (!frame.reused) {
+          const seq = session.viewSeq + 1;
+          session.viewSeq = seq;
+          const frameMessage = {
+            type: "frame",
+            seq,
+            media_type: frame.media_type,
+            data_base64: frame.data_base64,
+            bytes: frame.bytes,
+            viewport: frame.viewport,
+          };
+          for (const viewer of session.viewers) writeViewLine(viewer, frameMessage);
+          session.viewSentMs = now;
+        } else if (now - session.viewSentMs >= VIEW_HEARTBEAT_MS) {
+          const stateMessage = {
+            type: "state",
+            seq: session.viewSeq,
+            state: "live",
+            viewport: frame.viewport,
+          };
+          for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
+          session.viewSentMs = now;
+        }
+      } else {
+        session.liveVerified = null;
+        if (session.viewState !== frame.state) {
+          session.viewState = frame.state;
+          const stateMessage = {
+            type: "state",
+            seq: session.viewSeq,
+            state: frame.state,
+            viewport: frame.viewport,
+          };
+          for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
+          session.viewSentMs = now;
+        } else if (now - session.viewSentMs >= VIEW_HEARTBEAT_MS) {
+          const stateMessage = {
+            type: "state",
+            seq: session.viewSeq,
+            state: frame.state,
+            viewport: frame.viewport,
+          };
+          for (const viewer of session.viewers) writeViewLine(viewer, stateMessage);
+          session.viewSentMs = now;
+        }
       }
-      if (
-        session.viewers.size > 0 &&
-        !session.stopped &&
-        !session.stopping &&
-        sessions.get(session.id) === session &&
-        !session.viewEnded
-      ) {
-        session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
-      }
+      scheduleNext(VIEW_FRAME_INTERVAL_MS);
     };
     session.viewTimer = setTimeout(tick, 0);
   }
@@ -815,8 +973,17 @@ export async function startHostedExecutor({
           viewState: null,
           viewSentMs: 0,
           viewEnded: false,
+          liveSource: null,
+          liveSourceStarting: null,
+          liveMaskVisible: false,
+          maskClear: null,
+          liveVerified: null,
           login: null,
           loginWaitTimeoutMs: loginWaitTimeoutMs ?? null,
+          loginSafeVersion: null,
+          loginSentVersion: 0,
+          loginSeedAt: null,
+          loginSeeded: false,
         };
         scheduleDeadline(session);
         sessions.set(sessionId, session);
@@ -1197,6 +1364,9 @@ export async function startHostedExecutor({
           login.controlExpiresMs = controlExpires;
           login.inputSeq = 0;
           login.reason = null;
+          session.loginSentVersion = 0;
+          session.loginSeeded = false;
+          session.loginSeedAt = Date.now();
           recordSessionOperation(session.session, {
             kind: "login_control",
             control: "grant",
@@ -1262,7 +1432,12 @@ export async function startHostedExecutor({
             return;
           }
           if (!Number.isSafeInteger(seq) || seq !== login.inputSeq + 1) {
-            sendJson(res, 409, { code: "INPUT_SEQ_MISMATCH", message: "输入序号不匹配" });
+            sendJson(res, 409, {
+              code: "INPUT_SEQ_MISMATCH",
+              message: "输入序号不匹配",
+              input_seq: login.inputSeq,
+              login: loginPublic(session),
+            });
             return;
           }
           const checkedInput = validateLoginInput(body.input, viewportFor(session));
@@ -1273,10 +1448,22 @@ export async function startHostedExecutor({
               ok: false,
               code: "INVALID_INPUT",
             });
-            sendJson(res, 400, { code: "INVALID_INPUT", message: checkedInput.detail });
+            sendJson(res, 400, {
+              code: "INVALID_INPUT",
+              message: checkedInput.detail,
+              input_seq: login.inputSeq,
+              login: loginPublic(session),
+            });
             return;
           }
           login.inputSeq = seq;
+          if (Number.isSafeInteger(body.control_expires_ms)) {
+            login.controlExpiresMs = Math.min(
+              Math.max(login.controlExpiresMs || 0, body.control_expires_ms),
+              login.waitExpiresMs,
+              session.deadlineMs,
+            );
+          }
           let applied;
           try {
             applied = await applyLoginInput(session.session, session.policy, checkedInput.input);

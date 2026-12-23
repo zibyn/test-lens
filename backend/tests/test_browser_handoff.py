@@ -977,9 +977,11 @@ async def test_single_controller(
             await ws.send(json.dumps(_input_message("click", 5, x=10, y=10)))
             bad_seq = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 3)
             assert bad_seq[-1]["code"] == "INPUT_SEQ_MISMATCH"
+            assert bad_seq[-1]["input_seq"] == 0
             await ws.send(json.dumps(_input_message("click", 1, x=5000, y=10)))
             bad_xy = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 3)
             assert bad_xy[-1]["code"] == "INVALID_INPUT"
+            assert bad_xy[-1]["input_seq"] == 0
 
             next_seq = await _type_login(ws, username="alice", password="alice-password-1")
             await ws.send(json.dumps({"type": "control_handoff"}))
@@ -1247,6 +1249,43 @@ async def test_control_expiry_state_persists(
         assert login["control_expires_ms"] is None, login
         assert login["reason"] == "CONTROL_EXPIRED", login
         assert login["can_take_over"] is True, login
+    finally:
+        await _cancel_run(client, started["run_id"], started["task"])
+
+
+async def test_input_activity_extends_control_window(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "browser_login_control_timeout_ms", 800)
+    tag = f"tab-{secrets.token_hex(4)}"
+    started = await _start_run(client, monkeypatch, site.origin, tag=tag, key="handoff-slide-01")
+    _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+    session_id = started["session"]["session_id"]
+    url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{session_id}/stream"
+    headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+    try:
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await ws.send(json.dumps({"type": "control_request"}))
+            granted = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert granted[-1]["type"] == "control_granted", granted[-1]
+            initial_expires = granted[-1]["control_expires_ms"]
+            await asyncio.sleep(0.45)
+            await ws.send(json.dumps(_input_message("click", 1, x=210, y=115)))
+            ack = await _receive_until(ws, lambda m, _all: m.get("type") == "input_ack", 3)
+            assert ack[-1]["input_seq"] == 1, ack[-1]
+            extended_expires = ack[-1]["control_expires_ms"]
+            assert extended_expires > initial_expires, ack[-1]
+            # 超过最初的固定窗口后仍可继续输入，因为输入活动顺延了控制期限。
+            await asyncio.sleep(0.45)
+            await _send_input(ws, _input_message("click", 2, x=210, y=165))
     finally:
         await _cancel_run(client, started["run_id"], started["task"])
 

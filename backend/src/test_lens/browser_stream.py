@@ -472,6 +472,19 @@ def _error_message(code: str, message: str) -> dict[str, Any]:
     return {"type": "error", "code": code, "message": message[:300]}
 
 
+async def _with_input_state(payload: dict[str, Any], session_id: str) -> dict[str, Any]:
+    """Attach the authoritative login input sequence so clients can resync."""
+    try:
+        snapshot = await fetch_login(session_id)
+    except Exception:  # noqa: BLE001 - error response must still be delivered
+        snapshot = None
+    if snapshot is not None:
+        payload["input_seq"] = snapshot.input_seq
+        if snapshot.control_expires_ms is not None:
+            payload["control_expires_ms"] = snapshot.control_expires_ms
+    return payload
+
+
 _EXECUTOR_ERROR_MESSAGES = {
     "CONTROL_GENERATION_CONFLICT": "控制代次冲突",
     "LOGIN_NOT_CONTROLLING": "当前连接不持有输入控制",
@@ -757,14 +770,22 @@ async def _handle_client_message(
             return
         seq = message.get("seq")
         if type(seq) is not int or seq < 1:
-            await send(_error_message("INPUT_SEQ_MISMATCH", "输入序号不匹配"))
+            await send(
+                await _with_input_state(
+                    _error_message("INPUT_SEQ_MISMATCH", "输入序号不匹配"), session_id
+                )
+            )
             return
         checked, invalid = validate_login_input_message(message, control_state["viewport"])
         if invalid is not None or checked is None:
-            await send(_error_message("INVALID_INPUT", "输入内容不符合限制"))
+            await send(
+                await _with_input_state(
+                    _error_message("INVALID_INPUT", "输入内容不符合限制"), session_id
+                )
+            )
             return
         try:
-            await accept_login_input(
+            snapshot = await accept_login_input(
                 session_id,
                 connection_id=connection_id,
                 generation=generation,
@@ -774,20 +795,42 @@ async def _handle_client_message(
         except ApiError as exc:
             if exc.code in ("CONTROL_EXPIRED", "LOGIN_EXPIRED", "LOGIN_NOT_CONTROLLING"):
                 control_state["generation"] = None
-            await send(_error_message(exc.code, exc.message))
+            await send(await _with_input_state(_error_message(exc.code, exc.message), session_id))
             return
+        executor_payload: dict[str, Any] = {
+            **task_payload,
+            "generation": generation,
+            "seq": seq,
+            "input": checked,
+        }
+        if snapshot.control_expires_ms is not None:
+            executor_payload["control_expires_ms"] = snapshot.control_expires_ms
         response, error_code = await _executor_login_call(
             client,
             "login_input",
             session_id,
-            {
-                **task_payload,
-                "generation": generation,
-                "seq": seq,
-                "input": checked,
-            },
+            executor_payload,
         )
         if error_code is not None or response is None:
+            if error_code == "INPUT_SEQ_MISMATCH":
+                # 数据库与执行器的输入序号已分叉，冻结控制让人工重新接管。
+                with contextlib.suppress(Exception):
+                    await freeze_login_control(
+                        session_id,
+                        connection_id=connection_id,
+                        generation=generation,
+                        reason="CONTROL_DESYNC",
+                        grace_ms=0,
+                        now=now_ms(),
+                    )
+                control_state["generation"] = None
+                await send(
+                    await _with_input_state(
+                        _error_message("CONTROL_GENERATION_CONFLICT", "控制已重置，请重新接管登录"),
+                        session_id,
+                    )
+                )
+                return
             if error_code in (
                 "CONTROL_GENERATION_CONFLICT",
                 "CONTROL_EXPIRED",
@@ -795,10 +838,17 @@ async def _handle_client_message(
                 "LOGIN_NOT_CONTROLLING",
             ):
                 control_state["generation"] = None
-            await send(_executor_error(error_code or "EXECUTOR_UNAVAILABLE"))
+            await send(
+                await _with_input_state(
+                    _executor_error(error_code or "EXECUTOR_UNAVAILABLE"), session_id
+                )
+            )
             return
         control_state["input_seq"] = seq
-        await send({"type": "input_ack", "seq": seq})
+        ack: dict[str, Any] = {"type": "input_ack", "seq": seq, "input_seq": seq}
+        if snapshot.control_expires_ms is not None:
+            ack["control_expires_ms"] = snapshot.control_expires_ms
+        await send(ack)
         return
 
     await send(_error_message("READ_ONLY", "只读观看模式不接受输入"))
