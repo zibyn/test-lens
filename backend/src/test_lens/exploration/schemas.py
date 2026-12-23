@@ -221,6 +221,7 @@ class ExplorationReport(StrictModel):
     execution: ExplorationExecutionSummary
     conclusion: ExplorationConclusion
     review_status: ExplorationReviewStatus = ExplorationReviewStatus.PENDING
+    confirmation_block_reason: str | None = None
     latest_review_id: IdStr | None = None
     findings: list[ExplorationFinding] = Field(default_factory=list)
     unverified: list[str] = Field(default_factory=list)

@@ -10,6 +10,7 @@ import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
@@ -74,6 +75,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
   const reviews = exploration?.reviews ?? []
   const latest = latestReview(reviews)
   const confirmed = latest?.decision === 'CONFIRMED' ? latest : null
+  const confirmationBlockReason = exploration?.report.confirmation_block_reason ?? null
 
   const saveReview = useMutation({
     mutationFn: async ({ body, key }: { body: SaveExplorationReview; key: string }) =>
@@ -225,15 +227,22 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
                 <ErrorAlert>请先在下方任务草稿中重试保存或放弃修改，再提交新的复核决定。</ErrorAlert>
               )}
               {reviewError && <ErrorAlert>保存复核失败：{reviewError}</ErrorAlert>}
+              {confirmationBlockReason && (
+                <Alert className="border-warning/30">
+                  <AlertTitle className="text-warning">暂不能确认发现</AlertTitle>
+                  <AlertDescription>{confirmationBlockReason}</AlertDescription>
+                </Alert>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 {REVIEW_OPTIONS.map((option) => {
                   const pending = pendingDecision === option.decision
+                  const blocked = option.decision === 'CONFIRMED' && confirmationBlockReason !== null
                   return (
                     <Button
                       key={option.decision}
                       type="button"
                       variant={option.variant}
-                      disabled={pendingDecision !== null || unsavedDraft}
+                      disabled={pendingDecision !== null || unsavedDraft || blocked}
                       onClick={() => submitReview(option.decision)}
                     >
                       {pending && <Spinner data-icon="inline-start" />}

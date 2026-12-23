@@ -458,6 +458,7 @@ class HostedExplorationRunner:
         self._answered_questions: set[str] = set()
         self._pending_interaction_id: str | None = None
         self._manual_resume_feedback: str | None = None
+        self._manual_cancel_state: dict[str, Any] | None = None
 
     def _login_supported(self) -> bool:
         return self.target is not None and self.target.login is not None
@@ -875,6 +876,12 @@ class HostedExplorationRunner:
             now=now_wall,
         )
         initial_generation = handoff_open.generation
+        self._manual_cancel_state = {
+            "started_ms": now_wall,
+            "initial_generation": initial_generation,
+            "evidence_mark": len(self.evidence),
+            "latest_generation": initial_generation,
+        }
         self._append_timeline("notice", "manual_pause", "", "探索已暂停，等待用户操作")
         self.wait_started_ms = now_wall
         await self._persist_progress()
@@ -928,6 +935,8 @@ class HostedExplorationRunner:
                 handoff = await fetch_login(self.session_id)
                 if handoff is None:
                     raise _ExecutorFailure("MANUAL_STATE_LOST", "人工控制状态丢失")
+                if self._manual_cancel_state is not None:
+                    self._manual_cancel_state["latest_generation"] = handoff.generation
                 if handoff.mode == "login":
                     login_transition = True
                     handoff_result = handoff
@@ -1145,10 +1154,40 @@ class HostedExplorationRunner:
         await end_login(self.session_id, "expired", "MANUAL_TIMEOUT", ended)
         raise _ResultStopped("USER_INPUT_REQUIRED", "MANUAL_TIMEOUT", "等待人工操作超时")
 
+    async def _record_cancelled_manual_pause(self) -> None:
+        state = self._manual_cancel_state
+        if state is None:
+            return
+        ended = now_ms()
+        generation = int(state["latest_generation"])
+        if self.session_id is not None:
+            snapshot = await fetch_login(self.session_id)
+            if snapshot is not None:
+                generation = snapshot.generation
+        already_recorded = any(
+            isinstance(step, dict)
+            and step.get("source") == "manual"
+            and isinstance(step.get("facts"), dict)
+            and step["facts"].get("action") == "manual_intervention"
+            for step in self.evidence[int(state["evidence_mark"]) :]
+        )
+        if not already_recorded:
+            control_used = generation > int(state["initial_generation"])
+            self._record_manual_evidence(
+                started_ms=int(state["started_ms"]),
+                ended_ms=ended,
+                result="CANCELLED",
+                control_used=control_used,
+                generation=generation,
+            )
+        if self.session_id is not None:
+            await end_login(self.session_id, "cancelled", "CANCELLED", ended)
+
     async def _manual_pause_step(self) -> tuple[ExplorationOutcome | None, str | None]:
         try:
             return await self._handle_manual_pause()
         except _Cancelled:
+            await self._record_cancelled_manual_pause()
             return self._cancelled_outcome(), None
         except _LeaseLost:
             return self._deal_with_lease_lost(), None
@@ -1166,6 +1205,8 @@ class HostedExplorationRunner:
             self._add_missing(f"停止原因: {exc.detail}")
             self._record_policy(self.last_action, exc.stop_reason, exc.code, exc.detail)
             return self._outcome(exc.stop_reason, exc.code), None
+        finally:
+            self._manual_cancel_state = None
 
     async def _after_login_resume(
         self, action_name: str

@@ -3842,6 +3842,8 @@ async def test_manual_pause_cancel_takes_priority(
     )
     assert lease is not None
     task = asyncio.create_task(process_exploration_lease(lease))
+    task2: asyncio.Task[Any] | None = None
+    second_id: str | None = None
     try:
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline and len(model_server.requests) < 1:
@@ -3867,11 +3869,31 @@ async def test_manual_pause_cancel_takes_priority(
         assert cancelled.status_code == 200, cancelled.text
         assert cancelled.json()["stage"] == "STOPPING"
         assert cancelled.json()["attention"] is None
+        duplicate = await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+        assert duplicate.status_code == 200, duplicate.text
+        assert duplicate.json()["execution"]["state"] in ("CANCELLING", "CANCELLED")
         await asyncio.wait_for(task, timeout=20)
         final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
         assert final["execution"]["state"] == "CANCELLED", final
         assert final["execution"]["stop_reason"] == "CANCELLED", final
         assert len(model_server.requests) == 1
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        report = exploration["report"]
+        intervals = report["manual_interventions"]
+        assert len(intervals) == 1, report
+        interval = intervals[0]
+        assert interval["started_ms"] < interval["ended_ms"]
+        assert interval["duration_ms"] == interval["ended_ms"] - interval["started_ms"]
+        assert interval["result"] == "CANCELLED"
+        assert interval["control_used"] is False
+        assert interval["direction"] is None
+        assert report["replay_gaps"] == [], report
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 1, exploration["steps"]
+        facts = manual_steps[0]["facts"]
+        assert facts["action"] == "manual_intervention"
+        assert facts.get("control_used") is not True
+        assert facts.get("direction") is None
         late = await client.post(
             f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply",
             json={"intent": "answer"},
@@ -3881,7 +3903,293 @@ async def test_manual_pause_cancel_takes_priority(
         ref = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
         assert ref.status_code == 404, ref.text
         assert site.stats()["writes"] == []
+
+        # 未进入人工等待即取消：不生成虚假介入或空报告摘要。
+        second = await client.post(
+            "/api/v1/exploration-requests",
+            json={
+                "url": f"{site.origin}/",
+                "goal": "取消优先于人工暂停",
+                "authorized_origins": [site.origin],
+                "target_id": "open-site",
+                "budget": {
+                    "max_steps": 6,
+                    "max_model_calls": 4,
+                    "max_duration_ms": 25_000,
+                    "max_auto_duration_ms": 15_000,
+                },
+            },
+            headers={"Idempotency-Key": "manual-cancel-prewait-01"},
+        )
+        assert second.status_code == 201, second.text
+        second_id = second.json()["id"]
+        await client.post(f"/api/v1/exploration-requests/{second_id}/start")
+        lease2 = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == second_id
+        )
+        assert lease2 is not None
+        task2 = asyncio.create_task(process_exploration_lease(lease2))
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline and len(model_server.requests) < 2:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 2
+        pre_wait_cancel = await client.post(f"/api/v1/exploration-requests/{second_id}/cancel")
+        assert pre_wait_cancel.status_code == 200, pre_wait_cancel.text
+        await asyncio.wait_for(task2, timeout=20)
+        final2 = (await client.get(f"/api/v1/exploration-requests/{second_id}")).json()
+        assert final2["execution"]["state"] == "CANCELLED", final2
+        assert final2["execution"]["stop_reason"] == "CANCELLED", final2
+        assert len(model_server.requests) == 2, "取消后不得再调用模型"
+        exploration2 = (await client.get(f"/api/v1/explorations/{final2['result']['id']}")).json()
+        report2 = exploration2["report"]
+        assert report2["manual_interventions"] == [], report2
+        assert report2["replay_gaps"] == [], report2
+        assert any(
+            step["source"] == "ui" and step["facts"].get("action") == "open"
+            for step in exploration2["steps"]
+        )
+        assert site.stats()["writes"] == []
     finally:
+        for pending, pending_id in ((task, request_id), (task2, second_id)):
+            if pending is None or pending_id is None:
+                continue
+            if not pending.done():
+                with contextlib.suppress(Exception):
+                    await client.post(f"/api/v1/exploration-requests/{pending_id}/cancel")
+                pending.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await pending
+
+
+async def test_manual_control_cancel_keeps_one_interval(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    calls = {"count": 0}
+
+    def responder(state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            page = state.get("page", {})
+            picked = next(
+                element
+                for element in page.get("elements", [])
+                if isinstance(element, dict) and element.get("label") == "展开"
+            )
+            return json.dumps({"action": "click", "index": picked["index"]}, ensure_ascii=False)
+        time.sleep(2.0)
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "接管后断线重连再取消仍保留一段介入",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 40_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-cancel-interval-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(model_server.requests) < 2:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 2, "暂停前应有可读步骤并进入第二次模型请求"
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        detail: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            attention = fetched.get("attention")
+            if isinstance(attention, dict) and attention.get("kind") == "manual":
+                detail = fetched
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        assert detail is not None, "未进入人工暂停"
+        interaction_id = detail["attention"]["interaction_id"]
+
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        first = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(first)
+        await _receive_until(first, lambda m, _all: m.get("type") == "hello", 5)
+        await first.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            first, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        assert granted[-1]["generation"] == 1
+        await _send_input(first, _input_message("key", 1, key="Tab"))
+        await first.close()
+
+        frozen: dict[str, Any] | None = None
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            current = (
+                await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+            ).json()
+            if current["manual"]["state"] == "frozen":
+                frozen = current
+                break
+            await asyncio.sleep(0.05)
+        assert frozen is not None, "人工控制断线后应冻结并允许限时重连"
+
+        second = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(second)
+        await _receive_until(second, lambda m, _all: m.get("type") == "hello", 5)
+        await second.send(json.dumps({"type": "control_reconnect"}))
+        reconnected = await _receive_until(
+            second, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert reconnected[-1]["type"] == "control_granted", reconnected[-1]
+        assert reconnected[-1]["reconnected"] is True
+        assert reconnected[-1]["generation"] == 2
+        await _send_input(second, _input_message("key", 1, key="Tab"))
+        await _send_input(second, _input_message("text", 2, text="CANARY-INPUT-7731"))
+        await second.close()
+
+        frozen_again: dict[str, Any] | None = None
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            current = (
+                await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+            ).json()
+            if current["manual"]["state"] == "frozen":
+                frozen_again = current
+                break
+            await asyncio.sleep(0.05)
+        assert frozen_again is not None, "第二次断线后应再次冻结等待重连"
+
+        third = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(third)
+        await _receive_until(third, lambda m, _all: m.get("type") == "hello", 5)
+        await third.send(json.dumps({"type": "control_reconnect"}))
+        reconnected_again = await _receive_until(
+            third, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert reconnected_again[-1]["type"] == "control_granted", reconnected_again[-1]
+        assert reconnected_again[-1]["generation"] == 3
+        await _send_input(third, _input_message("key", 1, key="ArrowDown"))
+
+        calls_before_cancel = len(model_server.requests)
+        writes_before_cancel = site.stats()["writes"]
+        cancelled = await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["stage"] == "STOPPING"
+        assert cancelled.json()["attention"] is None
+        await asyncio.wait_for(task, timeout=20)
+        assert len(model_server.requests) == calls_before_cancel, "取消后不得再调用模型"
+        assert site.stats()["writes"] == writes_before_cancel, "取消后不得写入目标"
+
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["state"] == "CANCELLED", final
+        assert final["execution"]["stop_reason"] == "CANCELLED", final
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        assert exploration["stop_reason"] == "CANCELLED"
+        report = exploration["report"]
+        intervals = report["manual_interventions"]
+        assert len(intervals) == 1, report
+        interval = intervals[0]
+        assert interval["started_ms"] < interval["ended_ms"]
+        assert interval["duration_ms"] == interval["ended_ms"] - interval["started_ms"]
+        assert interval["result"] == "CANCELLED"
+        assert interval["control_used"] is True
+        assert interval["direction"] is None
+        gaps = report["replay_gaps"]
+        assert len(gaps) == 1, report
+        assert gaps[0]["step"] == interval["step"]
+        assert "可能" in gaps[0]["reason"]
+        assert "已修改" not in gaps[0]["reason"]
+
+        click_step = next(
+            step
+            for step in exploration["steps"]
+            if step["source"] == "ui" and step["facts"].get("action") == "click"
+        )
+        assert click_step["attachment_ref"] is not None
+        assert click_step["missing_reason"] is None
+        artifacts = {item["id"]: item for item in exploration["artifacts"]}
+        shot = artifacts[click_step["attachment_ref"]]
+        response = await client.get(f"/api/v1/artifacts/{shot['id']}")
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("image/png")
+        assert len(response.content) == shot["bytes"]
+        assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 1, exploration["steps"]
+        facts = manual_steps[0]["facts"]
+        assert facts["action"] == "manual_intervention"
+        assert not any(
+            step["source"] == "ui" and step["facts"].get("action") in ("manual", "key")
+            for step in exploration["steps"]
+        )
+        serialized = json.dumps(
+            {"steps": exploration["steps"], "report": report}, ensure_ascii=False
+        )
+        for marker in ("Tab", "ArrowDown", "CANARY-INPUT-7731", "test-model-key"):
+            assert marker not in serialized, f"人工输入不得进入证据: {marker}"
+
+        reviewed = await client.post(
+            f"/api/v1/explorations/{exploration['id']}/reviews",
+            json={"decision": "CONFIRMED", "reason": "确认人工介入后取消的报告"},
+        )
+        assert reviewed.status_code == 201, reviewed.text
+        after_review = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+        assert all(
+            action["action"] in ("open", "click") for action in after_review["safe_actions"]
+        ), after_review["safe_actions"]
+        assert all(
+            action["action"] != "manual_intervention" for action in after_review["safe_actions"]
+        )
+
+        late = await client.post(
+            f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply",
+            json={"intent": "answer"},
+        )
+        assert late.status_code == 410, late.text
+        assert late.json()["code"] == "INTERACTION_CANCELLED"
+        gone = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        assert gone.status_code == 404, gone.text
+    finally:
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
         if not task.done():
             with contextlib.suppress(Exception):
                 await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")

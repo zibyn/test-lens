@@ -1667,6 +1667,8 @@ export interface components {
             conclusion: components["schemas"]["ExplorationConclusion"];
             /** @default PENDING */
             review_status: components["schemas"]["ExplorationReviewStatus"];
+            /** Confirmation Block Reason */
+            confirmation_block_reason?: string | null;
             /** Latest Review Id */
             latest_review_id?: string | null;
             /** Findings */
