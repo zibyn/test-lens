@@ -355,6 +355,45 @@ async def test_cancel_and_reject_stale_result(
     assert await commit_exploration_result(fresh, outcome, expired_at) is False
 
 
+async def test_manual_interaction_requires_pausing_execution(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import (
+        claim_next_exploration,
+        create_exploration_interaction,
+    )
+    from test_lens.shared.clock import now_ms
+
+    _configure_target(monkeypatch)
+    saved = await _save_request(client, "manual-interaction-pausing-only")
+    await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    lease = await claim_next_exploration(
+        "worker-manual", now_ms(), accept=lambda item: item == saved["id"]
+    )
+    assert lease is not None
+
+    async def create(interaction_id: str) -> bool:
+        now = now_ms()
+        return await create_exploration_interaction(
+            lease,
+            interaction_id=interaction_id,
+            kind="manual",
+            question="探索已暂停",
+            reason="可继续或接管",
+            options=[],
+            expires_ms=now + 10_000,
+            now_ms_value=now,
+        )
+
+    # 运行中的任务（包括残留暂停事件的竞态）不能建立人工接管交互。
+    assert await create("int_manual_running") is False
+    paused = await client.post(f"/api/v1/exploration-requests/{saved['id']}/pause")
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["execution"]["state"] == "PAUSING"
+    assert await create("int_manual_pausing") is True
+
+
 # ---- Real executor + controlled site + compatible model boundary fixtures ----
 
 

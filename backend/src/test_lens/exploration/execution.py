@@ -330,6 +330,7 @@ async def create_exploration_interaction(
                     execution is None
                     or execution.state not in ("RUNNING", "PAUSING")
                     or (kind == "question" and execution.state != "RUNNING")
+                    or (kind == "manual" and execution.state != "PAUSING")
                     or execution.epoch != lease.epoch
                     or execution.worker_id != lease.worker_id
                     or execution.lease_until_ms is None

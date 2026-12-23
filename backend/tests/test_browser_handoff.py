@@ -2379,6 +2379,138 @@ async def test_manual_takeover_after_inflight_action(
                 await task
 
 
+async def test_manual_takeover_then_continue_via_reply(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        **_open_target(site.origin),
+        "id": "login-open-site",
+        "name": "普通入口登录站",
+        "login_mode": "manual",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [site.origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=marker]",
+                "account": "并非当前账号",
+            },
+        },
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        time.sleep(1.2)
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "接管后通过工作台答复继续",
+            "authorized_origins": [site.origin],
+            "target_id": "login-open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 40_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-takeover-reply-continue-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(model_server.requests) < 1:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 1
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        detail: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            attention = fetched.get("attention")
+            if isinstance(attention, dict) and attention.get("kind") == "manual":
+                detail = fetched
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        assert detail is not None, "未进入人工暂停"
+
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        assert ref["login_supported"] is True
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(ws)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await ws.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        assert granted[-1]["generation"] == 1
+
+        interaction_id = detail["attention"]["interaction_id"]
+        continued = await client.post(
+            f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply",
+            json={"intent": "answer"},
+        )
+        assert continued.status_code == 200, continued.text
+
+        await asyncio.wait_for(task, timeout=30)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "LOGIN_REQUIRED", final["execution"]
+        assert final["execution"]["stop_detail"] == "IDENTITY_MISMATCH", final["execution"]
+        assert len(model_server.requests) == 1, "身份核验未通过时不得继续调用模型"
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 1, exploration["steps"]
+        facts = manual_steps[0]["facts"]
+        assert facts["result"] == "IDENTITY_MISMATCH", facts
+        assert facts.get("control_used") is True, facts
+        assert facts.get("control_generation") == 1, facts
+        assert site.stats()["writes"] == []
+    finally:
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
 async def test_old_controller_cannot_input_after_resume(
     client: AsyncClient,
     client_factory: Any,
@@ -3304,6 +3436,7 @@ async def test_pause_before_dispatch_enters_manual_pause(
             await asyncio.sleep(0.05)
         assert detail is not None, "派发前暂停应在启动后进入人工暂停"
         assert model_server.requests == [], "暂停期间不得调用模型"
+        assert site.stats()["total"] == 0, "派发前已暂停时不应执行初始打开"
         interaction_id = detail["attention"]["interaction_id"]
         continued = await client.post(
             f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply",

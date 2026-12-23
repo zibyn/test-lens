@@ -813,6 +813,9 @@ class HostedExplorationRunner:
             state = await fetch_execution_state(self.lease.request_id)
             if state in ("CANCELLING", "CANCELLED"):
                 raise _Cancelled()
+            if state == "RUNNING":
+                self.pause_event.clear()
+                return
             raise _LeaseLost()
         self.pause_event.clear()
 
@@ -821,6 +824,12 @@ class HostedExplorationRunner:
     ) -> tuple[ExplorationOutcome | None, str | None]:
         if self.session_id is None or self.deadline_ms is None:
             raise _ExecutorFailure("EXECUTOR_UNAVAILABLE", "浏览器会话尚未准备")
+        state = await fetch_execution_state(self.lease.request_id)
+        if state == "RUNNING":
+            self.pause_event.clear()
+            return None, None
+        if state in ("CANCELLING", "CANCELLED"):
+            raise _Cancelled()
         now_wall = now_ms()
         _, _, manual_remaining = self._remaining_time(now_wall)
         wait_limit = settings.exploration_question_wait_timeout_ms
@@ -849,6 +858,9 @@ class HostedExplorationRunner:
                 if self.executor_lost:
                     raise _ExecutorLost()
                 raise _LeaseLost()
+            if await fetch_execution_state(self.lease.request_id) == "RUNNING":
+                self.pause_event.clear()
+                return None, None
             raise _ExecutorFailure("INTERACTION_STATE_LOST", "人工暂停交互状态丢失")
         self._pending_interaction_id = interaction_id
         handoff_open = await open_login_wait(
@@ -950,8 +962,14 @@ class HostedExplorationRunner:
             )
             await self._persist_progress()
         ended = now_ms()
-        generation = getattr(handoff_result, "generation", None)
+        login_snapshot = await fetch_login(self.session_id)
+        generation = (
+            login_snapshot.generation
+            if login_snapshot is not None
+            else getattr(handoff_result, "generation", None)
+        )
         control_used = isinstance(generation, int) and generation > initial_generation
+        login_mode = login_snapshot is not None and login_snapshot.mode == "login"
 
         async def prepare_resume() -> ExplorationOutcome | None:
             if self.cancel_event.is_set():
@@ -1028,7 +1046,8 @@ class HostedExplorationRunner:
                 raise _ResultStopped(
                     "EXECUTION_ERROR", "CONTROL_REVOKE_FAILED", "无法撤销人工输入，已保持停止"
                 )
-            await end_login(self.session_id, "cancelled", "INTERACTION_ANSWERED", now_ms())
+            if not login_mode:
+                await end_login(self.session_id, "cancelled", "INTERACTION_ANSWERED", now_ms())
             outcome = await prepare_resume()
             if outcome is not None:
                 self._record_manual_evidence(
@@ -2343,6 +2362,20 @@ class HostedExplorationRunner:
                 return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
             initial_path = self._initial_path()
             self.current_path = starting_path = urlsplit(initial_path).path or "/"
+            while True:
+                if not self.pause_event.is_set():
+                    state = await fetch_execution_state(self.lease.request_id)
+                    if state == "PAUSING":
+                        self.pause_event.set()
+                    elif state in ("CANCELLING", "CANCELLED"):
+                        raise _Cancelled()
+                if not self.pause_event.is_set():
+                    break
+                outcome, pause_feedback = await self._manual_pause_step()
+                if outcome is not None:
+                    return outcome
+                if pause_feedback:
+                    previous_feedback = pause_feedback
             outcome = await self._execute_action(
                 {"type": "open", "path": initial_path},
                 action_name="open",
