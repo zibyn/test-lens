@@ -40,7 +40,7 @@ typecheck: ## 前后端类型检查
 self-test: ## 在隔离实例上自测 Test Lens，保留截图、判定与报告，无需模型
 	node selftest/run.mjs
 
-verify-browser: ## 自测、探索发布与复测、动作隔离和真实模型探索验收
+verify-browser: ## 执行器与前端工程测试、浏览器边界与自测
 	cd runner && pnpm verify
 
 verify-decision: ## 版本对比与 CI 退出码验收（独立进程检查 0/1/2、局部复测与不可比）

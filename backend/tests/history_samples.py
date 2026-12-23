@@ -24,7 +24,6 @@ from test_lens.exploration.models import (
     ExplorationReviewModel,
 )
 from test_lens.exploration.schemas import (
-    SaveExploration,
     SaveExplorationRequest,
     SaveExplorationReview,
     canonical_http_url,
@@ -33,6 +32,7 @@ from test_lens.exploration.schemas import (
 from test_lens.identity.models import UserModel  # noqa: F401 - register users FK metadata
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory, engine
+from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
 from test_lens.shared.schemas import ID_PATTERN
 
@@ -245,28 +245,24 @@ async def seed_history_sample(
                 await session.flush()
                 request_id = request_row.id
 
-            exploration = SaveExploration.model_validate(
-                {
-                    "url": effective_url,
-                    "goal": effective_goal,
-                    "stop_reason": stop_reason
-                    if stop_reason is not None
-                    else record["stop_reason"],
-                    "steps": steps if steps is not None else record["steps"],
-                    "missing_evidence": missing_evidence
-                    if missing_evidence is not None
-                    else record["missing_evidence"],
-                }
-            )
-            wire = exploration.model_dump(mode="json", exclude_none=True)
+            canonical_http_url(effective_url)
+            raw_steps = steps if steps is not None else record["steps"]
+            validated_steps = [
+                Evidence.model_validate(step).model_dump(mode="json", exclude_none=True)
+                for step in raw_steps
+            ]
             session.add(
                 ExplorationModel(
                     id=exp_id,
-                    url=wire["url"],
-                    goal=wire["goal"],
-                    stop_reason=wire["stop_reason"],
-                    steps=wire["steps"],
-                    missing_evidence=wire["missing_evidence"],
+                    url=effective_url,
+                    goal=effective_goal,
+                    stop_reason=(stop_reason if stop_reason is not None else record["stop_reason"]),
+                    steps=validated_steps,
+                    missing_evidence=(
+                        missing_evidence
+                        if missing_evidence is not None
+                        else record["missing_evidence"]
+                    ),
                     exploration_request_id=request_id,
                     owner_user_id=owner_user_id,
                     request_key=None,

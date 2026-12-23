@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { DownloadIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
@@ -16,11 +15,8 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
-import { downloadJson } from '@/lib/download'
 import {
   executionStateMeta,
-  explorationRequestDownload,
-  explorationRequestFile,
   newIdempotencyKey,
   parseHttpUrl,
   requestExecutionSummary,
@@ -281,7 +277,7 @@ function NewExplorationPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="探索网址"
-        description="选择授权站点并填写网址和目标，点击开始探索由服务器浏览器与模型执行；也可仅保存请求或导出给项目侧 CLI。"
+        description="选择授权站点并填写网址和目标，点击开始探索由服务器浏览器与模型执行；也可仅保存请求稍后启动。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/explorations">返回探索记录</Link>
@@ -387,7 +383,7 @@ function NewExplorationPage() {
                 保存探索请求
               </Button>
               <span className="text-xs text-muted-foreground">
-                “保存探索请求”只保存不执行，保留项目侧 CLI 导出；已有正式任务？可直接到
+                “保存探索请求”只保存不执行，稍后可回到本页启动；已有正式任务？可直接到
                 <Link to="/runs" className="ml-1 underline-offset-4 hover:underline">
                   运行回归
                 </Link>
@@ -446,7 +442,6 @@ function NewExplorationPage() {
               <Badge variant={requestStatusMeta(current).variant}>
                 {requestStatusMeta(current).label}
               </Badge>
-              <Badge variant="outline">{explorationRequestFile(current)}</Badge>
               {current.target_id && <Badge variant="outline">{current.target_id}</Badge>}
             </CardTitle>
             <CardDescription>
@@ -570,7 +565,7 @@ function NewExplorationPage() {
                 </div>
               ) : (
                 <div className="flex flex-col gap-1 text-sm text-muted-foreground">
-                  <span>已保存，未开始：平台仅保存了请求，执行器尚未提交对应结果。</span>
+                  <span>已保存，未开始：平台仅保存了请求，尚未派发托管探索。</span>
                   <span>点击上方“开始探索”才会建立唯一执行记录；当前不会访问目标站点。</span>
                 </div>
               )
@@ -640,35 +635,27 @@ function NewExplorationPage() {
                   </Link>
                 </Button>
               )}
-              <Button
-                type="button"
-                onClick={() =>
-                  downloadJson(explorationRequestFile(current), explorationRequestDownload(current))
-                }
-              >
-                <DownloadIcon />
-                下载探索请求
-              </Button>
-              <CopyButton value={explorationRequestFile(current)} label="复制文件名" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">项目侧执行命令</span>
-              {current.execution ? (
-                <p className="text-xs text-muted-foreground">
-                  该请求已由托管探索接管，CLI 不能再次写入结果；仍可下载请求文件留档。
-                </p>
-              ) : (
-                <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-                  {`node runner/bin/explore.js --request ${explorationRequestFile(current)} --api-url ${apiUrl}`}
-                </pre>
-              )}
             </div>
             <details>
               <summary className="cursor-pointer text-xs text-muted-foreground">
                 查看请求内容
               </summary>
               <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-                {JSON.stringify(explorationRequestDownload(current), null, 2)}
+                {JSON.stringify(
+                  {
+                    kind: 'exploration' as const,
+                    exploration_request_id: current.id,
+                    url: current.url,
+                    goal: current.goal,
+                    authorized_origins: current.authorized_origins,
+                    budget: current.budget,
+                    ...(current.retry_of_request_id
+                      ? { retry_of_request_id: current.retry_of_request_id }
+                      : {}),
+                  },
+                  null,
+                  2,
+                )}
               </pre>
             </details>
           </CardContent>
@@ -684,7 +671,7 @@ function NewExplorationPage() {
                 : '还没有已保存的探索请求'}
             </CardTitle>
             <CardDescription>
-              填写网址和目标并保存后可随时回来查看、开始探索、下载该请求，并在收到结果后复核。
+              填写网址和目标并保存后可随时回来查看、开始探索，并在收到结果后复核。
             </CardDescription>
           </CardHeader>
           <CardContent>

@@ -5,7 +5,7 @@
 本文区分两类入口：
 
 - **网页在线入口**：登录后保存或启动受控探索、发起服务器浏览器回归、只读观看实时画面、同页接管登录并交还、复核发布浏览器步骤，以及在关闭模型后复测。浏览器进程与模型调用都在服务器侧完成。
-- **项目侧旧入口**：导出探索请求或回归请求，在项目侧运行 `runner/bin/explore.js`、`runner/bin/regression.js`，或通过 API 导入外部观测。旧入口口径保持不变，不会被网页记录自动替代；旧版 CLI 的模型验证仅在其自身获得授权时单独运行，不能用来补救服务端模型缺口。
+- **项目侧保留入口**：导出回归请求并在项目侧运行 `runner/bin/regression.js`，通过 API 导入外部观测、比较版本或读取报告。旧探索 CLI 与外部写入探索结果路由 `POST /api/v1/explorations` 已移除（破坏性变更），不再提供兼容写口；外部调用方改用工作台或保存探索请求后显式启动托管探索。历史探索只读查询、复核、草稿与附件保持可用。模型验收统一由服务端托管入口执行，不能以项目侧命令补救服务端模型缺口。
 
 ## 1. 首次初始化：准备配置
 
@@ -53,14 +53,14 @@ curl -fsS https://testlens.example.com/api/health
 - **持久存储**：确认 `postgres-data`、`redis-data`、`rustfs-data` 卷存在且已挂载；重启容器后原构建、草稿、外部结果、封存报告与证据记录仍可查询。对象存储中证据对象按 `EVIDENCE_RETENTION_DAYS` 在部署侧清理。
 - **配置完整性**：`GET /api/health` 应返回 `ok`；`BROWSER_EXECUTOR_TOKEN` 为空、`BROWSER_TARGETS` 为空或不是合法 JSON、启用了无身份校验的运行模式时，后端或执行器会拒绝启动并在日志给出原因。可运行 `make verify-browser-runtime` 在隔离 Compose 项目验证执行器沙箱、双会话并发、就绪、读取与回收。
 - **身份与站点**：网页登录后打开“我的测试站点”，应看到部署侧配置的全部站点；站点不按账号区分，登录后即可使用。
-- **禁止替代**：服务端执行器或模型未就绪时，必须按提示修复部署配置；不要用用户电脑上的项目侧执行器或本机模型命令冒充服务器能力完成验收。
+- **禁止替代**：服务端执行器或模型未就绪时，必须按提示修复部署配置；不要用项目侧回归脚本或本机模型命令冒充服务器能力完成验收。
 
 ### 服务端浏览器执行器隔离
 
 服务端浏览器由独立的 `browser-executor` 容器运行：非 root（UID 10001）、只读根文件系统、启用 Chromium 沙箱、限制 CPU/内存/进程数，默认提供一个浏览器名额，可通过 `BROWSER_MAX_SESSIONS` 配置为多个相互隔离的浏览器会话。执行器没有数据库、Redis、对象存储或模型凭据，不向宿主机映射控制端口或调试端口。
 
 - 控制接口只监听 `browser-control` 私有内部网络上的执行器地址，目标页面所在容器只接入 `browser-egress` 网络，无法访问控制接口。`BROWSER_EXECUTOR_URL` 指向该内部控制地址。
-- 托管浏览器不继承项目侧 CLI 的 `--no-sandbox`，使用锁文件对应 Playwright 安装的 Chromium。Linux 上 Chromium 用户命名空间沙箱需要允许非特权 user namespace，因此 `browser-executor` 使用 `seccomp=unconfined` 配合 `cap_drop: ALL`、`no-new-privileges` 与只读文件系统；不要用关闭沙箱代替。宿主机无法提供沙箱时执行器会保持未就绪，自检以非零退出码明确报告不可用。
+- 托管浏览器不继承项目侧执行器的 `--no-sandbox`，使用锁文件对应 Playwright 安装的 Chromium。Linux 上 Chromium 用户命名空间沙箱需要允许非特权 user namespace，因此 `browser-executor` 使用 `seccomp=unconfined` 配合 `cap_drop: ALL`、`no-new-privileges` 与只读文件系统；不要用关闭沙箱代替。宿主机无法提供沙箱时执行器会保持未就绪，自检以非零退出码明确报告不可用。
 - 托管浏览器支持打开站内路径、点击、读取文字、填写文本、按键、选择下拉选项、勾选复选框或单选框、悬停以及等待目标可见或站内路径到达等结构化动作；定位支持测试标识、角色与名称、标签、占位符和可视匹配序号 `nth`，页面快照返回输入类型、标签、占位符、禁用和只读状态、下拉选项列表与勾选状态（数量与长度有上限）而不回传输入值。允许点击任意可见控件、填写、按键、选择与勾选，仍不执行任意脚本和文件路径。页面网络请求不再按来源、路径或方法拦截：HTTP/HTTPS/WebSocket、跨来源重定向、子资源及任意方法请求全部放行。所有浏览器操作（动作、目标、脱敏填写值、按键、选择项、勾选状态、等待路径、导航、网络请求与响应、页面错误、登录接管输入）以及站点重置、清理钩子的结果与失败原因写入试验 `trace` 附件，敏感字段值与登录输入文本始终脱敏，便于事后审计和排障。重置失败时不访问目标页面，试验以环境准备失败结束，探索以对应错误停止；清理失败保留在记录中，不覆盖结论。
 - **多会话名额与排队**：`BROWSER_MAX_SESSIONS` 与 `WORKER_SLOTS` 同时控制单节点浏览器并发，浏览器试验与探索共享名额；同一运行最多同时执行一个浏览器试验，不同运行可并行。超出容量的试验保持 `READY`、探索保持 `QUEUED`，等待不占用租约、超时与执行代次，名额释放后自动领取。需要同时操作五个授权站点时，可按以下起始配置并重启 `backend` / `worker` / `browser-executor`（示例按每会话约 1G 内存、1 CPU、256 进程与 128M `/tmp` 放大，实际按站点页面负载调整）：
   ```bash
@@ -164,7 +164,7 @@ make verify-online-browser
 
 1. 记录升级前部署版本与 Git 提交号，确认命名卷和备份可用。
 2. 停止新建浏览器任务后按文档更新代码/镜像，执行 `make migrate`（或由 backend 启动执行 `alembic upgrade head`）。迁移只向前补齐结构，不清空已有数据。
-3. 升级前后分别打开原构建、测试集草稿、外部导入结果、旧版项目侧导入的运行与已封存报告，核对系统、构建、清单版本、判定与报告内容保持可查；旧入口仍按原口径保留。
+3. 升级前后分别打开原构建、测试集草稿、历史探索记录、外部导入结果、旧版项目侧导入的运行与已封存报告，核对系统、构建、清单版本、判定与报告内容保持可查；回归导出、导入与读取入口保留，旧探索 CLI 与外部结果写入不再可用。
 4. 升级后运行 `make verify-online-browser` 或分项隔离命令，记录版本、执行条件、来源、耗时、求助、各项状态与限制。
 5. 任何时候都不要用 `docker compose down -v` 代替普通停服，除非明确要删除全部持久数据。
 
@@ -198,22 +198,24 @@ make verify-online-browser
 - **删除数据**：只有在明确要丢弃全部数据时才使用 `docker compose down -v`；这与普通关闭服务不同。
 - 恢复服务时重新配置原授权站点、模型与执行器密钥，启动 `browser-executor` 并重建 backend/worker 即可继续执行新任务，历史记录不迁移、不改写。
 
-## 10. 隔离测试模式与项目侧 CLI（旧入口）
+## 10. 隔离测试模式与项目侧 CLI（保留工具）
 
 仅隔离测试实例可设置 `TEST_LENS_ISOLATED_TEST_MODE=1` 运行旧的无账号自测；该模式会关闭身份校验，禁止在生产或启用服务端浏览器时使用。
 
-受保护部署中的项目侧旧入口使用服务端签发的受限令牌。令牌写入权限为 `600` 的文件，不写入导出的探索/回归请求文件，也不出现在 URL 或终端输出中：
+受保护部署中保留的项目侧入口（回归导出、外部观测导入、版本比较与只读查询）使用服务端签发的受限令牌。令牌写入权限为 `600` 的文件，不写入导出的回归请求文件，也不出现在 URL 或终端输出中：
 
 ```bash
 cd backend
 uv run python -m test_lens.identity.cli issue-cli-token --username alice --output-file /run/secrets/alice-cli-token
 ```
 
-运行旧入口时通过环境变量提供令牌路径（或 `TEST_LENS_CLI_TOKEN`）：
+运行保留工具时通过环境变量提供令牌路径（或 `TEST_LENS_CLI_TOKEN`）：
 
 ```bash
 export TEST_LENS_CLI_TOKEN_FILE=/run/secrets/alice-cli-token
-node runner/bin/explore.js --request explore-req_xxx.json --api-url https://testlens.example.com
+node runner/bin/regression.js --request regression.json --api-url https://testlens.example.com
 ```
 
-令牌通过 `Authorization: Bearer` 头发送，权限随账号禁用、密码重置与退出失效。旧入口产生的运行与网页托管运行分属不同来源，比较时会按执行条件区分，不混作同一基线。
+旧项目侧探索 CLI 与外部写入探索结果接口已移除，外部调用方不能继续提交探索结果；替代入口是工作台的 **开始探索**，或保存探索请求后显式调用启动接口。历史探索查询、复核 POST、草稿与附件不受影响。
+
+令牌通过 `Authorization: Bearer` 头发送，权限随账号禁用、密码重置与退出失效。项目侧回归产生的运行与网页托管运行分属不同来源，比较时会按执行条件区分，不混作同一基线。

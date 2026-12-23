@@ -371,24 +371,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/explorations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Explorations */
-        get: operations["list_explorations_api_v1_explorations_get"];
-        put?: never;
-        /** Create Exploration */
-        post: operations["create_exploration_api_v1_explorations_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/explorations/{exploration_id}": {
         parameters: {
             query?: never;
@@ -417,6 +399,23 @@ export interface paths {
         put?: never;
         /** Save Exploration Review */
         post: operations["save_exploration_review_api_v1_explorations__exploration_id__reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/explorations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Explorations */
+        get: operations["list_explorations_api_v1_explorations_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2054,21 +2053,6 @@ export interface components {
             /** Nth */
             nth?: number | null;
         };
-        /** SaveExploration */
-        SaveExploration: {
-            /** Url */
-            url: string;
-            /** Goal */
-            goal: string;
-            /** Stop Reason */
-            stop_reason: string;
-            /** Steps */
-            steps?: components["schemas"]["Evidence"][];
-            /** Missing Evidence */
-            missing_evidence?: string[];
-            /** Exploration Request Id */
-            exploration_request_id?: string | null;
-        };
         /** SaveExplorationRequest */
         SaveExplorationRequest: {
             /** Url */
@@ -3489,73 +3473,6 @@ export interface operations {
             };
         };
     };
-    list_explorations_api_v1_explorations_get: {
-        parameters: {
-            query?: {
-                offset?: number;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExplorationList"];
-                };
-            };
-            /** @description 请求失败，按 code 处理 */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    create_exploration_api_v1_explorations_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SaveExploration"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Exploration"];
-                };
-            };
-            /** @description 请求失败，按 code 处理 */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
     get_exploration_api_v1_explorations__exploration_id__get: {
         parameters: {
             query?: never;
@@ -3611,6 +3528,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExplorationReview"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_explorations_api_v1_explorations_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationList"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

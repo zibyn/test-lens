@@ -33,10 +33,8 @@ from test_lens.exploration.schemas import (
     ExplorationReview,
     SafeAction,
     SafeLocator,
-    SaveExploration,
     SaveExplorationRequest,
     SaveExplorationReview,
-    canonical_http_url,
     http_url_origin,
 )
 from test_lens.identity import service as identity_service
@@ -240,20 +238,6 @@ def _replay_conflict() -> ApiError:
     )
 
 
-async def _replay(key: str, request_sha: str, principal: Principal) -> Exploration | None:
-    async with async_session_factory() as session:
-        row = (
-            await session.execute(
-                select(ExplorationModel).where(ExplorationModel.request_key == key)
-            )
-        ).scalar_one_or_none()
-    if row is None:
-        return None
-    if row.request_sha != request_sha:
-        raise _replay_conflict()
-    return _response(row)
-
-
 async def _replay_request(
     key: str, request_sha: str, principal: Principal
 ) -> ExplorationRequest | None:
@@ -412,113 +396,10 @@ async def create_request(
     return _request_response(row)
 
 
-def _same_delivery(row: ExplorationModel, wire: dict) -> bool:
-    return (
-        row.url == wire["url"]
-        and row.goal == wire["goal"]
-        and row.stop_reason == wire["stop_reason"]
-        and row.steps == wire["steps"]
-        and row.missing_evidence == wire["missing_evidence"]
-    )
-
-
 async def _exploration_for_request(session, request_id: str) -> ExplorationModel | None:
     return await session.scalar(
         select(ExplorationModel).where(ExplorationModel.exploration_request_id == request_id)
     )
-
-
-async def create_exploration(
-    payload: SaveExploration, idempotency_key: str | None, principal: Principal
-) -> Exploration:
-    wire = payload.model_dump(mode="json", exclude_none=True)
-    hash_wire = payload.model_dump(mode="json")
-    if hash_wire.get("exploration_request_id") is None:
-        hash_wire.pop("exploration_request_id", None)
-    request_sha = canonical_sha(hash_wire)
-    if idempotency_key is not None:
-        existing = await _replay(idempotency_key, request_sha, principal)
-        if existing is not None:
-            return existing
-    request_id = payload.exploration_request_id
-    row = ExplorationModel(
-        id=new_id("exp"),
-        url=payload.url,
-        goal=payload.goal,
-        stop_reason=payload.stop_reason,
-        steps=wire["steps"],
-        missing_evidence=wire["missing_evidence"],
-        exploration_request_id=request_id,
-        owner_user_id=principal.user_id,
-        request_key=idempotency_key,
-        request_sha=request_sha if idempotency_key is not None else None,
-        created_ms=now_ms(),
-    )
-    try:
-        async with async_session_factory() as session:
-            async with session.begin():
-                if request_id is not None:
-                    target = (
-                        await session.execute(
-                            select(ExplorationRequestModel)
-                            .where(ExplorationRequestModel.id == request_id)
-                            .with_for_update()
-                        )
-                    ).scalar_one_or_none()
-                    if target is None:
-                        raise ApiError(
-                            404,
-                            "EXPLORATION_REQUEST_NOT_FOUND",
-                            "探索请求不存在",
-                            "exploration_request_id",
-                        )
-                    hosted = await session.get(ExplorationExecutionModel, request_id)
-                    if hosted is not None:
-                        raise ApiError(
-                            409,
-                            "EXPLORATION_REQUEST_CONFLICT",
-                            "该探索请求已由托管探索接管，不能由外部写入结果",
-                            "exploration_request_id",
-                        )
-                    goal_matches = payload.goal.strip() == target.goal
-                    url_matches = canonical_http_url(payload.url) == canonical_http_url(target.url)
-                    if not goal_matches or not url_matches:
-                        raise ApiError(
-                            422,
-                            "EXPLORATION_REQUEST_MISMATCH",
-                            "探索结果与请求的网址或目标不一致",
-                            "goal" if not goal_matches else "url",
-                        )
-                    existing = await _exploration_for_request(session, request_id)
-                    if existing is not None:
-                        if _same_delivery(existing, wire):
-                            return _response(existing)
-                        raise ApiError(
-                            409,
-                            "EXPLORATION_REQUEST_CONFLICT",
-                            "该探索请求已交付不同结果",
-                            "exploration_request_id",
-                        )
-                session.add(row)
-    except IntegrityError:
-        if idempotency_key is not None:
-            existing = await _replay(idempotency_key, request_sha, principal)
-            if existing is not None:
-                return existing
-        if request_id is not None:
-            async with async_session_factory() as session:
-                existing = await _exploration_for_request(session, request_id)
-            if existing is not None:
-                if _same_delivery(existing, wire):
-                    return _response(existing)
-                raise ApiError(
-                    409,
-                    "EXPLORATION_REQUEST_CONFLICT",
-                    "该探索请求已交付不同结果",
-                    "exploration_request_id",
-                ) from None
-        raise
-    return _response(row)
 
 
 async def _reviews_for(session, exploration_id: str) -> list[ExplorationReviewModel]:
@@ -706,7 +587,7 @@ async def start_request(request_id: str, principal: Principal) -> ExplorationReq
                     raise ApiError(
                         409,
                         "EXPLORATION_REQUEST_CONFLICT",
-                        "该探索请求已有外部交付结果，不能再次启动托管探索",
+                        "该探索请求已有历史探索结果，不能再次启动托管探索",
                     )
                 target_id = await _authorize_request_target(row, row.owner_user_id)
                 if not await worker_online():

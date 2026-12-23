@@ -17,16 +17,15 @@ node runner/analysis/bin/analyze.js --input decision.json
 
 `compare.js` 发现阻断或证据不足时会返回非零退出码。仍可分析已生成的 `decision.json`，结果保存在 `decision.analysis.json`。也可直接传入包含 `comparison` 和门禁结论的对比接口响应。
 
-### 分析工作台探索
+### 分析已有脱敏探索记录
 
-启动本地 API 和开发前端，确认 `http://localhost:5173` 指向已授权的测试实例。以下命令用 [自测探索请求](../../selftest/explore.json) 展开工作台健康检查。
+离线分析只读取已脱敏的结构化探索记录，不调用探索执行入口。可直接传入工作台探索详情导出的接口响应，或仓库中保留的脱敏样本，例如 [复核回放样本](../../selftest/replay-exploration.json)：
 
 ```bash
-node runner/bin/explore.js --request selftest/explore.json --json > exploration.json
-node runner/analysis/bin/analyze.js --input exploration.json
+node runner/analysis/bin/analyze.js --input selftest/replay-exploration.json
 ```
 
-也可传入执行器的探索 `result.json` 或含 `steps` 证据快照的探索接口响应。回归执行器的 `result.json` 需要先通过运行 ID 做版本对比。
+也可传入执行器保存的探索 `result.json` 或含 `steps` 证据快照的探索接口响应。回归执行器的 `result.json` 需要先通过运行 ID 做版本对比。
 
 ## 分析范围
 

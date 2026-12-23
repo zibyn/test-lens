@@ -93,24 +93,6 @@ export function canCancelRequest(
   )
 }
 
-export function explorationRequestFile(request: Pick<ExplorationRequest, 'id'>): string {
-  return `explore-${request.id}.json`
-}
-
-export function explorationRequestDownload(request: ExplorationRequest) {
-  return {
-    kind: 'exploration' as const,
-    exploration_request_id: request.id,
-    url: request.url,
-    goal: request.goal,
-    authorized_origins: request.authorized_origins,
-    budget: request.budget,
-    ...(request.retry_of_request_id
-      ? { retry_of_request_id: request.retry_of_request_id }
-      : {}),
-  }
-}
-
 const STOP_REASON_LABELS: Record<string, BadgeMeta> = {
   GOAL_REACHED: { label: '目标到达', variant: 'success' },
   GOAL_NOT_REACHED: { label: '未到达目标', variant: 'warning' },

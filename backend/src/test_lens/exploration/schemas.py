@@ -11,8 +11,6 @@ from pydantic import Field, StrictInt, StringConstraints, field_validator
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, StrictModel
 
-MissingNote = Annotated[str, StringConstraints(min_length=1, max_length=500)]
-
 
 def canonical_http_url(value: str) -> str:
     trimmed = value.strip()
@@ -67,21 +65,6 @@ def http_origin(value: str) -> str:
     if ":" in host:
         host = f"[{host}]"
     return f"{scheme}://{host}" + (f":{port}" if port is not None else "")
-
-
-class SaveExploration(StrictModel):
-    url: str = Field(min_length=1, max_length=2048)
-    goal: str = Field(min_length=1, max_length=4000)
-    stop_reason: str = Field(min_length=1, max_length=200)
-    steps: list[Evidence] = Field(default_factory=list, max_length=200)
-    missing_evidence: list[MissingNote] = Field(default_factory=list, max_length=100)
-    exploration_request_id: IdStr | None = None
-
-    @field_validator("url")
-    @classmethod
-    def _http_url(cls, value: str) -> str:
-        canonical_http_url(value)
-        return value
 
 
 class ExplorationListItem(StrictModel):

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -14,7 +14,6 @@ import {
   snapshotPage,
   stopSession,
 } from "../lib/browser.js";
-import { runExploration } from "../lib/explore.js";
 import { defaultPolicy } from "../lib/policy.js";
 import { startHostedExecutor } from "../executor/service.js";
 import { startTestSite } from "../testsite/site.mjs";
@@ -165,54 +164,6 @@ test("动作之间发生越界请求时禁止完成任务", async (t) => {
   assert.ok((await open()).ok);
   await page.evaluate((url) => fetch(url).catch(() => null), outside);
   denied(await act({ type: "finish" }), "NETWORK_OUT_OF_SCOPE");
-});
-
-test("模型返回前发生越界请求时停止探索并记录证据", async (t) => {
-  const outside = await outsideOrigin(t);
-  const ready = Promise.withResolvers();
-  const done = Promise.withResolvers();
-  const origin = await listen(t, async (req, res) => {
-    if (req.url === "/wait") {
-      await ready.promise;
-    } else if (req.url === "/model") {
-      ready.resolve();
-      await done.promise;
-    } else if (req.url === "/done") {
-      done.resolve();
-    } else {
-      res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.write(`<script>fetch('/wait').then(() => fetch('${outside}')).finally(() => fetch('/done'))</script>`);
-    }
-    res.end();
-  });
-  const dir = await mkdtemp(path.join(tmpdir(), "test-lens-boundary-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const stub = path.join(dir, "model.mjs");
-  await writeFile(stub, `#!/usr/bin/env node
-await fetch("${origin}/model");
-const result = JSON.stringify({ action: "finish", goal_reached: true, basis: "stub" });
-console.log(JSON.stringify({ result, modelUsage: { "stub-model": 1 } }));
-`, { mode: 0o700 });
-  const result = await runExploration({
-    kind: "exploration",
-    url: origin,
-    goal: "延迟越界请求应停止探索",
-    authorized_origins: [origin],
-    budget: { max_steps: 4, max_model_calls: 2, max_duration_ms: 15000 },
-  }, {
-    browser,
-    platform: null,
-    runRoot: dir,
-    env: { ...process.env, TEST_LENS_MODEL_COMMAND: stub },
-  });
-  assert.equal(result.model_version, "stub-model");
-  assert.equal(result.status, "stopped");
-  assert.equal(result.stop_reason, "AUTHORIZATION_DENIED");
-  assert.equal(result.stop_detail, "NETWORK_OUT_OF_SCOPE");
-  const stop = result.evidence.find((entry) => entry.source === "policy");
-  assert.equal(stop.facts.stop_reason, "AUTHORIZATION_DENIED");
-  assert.equal(stop.facts.code, "NETWORK_OUT_OF_SCOPE");
-  assert.ok(result.missing_evidence.length > 0);
 });
 
 function executorRequest(service, method, pathname, body, token = service.token) {

@@ -246,42 +246,6 @@ test("预算必须是有限整数且满足下界，非法值不能绕过预算�
   );
 });
 
-test("探索请求校验拒绝非法预算，并在启动前报错", async () => {
-  const { runExploration, validateExploreRequest } = await import("../lib/explore.js");
-  const base = {
-    kind: "exploration",
-    url: `${origin}/systems`,
-    goal: "找到被测系统入口",
-    authorized_origins: [origin],
-    budget: { max_steps: 5, max_model_calls: 2, max_duration_ms: 5000 },
-  };
-  const validated = validateExploreRequest(base);
-  assert.deepEqual(validated.budget, { maxSteps: 5, maxModelCalls: 2, maxDurationMs: 5000 });
-  for (const badBudget of [
-    { max_steps: "abc" },
-    { max_steps: Number.NaN },
-    { max_model_calls: "abc" },
-    { max_model_calls: -1 },
-    { max_duration_ms: 0 },
-    { maxDurationMs: Number.NaN },
-    { unexpected: 1 },
-  ]) {
-    assert.throws(
-      () => validateExploreRequest({ ...base, budget: badBudget }),
-      /预算/,
-      `应当拒绝非法预算: ${JSON.stringify(badBudget)}`,
-    );
-    await assert.rejects(
-      () =>
-        runExploration(
-          { ...base, budget: badBudget },
-          { platform: null, env: { TEST_LENS_MODEL_COMMAND: "/nonexistent-test-lens-model" } },
-        ),
-      /预算/,
-    );
-  }
-});
-
 test("托管站点策略放行全部网络请求，动作仅接受结构化操作", () => {
   const hosted = normalizeHostedPolicy({
     entry_url: "https://lens.test/self-test",

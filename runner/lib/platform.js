@@ -142,14 +142,6 @@ export class PlatformClient {
     });
   }
 
-  submitExploration(payload, idempotencyKey) {
-    return this.request("POST", "/api/v1/explorations", {
-      body: payload,
-      headers: { "Idempotency-Key": idempotencyKey },
-      expect: [201],
-    }).then((r) => r.data);
-  }
-
   getExploration(explorationId) {
     return this.request("GET", `/api/v1/explorations/${explorationId}`).then((r) => r.data);
   }

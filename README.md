@@ -91,19 +91,9 @@ node selftest/run.mjs --url http://localhost:5180 --build "$(git rev-parse --sho
 
 ### 让智能体探索一个目标
 
-在工作台点击 **开始探索**，选择管理员已授权的站点并输入一个可以观察的目标，例如“在工作台找到健康检查，说明三个依赖各自的状态”。部署侧配置了兼容模型端点后，点击 **开始探索** 即由服务器浏览器与模型执行，结果进入探索记录供人工复核；仍可只保存或下载探索请求，用项目侧 CLI 旧入口执行。
+在工作台点击 **开始探索**，选择管理员已授权的站点并输入一个可以观察的目标，例如“在工作台找到健康检查，说明三个依赖各自的状态”。部署侧配置了兼容模型端点后，点击 **开始探索** 即由服务器浏览器与模型执行，结果进入探索记录供人工复核；也可以只保存探索请求，稍后在原页面显式启动。
 
-也可以直接用命令行探索刚启动的本地工作台（旧入口）。
-
-```bash
-node runner/bin/explore.js \
-  --url http://localhost:5180/ \
-  --authorized-origin http://localhost:5180 \
-  --goal "展开健康检查，逐项说明 PostgreSQL、Redis 和 RustFS 的状态。" \
-  --api-url http://localhost:8010
-```
-
-探索默认使用已配置认证环境的 `claude` 命令，也可通过 `TEST_LENS_MODEL_COMMAND` 指定兼容的模型命令。执行器会限制允许访问的来源、动作、步数、模型调用次数和总时长。模型不可用时会记录停止原因，确定性回归仍可运行。
+**破坏性变更**：旧的项目侧探索 CLI 与外部写入探索结果接口 `POST /api/v1/explorations` 已移除，不再提供兼容写口；外部调用方需改用工作台或保存探索请求并显式启动托管探索。历史探索记录、复核、草稿、附件以及共享的回归请求导出、`runner/bin/regression.js`、外部观测导入、版本比较、离线分析和访问令牌继续可用。离线分析沿用 `runner/lib/model.js` 与 `TEST_LENS_MODEL_COMMAND` 读取已脱敏结果。
 
 打开探索记录，沿步骤核对观察结果（包括填写、按键与脱敏后的输入值）。你可以驳回发现、要求补证，或选择 **确认并生成草稿**。补充输入行、证据来源和验收条件后，点击 **发布任务版本**。每次发布都会保留原版本，便于按原标准复验。
 
@@ -159,7 +149,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 下一步要验证什么
 
-当前版本支持项目侧的 Web 探索与脚本回归、平台内的受控构建检查和外部观测导入。[产品规划](docs/product-plan.md)建议先让团队在网页内完成一次回归，从填写验收清单、执行检查到查证差异、复验修复。用真实业务样例检验这套流程能否同时服务软件和智能体评测。后续重点包括以下四项。
+当前版本支持由服务器浏览器与模型执行的工作台探索、脚本回归、平台内的受控构建检查和外部观测导入。[产品规划](docs/product-plan.md)建议先让团队在网页内完成一次回归，从填写验收清单、执行检查到查证差异、复验修复。用真实业务样例检验这套流程能否同时服务软件和智能体评测。后续重点包括以下四项。
 
 - **跨入口验证。** 分别通过页面和产品内的智能体执行同一任务，核对共同的业务结果，记录对话轮数、工具调用和成本。
 - **关联服务端证据。** 将浏览器步骤与已有 APM 中的请求链路、日志和业务事件关联，帮助开发者追查页面异常发生在哪个服务。
@@ -168,7 +158,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 本地开发
 
-前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给旧入口。
+前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给回归命令行与导入工具。
 
 完成 `make install` 和 `make infra` 后，运行 `make migrate`。在三个终端中分别启动 `make dev-api`、`make dev-worker` 和 `make dev-web`，访问 [Vite 开发站点](http://localhost:5173)。本地 API 与容器 API 默认共用 8010 端口，请选择一种启动方式。
 
@@ -178,7 +168,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 | `make lint`、`make typecheck` | 检查前后端代码规范和类型 |
 | `make openapi` | 从后端导出 OpenAPI 并生成前端类型 |
 | `make test-ux` | 在隔离实例验证探索、草稿、回归、对比和复测 |
-| `make verify-browser` | 检查浏览器边界、自测、探索与复测。没有模型授权时，真实模型探索标为未验证，命令返回非零状态 |
+| `make verify-browser` | 执行执行器与前端工程测试、浏览器边界与自测；真实模型探索验收统一由 `make verify-online-exploration` 执行，未授权时报告未验证 |
 | `make verify-browser-runtime` | 在隔离 Compose 项目验证服务端浏览器沙箱、双会话并发、容量拒绝、打开/点击/读取与回收 |
 | `make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` | 在隔离全栈经网页验收首次无模型回归、只读观看、同页登录接管、复核发布浏览器步骤与复验 |
 | `make verify-online-exploration` | 使用获授权兼容模型端点验证服务端智能探索；未配置时标为未验证 |

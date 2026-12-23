@@ -77,7 +77,7 @@ function OverviewPage() {
               探索网址
             </CardTitle>
             <CardDescription>
-              填写网址和目标，下载探索请求。在项目中执行后，回到这里复核发现。
+              填写网址和目标，由服务器浏览器与模型执行，完成后回到这里复核发现。
             </CardDescription>
           </CardHeader>
           <CardContent>

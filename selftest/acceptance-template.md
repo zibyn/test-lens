@@ -20,7 +20,7 @@ node selftest/acceptance.mjs --manual /path/to/manual-acceptance.json
 
 - **版本**：代码版本（Git 提交，含 dirty 标记）、实际部署版本、镜像或构建标识。
 - **执行条件**：访问入口（HTTPS 地址）、执行节点、浏览器、视口、机器与网络条件、是否另一台电脑。
-- **来源**：隔离 Compose、隔离全栈、连接的 Chrome、获授权真实模型端点或真实站点；旧版项目侧 CLI 单独列出。
+- **来源**：隔离 Compose、隔离全栈、连接的 Chrome、获授权真实模型端点或真实站点；旧项目侧探索 CLI 已移除，模型验收统一由服务端托管入口记录。
 - **首次完成耗时**：每项真人检查从开始到首次完成的秒数。
 - **求助**：`none` 或具体求助位置与提示内容。
 - **是否首次独立完成**：每项人工作答必须填写 `first_independent`（`true` / `false`）。

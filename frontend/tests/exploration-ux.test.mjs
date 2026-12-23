@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { launchChromium } from '../../runner/lib/browser.js'
 import { loadHistorySamples } from '../../runner/lib/history-samples.js'
@@ -36,17 +35,9 @@ test('探索请求和复核草稿', async (t) => {
   page.setDefaultTimeout(5000)
   const button = name => page.getByRole('button', { name, exact: true })
   const saveRequest = button('保存探索请求')
-  const download = button('下载探索请求')
+  const savedStatus = () => page.getByText('已保存，未开始', { exact: true })
   const getRequest = id =>
     api.request('GET', `/api/v1/exploration-requests/${id}`).then(r => r.data)
-  async function downloadSaved() {
-    const event = page.waitForEvent('download')
-    await download.click()
-    const downloaded = await event
-    const name = downloaded.suggestedFilename()
-    const file = JSON.parse(await readFile(await downloaded.path(), 'utf8'))
-    return { name, file }
-  }
   async function saveFromForm() {
     const responsePromise = page.waitForResponse(
       res =>
@@ -57,55 +48,61 @@ test('探索请求和复核草稿', async (t) => {
     await saveRequest.click()
     const response = await responsePromise
     const saved = await response.json()
-    await download.waitFor()
+    await savedStatus().first().waitFor()
     await page.waitForURL(url => url.href.includes(`request=${saved.id}`))
     return saved
   }
 
-  await t.test('拒绝含账号密码的网址，改目标或网址后下载、命令和状态一起失效', async () => {
+  await t.test('拒绝含账号密码的网址，改目标或网址后保存状态失效', async () => {
     await page.goto(root + 'explorations/new')
     await page.getByText(/请勿在链接中附带访问令牌/).waitFor()
     await page.getByLabel('网址').fill('https://user:pass@example.org/systems')
     await page.getByLabel('目标').fill('凭证检查')
     await saveRequest.click()
     await page.getByText(/不能包含账号或密码/).waitFor()
-    assert.equal(await page.getByText('已保存，未开始', { exact: true }).count(), 0)
-    assert.equal(await download.count(), 0)
+    assert.equal(await savedStatus().count(), 0)
 
     await page.getByLabel('网址').fill(root)
     await page.getByLabel('目标').fill('初始目标')
-    await saveRequest.click()
-    await download.waitFor()
-    assert.ok((await page.getByText('已保存，未开始', { exact: true }).count()) > 0)
+    let saved = await saveFromForm()
+    assert.ok((await savedStatus().count()) > 0)
+    assert.equal(await page.getByRole('button', { name: '下载探索请求', exact: true }).count(), 0)
+    assert.equal(await page.getByText('项目侧执行命令').count(), 0)
+    assert.equal((await page.locator('body').innerText()).includes('explore.js'), false)
     for (const [key, value] of [
       ['目标', '核对名称'],
       ['网址', 'https://example.org/systems'],
     ]) {
       await page.getByLabel(key).fill(value)
-      assert.equal(await download.count(), 0)
       assert.equal(await page.getByText('项目侧执行命令').count(), 0)
-      assert.equal(await page.getByText('已保存，未开始', { exact: true }).count(), 0)
+      assert.equal(await savedStatus().count(), 0)
       await page.getByText(/请重新保存/).waitFor()
-      await saveRequest.click()
-      await download.waitFor()
+      saved = await saveFromForm()
     }
-    const saved = await downloadSaved()
-    const savedId = saved.name.slice('explore-'.length, -'.json'.length)
+    const savedId = saved.id
     assert.match(savedId, /^req_/)
-    assert.equal(saved.file.exploration_request_id, savedId)
-    assert.equal(saved.file.url, 'https://example.org/systems')
-    assert.equal(saved.file.goal, '核对名称')
-    assert.deepEqual(saved.file.authorized_origins, ['https://example.org'])
+    assert.equal(saved.url, 'https://example.org/systems')
+    assert.equal(saved.goal, '核对名称')
+    assert.deepEqual(saved.authorized_origins, ['https://example.org'])
     await page.waitForURL(url => url.href.includes(`request=${savedId}`))
     await page.getByText('查看请求内容').click()
-    assert.deepEqual(JSON.parse(await page.locator('details pre').innerText()), saved.file)
+    const expectedFile = {
+      kind: 'exploration',
+      exploration_request_id: savedId,
+      url: 'https://example.org/systems',
+      goal: '核对名称',
+      authorized_origins: ['https://example.org'],
+      budget: saved.budget,
+    }
+    assert.deepEqual(JSON.parse(await page.locator('details pre').innerText()), expectedFile)
     assert.equal((await getRequest(savedId)).result, null)
 
     await page.reload()
-    await download.waitFor()
+    await savedStatus().first().waitFor()
     await page.getByText('核对名称', { exact: true }).waitFor()
-    const reopened = await downloadSaved()
-    assert.equal(reopened.file.exploration_request_id, savedId)
+    const reopened = await getRequest(savedId)
+    assert.equal(reopened.id, savedId)
+    assert.equal(reopened.goal, '核对名称')
   })
 
   await t.test('请求保存期间编辑也能作废旧结果', async () => {
@@ -137,8 +134,7 @@ test('探索请求和复核草稿', async (t) => {
     await page.waitForTimeout(150)
     await page.getByText(/请重新保存/).waitFor()
     assert.equal(await page.getByLabel('目标').inputValue(), '新目标')
-    assert.equal(await download.count(), 0)
-    assert.equal(await page.getByText('已保存，未开始', { exact: true }).count(), 0)
+    assert.equal(await savedStatus().count(), 0)
     assert.ok(!page.url().includes('request='))
   })
 
@@ -165,8 +161,8 @@ test('探索请求和复核草稿', async (t) => {
     await page.getByText(/保存探索请求失败/).waitFor()
     assert.equal(await page.getByLabel('网址').inputValue(), root)
     assert.equal(await page.getByLabel('目标').inputValue(), '保存失败重试')
-    assert.equal(await page.getByText('已保存，未开始', { exact: true }).count(), 0)
-    assert.equal(await download.count(), 0)
+    assert.equal(await savedStatus().count(), 0)
+    assert.equal(await page.getByRole('button', { name: '下载探索请求', exact: true }).count(), 0)
 
     const retryResponse = page.waitForResponse(
       res =>
@@ -176,7 +172,7 @@ test('探索请求和复核草稿', async (t) => {
     )
     await saveRequest.click()
     const retried = await (await retryResponse).json()
-    await download.waitFor()
+    await savedStatus().first().waitFor()
     assert.equal(keys.length, 2)
     assert.equal(keys[0], keys[1])
 
@@ -188,36 +184,33 @@ test('探索请求和复核草稿', async (t) => {
     )
     await saveRequest.click()
     const resubmitted = await (await resubmitResponse).json()
-    await download.waitFor()
+    await savedStatus().first().waitFor()
     assert.equal(keys.length, 3)
     assert.notEqual(keys[2], keys[0])
     assert.notEqual(resubmitted.id, retried.id)
     page.off('request', onRequest)
   })
 
-  await t.test('两个同目标请求按编号各自下载、重开和倒序关联结果', async () => {
+  await t.test('两个同目标请求按编号各自重开和倒序关联结果', async () => {
     await page.goto(root + 'explorations/new')
     await page.getByLabel('网址').fill(root)
     await page.getByLabel('目标').fill('同一目标')
     const requestA = await saveFromForm()
-    const savedA = await downloadSaved()
-    assert.equal(savedA.file.exploration_request_id, requestA.id)
-    assert.equal(savedA.file.goal, '同一目标')
+    assert.equal(requestA.goal, '同一目标')
 
     const requestB = await saveFromForm()
     assert.notEqual(requestB.id, requestA.id)
-    const savedB = await downloadSaved()
-    assert.equal(savedB.file.exploration_request_id, requestB.id)
-    assert.equal(savedB.file.url, requestA.url)
+    assert.equal(requestB.url, requestA.url)
+    assert.equal((await getRequest(requestA.id)).id, requestA.id)
 
     await page.reload()
-    await download.waitFor()
-    const reloadedB = await downloadSaved()
-    assert.equal(reloadedB.file.exploration_request_id, requestB.id)
+    await savedStatus().first().waitFor()
+    await page.waitForURL(url => url.href.includes(`request=${requestB.id}`))
+    assert.equal((await getRequest(requestB.id)).id, requestB.id)
     await page.goto(root + 'explorations/new?request=' + requestA.id)
-    await download.waitFor()
-    const reopenedA = await downloadSaved()
-    assert.equal(reopenedA.file.exploration_request_id, requestA.id)
+    await savedStatus().first().waitFor()
+    assert.equal(await page.getByText('同一目标', { exact: true }).count(), 1)
+    assert.equal((await getRequest(requestA.id)).id, requestA.id)
 
     // 使用已知脱敏记录经公开接口交付：只验证编号关联与列表/页面展示，不证明真实浏览器执行。
     const recordB = await seedExploration({
@@ -312,7 +305,7 @@ test('探索请求和复核草稿', async (t) => {
     assert.ok((await page.getByText('未到达目标', { exact: true }).count()) >= 1)
     const firstSameGoalRow = requestTable.getByRole('row').filter({ hasText: '同一目标' }).first()
     await firstSameGoalRow.getByRole('link', { name: '查看请求' }).click()
-    await download.waitFor()
+    await page.getByText('查看请求内容').waitFor()
     assert.ok(page.url().includes('request='))
   })
 

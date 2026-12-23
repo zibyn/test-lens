@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 import uvicorn
 import websockets
+from history_samples import seed_history_sample
 from httpx import AsyncClient
 
 from test_lens.config import settings
@@ -86,33 +87,10 @@ async def test_save_does_not_schedule(
     assert scheduled == []
 
 
-def _result_payload(request: dict[str, Any], note: str) -> dict[str, Any]:
-    return {
-        "url": request["url"],
-        "goal": request["goal"],
-        "exploration_request_id": request["id"],
-        "stop_reason": "GOAL_REACHED",
-        "steps": [
-            {
-                "source": "ui",
-                "step": 1,
-                "object": "/systems",
-                "observed_at_ms": 1760000001000,
-                "facts": {"action": "open", "path": "/systems", "note": note},
-                "attachment_ref": None,
-                "missing_reason": None,
-            }
-        ],
-        "missing_evidence": [],
-    }
-
-
-async def test_start_vs_external_delivery(
+async def test_start_is_idempotent_and_historical_result_blocks_dispatch(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import asyncio
-
     _configure_target(monkeypatch)
     request_a = await _save_request(client, "mutex-request-a")
 
@@ -151,55 +129,33 @@ async def test_start_vs_external_delivery(
     assert start_b.json()["execution"]["request_id"] == request_b["id"]
     assert start_b.json()["execution"]["request_id"] != started["execution"]["request_id"]
 
-    # 托管已接管的请求不得被外部 CLI 抢先交付。
-    external_b = await client.post(
-        "/api/v1/explorations",
-        json=_result_payload(request_b, "外部抢写"),
-        headers={"Idempotency-Key": "mutex-external-b"},
-    )
-    assert external_b.status_code == 409, external_b.text
-    assert external_b.json()["code"] == "EXPLORATION_REQUEST_CONFLICT"
-    assert (await client.get(f"/api/v1/exploration-requests/{request_b['id']}")).json()[
-        "result"
-    ] is None
-
-    # 已外部交付的请求不得再启动托管探索。
+    # 已关联历史结果的请求不得再派发托管探索。
     request_c = await _save_request(client, "mutex-request-c")
-    delivered_c = await client.post(
-        "/api/v1/explorations",
-        json=_result_payload(request_c, "外部交付"),
-        headers={"Idempotency-Key": "mutex-external-c"},
+    seeded = await seed_history_sample(
+        request_id=request_c["id"],
+        url=request_c["url"],
+        goal=request_c["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/systems",
+                "observed_at_ms": 1760000001000,
+                "facts": {"action": "open", "path": "/systems"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            }
+        ],
+        missing_evidence=[],
     )
-    assert delivered_c.status_code == 201, delivered_c.text
     start_c = await client.post(f"/api/v1/exploration-requests/{request_c['id']}/start")
     assert start_c.status_code == 409, start_c.text
     assert start_c.json()["code"] == "EXPLORATION_REQUEST_CONFLICT"
     detail_c = (await client.get(f"/api/v1/exploration-requests/{request_c['id']}")).json()
     assert detail_c["status"] == "RESULT"
     assert detail_c["execution"] is None
-    assert detail_c["result"]["id"] == delivered_c.json()["id"]
-
-    # 启动与外部交付同时竞争同一请求，只能有一方获得归属。
-    request_d = await _save_request(client, "mutex-request-d")
-    start_res, deliver_res = await asyncio.gather(
-        client.post(f"/api/v1/exploration-requests/{request_d['id']}/start"),
-        client.post(
-            "/api/v1/explorations",
-            json=_result_payload(request_d, "竞争交付"),
-            headers={"Idempotency-Key": "mutex-external-d"},
-        ),
-    )
-    start_ok = start_res.status_code == 202
-    deliver_ok = deliver_res.status_code == 201
-    assert start_ok != deliver_ok, (start_res.status_code, deliver_res.status_code)
-    expected_loser = 409 if start_ok else 202
-    actual_loser = deliver_res.status_code if start_ok else start_res.status_code
-    assert expected_loser == actual_loser
-    detail_d = (await client.get(f"/api/v1/exploration-requests/{request_d['id']}")).json()
-    if start_ok:
-        assert detail_d["execution"] is not None and detail_d["result"] is None
-    else:
-        assert detail_d["execution"] is None and detail_d["result"] is not None
+    assert detail_c["result"]["id"] == seeded["exploration_id"]
 
     # 重做创建新请求并关联原记录，未知原记录被拒绝。
     redo_body = {**REQUEST_BODY, "retry_of_request_id": request_a["id"]}
@@ -2451,3 +2407,128 @@ async def test_exploration_login_precheck_retries_unfinished_action(
         assert any("登录" in note for note in exploration["missing_evidence"])
     finally:
         fake.close()
+
+
+async def test_unknown_action_is_bounded_by_model_budget(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(monkeypatch, site_origin=health_site.origin)
+    model_server.responder = lambda _body: json.dumps(
+        {"action": "execute_script", "script": "document.cookie"}
+    )
+
+    saved = await _save_request(
+        client,
+        "unknown-action-budget",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "只接受受支持的动作",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT"
+    assert detail["execution"]["stop_reason"] == "BUDGET_EXHAUSTED"
+    assert detail["execution"]["stop_detail"] == "MODEL_CALLS_EXCEEDED"
+    assert detail["execution"]["progress"]["model_calls"] == 2
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    ui_steps = [step for step in exploration["steps"] if step["source"] == "ui"]
+    assert len(ui_steps) == 1, "未知动作不得执行浏览器动作"
+    assert ui_steps[0]["facts"]["action"] == "open"
+    assert all(step["facts"].get("action") != "execute_script" for step in exploration["steps"])
+    assert health_site.stats()["writes"] == []
+
+
+async def test_out_of_scope_navigation_stops_before_request(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import http.server
+    import threading
+
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    outside_hits: list[str] = []
+
+    class OutsideHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            outside_hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"outside")
+
+    outside_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OutsideHandler)
+    outside_thread = threading.Thread(target=outside_server.serve_forever, daemon=True)
+    outside_thread.start()
+    try:
+        outside_origin = f"http://127.0.0.1:{outside_server.server_address[1]}"
+        monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+        monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+        monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+        monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+        monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+        _configure_site(monkeypatch, site_origin=health_site.origin)
+        model_server.responder = lambda _body: json.dumps(
+            {"action": "navigate", "url": f"{outside_origin}/escaped"}
+        )
+
+        saved = await _save_request(
+            client,
+            "out-of-scope-navigate",
+            {
+                "url": f"{health_site.origin}/selftest",
+                "goal": "不得访问未授权地址",
+                "authorized_origins": [health_site.origin],
+                "target_id": "health",
+                "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration("explore-worker", now_ms())
+        assert lease is not None and lease.request_id == saved["id"]
+        await process_exploration_lease(lease)
+
+        detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert detail["status"] == "RESULT"
+        assert detail["execution"]["stop_reason"] == "AUTHORIZATION_DENIED"
+        assert detail["execution"]["stop_detail"] == "OUT_OF_SCOPE_ORIGIN"
+        assert detail["execution"]["progress"]["model_calls"] == 1
+        exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+        ui_steps = [step for step in exploration["steps"] if step["source"] == "ui"]
+        assert len(ui_steps) == 1
+        assert ui_steps[0]["facts"]["action"] == "open"
+        assert outside_hits == []
+    finally:
+        outside_server.shutdown()
+        outside_server.server_close()
+        outside_thread.join(timeout=5)

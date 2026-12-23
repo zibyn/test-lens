@@ -16,7 +16,6 @@ from test_lens.exploration.schemas import (
     ExplorationRequest,
     ExplorationRequestList,
     ExplorationReview,
-    SaveExploration,
     SaveExplorationRequest,
     SaveExplorationReview,
 )
@@ -92,22 +91,6 @@ async def cancel_exploration_request(
     principal: Annotated[Principal, Depends(require_principal)],
 ) -> ExplorationRequest:
     return await service.cancel_request(request_id, principal)
-
-
-@router.post(
-    "/explorations",
-    response_model=Exploration,
-    status_code=status.HTTP_201_CREATED,
-)
-async def create_exploration(
-    payload: SaveExploration,
-    principal: Annotated[Principal, Depends(require_principal)],
-    idempotency_key: Annotated[
-        str | None,
-        Header(alias="Idempotency-Key", min_length=8, max_length=128),
-    ] = None,
-) -> Exploration:
-    return await service.create_exploration(payload, idempotency_key, principal)
 
 
 @router.get("/explorations/{exploration_id}", response_model=Exploration)

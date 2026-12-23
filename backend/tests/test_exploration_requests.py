@@ -99,84 +99,49 @@ async def test_same_goal_distinct_requests(client: AsyncClient) -> None:
     assert request_a["url"] == request_b["url"] == REQUEST_BODY["url"]
     assert request_a["goal"] == request_b["goal"] == REQUEST_BODY["goal"]
 
-    # 倒序交付：先交付第二个请求的结果，第一个请求必须仍显示未收到结果。
+    # 倒序存在：先有第二个请求的历史结果，第一个请求必须仍显示未收到结果。
     payload_b = _result_payload(request_b, "GOAL_REACHED", "第二个请求")
-    delivered_b = await client.post("/api/v1/explorations", json=payload_b)
-    assert delivered_b.status_code == 201, delivered_b.text
-    exploration_b = delivered_b.json()
-    assert exploration_b["exploration_request_id"] == request_b["id"]
-
+    exploration_b = await seed_history_sample(
+        request_id=request_b["id"],
+        url=request_b["url"],
+        goal=request_b["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=payload_b["steps"],
+        missing_evidence=[],
+    )
     detail_b = (await client.get(f"/api/v1/exploration-requests/{request_b['id']}")).json()
-    assert detail_b["result"] == {
-        "id": exploration_b["id"],
-        "stop_reason": "GOAL_REACHED",
-        "latest_review": None,
-        "created_ms": exploration_b["created_ms"],
-    }
+    assert detail_b["result"]["id"] == exploration_b["exploration_id"]
+    assert detail_b["result"]["stop_reason"] == "GOAL_REACHED"
     detail_a = (await client.get(f"/api/v1/exploration-requests/{request_a['id']}")).json()
     assert detail_a["result"] is None
 
     payload_a = _result_payload(request_a, "GOAL_NOT_REACHED", "第一个请求")
-    exploration_a = (await client.post("/api/v1/explorations", json=payload_a)).json()
-    assert exploration_a["exploration_request_id"] == request_a["id"]
+    exploration_a = await seed_history_sample(
+        request_id=request_a["id"],
+        url=request_a["url"],
+        goal=request_a["goal"],
+        stop_reason="GOAL_NOT_REACHED",
+        steps=payload_a["steps"],
+        missing_evidence=[],
+    )
     assert (await client.get(f"/api/v1/exploration-requests/{request_a['id']}")).json()["result"][
         "id"
-    ] == exploration_a["id"]
-    # 后交付第一个请求不能改写第二个请求已收到的结果。
+    ] == exploration_a["exploration_id"]
+    # 第一个请求的结果不能改写第二个请求已收到的结果。
     assert (await client.get(f"/api/v1/exploration-requests/{request_b['id']}")).json()["result"][
         "id"
-    ] == exploration_b["id"]
-
-    # 同一交付幂等重放，返回同一条已封存记录。
-    replay = await client.post("/api/v1/explorations", json=payload_b)
-    assert replay.status_code == 201, replay.text
-    assert replay.json() == exploration_b
-
-    # 编号不存在、目标不符、同号重复交付不同结果均明确拒绝。
-    missing_payload = {
-        **_result_payload(request_a, "GOAL_REACHED", "不存在"),
-        "exploration_request_id": "req_missing",
-    }
-    missing = await client.post("/api/v1/explorations", json=missing_payload)
-    assert missing.status_code == 404, missing.text
-    assert missing.json()["code"] == "EXPLORATION_REQUEST_NOT_FOUND"
-    assert missing.json()["field"] == "exploration_request_id"
-
-    wrong_goal_payload = {**payload_a, "goal": "另一个目标"}
-    wrong_goal = await client.post("/api/v1/explorations", json=wrong_goal_payload)
-    assert wrong_goal.status_code == 422, wrong_goal.text
-    assert wrong_goal.json()["code"] == "EXPLORATION_REQUEST_MISMATCH"
-    assert wrong_goal.json()["field"] == "goal"
-    assert (await client.get(f"/api/v1/exploration-requests/{request_a['id']}")).json()["result"][
-        "id"
-    ] == exploration_a["id"]
-
-    wrong_url_payload = {**payload_a, "url": "https://example.org/other"}
-    wrong_url = await client.post("/api/v1/explorations", json=wrong_url_payload)
-    assert wrong_url.status_code == 422, wrong_url.text
-    assert wrong_url.json()["code"] == "EXPLORATION_REQUEST_MISMATCH"
-    assert wrong_url.json()["field"] == "url"
-
-    conflicting_payload = _result_payload(request_b, "MODEL_UNAVAILABLE", "覆盖原结果")
-    conflicting = await client.post("/api/v1/explorations", json=conflicting_payload)
-    assert conflicting.status_code == 409, conflicting.text
-    assert conflicting.json()["code"] == "EXPLORATION_REQUEST_CONFLICT"
-    assert conflicting.json()["field"] == "exploration_request_id"
-    fetched_b = (await client.get(f"/api/v1/explorations/{exploration_b['id']}")).json()
-    assert fetched_b["steps"] == exploration_b["steps"]
-    assert fetched_b["stop_reason"] == "GOAL_REACHED"
+    ] == exploration_b["exploration_id"]
 
     # 复核状态随结果引用区分，未收到结果的请求仍为空。
     review = await client.post(
-        f"/api/v1/explorations/{exploration_b['id']}/reviews",
+        f"/api/v1/explorations/{exploration_b['exploration_id']}/reviews",
         json={"decision": "CONFIRMED", "reason": "已核对页面标题"},
     )
     assert review.status_code == 201, review.text
     reviewed_b = (await client.get(f"/api/v1/exploration-requests/{request_b['id']}")).json()
     assert reviewed_b["result"]["latest_review"]["decision"] == "CONFIRMED"
-    assert (await client.get(f"/api/v1/exploration-requests/{request_a['id']}")).json()["result"][
-        "latest_review"
-    ] is None
+    reviewed_a = (await client.get(f"/api/v1/exploration-requests/{request_a['id']}")).json()
+    assert reviewed_a["result"]["latest_review"] is None
 
 
 async def test_legacy_unlinked_result(client: AsyncClient) -> None:
@@ -235,7 +200,7 @@ async def test_legacy_unlinked_result(client: AsyncClient) -> None:
     assert (await client.get("/api/v1/explorations")).json()["total"] == 1
 
 
-async def test_legacy_exploration_retry_keeps_pre_upgrade_hash(client: AsyncClient) -> None:
+async def test_legacy_exploration_row_remains_readable(client: AsyncClient) -> None:
     steps = [
         {
             "source": "ui",
@@ -247,14 +212,7 @@ async def test_legacy_exploration_retry_keeps_pre_upgrade_hash(client: AsyncClie
             "missing_reason": None,
         }
     ]
-    body = {
-        "url": "https://example.org/systems",
-        "goal": "找到系统列表入口",
-        "stop_reason": "GOAL_REACHED",
-        "steps": steps,
-        "missing_evidence": ["移动端截图"],
-    }
-    # 升级前保存的行：请求哈希来自未排除空值的 model_dump 结果。
+    # 升级前保存的行：请求哈希来自未排除空值的 model_dump 结果，列仍保留并可查询。
     async with engine.begin() as conn:
         await conn.execute(
             text(
@@ -265,44 +223,23 @@ async def test_legacy_exploration_retry_keeps_pre_upgrade_hash(client: AsyncClie
             ),
             {
                 "id": "exp_preupgrade001",
-                "url": body["url"],
-                "goal": body["goal"],
-                "stop_reason": body["stop_reason"],
+                "url": "https://example.org/systems",
+                "goal": "找到系统列表入口",
+                "stop_reason": "GOAL_REACHED",
                 "steps": json.dumps(steps, ensure_ascii=False),
-                "missing": json.dumps(body["missing_evidence"], ensure_ascii=False),
+                "missing": json.dumps(["移动端截图"], ensure_ascii=False),
                 "key": "legacy-pre-upgrade-001",
                 "sha": "342245128ccb7b914b3fb9ce47c6cbd907c68da675d2ded578da26a5dfd37349",
                 "created_ms": 1760000000000,
             },
         )
 
-    retry = await client.post(
-        "/api/v1/explorations",
-        json=body,
-        headers={"Idempotency-Key": "legacy-pre-upgrade-001"},
-    )
-    assert retry.status_code == 201, retry.text
-    assert retry.json()["id"] == "exp_preupgrade001"
-    assert retry.json()["steps"] == steps
-
-
-async def test_exploration_rejects_malformed_urls(client: AsyncClient) -> None:
-    saved_request = await _save_request(client, "malformed-url-request-001")
-    linked_body = _result_payload(saved_request, "GOAL_REACHED", "无效地址")
-    unlinked_body = {k: v for k, v in linked_body.items() if k != "exploration_request_id"}
-
-    for index, url in enumerate(["http://example.org:99999/x", "http://:80/x"]):
-        for suffix, body in (("unlinked", unlinked_body), ("linked", linked_body)):
-            res = await client.post(
-                "/api/v1/explorations",
-                json={**body, "url": url},
-                headers={"Idempotency-Key": f"malformed-url-{index}-{suffix}"},
-            )
-            assert res.status_code == 422, res.text
-            assert res.json()["field"] == "url"
-
+    fetched = await client.get("/api/v1/explorations/exp_preupgrade001")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["steps"] == steps
+    assert fetched.json()["missing_evidence"] == ["移动端截图"]
     listed = (await client.get("/api/v1/explorations")).json()
-    assert listed["total"] == 0
+    assert [item["id"] for item in listed["items"]] == ["exp_preupgrade001"]
 
 
 async def test_request_validation(client: AsyncClient) -> None:
@@ -323,6 +260,11 @@ async def test_request_validation(client: AsyncClient) -> None:
     bad_scheme = await post({**REQUEST_BODY, "url": "javascript:alert(1)"}, "invalid-scheme-url")
     assert bad_scheme.status_code == 422, bad_scheme.text
     assert bad_scheme.json()["field"] == "url"
+
+    for index, url in enumerate(["http://example.org:99999/x", "http://:80/x"]):
+        malformed = await post({**REQUEST_BODY, "url": url}, f"malformed-url-{index}")
+        assert malformed.status_code == 422, malformed.text
+        assert malformed.json()["field"] == "url"
 
     blank_goal = await post({**REQUEST_BODY, "goal": "   "}, "invalid-blank-goal")
     assert blank_goal.status_code == 422, blank_goal.text
@@ -397,3 +339,16 @@ async def test_request_listing_pagination(client: AsyncClient) -> None:
     assert page_two["total"] == 3
     assert [item["id"] for item in page_two["items"]] == [first["id"]]
     assert page_two["items"][0]["result"] is None
+
+
+async def test_external_exploration_post_removed(client: AsyncClient) -> None:
+    saved_request = await _save_request(client, "external-post-removed")
+    payload = _result_payload(saved_request, "GOAL_REACHED", "旧外部写入")
+
+    submitted = await client.post("/api/v1/explorations", json=payload)
+
+    assert submitted.status_code == 405, submitted.text
+    assert (await client.get("/api/v1/explorations")).json()["total"] == 0
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved_request['id']}")).json()
+    assert detail["status"] == "SAVED"
+    assert detail["result"] is None

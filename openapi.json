@@ -1563,121 +1563,6 @@
         }
       }
     },
-    "/api/v1/explorations": {
-      "post": {
-        "tags": [
-          "exploration"
-        ],
-        "summary": "Create Exploration",
-        "operationId": "create_exploration_api_v1_explorations_post",
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 8,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SaveExploration"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Exploration"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "请求失败，按 code 处理",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      },
-      "get": {
-        "tags": [
-          "exploration"
-        ],
-        "summary": "List Explorations",
-        "operationId": "list_explorations_api_v1_explorations_get",
-        "parameters": [
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "title": "Offset"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ExplorationList"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "请求失败，按 code 处理",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/explorations/{exploration_id}": {
       "get": {
         "tags": [
@@ -1775,6 +1660,62 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExplorationReview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/explorations": {
+      "get": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "List Explorations",
+        "operationId": "list_explorations_api_v1_explorations_get",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationList"
                 }
               }
             }
@@ -6985,66 +6926,6 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SafeLocator"
-      },
-      "SaveExploration": {
-        "properties": {
-          "url": {
-            "type": "string",
-            "maxLength": 2048,
-            "minLength": 1,
-            "title": "Url"
-          },
-          "goal": {
-            "type": "string",
-            "maxLength": 4000,
-            "minLength": 1,
-            "title": "Goal"
-          },
-          "stop_reason": {
-            "type": "string",
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Stop Reason"
-          },
-          "steps": {
-            "items": {
-              "$ref": "#/components/schemas/Evidence"
-            },
-            "type": "array",
-            "maxItems": 200,
-            "title": "Steps"
-          },
-          "missing_evidence": {
-            "items": {
-              "type": "string",
-              "maxLength": 500,
-              "minLength": 1
-            },
-            "type": "array",
-            "maxItems": 100,
-            "title": "Missing Evidence"
-          },
-          "exploration_request_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exploration Request Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "url",
-          "goal",
-          "stop_reason"
-        ],
-        "title": "SaveExploration"
       },
       "SaveExplorationRequest": {
         "properties": {

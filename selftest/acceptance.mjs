@@ -498,7 +498,7 @@ function markdownRecord({ startedAt, finishedAt, version, manual, checks, evalua
   lines.push("- 自动化检查只覆盖隔离实例、隔离测试站与受控站点，不代表其他站点兼容性或总体产品效果。");
   lines.push("- 缺少另一台电脑、获授权模型、真实站点授权或真人登录时，对应项保持未验证；不能用同机隔离上下文冒充跨设备实测。");
   lines.push("- 本记录只保留脱敏后的文本结果和任务编号，不包含真实凭据、Cookie、验证码或原始画面。");
-  lines.push("- 旧版项目侧 CLI 的模型验证仅在其自身获得授权时单独运行，不计入服务端模型验收。");
+  lines.push("- 旧项目侧探索 CLI 与外部写入探索结果接口已移除；模型验收统一由服务端托管入口执行，缺少授权时报告未验证。");
   lines.push("");
   lines.push("## 逐项输出摘要");
   lines.push("");
