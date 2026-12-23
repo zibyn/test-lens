@@ -148,7 +148,7 @@ async def renew_exploration_lease(lease: ExplorationLease, now_ms_value: int) ->
                         UPDATE exploration_executions
                         SET lease_until_ms = :lease_until
                         WHERE request_id = :request_id
-                          AND state IN ('RUNNING', 'CANCELLING')
+                          AND state IN ('RUNNING', 'PAUSING', 'CANCELLING')
                           AND epoch = :epoch AND worker_id = :worker_id
                           AND lease_until_ms > :now
                         """
@@ -167,6 +167,34 @@ async def renew_exploration_lease(lease: ExplorationLease, now_ms_value: int) ->
         return False
 
 
+async def resume_exploration_execution(lease: ExplorationLease, now_ms_value: int) -> bool:
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE exploration_executions
+                        SET state = 'RUNNING'
+                        WHERE request_id = :request_id
+                          AND state = 'PAUSING' AND epoch = :epoch
+                          AND worker_id = :worker_id AND lease_until_ms > :now
+                        """
+                    ),
+                    {
+                        "request_id": lease.request_id,
+                        "epoch": lease.epoch,
+                        "worker_id": lease.worker_id,
+                        "now": now_ms_value,
+                    },
+                )
+                return getattr(result, "rowcount", 0) == 1
+    except DBAPIError as exc:
+        logger.warning("exploration resume failed for %s: %s", lease.request_id, exc)
+        return False
+
+
 async def mark_exploration_dispatched(lease: ExplorationLease, now_ms_value: int) -> bool:
     try:
         async with async_session_factory() as session:
@@ -178,7 +206,7 @@ async def mark_exploration_dispatched(lease: ExplorationLease, now_ms_value: int
                         UPDATE exploration_executions
                         SET dispatched_ms = :now
                         WHERE request_id = :request_id
-                          AND state = 'RUNNING' AND epoch = :epoch
+                          AND state IN ('RUNNING', 'PAUSING') AND epoch = :epoch
                           AND worker_id = :worker_id AND lease_until_ms > :now
                           AND dispatched_ms IS NULL
                         """
@@ -218,7 +246,7 @@ async def update_exploration_progress(
                             model_version = COALESCE(:model_version, model_version),
                             executor_version = COALESCE(:executor_version, executor_version)
                         WHERE request_id = :request_id
-                          AND state = 'RUNNING' AND epoch = :epoch
+                          AND state IN ('RUNNING', 'PAUSING') AND epoch = :epoch
                           AND worker_id = :worker_id AND lease_until_ms > :now
                         """
                     ),
@@ -300,7 +328,8 @@ async def create_exploration_interaction(
                 ).scalar_one_or_none()
                 if (
                     execution is None
-                    or execution.state != "RUNNING"
+                    or execution.state not in ("RUNNING", "PAUSING")
+                    or (kind == "question" and execution.state != "RUNNING")
                     or execution.epoch != lease.epoch
                     or execution.worker_id != lease.worker_id
                     or execution.lease_until_ms is None
@@ -427,7 +456,7 @@ async def commit_exploration_result(
                 ).scalar_one_or_none()
                 if (
                     execution is None
-                    or execution.state not in ("RUNNING", "CANCELLING")
+                    or execution.state not in ("RUNNING", "PAUSING", "CANCELLING")
                     or execution.epoch != lease.epoch
                     or execution.worker_id != lease.worker_id
                     or execution.lease_until_ms is None
@@ -519,7 +548,7 @@ async def reap_expired_explorations(now_ms_value: int) -> int:
         request_ids = (
             await session.scalars(
                 select(ExplorationExecutionModel.request_id).where(
-                    ExplorationExecutionModel.state.in_(("RUNNING", "CANCELLING")),
+                    ExplorationExecutionModel.state.in_(("RUNNING", "PAUSING", "CANCELLING")),
                     ExplorationExecutionModel.lease_until_ms <= now_ms_value,
                 )
             )
@@ -539,7 +568,7 @@ async def reap_expired_explorations(now_ms_value: int) -> int:
                     ).scalar_one_or_none()
                     if (
                         execution is None
-                        or execution.state not in ("RUNNING", "CANCELLING")
+                        or execution.state not in ("RUNNING", "PAUSING", "CANCELLING")
                         or execution.lease_until_ms is None
                         or execution.lease_until_ms > now_ms_value
                     ):
@@ -760,7 +789,7 @@ async def _active_exploration_session(
         raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
     record, execution = row
     if (
-        execution.state != "RUNNING"
+        execution.state not in ("RUNNING", "PAUSING")
         or execution.epoch != record.epoch
         or record.task_id != f"{record.request_id}:explore"
     ):

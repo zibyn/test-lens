@@ -208,6 +208,7 @@ class BrowserLoginSessionModel(Base):
     __tablename__ = "browser_login_sessions"
     __table_args__ = (
         CheckConstraint("kind IN ('run','exploration')", name="browser_login_sessions_kind_check"),
+        CheckConstraint("mode IN ('login','manual')", name="browser_login_sessions_mode_check"),
         CheckConstraint(
             "state IN ('waiting','controlling','frozen','verifying','verified',"
             "'expired','cancelled')",
@@ -221,6 +222,7 @@ class BrowserLoginSessionModel(Base):
     session_id: Mapped[str] = mapped_column(Text, primary_key=True)
     task_id: Mapped[str] = mapped_column(Text, nullable=False)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
+    mode: Mapped[str] = mapped_column(Text, nullable=False, default="login", server_default="login")
     owner_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", name="browser_login_sessions_owner_user_id_fkey"), nullable=True
     )

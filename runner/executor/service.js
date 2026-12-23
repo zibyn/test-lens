@@ -63,6 +63,7 @@ import path from "node:path";
 
 import {
   applyLoginInput,
+  applyManualInput,
   captureLoginFrame,
   captureViewFrame,
   createIsolatedSession,
@@ -82,6 +83,8 @@ import {
 import { missingScreenshot, redactText } from "../lib/evidence.js";
 import {
   normalizeHostedPolicy,
+  pageAllowed,
+  pageOriginAllowed,
   STOP_REASONS,
   validateHostedAction,
   validateLoginInput,
@@ -763,6 +766,7 @@ export async function startHostedExecutor({
     if (session.stopping) return session.stopping;
     session.stopping = (async () => {
       if (session.login) clearLogin(session);
+      session.manual = null;
       endViewers(session);
       if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
       let proxyClosed = true;
@@ -984,6 +988,7 @@ export async function startHostedExecutor({
           loginSentVersion: 0,
           loginSeedAt: null,
           loginSeeded: false,
+          manual: null,
         };
         scheduleDeadline(session);
         sessions.set(sessionId, session);
@@ -1050,6 +1055,13 @@ export async function startHostedExecutor({
         return;
       }
       if (session.login) clearLogin(session);
+      if (session.manual) {
+        sendJson(res, 409, {
+          code: "MANUAL_CONTROL_ACTIVE",
+          message: "页面由人工控制，自动操作已暂停",
+        });
+        return;
+      }
       let currentUrl = "";
       try {
         currentUrl = session.session.page.url();
@@ -1216,6 +1228,13 @@ export async function startHostedExecutor({
         return;
       }
       if (session.login) clearLogin(session);
+      if (session.manual) {
+        sendJson(res, 409, {
+          code: "MANUAL_CONTROL_ACTIVE",
+          message: "页面由人工控制，自动操作已暂停",
+        });
+        return;
+      }
       session.seq += 1;
       session.usage.elapsedMs = Date.now() - session.startedMs;
       let result;
@@ -1561,6 +1580,308 @@ export async function startHostedExecutor({
         }
       }
       sendJson(res, 400, { code: "INVALID_LOGIN_ACTION", message: "未知登录操作" });
+      return;
+    }
+    const manualActionMatch = pathname.match(
+      /^\/internal\/browser\/v1\/sessions\/([^/]+)\/manual\/(grant|freeze|revoke|input|verify)$/,
+    );
+    if (req.method === "POST" && manualActionMatch) {
+      const body = await readJsonBody(req);
+      const session = sessions.get(manualActionMatch[1]);
+      const manualAction = manualActionMatch[2];
+      if (!session || session.stopped) {
+        sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
+        return;
+      }
+      if (session.taskId !== body.task_id || session.epoch !== body.epoch) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "任务或代次冲突" });
+        return;
+      }
+      if (session.stopping) {
+        sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+        return;
+      }
+      const now = Date.now();
+      if (now >= session.deadlineMs) {
+        await stopActive(session, "deadline");
+        sendJson(res, 410, { code: "SESSION_EXPIRED", message: "会话已到达截止时间" });
+        return;
+      }
+      if (now >= session.leaseUntilMs) {
+        await stopActive(session, "lease_expired");
+        sendJson(res, 410, { code: "SESSION_LEASE_LOST", message: "会话租约已失效" });
+        return;
+      }
+      const common = {
+        session_id: session.id,
+        task_id: session.taskId,
+        epoch: session.epoch,
+        seq: session.seq,
+      };
+      if (manualAction === "grant") {
+        if (session.login && session.login.phase !== "verified") {
+          sendJson(res, 409, {
+            code: "LOGIN_STATE_CONFLICT",
+            message: "登录接管优先，不能授予页面控制",
+          });
+          return;
+        }
+        const generation = body.generation;
+        const viewerId = body.viewer_id;
+        const controlExpires = body.control_expires_ms;
+        const previousGeneration = session.manual?.generation ?? 0;
+        if (!Number.isSafeInteger(generation) || generation <= previousGeneration) {
+          sendJson(res, 409, { code: "CONTROL_GENERATION_CONFLICT", message: "控制代次冲突" });
+          return;
+        }
+        if (typeof viewerId !== "string" || !VIEWER_ID_PATTERN.test(viewerId)) {
+          sendJson(res, 400, { code: "INVALID_VIEWER", message: "控制连接标识无效" });
+          return;
+        }
+        if (
+          !Number.isSafeInteger(controlExpires) ||
+          controlExpires <= now ||
+          controlExpires > session.deadlineMs
+        ) {
+          sendJson(res, 400, {
+            code: "INVALID_CONTROL_EXPIRES",
+            message: "控制有效期无效",
+          });
+          return;
+        }
+        session.manual = {
+          phase: "controlling",
+          generation,
+          controllerViewerId: viewerId,
+          controlExpiresMs: controlExpires,
+          inputSeq: 0,
+          reason: null,
+        };
+        recordSessionOperation(session.session, {
+          kind: "manual_control",
+          control: "grant",
+          generation,
+          ok: true,
+        });
+        sendJson(res, 200, { ...common, ok: true });
+        return;
+      }
+      if (manualAction === "freeze" || manualAction === "revoke") {
+        const manual = session.manual;
+        if (
+          manual &&
+          body.generation !== undefined &&
+          body.generation !== manual.generation
+        ) {
+          sendJson(res, 409, { code: "CONTROL_GENERATION_CONFLICT", message: "控制代次冲突" });
+          return;
+        }
+        if (manualAction === "revoke") {
+          session.manual = null;
+        } else if (manual) {
+          manual.phase = "waiting";
+          manual.controllerViewerId = null;
+          manual.controlExpiresMs = null;
+          manual.reason = "CONTROL_FROZEN";
+        }
+        recordSessionOperation(session.session, {
+          kind: "manual_control",
+          control: manualAction,
+          generation: manual?.generation ?? null,
+          ok: true,
+        });
+        sendJson(res, 200, { ...common, ok: true });
+        return;
+      }
+      if (manualAction === "verify") {
+        if (session.login && session.login.phase !== "verified") {
+          sendJson(res, 200, {
+            ...common,
+            ok: false,
+            code: "LOGIN_REQUIRED",
+            login: loginPublic(session),
+          });
+          return;
+        }
+        let current = "";
+        try {
+          current = session.session.page.url();
+        } catch {
+          current = "";
+        }
+        if (!current || current === "about:blank") {
+          sendJson(res, 200, { ...common, ok: false, code: "SITE_NOT_ALLOWED" });
+          return;
+        }
+        const violation = takeSessionViolation(session.session);
+        if (violation) {
+          sendJson(res, 200, {
+            ...common,
+            ok: false,
+            code: violation.code || "NETWORK_OUT_OF_SCOPE",
+            detail: violation.detail,
+          });
+          return;
+        }
+        if (!pageAllowed(session.policy, current)) {
+          sendJson(res, 200, {
+            ...common,
+            ok: false,
+            code: pageOriginAllowed(session.policy, current)
+              ? "DENIED_PATH"
+              : "OUT_OF_SCOPE_ORIGIN",
+          });
+          return;
+        }
+        const sensitivity = await hostedPageSensitivity(session.session.page, session.policy).catch(
+          () => null,
+        );
+        if (!sensitivity || !sensitivity.allowed || sensitivity.uncertain) {
+          sendJson(res, 200, { ...common, ok: false, code: "PAGE_NOT_ALLOWED" });
+          return;
+        }
+        if (sensitivity.login === true) {
+          if (session.policy?.login) {
+            enterLoginWait(session, Date.now());
+            sendJson(res, 200, {
+              ...common,
+              ok: false,
+              code: "LOGIN_REQUIRED",
+              login: loginPublic(session),
+            });
+          } else {
+            sendJson(res, 200, { ...common, ok: false, code: "SENSITIVE_PAGE" });
+          }
+          return;
+        }
+        if (sensitivity.sensitive) {
+          sendJson(res, 200, { ...common, ok: false, code: "SENSITIVE_PAGE" });
+          return;
+        }
+        if (session.policy?.login) {
+          const identity = await verifyLoginIdentity(session.session, session.policy);
+          if (!identity.ok) {
+            sendJson(res, 200, {
+              ...common,
+              ok: false,
+              code: identity.code || "IDENTITY_UNVERIFIABLE",
+            });
+            return;
+          }
+        }
+        recordSessionOperation(session.session, {
+          kind: "manual_control",
+          control: "verify",
+          ok: true,
+          verified: true,
+        });
+        sendJson(res, 200, { ...common, ok: true, verified: true });
+        return;
+      }
+      if (manualAction === "input") {
+        const manual = session.manual;
+        if (
+          !manual ||
+          manual.phase !== "controlling" ||
+          !manual.controllerViewerId
+        ) {
+          sendJson(res, 409, {
+            code: "MANUAL_NOT_CONTROLLING",
+            message: "当前连接不持有页面输入控制",
+          });
+          return;
+        }
+        const generation = body.generation;
+        const seq = body.seq;
+        if (!Number.isSafeInteger(generation) || generation !== manual.generation) {
+          sendJson(res, 409, { code: "CONTROL_GENERATION_CONFLICT", message: "控制代次冲突" });
+          return;
+        }
+        if (now >= manual.controlExpiresMs) {
+          manual.phase = "waiting";
+          manual.controllerViewerId = null;
+          manual.controlExpiresMs = null;
+          manual.reason = "CONTROL_EXPIRED";
+          sendJson(res, 410, { code: "CONTROL_EXPIRED", message: "控制有效期已过" });
+          return;
+        }
+        if (!Number.isSafeInteger(seq) || seq !== manual.inputSeq + 1) {
+          sendJson(res, 409, {
+            code: "INPUT_SEQ_MISMATCH",
+            message: "输入序号不匹配",
+            input_seq: manual.inputSeq,
+          });
+          return;
+        }
+        const checkedInput = validateLoginInput(body.input, viewportFor(session));
+        if (!checkedInput.ok) {
+          recordSessionOperation(session.session, {
+            kind: "manual_input",
+            input_seq: seq,
+            ok: false,
+            code: "INVALID_INPUT",
+          });
+          sendJson(res, 400, {
+            code: "INVALID_INPUT",
+            message: checkedInput.detail,
+            input_seq: manual.inputSeq,
+          });
+          return;
+        }
+        manual.inputSeq = seq;
+        if (Number.isSafeInteger(body.control_expires_ms)) {
+          manual.controlExpiresMs = Math.min(
+            Math.max(manual.controlExpiresMs || 0, body.control_expires_ms),
+            session.deadlineMs,
+          );
+        }
+        let applied;
+        try {
+          applied = await applyManualInput(
+            session.session,
+            session.policy,
+            checkedInput.input,
+          );
+        } catch {
+          applied = { ok: false, code: "INPUT_FAILED", detail: "输入未能执行" };
+        }
+        if (session.stopping || session.stopped) {
+          sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+          return;
+        }
+        recordSessionOperation(session.session, {
+          kind: "manual_input",
+          input_seq: seq,
+          input_kind: checkedInput.input.kind,
+          ok: applied.ok === true,
+          code: applied.ok === true ? null : applied.code || "INPUT_FAILED",
+        });
+        if (!applied.ok) {
+          if (applied.code === "LOGIN_REQUIRED" && session.policy?.login) {
+            enterLoginWait(session, Date.now());
+          }
+          session.manual = null;
+          sendJson(res, 200, {
+            ...common,
+            ok: false,
+            code: applied.code || "INPUT_FAILED",
+            detail: applied.detail || "输入未能执行",
+            input_seq: seq,
+            operations: operationsSnapshot(session),
+            login: loginPublic(session),
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          ...common,
+          ok: true,
+          input_seq: seq,
+          operations: operationsSnapshot(session),
+          login: loginPublic(session),
+        });
+        return;
+      }
+      sendJson(res, 400, { code: "INVALID_MANUAL_ACTION", message: "未知页面控制操作" });
       return;
     }
     const renewMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/renew$/);

@@ -15,6 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Spinner } from '@/components/ui/spinner'
 import {
   canCancelRequest,
+  canPauseRequest,
   canStartRequest,
   isTerminalRequest,
   requestExecutionSummary,
@@ -62,6 +63,18 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
       await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
     },
   })
+  const pauseMutation = useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await api.POST('/api/v1/exploration-requests/{request_id}/pause', {
+          params: { path: { request_id: requestId } },
+        }),
+      ),
+    onSuccess: async (request) => {
+      queryClient.setQueryData(['exploration-request', request.id], request)
+      await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
+    },
+  })
   const cancelMutation = useMutation({
     mutationFn: async () =>
       unwrap(
@@ -88,7 +101,11 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
       ),
     enabled: result !== null,
   })
-  const active = execution !== null && (execution.state === 'QUEUED' || execution.state === 'RUNNING')
+  const active =
+    execution !== null &&
+    (execution.state === 'QUEUED' ||
+      execution.state === 'RUNNING' ||
+      execution.state === 'PAUSING')
   const terminal = request ? isTerminalRequest(request) : false
   const stopReason = result?.stop_reason ?? execution?.stop_reason ?? null
   const stopDetail = request ? requestStopDetail(request) : ''
@@ -248,12 +265,25 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                       attention={request.attention}
                     />
                   )}
+                  {request.attention?.kind === 'manual' && (
+                    <ExplorationQuestionPanel
+                      key={request.attention.interaction_id ?? request.attention.expires_ms}
+                      requestId={requestId}
+                      attention={request.attention}
+                      mode="manual"
+                    />
+                  )}
                   {execution.state === 'QUEUED' && (
                     <p className="text-sm text-muted-foreground">已进入排队，等待执行器领取。</p>
                   )}
                   {execution.state === 'RUNNING' && (
                     <p className="text-sm text-muted-foreground">
-                      正在探索目标站点；可在下方观看实时画面或取消探索。
+                      正在探索目标站点；可在下方观看实时画面、暂停或取消探索。
+                    </p>
+                  )}
+                  {execution.state === 'PAUSING' && (
+                    <p className="text-sm text-muted-foreground">
+                      正在暂停自动操作并等待已派发动作结束；随后可继续、补充方向或接管页面。
                     </p>
                   )}
                   {execution.state === 'CANCELLING' && (
@@ -288,7 +318,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                 </div>
               )}
 
-              {(startMutation.isError || cancelMutation.isError) && (
+              {(startMutation.isError || pauseMutation.isError || cancelMutation.isError) && (
                 <ErrorAlert
                   action={
                     request ? (
@@ -296,9 +326,14 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={startMutation.isPending || cancelMutation.isPending}
+                        disabled={
+                          startMutation.isPending ||
+                          pauseMutation.isPending ||
+                          cancelMutation.isPending
+                        }
                         onClick={() => {
                           if (startMutation.isError) startMutation.mutate()
+                          else if (pauseMutation.isError) pauseMutation.mutate()
                           else cancelMutation.mutate()
                         }}
                       >
@@ -309,7 +344,9 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                 >
                   {startMutation.isError
                     ? `启动探索失败：${formatApiError(startMutation.error)}。目标与任务已保留，可重试。`
-                    : `取消探索失败：${formatApiError(cancelMutation.error)}`}
+                    : pauseMutation.isError
+                      ? `暂停探索失败：${formatApiError(pauseMutation.error)}`
+                      : `取消探索失败：${formatApiError(cancelMutation.error)}`}
                 </ErrorAlert>
               )}
 
@@ -335,6 +372,17 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                   >
                     {startMutation.isPending && <Spinner />}
                     开始探索
+                  </Button>
+                )}
+                {canPauseRequest(request) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={pauseMutation.isPending || cancelMutation.isPending}
+                    onClick={() => pauseMutation.mutate()}
+                  >
+                    {pauseMutation.isPending && <Spinner />}
+                    暂停探索
                   </Button>
                 )}
                 {canCancelRequest(request) && (

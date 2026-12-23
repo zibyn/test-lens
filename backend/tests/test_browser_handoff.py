@@ -2193,3 +2193,1228 @@ async def test_clarification_resumes_same_session_once(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+
+def _open_target(site_origin: str) -> dict[str, Any]:
+    return {
+        "id": "open-site",
+        "name": "普通页面站",
+        "entry_url": f"{site_origin}/",
+        "allowed_origins": [site_origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+
+
+async def test_manual_takeover_after_inflight_action(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    calls = {"count": 0}
+
+    def responder(state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return json.dumps({"action": "wait", "path": "/never"}, ensure_ascii=False)
+        return json.dumps(
+            {
+                "action": "finish",
+                "goal_reached": True,
+                "basis": "人工交还后在展开页面继续核对",
+            },
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "核对展开后的页面并继续",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 40_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-takeover-inflight-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    started = await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(model_server.requests) < 1:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 1, "模型未返回首个动作"
+        await asyncio.sleep(0.4)
+        paused_at = time.monotonic()
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        paused_body = paused.json()
+        assert paused_body["stage"] == "PAUSING", paused_body
+        assert paused_body["execution"]["state"] == "PAUSING", paused_body
+        assert paused_body["attention"] is None, paused_body
+
+        ref: dict[str, Any] | None = None
+        detail: dict[str, Any] | None = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            attention = fetched.get("attention")
+            if isinstance(attention, dict) and attention.get("kind") == "manual":
+                detail = fetched
+                break
+            assert fetched["result"] is None, f"任务提前结束: {fetched}"
+            await asyncio.sleep(0.05)
+        assert detail is not None, "暂停后未进入人工接管状态"
+        assert time.monotonic() - paused_at >= 3.5, "暂停应在已派发动作返回后才授予人工控制"
+        assert detail["stage"] == "PAUSING", detail
+        assert detail["attention"]["interaction_id"].startswith("int_")
+        assert detail["attention"]["action"] == "takeover_page", detail["attention"]
+        assert len(model_server.requests) == 1, "暂停等待期间不得调用模型"
+        assert site.stats()["writes"] == []
+
+        response = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        assert response.status_code == 200, response.text
+        ref = response.json()
+        assert ref["login_supported"] is False, ref
+        assert isinstance(ref.get("manual"), dict) and ref["manual"]["state"] == "waiting", ref
+
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        controller = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        viewer = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.extend([controller, viewer])
+        await _receive_until(controller, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(viewer, lambda m, _all: m.get("type") == "hello", 5)
+
+        await controller.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            controller, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        assert granted[-1]["role"] == "controller"
+        assert granted[-1]["can_input"] is True
+        assert granted[-1]["generation"] == 1
+        assert granted[-1].get("mode") == "manual", granted[-1]
+
+        await viewer.send(json.dumps({"type": "control_request"}))
+        busy = await _receive_until(
+            viewer, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert busy[-1]["type"] == "error" and busy[-1]["code"] == "CONTROLLER_BUSY"
+        await viewer.send(json.dumps(_input_message("key", 1, key="Tab")))
+        readonly = await _receive_until(viewer, lambda m, _all: m.get("type") == "error", 3)
+        assert readonly[-1]["code"] == "READ_ONLY", readonly[-1]
+
+        await _send_input(controller, _input_message("key", 1, key="Tab"))
+        await _send_input(controller, _input_message("key", 2, key="Enter"))
+        await asyncio.sleep(0.3)
+        assert site.stats()["writes"] == [], "人工控制期间不应产生自动写入"
+        assert len(model_server.requests) == 1, "人工控制期间不得调用模型"
+        await controller.send(json.dumps({"type": "control_handoff"}))
+        handed = await _receive_until(
+            controller,
+            lambda m, _all: m.get("type") in ("control_handed_off", "error"),
+            10,
+        )
+        assert handed[-1]["type"] == "control_handed_off", handed[-1]
+        assert handed[-1].get("mode") == "manual", handed[-1]
+
+        await asyncio.wait_for(task, timeout=30)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert final["stage"] == "FINISHED"
+        assert final["attention"] is None
+        assert len(model_server.requests) == 2, len(model_server.requests)
+        second_state = model_server.states[1]
+        assert "已展开标记" in (second_state["page"].get("text") or ""), second_state
+        assert site.stats()["writes"] == [], "交还后不应重复或新增自动写入"
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 1, exploration["steps"]
+        facts = manual_steps[0]["facts"]
+        assert facts["action"] == "manual_intervention"
+        assert facts["result"] == "handed_back"
+        assert facts["started_ms"] < facts["ended_ms"]
+        assert facts["duration_ms"] == facts["ended_ms"] - facts["started_ms"]
+        serialized = json.dumps(facts, ensure_ascii=False)
+        assert "Tab" not in serialized and "Enter" not in serialized
+        assert not any(
+            step["source"] == "ui" and step["facts"].get("action") in ("manual", "key")
+            for step in exploration["steps"]
+        )
+    finally:
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_old_controller_cannot_input_after_resume(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    calls = {"count": 0}
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] <= 2:
+            time.sleep(1.5)
+            return json.dumps(
+                {"action": "finish", "goal_reached": True, "basis": "暂停前的旧建议"},
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "第二次交还后完成"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "验证旧控制连接不能继续输入",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 40_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-old-controller-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    started = await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    try:
+        await _login_web(client_factory, "tester", "tester-password-1")
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+
+        async def wait_manual(pause_before: int, timeout: float = 12) -> dict[str, Any]:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and len(model_server.requests) < pause_before:
+                await asyncio.sleep(0.05)
+            assert len(model_server.requests) == pause_before, "模型请求未到达"
+            paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+            assert paused.status_code == 200, paused.text
+            assert paused.json()["stage"] == "PAUSING"
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+                if (
+                    isinstance(fetched.get("attention"), dict)
+                    and fetched["attention"]["kind"] == "manual"
+                ):
+                    # 暂停前未执行的模型建议必须被丢弃，不能直接结束任务。
+                    assert fetched["result"] is None, fetched
+                    return fetched
+                assert fetched["result"] is None, f"任务提前结束: {fetched}"
+                await asyncio.sleep(0.05)
+            raise AssertionError("未进入人工暂停")
+
+        first = await wait_manual(1)
+        assert len(model_server.requests) == 1
+        ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        old = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(old)
+        await _receive_until(old, lambda m, _all: m.get("type") == "hello", 5)
+        await old.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            old, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        assert granted[-1]["generation"] == 1
+        await _send_input(old, _input_message("key", 1, key="Tab"))
+        await old.send(json.dumps({"type": "control_handoff"}))
+        handed = await _receive_until(
+            old, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 10
+        )
+        assert handed[-1]["type"] == "control_handed_off", handed[-1]
+        assert first["attention"]["interaction_id"].startswith("int_")
+
+        second = await wait_manual(2)
+        assert second["stage"] == "PAUSING"
+        before_grant = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        assert before_grant["manual"]["state"] == "waiting", before_grant
+        new = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(new)
+        await _receive_until(new, lambda m, _all: m.get("type") == "hello", 5)
+        await new.send(json.dumps({"type": "control_request"}))
+        new_granted = await _receive_until(
+            new, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert new_granted[-1]["type"] == "control_granted", new_granted[-1]
+        assert new_granted[-1]["generation"] == 2, new_granted[-1]
+        ref2 = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+
+        # 旧连接交还后仍连接着，但旧控制代次和旧连接都不能再输入或再次交还。
+        await old.send(json.dumps(_input_message("key", 2, key="Enter")))
+        rejected = await _receive_until(old, lambda m, _all: m.get("type") == "error", 5)
+        assert rejected[-1]["code"] == "READ_ONLY", rejected[-1]
+        await old.send(json.dumps({"type": "control_handoff"}))
+        stale_handoff = await _receive_until(old, lambda m, _all: m.get("type") == "error", 5)
+        assert stale_handoff[-1]["code"] == "CONTROLLER_NOT_ACTIVE", stale_handoff[-1]
+        assert ref2["manual"]["state"] == "controlling", ref2
+
+        await _send_input(new, _input_message("key", 1, key="Tab"))
+        await new.send(json.dumps({"type": "control_handoff"}))
+        new_handed = await _receive_until(
+            new, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 10
+        )
+        assert new_handed[-1]["type"] == "control_handed_off", new_handed[-1]
+
+        await asyncio.wait_for(task, timeout=30)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert len(model_server.requests) == 3, len(model_server.requests)
+        final_state = model_server.states[-1]
+        assert "已展开标记" not in (final_state["page"].get("text") or ""), "旧控制连接输入不应生效"
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 2, exploration["steps"]
+        assert all(step["facts"]["action"] == "manual_intervention" for step in manual_steps)
+        assert all(step["facts"]["result"] == "handed_back" for step in manual_steps)
+        assert all(step["facts"].get("control_used") is True for step in manual_steps)
+    finally:
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_manual_to_login_requires_verification(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        **_open_target(site.origin),
+        "id": "login-open-site",
+        "name": "普通入口登录站",
+        "login_mode": "manual",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [site.origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+        },
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    calls = {"count": 0}
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            time.sleep(1.5)
+            return json.dumps(
+                {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "登录核验后在应用页继续"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/checkout",
+            "goal": "接管期间进入登录页，核验后继续",
+            "authorized_origins": [site.origin],
+            "target_id": "login-open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 45_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-to-login-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    started = await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(model_server.requests) < 1:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 1
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            if (
+                isinstance(fetched.get("attention"), dict)
+                and fetched["attention"]["kind"] == "manual"
+            ):
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("未进入人工暂停")
+
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        assert ref["login_supported"] is True
+        assert ref["manual"]["state"] == "waiting"
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(ws)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await ws.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        assert granted[-1]["mode"] == "manual"
+
+        # 在普通页面接管中通过 Tab/Enter 提交订单页表单，跳转进入登录页。
+        await _send_input(ws, _input_message("key", 1, key="Tab"))
+        await _send_input(ws, _input_message("key", 2, key="Tab"))
+        await ws.send(json.dumps(_input_message("key", 3, key="Enter")))
+        entered = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("input_ack", "error"), 8
+        )
+        assert entered[-1]["type"] == "error", entered[-1]
+        assert entered[-1]["code"] == "LOGIN_REQUIRED", entered[-1]
+
+        login_attention = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            attention = fetched.get("attention")
+            if isinstance(attention, dict) and attention.get("kind") == "login":
+                login_attention = fetched
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        assert login_attention is not None, "进入登录页后应转入受保护的登录流程"
+        assert login_attention["stage"] == "WAITING_LOGIN", login_attention
+        assert login_attention["attention"]["action"] == "takeover_login"
+        assert len(model_server.requests) == 1, "登录接管期间不得调用模型"
+        login_ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        assert login_ref["login"]["state"] == "waiting", login_ref
+        assert login_ref.get("manual") is None, login_ref
+
+        await ws.send(json.dumps({"type": "control_handoff"}))
+        stale = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 5)
+        assert stale[-1]["code"] == "CONTROLLER_NOT_ACTIVE", stale[-1]
+
+        await ws.send(json.dumps({"type": "control_request"}))
+        login_granted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert login_granted[-1]["type"] == "control_granted", login_granted[-1]
+        assert login_granted[-1]["mode"] == "login"
+        assert login_granted[-1]["generation"] == 2
+        # 未登录直接交还不得通过身份核验，也不能恢复自动执行。
+        await ws.send(json.dumps({"type": "control_handoff"}))
+        unverified = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 10
+        )
+        assert unverified[-1]["type"] == "error", unverified[-1]
+        assert unverified[-1]["code"] == "LOGIN_INCOMPLETE", unverified[-1]
+        still_waiting = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert still_waiting["result"] is None
+        assert still_waiting["stage"] == "WAITING_LOGIN"
+        assert len(model_server.requests) == 1
+
+        await ws.send(json.dumps({"type": "control_request"}))
+        regranted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert regranted[-1]["type"] == "control_granted", regranted[-1]
+        await _type_login(ws, username="alice", password="alice-password-1")
+        await ws.send(json.dumps({"type": "control_handoff"}))
+        handed = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 10
+        )
+        assert handed[-1]["type"] == "control_handed_off", handed[-1]
+        assert handed[-1]["mode"] == "login"
+
+        await asyncio.wait_for(task, timeout=30)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert final["stage"] == "FINISHED"
+        assert len(model_server.requests) == 2, len(model_server.requests)
+        second_state = model_server.states[1]
+        assert second_state["page"]["url_path"] == "/app", second_state
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 1, exploration["steps"]
+        assert manual_steps[0]["facts"]["result"] == "login_verified"
+        assert manual_steps[0]["facts"].get("control_used") is True
+        assert site.stats()["writes"] == ["POST /checkout-submit", "POST /login"]
+        leaked = json.dumps(
+            {"requests": model_server.requests, "exploration": exploration, "task": final},
+            ensure_ascii=False,
+        )
+        for marker in ("alice-password-1", "LOGIN-REDIRECT-SECRET", "sid-"):
+            assert marker not in leaked, f"敏感标记不得泄露: {marker}"
+    finally:
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_manual_pause_continue_and_supplement_preserve_context(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    calls = {"count": 0}
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] <= 2:
+            time.sleep(1.2)
+            return json.dumps(
+                {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "按补充方向完成"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "核对订单状态并保留原始目标",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 40_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-continue-supplement-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+
+        async def pause_and_attention(after: int) -> dict[str, Any]:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and len(model_server.requests) < after:
+                await asyncio.sleep(0.05)
+            assert len(model_server.requests) == after
+            paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+            assert paused.status_code == 200, paused.text
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+                if (
+                    isinstance(fetched.get("attention"), dict)
+                    and fetched["attention"]["kind"] == "manual"
+                ):
+                    return fetched
+                assert fetched["result"] is None, fetched
+                await asyncio.sleep(0.05)
+            raise AssertionError("未进入人工暂停")
+
+        first = await pause_and_attention(1)
+        interaction_id = first["attention"]["interaction_id"]
+        reply_url = f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply"
+        replied = await client.post(
+            reply_url, json={"intent": "answer", "text": "重点检查订单状态"}
+        )
+        assert replied.status_code == 200, replied.text
+        assert replied.json()["attention"] is None
+        retried = await client.post(
+            reply_url, json={"intent": "answer", "text": "重点检查订单状态"}
+        )
+        assert retried.status_code == 200, retried.text
+        conflict = await client.post(reply_url, json={"intent": "answer", "text": "其他方向"})
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "INTERACTION_CONFLICT"
+
+        second = await pause_and_attention(2)
+        second_id = second["attention"]["interaction_id"]
+        continued = await client.post(
+            f"/api/v1/exploration-requests/{request_id}/interactions/{second_id}/reply",
+            json={"intent": "answer"},
+        )
+        assert continued.status_code == 200, continued.text
+        assert continued.json()["attention"] is None
+
+        await asyncio.wait_for(task, timeout=30)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert len(model_server.requests) == 3, len(model_server.requests)
+        for state in model_server.states[1:]:
+            assert state["goal"] == "核对订单状态并保留原始目标"
+            assert state["authorized_origins"] == [site.origin]
+            answered = state.get("answered_questions") or []
+            assert any(entry.get("answer") == "重点检查订单状态" for entry in answered), answered
+        assert any(
+            item.get("action") == "open"
+            for item in model_server.states[1].get("recent_actions", [])
+        ), model_server.states[1].get("recent_actions")
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert [step["facts"]["result"] for step in manual_steps] == ["supplement", "continued"]
+        assert manual_steps[0]["facts"]["duration_ms"] > 0
+        assert "重点检查订单状态" in manual_steps[0]["facts"].get("direction", "")
+    finally:
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_pause_does_not_replace_pending_question(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    calls = {"count": 0}
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return json.dumps(
+                {
+                    "action": "ask_user",
+                    "question": "要核对哪个项目？",
+                    "reason": "目标未指定项目",
+                    "options": ["项目甲", "项目乙"],
+                },
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "已回答项目"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "核对指定项目",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 30_000,
+                "max_auto_duration_ms": 20_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-pending-question-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        detail: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            if (
+                isinstance(fetched.get("attention"), dict)
+                and fetched["attention"]["kind"] == "question"
+            ):
+                detail = fetched
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        assert detail is not None
+        interaction_id = detail["attention"]["interaction_id"]
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 409, paused.text
+        assert paused.json()["code"] == "INTERACTION_PENDING"
+        after = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert after["stage"] == "WAITING_INFO"
+        assert after["attention"]["kind"] == "question"
+        assert after["attention"]["interaction_id"] == interaction_id
+        assert len(model_server.requests) == 1
+        replied = await client.post(
+            f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply",
+            json={"intent": "answer", "text": "项目乙"},
+        )
+        assert replied.status_code == 200, replied.text
+        await asyncio.wait_for(task, timeout=20)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+    finally:
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_manual_sensitive_page_without_login_policy_stops_safely(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    calls = {"count": 0}
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            time.sleep(1.2)
+            return json.dumps(
+                {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "不应在敏感页继续"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/checkout",
+            "goal": "人工进入未配置策略的登录敏感页",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 6,
+                "max_model_calls": 4,
+                "max_duration_ms": 30_000,
+                "max_auto_duration_ms": 20_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-sensitive-stop-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(model_server.requests) < 1:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 1
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            if (
+                isinstance(fetched.get("attention"), dict)
+                and fetched["attention"]["kind"] == "manual"
+            ):
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("未进入人工暂停")
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(ws)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await ws.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        await _send_input(ws, _input_message("key", 1, key="Tab"))
+        await _send_input(ws, _input_message("key", 2, key="Tab"))
+        await ws.send(json.dumps(_input_message("key", 3, key="Enter")))
+        stopped_error = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("input_ack", "error"), 8
+        )
+        assert stopped_error[-1]["type"] == "error", stopped_error[-1]
+        assert stopped_error[-1]["code"] == "SENSITIVE_PAGE", stopped_error[-1]
+
+        await asyncio.wait_for(task, timeout=20)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "LOGIN_REQUIRED", final["execution"]
+        assert final["execution"]["stop_detail"] == "SENSITIVE_PAGE", final["execution"]
+        assert final["stage"] == "FINISHED"
+        assert final["attention"] is None
+        assert len(model_server.requests) == 1, "敏感页停止后不得继续调用模型"
+        assert site.stats()["writes"] == ["POST /checkout-submit"]
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        policy_steps = [step for step in exploration["steps"] if step["source"] == "policy"]
+        assert policy_steps[-1]["facts"]["code"] == "SENSITIVE_PAGE", policy_steps
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 1
+        assert manual_steps[0]["facts"]["result"] == "SENSITIVE_PAGE"
+        leaked = json.dumps({"steps": exploration["steps"], "task": final}, ensure_ascii=False)
+        assert "key" not in json.dumps(manual_steps[0]["facts"], ensure_ascii=False)
+        assert "Tab" not in leaked
+    finally:
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_manual_control_disconnect_freezes_and_reconnects(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    calls = {"count": 0}
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            time.sleep(1.2)
+            return json.dumps(
+                {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "重连后交还继续"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "验证人工控制断线冻结与重连换代",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 40_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-reconnect-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(model_server.requests) < 1:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 1
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            if (
+                isinstance(fetched.get("attention"), dict)
+                and fetched["attention"]["kind"] == "manual"
+            ):
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("未进入人工暂停")
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        first = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(first)
+        await _receive_until(first, lambda m, _all: m.get("type") == "hello", 5)
+        await first.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            first, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        assert granted[-1]["generation"] == 1
+        await _send_input(first, _input_message("key", 1, key="Tab"))
+        await first.close()
+
+        frozen: dict[str, Any] | None = None
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            current = (
+                await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+            ).json()
+            if current["manual"]["state"] == "frozen":
+                frozen = current
+                break
+            await asyncio.sleep(0.05)
+        assert frozen is not None, "人工控制断线后应冻结输入并等待限时重连"
+        during = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert during["execution"]["state"] == "PAUSING"
+        assert during["attention"]["kind"] == "manual"
+        assert len(model_server.requests) == 1
+
+        second = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(second)
+        await _receive_until(second, lambda m, _all: m.get("type") == "hello", 5)
+        await second.send(json.dumps({"type": "control_reconnect"}))
+        reconnected = await _receive_until(
+            second, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert reconnected[-1]["type"] == "control_granted", reconnected[-1]
+        assert reconnected[-1]["reconnected"] is True
+        assert reconnected[-1]["mode"] == "manual"
+        assert reconnected[-1]["generation"] == 2
+        await _send_input(second, _input_message("key", 1, key="Enter"))
+        await second.send(json.dumps({"type": "control_handoff"}))
+        handed = await _receive_until(
+            second, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 10
+        )
+        assert handed[-1]["type"] == "control_handed_off", handed[-1]
+        assert handed[-1]["mode"] == "manual"
+
+        await asyncio.wait_for(task, timeout=30)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert len(model_server.requests) == 2
+        assert "已展开标记" in (model_server.states[-1]["page"].get("text") or "")
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 1
+        assert manual_steps[0]["facts"]["control_generation"] == 2
+    finally:
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_pause_before_dispatch_enters_manual_pause(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    model_server.responder = lambda _state, _body: json.dumps(
+        {"action": "finish", "goal_reached": True, "basis": "暂停后继续完成"},
+        ensure_ascii=False,
+    )
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "派发前已请求暂停仍可人工继续",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 6,
+                "max_model_calls": 4,
+                "max_duration_ms": 25_000,
+                "max_auto_duration_ms": 15_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-pause-before-dispatch-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["stage"] == "PAUSING"
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        detail: dict[str, Any] | None = None
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            if (
+                isinstance(fetched.get("attention"), dict)
+                and fetched["attention"]["kind"] == "manual"
+            ):
+                detail = fetched
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        assert detail is not None, "派发前暂停应在启动后进入人工暂停"
+        assert model_server.requests == [], "暂停期间不得调用模型"
+        interaction_id = detail["attention"]["interaction_id"]
+        continued = await client.post(
+            f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply",
+            json={"intent": "answer"},
+        )
+        assert continued.status_code == 200, continued.text
+        await asyncio.wait_for(task, timeout=20)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert len(model_server.requests) == 1
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        manual_steps = [step for step in exploration["steps"] if step["source"] == "manual"]
+        assert len(manual_steps) == 1
+        assert manual_steps[0]["facts"]["result"] == "continued"
+    finally:
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_manual_pause_cancel_takes_priority(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        time.sleep(1.5)
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "取消优先于人工暂停",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 6,
+                "max_model_calls": 4,
+                "max_duration_ms": 25_000,
+                "max_auto_duration_ms": 15_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-cancel-priority-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline and len(model_server.requests) < 1:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 1
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        detail: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            if (
+                isinstance(fetched.get("attention"), dict)
+                and fetched["attention"]["kind"] == "manual"
+            ):
+                detail = fetched
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        assert detail is not None
+        interaction_id = detail["attention"]["interaction_id"]
+        cancelled = await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["stage"] == "STOPPING"
+        assert cancelled.json()["attention"] is None
+        await asyncio.wait_for(task, timeout=20)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["execution"]["state"] == "CANCELLED", final
+        assert final["execution"]["stop_reason"] == "CANCELLED", final
+        assert len(model_server.requests) == 1
+        late = await client.post(
+            f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply",
+            json={"intent": "answer"},
+        )
+        assert late.status_code == 410, late.text
+        assert late.json()["code"] == "INTERACTION_CANCELLED"
+        ref = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        assert ref.status_code == 404, ref.text
+        assert site.stats()["writes"] == []
+    finally:
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task

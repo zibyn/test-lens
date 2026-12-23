@@ -354,6 +354,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/exploration-requests/{request_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause Exploration Request */
+        post: operations["pause_exploration_request_api_v1_exploration_requests__request_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/exploration-requests/{request_id}/cancel": {
         parameters: {
             query?: never;
@@ -740,6 +757,8 @@ export interface components {
         BrowserLoginState: {
             /** State */
             state: string;
+            /** Mode */
+            mode?: string | null;
             /** Generation */
             generation: number;
             /** Wait Expires Ms */
@@ -788,6 +807,7 @@ export interface components {
              */
             login_supported: boolean;
             login?: components["schemas"]["BrowserLoginState"] | null;
+            manual?: components["schemas"]["BrowserLoginState"] | null;
         };
         /** BrowserTarget */
         BrowserTarget: {
@@ -1439,12 +1459,12 @@ export interface components {
          * ExplorationAttentionAction
          * @enum {string}
          */
-        ExplorationAttentionAction: "takeover_login" | "reconnect_login" | "answer_question";
+        ExplorationAttentionAction: "takeover_login" | "reconnect_login" | "answer_question" | "takeover_page";
         /**
          * ExplorationAttentionKind
          * @enum {string}
          */
-        ExplorationAttentionKind: "login" | "question";
+        ExplorationAttentionKind: "login" | "question" | "manual";
         /** ExplorationBudget */
         ExplorationBudget: {
             /** Max Steps */
@@ -1487,7 +1507,7 @@ export interface components {
          * ExplorationExecutionState
          * @enum {string}
          */
-        ExplorationExecutionState: "QUEUED" | "RUNNING" | "CANCELLING" | "FINISHED" | "CANCELLED";
+        ExplorationExecutionState: "QUEUED" | "RUNNING" | "PAUSING" | "CANCELLING" | "FINISHED" | "CANCELLED";
         /**
          * ExplorationInteractionIntent
          * @enum {string}
@@ -1601,7 +1621,7 @@ export interface components {
          * ExplorationStage
          * @enum {string}
          */
-        ExplorationStage: "SAVED" | "QUEUED" | "RUNNING" | "WAITING_LOGIN" | "WAITING_INFO" | "STOPPING" | "STOPPED" | "FINISHED";
+        ExplorationStage: "SAVED" | "QUEUED" | "RUNNING" | "PAUSING" | "WAITING_LOGIN" | "WAITING_INFO" | "STOPPING" | "STOPPED" | "FINISHED";
         /** ExplorationTimelineEntry */
         ExplorationTimelineEntry: {
             /** Seq */
@@ -3522,6 +3542,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BrowserSessionRef"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pause_exploration_request_api_v1_exploration_requests__request_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

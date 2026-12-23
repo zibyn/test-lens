@@ -67,6 +67,16 @@ const CONTROL_ERROR_CODES = new Set([
   'LOGIN_ALREADY_VERIFIED',
   'LOGIN_VERIFYING',
   'LOGIN_POLICY_MISSING',
+  'LOGIN_REQUIRED',
+  'SENSITIVE_PAGE',
+  'OUT_OF_SCOPE_ORIGIN',
+  'DENIED_PATH',
+  'NETWORK_OUT_OF_SCOPE',
+  'PAGE_NOT_ALLOWED',
+  'SITE_NOT_ALLOWED',
+  'CONTROL_REVOKE_FAILED',
+  'MANUAL_NOT_CONTROLLING',
+  'MANUAL_CONTROL_ACTIVE',
   'RECONNECT_PENDING',
   'RECONNECT_EXPIRED',
   'IDENTITY_MISMATCH',
@@ -173,10 +183,12 @@ function LiveBrowserStream({
   sessionId,
   loginSupported,
   loginRef,
+  manualRef,
 }: {
   sessionId: string
   loginSupported: boolean
   loginRef: BrowserLoginState | null
+  manualRef: BrowserLoginState | null
 }) {
   const [status, setStatus] = useState<LiveStatus>('connecting')
   const [viewport, setViewport] = useState<Viewport | null>(null)
@@ -184,12 +196,15 @@ function LiveBrowserStream({
   const [streamError, setStreamError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [controller, setController] = useState<ControllerState | null>(null)
+  const [controlMode, setControlMode] = useState<'login' | 'manual' | null>(null)
   const [pendingAction, setPendingAction] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const lastSeqRef = useRef(-1)
   const frameUrlRef = useRef<string | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const roleRef = useRef<'viewer' | 'controller'>('viewer')
+  const controlModeRef = useRef<'login' | 'manual' | null>(null)
+  const manualRefLatest = useRef<BrowserLoginState | null>(manualRef)
   const wasControllerRef = useRef(false)
   const inputSeqRef = useRef(0)
   const controllerRef = useRef<ControllerState | null>(null)
@@ -267,18 +282,24 @@ function LiveBrowserStream({
   }
 
   useEffect(() => {
+    manualRefLatest.current = manualRef
+  }, [manualRef])
+
+  useEffect(() => {
     let cancelled = false
     let socket: WebSocket | null = null
     let retryTimer: number | null = null
     let attempts = 0
     lastSeqRef.current = -1
     roleRef.current = 'viewer'
+    controlModeRef.current = null
     wasControllerRef.current = false
     inputSeqRef.current = 0
     controllerRef.current = null
     composingRef.current = false
     clearPendingText()
     setController(null)
+    setControlMode(null)
     setPendingAction(null)
     setNotice(null)
 
@@ -365,17 +386,20 @@ function LiveBrowserStream({
             typeof expires !== 'number' ||
             typeof waitExpires !== 'number'
           ) {
-            setStreamError('登录控制授权响应无效')
+            setStreamError('控制授权响应无效')
             setPendingAction(null)
             return
           }
           roleRef.current = 'controller'
           wasControllerRef.current = true
+          const grantedMode = message.mode === 'manual' ? 'manual' : 'login'
+          controlModeRef.current = grantedMode
           inputSeqRef.current = 0
           clearPendingText()
           const nextController = { generation, expiresMs: expires, waitExpiresMs: waitExpires }
           controllerRef.current = nextController
           setController(nextController)
+          setControlMode(grantedMode)
           setStatus('controlling')
           setPendingAction(null)
           setStreamError(null)
@@ -384,29 +408,39 @@ function LiveBrowserStream({
           return
         }
         if (message.type === 'control_handed_off') {
+          const handedMode = message.mode === 'manual' ? 'manual' : 'login'
           roleRef.current = 'viewer'
+          controlModeRef.current = null
           wasControllerRef.current = false
           inputSeqRef.current = 0
           controllerRef.current = null
           clearPendingText()
           setController(null)
+          setControlMode(null)
           setPendingAction(null)
           clearFrame()
-          setStatus('waiting_login')
+          setStatus(handedMode === 'manual' ? 'live' : 'waiting_login')
           setStreamError(null)
-          setNotice('已交还并核验身份，正在继续执行')
+          setNotice(
+            handedMode === 'manual'
+              ? '已交还并复核页面，正在继续执行'
+              : '已交还并核验身份，正在继续执行',
+          )
           return
         }
         if (message.type === 'control_released') {
+          const releasedMode = message.mode === 'manual' ? 'manual' : 'login'
           roleRef.current = 'viewer'
+          controlModeRef.current = null
           wasControllerRef.current = false
           inputSeqRef.current = 0
           controllerRef.current = null
           clearPendingText()
           setController(null)
+          setControlMode(null)
           setPendingAction(null)
           clearFrame()
-          setStatus('waiting_login')
+          setStatus(releasedMode === 'manual' ? 'live' : 'waiting_login')
           setNotice('已释放输入控制')
           return
         }
@@ -436,13 +470,22 @@ function LiveBrowserStream({
             wasControllerRef.current = false
           }
           if (CONTROL_ERROR_CODES.has(code)) {
+            const activeMode = controlModeRef.current
             roleRef.current = 'viewer'
             if (code !== 'RECONNECT_PENDING') wasControllerRef.current = false
             inputSeqRef.current = 0
             controllerRef.current = null
+            controlModeRef.current = null
             clearPendingText()
             setController(null)
-            if (code !== 'LOGIN_POLICY_MISSING') setStatus('waiting_login')
+            setControlMode(null)
+            if (code === 'LOGIN_REQUIRED') {
+              setStatus('waiting_login')
+            } else if (code !== 'LOGIN_POLICY_MISSING') {
+              setStatus(
+                activeMode === 'manual' || manualRefLatest.current ? 'live' : 'waiting_login',
+              )
+            }
           }
           return
         }
@@ -453,9 +496,11 @@ function LiveBrowserStream({
         socketRef.current = null
         clearFrame()
         controllerRef.current = null
+        controlModeRef.current = null
         clearPendingText()
         composingRef.current = false
         setController(null)
+        setControlMode(null)
         setPendingAction(null)
         roleRef.current = 'viewer'
         if (event.code === 4401 || event.code === 4404) {
@@ -492,11 +537,11 @@ function LiveBrowserStream({
   }, [sessionId])
 
   useEffect(() => {
-    if (status !== 'waiting_login' && status !== 'controlling') return
+    if (status !== 'waiting_login' && status !== 'controlling' && manualRef === null) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [status])
+  }, [status, manualRef])
 
   const activeViewport = frame?.viewport ?? viewport ?? { width: 1280, height: 720 }
 
@@ -605,7 +650,12 @@ function LiveBrowserStream({
     return () => surface.removeEventListener('wheel', handleWheel)
   }, [controlling, showFrame, activeViewport.width, activeViewport.height])
 
-  const meta = STATUS_META[status]
+  const manualControlling = controlling && controlMode === 'manual'
+  const manualMeta: { label: string; variant: BadgeVariant } = {
+    label: '正在控制页面',
+    variant: 'warning',
+  }
+  const meta = status === 'controlling' && manualControlling ? manualMeta : STATUS_META[status]
   const waitingDeadline =
     controller?.waitExpiresMs ?? loginRef?.wait_expires_ms ?? null
   const controlDeadline = controller?.expiresMs ?? loginRef?.control_expires_ms ?? null
@@ -618,6 +668,19 @@ function LiveBrowserStream({
   const frozen = loginRef?.state === 'frozen'
   const canTakeOver = loginSupported && status === 'waiting_login' && !controlling
   const takeoverLabel = frozen ? '重连登录' : controller === null && loginRef?.state === 'waiting' ? '接管登录' : '重新接管登录'
+  const manualFrozen = manualRef?.state === 'frozen'
+  const manualRemaining =
+    manualRef && typeof manualRef.wait_expires_ms === 'number'
+      ? manualRef.wait_expires_ms - now
+      : null
+  const showManualControl =
+    manualRef !== null &&
+    !controlling &&
+    status !== 'waiting_login' &&
+    status !== 'ended' &&
+    (manualRef.state === 'waiting' ||
+      manualRef.state === 'frozen' ||
+      manualRef.state === 'verifying')
 
   return (
     <Card data-session-id={sessionId} data-live-state={status}>
@@ -627,10 +690,12 @@ function LiveBrowserStream({
           <Badge variant={meta.variant} data-testid="live-state-badge">
             {meta.label}
           </Badge>
-          <Badge variant="outline">{controlling ? '登录控制' : '只读观看'}</Badge>
+          <Badge variant="outline">
+            {controlling ? (manualControlling ? '页面控制' : '登录控制') : '只读观看'}
+          </Badge>
         </CardTitle>
         <CardDescription>
-          画面仅通过同源受鉴权的内存帧转发，不写入日志、证据或历史；登录输入只在当前控制连接临时使用，关闭本页不影响后台执行。
+          画面仅通过同源受鉴权的内存帧转发，不写入日志、证据或历史；人工输入只在当前控制连接临时使用，不保存按键原文，关闭本页不影响后台执行。
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -677,7 +742,7 @@ function LiveBrowserStream({
           <div
             ref={surfaceRef}
             role="application"
-            aria-label="登录控制画面"
+            aria-label={manualControlling ? '页面控制画面' : '登录控制画面'}
             tabIndex={0}
             onClick={handleSurfaceClick}
             onKeyDown={handleSurfaceKeyDown}
@@ -691,7 +756,7 @@ function LiveBrowserStream({
           >
             <img
               src={frame.url}
-              alt="登录控制画面"
+              alt={manualControlling ? '页面控制画面' : '登录控制画面'}
               draggable={false}
               className="w-full select-none rounded-md"
             />
@@ -699,6 +764,52 @@ function LiveBrowserStream({
               点击画面聚焦后输入，支持按键、文字、粘贴与滚动
             </p>
           </div>
+        )}
+        {showManualControl && manualRef && (
+          <Alert className="border-warning/30">
+            <AlertTitle className="text-warning">
+              {manualRef.state === 'frozen'
+                ? '页面控制断线待重连'
+                : manualRef.state === 'verifying'
+                  ? '正在复核页面'
+                  : '探索已暂停'}
+            </AlertTitle>
+            <AlertDescription>
+              <div className="flex flex-col gap-2">
+                <span>
+                  {manualRef.state === 'frozen'
+                    ? '原页面控制连接断线，输入已冻结；请在限时内由本人重连并换代。'
+                    : manualRef.state === 'verifying'
+                      ? '正在收回输入并复核站点、必要身份与页面，完成后恢复自动探索。'
+                      : '自动探索已暂停。可在下方接管普通页面；交还后先收回输入并复核站点、必要身份和页面，再从新页面继续。'}
+                </span>
+                {manualRemaining !== null && (
+                  <span className="tabular-nums">
+                    人工等待剩余 {remainingText(Math.max(0, manualRemaining))}
+                  </span>
+                )}
+                {manualRef.state !== 'verifying' && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={pendingAction !== null}
+                      onClick={() =>
+                        sendControl(manualFrozen ? 'control_reconnect' : 'control_request')
+                      }
+                    >
+                      {pendingAction && <Spinner data-icon="inline-start" />}
+                      {pendingAction
+                        ? '正在连接控制…'
+                        : manualFrozen
+                          ? '重连页面'
+                          : '接管页面'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </AlertDescription>
+          </Alert>
         )}
         {status === 'waiting_login' && (
           <Alert className="border-warning/30">
@@ -742,11 +853,15 @@ function LiveBrowserStream({
         )}
         {status === 'controlling' && controller && (
           <Alert className="border-warning/30">
-            <AlertTitle className="text-warning">正在控制登录</AlertTitle>
+            <AlertTitle className="text-warning">
+              {manualControlling ? '正在控制页面' : '正在控制登录'}
+            </AlertTitle>
             <AlertDescription>
               <div className="flex flex-col gap-2">
                 <span>
-                  请在当前画面扫码、填表或输入验证码；完成后点击“交还并继续”，系统撤销输入并核验站点、账号与空间后再恢复自动化。
+                  {manualControlling
+                    ? '请在当前页面操作；完成后点击“交还并继续”，系统会先收回输入并复核站点、必要身份和页面，再恢复自动探索。'
+                    : '请在当前画面扫码、填表或输入验证码；完成后点击“交还并继续”，系统撤销输入并核验站点、账号与空间后再恢复自动化。'}
                 </span>
                 {controlRemaining !== null && (
                   <span className="tabular-nums">
@@ -952,6 +1067,7 @@ export function BrowserLivePanel({
       sessionId={sessionQuery.data.session_id}
       loginSupported={sessionQuery.data.login_supported}
       loginRef={sessionQuery.data.login ?? null}
+      manualRef={sessionQuery.data.manual ?? null}
     />
   )
 }

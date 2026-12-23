@@ -223,6 +223,7 @@ class SaveExplorationRequest(StrictModel):
 class ExplorationExecutionState(StrEnum):
     QUEUED = "QUEUED"
     RUNNING = "RUNNING"
+    PAUSING = "PAUSING"
     CANCELLING = "CANCELLING"
     FINISHED = "FINISHED"
     CANCELLED = "CANCELLED"
@@ -258,6 +259,7 @@ class ExplorationStage(StrEnum):
     SAVED = "SAVED"
     QUEUED = "QUEUED"
     RUNNING = "RUNNING"
+    PAUSING = "PAUSING"
     WAITING_LOGIN = "WAITING_LOGIN"
     WAITING_INFO = "WAITING_INFO"
     STOPPING = "STOPPING"
@@ -268,12 +270,14 @@ class ExplorationStage(StrEnum):
 class ExplorationAttentionKind(StrEnum):
     LOGIN = "login"
     QUESTION = "question"
+    MANUAL = "manual"
 
 
 class ExplorationAttentionAction(StrEnum):
     TAKEOVER_LOGIN = "takeover_login"
     RECONNECT_LOGIN = "reconnect_login"
     ANSWER_QUESTION = "answer_question"
+    TAKEOVER_PAGE = "takeover_page"
 
 
 class ExplorationAttention(StrictModel):

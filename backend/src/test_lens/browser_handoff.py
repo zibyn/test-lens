@@ -41,6 +41,7 @@ class LoginSnapshot:
     session_id: str
     task_id: str
     kind: str
+    mode: str
     owner_user_id: str | None
     epoch: int
     state: str
@@ -63,6 +64,7 @@ def _snapshot(row: BrowserLoginSessionModel) -> LoginSnapshot:
         session_id=row.session_id,
         task_id=row.task_id,
         kind=row.kind,
+        mode=row.mode,
         owner_user_id=row.owner_user_id,
         epoch=row.epoch,
         state=row.state,
@@ -131,6 +133,7 @@ async def open_login_wait(
     epoch: int,
     deadline_ms: int,
     wait_expires_ms: int,
+    mode: str = "login",
     now: int | None = None,
 ) -> LoginSnapshot:
     current = now if now is not None else now_ms()
@@ -142,6 +145,7 @@ async def open_login_wait(
             if existing is not None:
                 active = (
                     existing.ended_ms is None
+                    and existing.mode == mode
                     and existing.state in ("waiting", "controlling", "frozen", "verifying")
                     and current < existing.wait_expires_ms
                     and current < existing.total_deadline_ms
@@ -151,6 +155,7 @@ async def open_login_wait(
                 # 同一浏览器会话再次进入登录页：重置为新的等待批次，保留代次单调递增。
                 existing.task_id = task_id
                 existing.kind = kind
+                existing.mode = mode
                 existing.owner_user_id = owner_user_id
                 existing.epoch = epoch
                 existing.state = "waiting"
@@ -171,6 +176,7 @@ async def open_login_wait(
                 session_id=session_id,
                 task_id=task_id,
                 kind=kind,
+                mode=mode,
                 owner_user_id=owner_user_id,
                 epoch=epoch,
                 state="waiting",
@@ -605,6 +611,7 @@ def login_public(
     )
     return {
         "state": snapshot.state,
+        "mode": snapshot.mode,
         "generation": snapshot.generation,
         "wait_expires_ms": snapshot.wait_expires_ms,
         "total_deadline_ms": snapshot.total_deadline_ms,

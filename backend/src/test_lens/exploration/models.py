@@ -108,7 +108,7 @@ class ExplorationExecutionModel(Base):
     __tablename__ = "exploration_executions"
     __table_args__ = (
         CheckConstraint(
-            "state IN ('QUEUED','RUNNING','CANCELLING','FINISHED','CANCELLED')",
+            "state IN ('QUEUED','RUNNING','PAUSING','CANCELLING','FINISHED','CANCELLED')",
             name="exploration_executions_state_check",
         ),
         CheckConstraint("epoch BETWEEN 0 AND 2", name="exploration_executions_epoch_check"),
@@ -117,7 +117,7 @@ class ExplorationExecutionModel(Base):
             name="exploration_executions_ended_check",
         ),
         CheckConstraint(
-            "(state IN ('RUNNING','CANCELLING')) = (lease_until_ms IS NOT NULL)",
+            "(state IN ('RUNNING','PAUSING','CANCELLING')) = (lease_until_ms IS NOT NULL)",
             name="exploration_executions_lease_check",
         ),
         CheckConstraint(
@@ -228,7 +228,7 @@ class ExplorationInteractionModel(Base):
     __tablename__ = "exploration_interactions"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('question')",
+            "kind IN ('question','manual')",
             name="exploration_interactions_kind_check",
         ),
         CheckConstraint(

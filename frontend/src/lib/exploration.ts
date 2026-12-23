@@ -56,6 +56,7 @@ export const queuedRequestMeta: BadgeMeta = { label: '排队', variant: 'seconda
 export const runningRequestMeta: BadgeMeta = { label: '探索中', variant: 'default' }
 export const waitingLoginRequestMeta: BadgeMeta = { label: '等待登录', variant: 'warning' }
 export const waitingInfoRequestMeta: BadgeMeta = { label: '待补充信息', variant: 'warning' }
+export const pausingRequestMeta: BadgeMeta = { label: '正在暂停', variant: 'warning' }
 export const stoppingRequestMeta: BadgeMeta = { label: '正在停止', variant: 'warning' }
 export const finishedRequestMeta: BadgeMeta = { label: '已结束', variant: 'secondary' }
 export const unfinishedRequestMeta: BadgeMeta = { label: '未完成', variant: 'warning' }
@@ -64,6 +65,7 @@ export const cancelledRequestMeta: BadgeMeta = { label: '已取消', variant: 'o
 export const executionStateMeta: Record<ExplorationExecutionState, BadgeMeta> = {
   QUEUED: { label: '排队', variant: 'secondary' },
   RUNNING: { label: '探索中', variant: 'default' },
+  PAUSING: { label: '正在暂停', variant: 'warning' },
   CANCELLING: { label: '正在停止', variant: 'warning' },
   FINISHED: { label: '已结束', variant: 'secondary' },
   CANCELLED: { label: '已取消', variant: 'outline' },
@@ -83,6 +85,7 @@ export function requestStatusMeta(
   },
 ): BadgeMeta {
   const execution = request.execution
+  if (request.stage === 'PAUSING') return pausingRequestMeta
   if (request.stage === 'WAITING_LOGIN') return waitingLoginRequestMeta
   if (request.stage === 'WAITING_INFO') return waitingInfoRequestMeta
   if (!execution) {
@@ -94,6 +97,8 @@ export function requestStatusMeta(
       return queuedRequestMeta
     case 'RUNNING':
       return runningRequestMeta
+    case 'PAUSING':
+      return pausingRequestMeta
     case 'CANCELLING':
       return stoppingRequestMeta
     case 'CANCELLED':
@@ -121,12 +126,24 @@ export function canStartRequest(
   return request.status === 'SAVED' && request.execution === null && request.result === null
 }
 
+export function canPauseRequest(
+  request: Pick<ExplorationRequest, 'execution' | 'result' | 'attention'>,
+): boolean {
+  return (
+    request.result === null &&
+    request.execution?.state === 'RUNNING' &&
+    (request.attention ?? null) === null
+  )
+}
+
 export function canCancelRequest(
   request: Pick<ExplorationRequest, 'execution' | 'result'>,
 ): boolean {
   return (
     request.result === null &&
-    (request.execution?.state === 'QUEUED' || request.execution?.state === 'RUNNING')
+    (request.execution?.state === 'QUEUED' ||
+      request.execution?.state === 'RUNNING' ||
+      request.execution?.state === 'PAUSING')
   )
 }
 
@@ -173,6 +190,7 @@ const STOP_DETAIL_LABELS: Record<string, string> = {
   LOGIN_TIMEOUT: '登录等待超时，会话与浏览器名额已回收',
   LOGIN_INCOMPLETE: '交还时仍在登录页，未恢复自动化',
   QUESTION_TIMEOUT: '等待补充信息超时，已保留进展',
+  MANUAL_TIMEOUT: '人工暂停等待超时，已保留进展',
   USER_ENDED: '用户选择结束补充信息，已保留进展',
   IDENTITY_MISMATCH: '登录账号与站点预期身份不符，未恢复自动化',
   WORKSPACE_MISMATCH: '登录项目空间与站点预期不符，未恢复自动化',

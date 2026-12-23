@@ -315,3 +315,100 @@ test("no_login_frames_for_observer", async (t) => {
   assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
   assert.equal(stopped.json.cleanup.temp_removed, true);
 });
+
+
+test("manual_control_uses_single_controller_and_revokes_before_auto", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const service = await startExecutor(t);
+  const { session, act, stop } = await openSession(service, site.origin);
+  const call = (endpoint, body = {}) =>
+    executorRequest(
+      service,
+      "POST",
+      `/internal/browser/v1/sessions/${session.session_id}/manual/${endpoint}`,
+      { task_id: session.task_id, epoch: session.epoch, ...body },
+    );
+  let response = await act({ type: "open", path: "/" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.ok, true, JSON.stringify(response.json.result));
+  const viewerId = `viewer-${randomBytes(4).toString("hex")}`;
+  response = await call("grant", {
+    viewer_id: viewerId,
+    generation: 1,
+    control_expires_ms: Date.now() + 15_000,
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await call("input", {
+    generation: 1,
+    seq: 1,
+    input: { kind: "key", key: "Tab" },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, true, JSON.stringify(response.json));
+  response = await call("input", {
+    generation: 1,
+    seq: 3,
+    input: { kind: "key", key: "Enter" },
+  });
+  assert.equal(response.status, 409, JSON.stringify(response.json));
+  assert.equal(response.json.code, "INPUT_SEQ_MISMATCH");
+  response = await call("input", {
+    generation: 2,
+    seq: 2,
+    input: { kind: "key", key: "Enter" },
+  });
+  assert.equal(response.status, 409, JSON.stringify(response.json));
+  assert.equal(response.json.code, "CONTROL_GENERATION_CONFLICT");
+  response = await call("input", {
+    generation: 1,
+    seq: 2,
+    input: { kind: "key", key: "Enter" },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, true, JSON.stringify(response.json));
+
+  // 人工控制期间自动动作被拒绝。
+  response = await act({ type: "read", target: { testid: "marker" } });
+  assert.equal(response.status, 409, JSON.stringify(response.json));
+  assert.equal(response.json.code, "MANUAL_CONTROL_ACTIVE");
+
+  // 交还前先收回输入，再复核站点、页面与必要身份。
+  response = await call("revoke", { generation: 1 });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await call("verify");
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, true, JSON.stringify(response.json));
+  assert.equal(response.json.verified, true, JSON.stringify(response.json));
+  response = await act({ type: "read", target: { testid: "expanded-marker" } });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.ok, true, JSON.stringify(response.json.result));
+  assert.match(response.json.result.text, /展开/);
+
+  // 未配置登录策略的敏感页在人工输入时安全停止并清除控制。
+  response = await act({ type: "open", path: "/evidence-login" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await call("grant", {
+    viewer_id: viewerId,
+    generation: 1,
+    control_expires_ms: Date.now() + 15_000,
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await call("input", {
+    generation: 1,
+    seq: 1,
+    input: { kind: "key", key: "Tab" },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, false, JSON.stringify(response.json));
+  assert.equal(response.json.code, "SENSITIVE_PAGE");
+  response = await call("input", {
+    generation: 1,
+    seq: 2,
+    input: { kind: "key", key: "Tab" },
+  });
+  assert.equal(response.status, 409, JSON.stringify(response.json));
+  assert.equal(response.json.code, "MANUAL_NOT_CONTROLLING");
+  const stopped = await stop();
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+});

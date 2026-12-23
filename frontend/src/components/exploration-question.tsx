@@ -15,10 +15,13 @@ type ReplyIntent = 'answer' | 'end'
 export function ExplorationQuestionPanel({
   requestId,
   attention,
+  mode = 'question',
 }: {
   requestId: string
   attention: ExplorationAttention
+  mode?: 'question' | 'manual'
 }) {
+  const manual = mode === 'manual'
   const queryClient = useQueryClient()
   const interactionId = attention.interaction_id
   const [text, setText] = useState('')
@@ -45,7 +48,7 @@ export function ExplorationQuestionPanel({
 
   return (
     <Alert className="border-warning/30">
-      <AlertTitle className="text-warning">待补充信息</AlertTitle>
+      <AlertTitle className="text-warning">{manual ? '探索已暂停' : '待补充信息'}</AlertTitle>
       <AlertDescription>
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
@@ -76,18 +79,26 @@ export function ExplorationQuestionPanel({
               </Field>
             )}
             <Field>
-              <FieldLabel htmlFor="exploration-question-reply">答复内容</FieldLabel>
+              <FieldLabel htmlFor="exploration-question-reply">
+                {manual ? '补充方向（可选）' : '答复内容'}
+              </FieldLabel>
               <Textarea
                 id="exploration-question-reply"
-                aria-label="答复内容"
+                aria-label={manual ? '补充方向' : '答复内容'}
                 value={text}
                 maxLength={1000}
                 disabled={pending}
-                placeholder="填写完成目标所需的业务信息"
+                placeholder={
+                  manual
+                    ? '可选：补充下一步方向，保留原始目标与已发生事实'
+                    : '填写完成目标所需的业务信息'
+                }
                 onChange={(event) => setText(event.target.value)}
               />
               <FieldDescription>
-                答复会发送给模型，请只填写业务信息，不要填写密码、验证码、令牌等敏感内容。
+                {manual
+                  ? '补充说明会发给模型并保留原始目标、站点和已发生事实；接管页面请在下方实时画面操作。'
+                  : '答复会发送给模型，请只填写业务信息，不要填写密码、验证码、令牌等敏感内容。'}
               </FieldDescription>
             </Field>
           </FieldGroup>
@@ -113,14 +124,37 @@ export function ExplorationQuestionPanel({
             </ErrorAlert>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              disabled={pending || text.trim().length === 0}
-              onClick={() => replyMutation.mutate({ intent: 'answer', value: text.trim() })}
-            >
-              {pending && replyMutation.variables?.intent === 'answer' && <Spinner />}
-              提交答复
-            </Button>
+            {manual ? (
+              <>
+                <Button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => replyMutation.mutate({ intent: 'answer', value: '' })}
+                >
+                  {pending && replyMutation.variables?.intent === 'answer' && (
+                    <Spinner data-icon="inline-start" />
+                  )}
+                  继续探索
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={pending || text.trim().length === 0}
+                  onClick={() => replyMutation.mutate({ intent: 'answer', value: text.trim() })}
+                >
+                  提交补充说明
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                disabled={pending || text.trim().length === 0}
+                onClick={() => replyMutation.mutate({ intent: 'answer', value: text.trim() })}
+              >
+                {pending && replyMutation.variables?.intent === 'answer' && <Spinner />}
+                提交答复
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -128,7 +162,7 @@ export function ExplorationQuestionPanel({
               onClick={() => replyMutation.mutate({ intent: 'end', value: text.trim() })}
             >
               {pending && replyMutation.variables?.intent === 'end' && <Spinner />}
-              无法提供，结束任务
+              {manual ? '结束任务' : '无法提供，结束任务'}
             </Button>
           </div>
         </div>

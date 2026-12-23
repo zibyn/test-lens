@@ -106,7 +106,7 @@ async def main():
                     request_id=payload["request_id"],
                     owner_user_id=None,
                     target_id=None,
-                    state="RUNNING",
+                    state=payload.get("state", "RUNNING"),
                     epoch=1,
                     worker_id="seed-worker",
                     lease_until_ms=now + 60000,
@@ -122,25 +122,26 @@ async def main():
                     ended_ms=None,
                 )
             )
-            session.add(
-                ExplorationInteractionModel(
-                    id=payload["interaction_id"],
-                    request_id=payload["request_id"],
-                    owner_user_id=None,
-                    epoch=1,
-                    kind="question",
-                    state="PENDING",
-                    question=payload["question"],
-                    reason=payload["reason"],
-                    options=payload["options"],
-                    intent=None,
-                    reply_text=None,
-                    reply_sha=None,
-                    created_ms=now + 2,
-                    expires_ms=now + 60000,
-                    resolved_ms=None,
+            if payload.get("interaction", True):
+                session.add(
+                    ExplorationInteractionModel(
+                        id=payload["interaction_id"],
+                        request_id=payload["request_id"],
+                        owner_user_id=None,
+                        epoch=1,
+                        kind=payload.get("kind", "question"),
+                        state="PENDING",
+                        question=payload["question"],
+                        reason=payload["reason"],
+                        options=payload["options"],
+                        intent=None,
+                        reply_text=None,
+                        reply_sha=None,
+                        created_ms=now + 2,
+                        expires_ms=now + 60000,
+                        resolved_ms=None,
+                    )
                 )
-            )
     await engine.dispose()
 
 asyncio.run(main())
@@ -869,4 +870,54 @@ test('探索复核与草稿', async (t) => {
     await afterRow.getByText('探索中', { exact: true }).waitFor()
     assert.equal(await afterRow.getByText('待补充信息', { exact: true }).count(), 0)
   })
+  await t.test('工作台支持暂停、继续与补充方向，不覆盖已有进展', async () => {
+    const now = Date.now()
+    const manualId = 'req_manual_ux_1'
+    const manualInteractionId = 'int_manual_ux_1'
+    await seedQuestion(platform.databaseUrl, {
+      request_id: manualId,
+      interaction_id: manualInteractionId,
+      url: 'https://manual.example/app',
+      origin: 'https://manual.example',
+      goal: '人工暂停后继续核对订单',
+      now,
+      state: 'PAUSING',
+      kind: 'manual',
+      question: '探索已暂停',
+      reason: '已停止自动操作，可继续、补充说明或接管页面',
+      options: [],
+    })
+    await page.goto(root + 'explorations')
+    const manualRow = page.locator('tr', { hasText: '人工暂停后继续核对订单' })
+    await manualRow.getByText('正在暂停', { exact: true }).waitFor()
+    await manualRow.getByRole('link', { name: '继续或接管', exact: true }).waitFor()
+
+    await page.goto(root + 'explorations/tasks/' + manualId)
+    await page.getByText('探索已暂停', { exact: true }).first().waitFor()
+    await page.getByLabel('补充方向').fill('重点核对订单状态')
+    await page.getByText(/保留原始目标、站点和已发生事实/).waitFor()
+    await button('提交补充说明').click()
+    await page.getByText('探索已暂停', { exact: true }).first().waitFor({ state: 'detached' })
+    const replied = await api.request('GET', '/api/v1/exploration-requests/' + manualId)
+    assert.equal(replied.data.attention, null)
+    assert.equal(replied.data.execution.state, 'PAUSING')
+
+    const runningId = 'req_pause_button_ux_1'
+    await seedQuestion(platform.databaseUrl, {
+      request_id: runningId,
+      interaction_id: 'int_unused',
+      url: 'https://pause.example/app',
+      origin: 'https://pause.example',
+      goal: '运行中可发起暂停',
+      now: Date.now(),
+      interaction: false,
+    })
+    await page.goto(root + 'explorations/tasks/' + runningId)
+    await button('暂停探索').click()
+    await page.getByText('正在暂停', { exact: true }).first().waitFor()
+    const paused = await api.request('GET', '/api/v1/exploration-requests/' + runningId)
+    assert.equal(paused.data.execution.state, 'PAUSING')
+    assert.equal(paused.data.stage, 'PAUSING')
+  })
+
 })

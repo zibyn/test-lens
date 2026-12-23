@@ -84,6 +84,17 @@ async def get_exploration_browser_session(
 
 
 @router.post(
+    "/exploration-requests/{request_id}/pause",
+    response_model=ExplorationRequest,
+)
+async def pause_exploration_request(
+    request_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> ExplorationRequest:
+    return await service.pause_request(request_id, principal)
+
+
+@router.post(
     "/exploration-requests/{request_id}/cancel",
     response_model=ExplorationRequest,
 )

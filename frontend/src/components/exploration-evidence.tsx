@@ -104,6 +104,9 @@ const TIMELINE_ACTION_LABELS: Record<string, string> = {
   ask_user: '待补充信息',
   clarified: '已收到补充信息',
   clarification_ended: '已结束补充信息',
+  manual_pause: '人工暂停',
+  manual_resume: '人工介入结束',
+  suggestion_discarded: '丢弃暂停前建议',
 }
 
 export function ExplorationTimeline({

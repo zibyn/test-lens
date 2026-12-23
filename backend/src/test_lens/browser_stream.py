@@ -26,13 +26,16 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 
 from test_lens.browser_handoff import (
+    LoginSnapshot,
     accept_login_input,
     begin_login_handoff,
     claim_login_control,
+    end_login,
     fetch_login,
     finish_login_handoff,
     freeze_login_control,
     login_public,
+    open_login_wait,
     reconnect_login_control,
     release_login_control,
     validate_login_input_message,
@@ -80,6 +83,7 @@ _END_CODES = frozenset(
 
 class BrowserLoginState(StrictModel):
     state: str
+    mode: str | None = None
     generation: int
     wait_expires_ms: int
     total_deadline_ms: int
@@ -101,6 +105,7 @@ class BrowserSessionRef(StrictModel):
     created_ms: int
     login_supported: bool = False
     login: BrowserLoginState | None = None
+    manual: BrowserLoginState | None = None
 
 
 class BrowserLoginStatus(StrictModel):
@@ -204,7 +209,7 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
             record.ended_ms is not None
             or record.lease_until_ms <= current
             or record.deadline_ms <= current
-            or execution.state != "RUNNING"
+            or execution.state not in ("RUNNING", "PAUSING")
             or execution.epoch != record.epoch
             or record.task_id != f"{record.request_id}:explore"
         ):
@@ -231,14 +236,28 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
     )
 
 
+async def _control_refs(
+    session_id: str, user_id: str, supported: bool, now: int, *, allow_manual: bool = False
+) -> tuple[BrowserLoginState | None, BrowserLoginState | None]:
+    snapshot = await fetch_login(session_id)
+    data = login_public(snapshot, now=now, user_id=user_id)
+    if data is None or snapshot is None:
+        return None, None
+    state = BrowserLoginState.model_validate(data)
+    if snapshot.mode == "manual":
+        if allow_manual:
+            return None, state
+        return None, None
+    if not supported:
+        return state, None
+    return state, None
+
+
 async def _login_ref(
     session_id: str, user_id: str, supported: bool, now: int
 ) -> BrowserLoginState | None:
-    snapshot = await fetch_login(session_id)
-    data = login_public(snapshot, now=now, user_id=user_id)
-    if data is None:
-        return None
-    return BrowserLoginState.model_validate(data)
+    login, _manual = await _control_refs(session_id, user_id, supported, now)
+    return login
 
 
 async def resolve_run_browser_session(run_id: str, principal: Principal) -> BrowserSessionRef:
@@ -266,7 +285,13 @@ async def resolve_exploration_browser_session(
         request_id, principal
     )
     target = await resolve_stream_target(active.session_id, principal)
-    login = await _login_ref(active.session_id, principal.user_id, target.login_supported, now_ms())
+    login, manual = await _control_refs(
+        active.session_id,
+        principal.user_id,
+        target.login_supported,
+        now_ms(),
+        allow_manual=True,
+    )
     return BrowserSessionRef(
         session_id=active.session_id,
         task_id=active.task_id,
@@ -276,6 +301,7 @@ async def resolve_exploration_browser_session(
         created_ms=active.created_ms,
         login_supported=target.login_supported,
         login=login,
+        manual=manual,
     )
 
 
@@ -488,15 +514,34 @@ async def _with_input_state(payload: dict[str, Any], session_id: str) -> dict[st
 _EXECUTOR_ERROR_MESSAGES = {
     "CONTROL_GENERATION_CONFLICT": "控制代次冲突",
     "LOGIN_NOT_CONTROLLING": "当前连接不持有输入控制",
+    "MANUAL_NOT_CONTROLLING": "当前连接不持有页面输入控制",
+    "MANUAL_CONTROL_ACTIVE": "页面由人工控制，自动操作已暂停",
     "CONTROL_EXPIRED": "控制有效期已过",
-    "CONTROL_REVOKE_FAILED": "无法撤销登录输入，已保持暂停",
+    "CONTROL_REVOKE_FAILED": "无法撤销人工输入，已保持暂停",
     "LOGIN_EXPIRED": "登录等待已超时",
     "INPUT_SEQ_MISMATCH": "输入序号不匹配",
     "INVALID_INPUT": "输入内容不符合限制",
     "LOGIN_NOT_ACTIVE": "当前没有等待人工登录",
     "LOGIN_STATE_CONFLICT": "登录状态不允许该操作",
+    "LOGIN_REQUIRED": "已进入登录页，请使用受保护的登录接管完成核验",
+    "SENSITIVE_PAGE": "疑似登录或敏感页面，已安全停止",
+    "OUT_OF_SCOPE_ORIGIN": "页面跳转到未授权来源，已停止",
+    "DENIED_PATH": "页面路径不在授权范围，已停止",
+    "NETWORK_OUT_OF_SCOPE": "页面请求超出授权范围，已停止",
+    "PAGE_NOT_ALLOWED": "当前页面不在授权站点范围内，已停止",
+    "SITE_NOT_ALLOWED": "当前页面不在授权站点范围内，已停止",
     "EXECUTOR_UNAVAILABLE": "浏览器执行器不可用",
 }
+_SAFETY_CODES = frozenset(
+    {
+        "SENSITIVE_PAGE",
+        "OUT_OF_SCOPE_ORIGIN",
+        "DENIED_PATH",
+        "NETWORK_OUT_OF_SCOPE",
+        "PAGE_NOT_ALLOWED",
+        "SITE_NOT_ALLOWED",
+    }
+)
 
 
 async def _executor_login_call(
@@ -519,6 +564,48 @@ def _executor_error(code: str) -> dict[str, Any]:
     return _error_message(code, message)
 
 
+async def _switch_manual_to_login_wait(
+    session_id: str, target: StreamTarget, snapshot: LoginSnapshot | None, now: int
+) -> None:
+    deadline = (
+        snapshot.total_deadline_ms
+        if snapshot is not None
+        else now + settings.browser_login_wait_timeout_ms
+    )
+    wait_cap = (
+        snapshot.wait_expires_ms if snapshot is not None and snapshot.mode == "manual" else deadline
+    )
+    wait_expires = min(
+        now + settings.browser_login_wait_timeout_ms,
+        deadline,
+        max(now + 1, wait_cap),
+    )
+    kind = (
+        snapshot.kind
+        if snapshot is not None
+        else ("exploration" if target.task_id.endswith(":explore") else "run")
+    )
+    owner = snapshot.owner_user_id if snapshot is not None else target.owner_user_id
+    with contextlib.suppress(Exception):
+        await open_login_wait(
+            session_id=session_id,
+            task_id=target.task_id,
+            kind=kind,
+            owner_user_id=owner,
+            epoch=target.epoch,
+            deadline_ms=max(now + 1, deadline),
+            wait_expires_ms=max(now + 1, wait_expires),
+            mode="login",
+            now=now,
+        )
+
+
+def _reset_control(control_state: dict[str, Any]) -> None:
+    control_state["generation"] = None
+    control_state["input_seq"] = 0
+    control_state["mode"] = None
+
+
 async def _handle_client_message(
     message: dict[str, Any],
     *,
@@ -534,7 +621,9 @@ async def _handle_client_message(
     connection_id = control_state["connection_id"]
 
     if kind in ("control_request", "control_apply", "takeover"):
-        if not target.login_supported:
+        snapshot = await fetch_login(session_id)
+        mode = snapshot.mode if snapshot is not None else "login"
+        if mode == "login" and not target.login_supported:
             await send(_error_message("LOGIN_POLICY_MISSING", "当前站点未授权登录接管"))
             return
         try:
@@ -545,7 +634,7 @@ async def _handle_client_message(
         if (
             fresh.task_id != target.task_id
             or fresh.epoch != target.epoch
-            or not fresh.login_supported
+            or (mode == "login" and not fresh.login_supported)
         ):
             await send(_error_message("SESSION_NOT_FOUND", "浏览器会话不存在或已结束"))
             return
@@ -560,11 +649,12 @@ async def _handle_client_message(
             await send(_error_message(exc.code, exc.message))
             return
         if snapshot.control_expires_ms is None:
-            await send(_error_message("LOGIN_STATE_CONFLICT", "登录状态不允许接管"))
+            await send(_error_message("LOGIN_STATE_CONFLICT", "当前状态不允许接管"))
             return
+        executor_method = "manual_grant" if snapshot.mode == "manual" else "login_grant"
         result, error_code = await _executor_login_call(
             client,
-            "login_grant",
+            executor_method,
             session_id,
             {
                 **task_payload,
@@ -585,6 +675,7 @@ async def _handle_client_message(
             await send(_executor_error(error_code or "EXECUTOR_UNAVAILABLE"))
             return
         control_state["generation"] = snapshot.generation
+        control_state["mode"] = snapshot.mode
         control_state["input_seq"] = 0
         await send(
             {
@@ -601,12 +692,15 @@ async def _handle_client_message(
                 "role": "controller",
                 "can_input": True,
                 "reconnected": False,
+                "mode": snapshot.mode,
             }
         )
         return
 
     if kind == "control_reconnect":
-        if not target.login_supported:
+        snapshot = await fetch_login(session_id)
+        mode = snapshot.mode if snapshot is not None else "login"
+        if mode == "login" and not target.login_supported:
             await send(_error_message("LOGIN_POLICY_MISSING", "当前站点未授权登录接管"))
             return
         try:
@@ -620,11 +714,12 @@ async def _handle_client_message(
             await send(_error_message(exc.code, exc.message))
             return
         if snapshot.control_expires_ms is None:
-            await send(_error_message("LOGIN_STATE_CONFLICT", "登录状态不允许重连"))
+            await send(_error_message("LOGIN_STATE_CONFLICT", "当前状态不允许重连"))
             return
+        executor_method = "manual_grant" if snapshot.mode == "manual" else "login_grant"
         result, error_code = await _executor_login_call(
             client,
-            "login_grant",
+            executor_method,
             session_id,
             {
                 **task_payload,
@@ -645,6 +740,7 @@ async def _handle_client_message(
             await send(_executor_error(error_code or "EXECUTOR_UNAVAILABLE"))
             return
         control_state["generation"] = snapshot.generation
+        control_state["mode"] = snapshot.mode
         control_state["input_seq"] = 0
         await send(
             {
@@ -661,6 +757,7 @@ async def _handle_client_message(
                 "role": "controller",
                 "can_input": True,
                 "reconnected": True,
+                "mode": snapshot.mode,
             }
         )
         return
@@ -670,6 +767,8 @@ async def _handle_client_message(
         if generation is None:
             await send(_error_message("CONTROLLER_NOT_ACTIVE", "当前连接不持有输入控制"))
             return
+        snapshot = await fetch_login(session_id)
+        mode = snapshot.mode if snapshot is not None else control_state.get("mode", "login")
         try:
             await begin_login_handoff(
                 session_id,
@@ -679,6 +778,69 @@ async def _handle_client_message(
             )
         except ApiError as exc:
             await send(_error_message(exc.code, exc.message))
+            return
+        if mode == "manual":
+            _, revoke_code = await _executor_login_call(
+                client,
+                "manual_revoke",
+                session_id,
+                {**task_payload, "generation": generation},
+            )
+            if revoke_code is not None:
+                await finish_login_handoff(
+                    session_id, verified=False, code="CONTROL_REVOKE_FAILED", now=now_ms()
+                )
+                _reset_control(control_state)
+                await send(_executor_error("CONTROL_REVOKE_FAILED"))
+                return
+            verified, verify_code = await _executor_login_call(
+                client,
+                "manual_verify",
+                session_id,
+                task_payload,
+            )
+            if (
+                verify_code is None
+                and verified is not None
+                and verified.get("ok") is True
+                and verified.get("verified") is True
+            ):
+                await finish_login_handoff(session_id, verified=True, now=now_ms())
+                _reset_control(control_state)
+                await send(
+                    {
+                        "type": "control_handed_off",
+                        "session_id": session_id,
+                        "task_id": target.task_id,
+                        "epoch": target.epoch,
+                        "state": "verified",
+                        "role": "viewer",
+                        "can_input": False,
+                        "mode": "manual",
+                        "message": "已交还并复核页面，继续执行",
+                    }
+                )
+                return
+            code = verify_code
+            if code is None and verified is not None:
+                raw_code = verified.get("code")
+                if isinstance(raw_code, str) and raw_code:
+                    code = raw_code
+            if not isinstance(code, str) or not code:
+                code = "IDENTITY_UNVERIFIABLE"
+            if code == "LOGIN_REQUIRED" and target.login_supported:
+                await _switch_manual_to_login_wait(session_id, target, snapshot, now_ms())
+                _reset_control(control_state)
+                await send(_executor_error("LOGIN_REQUIRED"))
+                return
+            if code in _SAFETY_CODES:
+                await end_login(session_id, "cancelled", code, now_ms())
+                _reset_control(control_state)
+                await send(_executor_error(code))
+                return
+            await finish_login_handoff(session_id, verified=False, code=code, now=now_ms())
+            _reset_control(control_state)
+            await send(_error_message(code, "页面复核未通过，已撤销输入并保持暂停"))
             return
         # Revoke input on the executor before verifying identity.
         _, revoke_code = await _executor_login_call(
@@ -691,8 +853,7 @@ async def _handle_client_message(
             await finish_login_handoff(
                 session_id, verified=False, code="CONTROL_REVOKE_FAILED", now=now_ms()
             )
-            control_state["generation"] = None
-            control_state["input_seq"] = 0
+            _reset_control(control_state)
             await send(_executor_error("CONTROL_REVOKE_FAILED"))
             return
         verified, error_code = await _executor_login_call(
@@ -705,7 +866,7 @@ async def _handle_client_message(
             await finish_login_handoff(
                 session_id, verified=False, code=error_code or "IDENTITY_UNVERIFIABLE", now=now_ms()
             )
-            control_state["generation"] = None
+            _reset_control(control_state)
             await send(
                 _error_message(
                     error_code or "IDENTITY_UNVERIFIABLE",
@@ -715,8 +876,7 @@ async def _handle_client_message(
             return
         if verified.get("ok") is True and verified.get("verified") is True:
             await finish_login_handoff(session_id, verified=True, now=now_ms())
-            control_state["generation"] = None
-            control_state["input_seq"] = 0
+            _reset_control(control_state)
             await send(
                 {
                     "type": "control_handed_off",
@@ -726,6 +886,7 @@ async def _handle_client_message(
                     "state": "verified",
                     "role": "viewer",
                     "can_input": False,
+                    "mode": "login",
                     "message": "已交还并核验身份，继续执行",
                 }
             )
@@ -734,8 +895,7 @@ async def _handle_client_message(
         if not isinstance(code, str) or not code:
             code = "IDENTITY_UNVERIFIABLE"
         await finish_login_handoff(session_id, verified=False, code=code, now=now_ms())
-        control_state["generation"] = None
-        control_state["input_seq"] = 0
+        _reset_control(control_state)
         await send(_error_message(code, "身份核验未通过，已撤销输入并保持暂停"))
         return
 
@@ -744,6 +904,8 @@ async def _handle_client_message(
         if generation is None:
             await send(_error_message("CONTROLLER_NOT_ACTIVE", "当前连接不持有输入控制"))
             return
+        snapshot = await fetch_login(session_id)
+        mode = snapshot.mode if snapshot is not None else control_state.get("mode", "login")
         try:
             await release_login_control(
                 session_id,
@@ -754,20 +916,21 @@ async def _handle_client_message(
         except ApiError as exc:
             await send(_error_message(exc.code, exc.message))
             return
+        executor_method = "manual_revoke" if mode == "manual" else "login_revoke"
         await _executor_login_call(
             client,
-            "login_revoke",
+            executor_method,
             session_id,
             {**task_payload, "generation": generation},
         )
-        control_state["generation"] = None
-        control_state["input_seq"] = 0
+        _reset_control(control_state)
         await send(
             {
                 "type": "control_released",
                 "session_id": session_id,
                 "task_id": target.task_id,
                 "epoch": target.epoch,
+                "mode": mode,
             }
         )
         return
@@ -777,6 +940,7 @@ async def _handle_client_message(
         if generation is None:
             await send(_error_message("READ_ONLY", "只读观看模式不接受输入"))
             return
+        mode = control_state.get("mode", "login")
         seq = message.get("seq")
         if type(seq) is not int or seq < 1:
             await send(
@@ -803,7 +967,7 @@ async def _handle_client_message(
             )
         except ApiError as exc:
             if exc.code in ("CONTROL_EXPIRED", "LOGIN_EXPIRED", "LOGIN_NOT_CONTROLLING"):
-                control_state["generation"] = None
+                _reset_control(control_state)
             await send(await _with_input_state(_error_message(exc.code, exc.message), session_id))
             return
         executor_payload: dict[str, Any] = {
@@ -814,15 +978,52 @@ async def _handle_client_message(
         }
         if snapshot.control_expires_ms is not None:
             executor_payload["control_expires_ms"] = snapshot.control_expires_ms
+        executor_method = "manual_input" if mode == "manual" else "login_input"
         response, error_code = await _executor_login_call(
             client,
-            "login_input",
+            executor_method,
             session_id,
             executor_payload,
         )
+        if (
+            mode == "manual"
+            and error_code is None
+            and isinstance(response, dict)
+            and response.get("ok") is False
+        ):
+            raw_code = response.get("code")
+            code = raw_code if isinstance(raw_code, str) and raw_code else "INPUT_FAILED"
+            if code == "LOGIN_REQUIRED" and target.login_supported:
+                row = await fetch_login(session_id)
+                await _switch_manual_to_login_wait(session_id, target, row, now_ms())
+                _reset_control(control_state)
+                await send(_executor_error("LOGIN_REQUIRED"))
+                return
+            if code in _SAFETY_CODES:
+                await end_login(session_id, "cancelled", code, now_ms())
+                _reset_control(control_state)
+                await send(_executor_error(code))
+                return
+            _reset_control(control_state)
+            with contextlib.suppress(Exception):
+                await freeze_login_control(
+                    session_id,
+                    connection_id=connection_id,
+                    generation=generation,
+                    reason=code,
+                    grace_ms=0,
+                    now=now_ms(),
+                )
+            detail = response.get("detail")
+            await send(
+                _error_message(
+                    code,
+                    detail if isinstance(detail, str) and detail else "页面输入未完成",
+                )
+            )
+            return
         if error_code is not None or response is None:
             if error_code == "INPUT_SEQ_MISMATCH":
-                # 数据库与执行器的输入序号已分叉，冻结控制让人工重新接管。
                 with contextlib.suppress(Exception):
                     await freeze_login_control(
                         session_id,
@@ -832,10 +1033,10 @@ async def _handle_client_message(
                         grace_ms=0,
                         now=now_ms(),
                     )
-                control_state["generation"] = None
+                _reset_control(control_state)
                 await send(
                     await _with_input_state(
-                        _error_message("CONTROL_GENERATION_CONFLICT", "控制已重置，请重新接管登录"),
+                        _error_message("CONTROL_GENERATION_CONFLICT", "控制已重置，请重新接管"),
                         session_id,
                     )
                 )
@@ -845,8 +1046,10 @@ async def _handle_client_message(
                 "CONTROL_EXPIRED",
                 "LOGIN_EXPIRED",
                 "LOGIN_NOT_CONTROLLING",
+                "MANUAL_NOT_CONTROLLING",
+                "MANUAL_CONTROL_ACTIVE",
             ):
-                control_state["generation"] = None
+                _reset_control(control_state)
             await send(
                 await _with_input_state(
                     _executor_error(error_code or "EXECUTOR_UNAVAILABLE"), session_id
@@ -1076,8 +1279,13 @@ async def browser_session_stream(websocket: WebSocket, session_id: str) -> None:
                 )
             if client is not None:
                 with contextlib.suppress(Exception):
+                    method = (
+                        client.manual_freeze
+                        if control_state.get("mode") == "manual"
+                        else client.login_freeze
+                    )
                     await asyncio.to_thread(
-                        client.login_freeze,
+                        method,
                         target.session_id,
                         {
                             "task_id": target.task_id,

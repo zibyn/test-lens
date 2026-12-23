@@ -442,3 +442,83 @@ test("login_data_never_recorded", async (t) => {
   assert.equal(await ctx.stop().then((r) => r.json.cleanup.temp_removed), true);
   assert.deepEqual(await readdir(tmpRoot), [], "会话结束后临时目录应清理，不保留登录态缓存");
 });
+
+
+test("manual_control_enters_protected_login_flow", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const { service } = await startExecutor(t);
+  const policy = loginPolicy(site.origin);
+  policy.entry_url = `${site.origin}/`;
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: `task-${randomBytes(4).toString("hex")}`,
+    epoch: 1,
+    policy,
+    deadline_ms: Date.now() + 30_000,
+    login_wait_timeout_ms: 20_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const call = (endpoint, body = {}) =>
+    executorRequest(
+      service,
+      "POST",
+      `/internal/browser/v1/sessions/${session.session_id}/${endpoint}`,
+      { task_id: session.task_id, epoch: session.epoch, ...body },
+    );
+  let response = await call("actions", { action: { type: "open", path: "/checkout" } });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.ok, true, JSON.stringify(response.json.result));
+  const viewerId = `viewer-${randomBytes(4).toString("hex")}`;
+  response = await call("manual/grant", {
+    viewer_id: viewerId,
+    generation: 1,
+    control_expires_ms: Date.now() + 15_000,
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await call("manual/input", {
+    generation: 1,
+    seq: 1,
+    input: { kind: "key", key: "Tab" },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, true, JSON.stringify(response.json));
+  response = await call("manual/input", {
+    generation: 1,
+    seq: 2,
+    input: { kind: "key", key: "Tab" },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, true, JSON.stringify(response.json));
+  response = await call("manual/input", {
+    generation: 1,
+    seq: 3,
+    input: { kind: "key", key: "Enter" },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, false, JSON.stringify(response.json));
+  assert.equal(response.json.code, "LOGIN_REQUIRED");
+  assert.equal(response.json.login.state, "waiting");
+  const status = await call("login/status");
+  assert.equal(status.json.login.state, "waiting");
+
+  // 进入登录页后人工页面控制已清除，需通过受保护登录流程核验。
+  response = await call("manual/input", {
+    generation: 1,
+    seq: 4,
+    input: { kind: "key", key: "Tab" },
+  });
+  assert.equal(response.status, 409, JSON.stringify(response.json));
+  assert.equal(response.json.code, "MANUAL_NOT_CONTROLLING");
+  response = await call("login/grant", {
+    viewer_id: viewerId,
+    generation: 2,
+    control_expires_ms: Date.now() + 15_000,
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await call("login/verify");
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.verified, false, JSON.stringify(response.json));
+  assert.equal(response.json.code, "LOGIN_INCOMPLETE");
+  assert.equal(await call("stop").then((r) => r.json.cleanup.temp_removed), true);
+});

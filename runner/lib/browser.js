@@ -2052,6 +2052,84 @@ export async function applyLoginInput(session, policy, input) {
   return { ok: true, durationMs: performance.now() - started };
 }
 
+export async function applyManualInput(session, policy, input) {
+  const page = session.page;
+  const timeout = 5000;
+  const started = performance.now();
+  const currentBefore = page.url();
+  if (!currentBefore || currentBefore === "about:blank") {
+    return { ok: false, code: "SITE_NOT_ALLOWED", detail: "页面尚未打开" };
+  }
+  if (!pageAllowed(policy, currentBefore)) {
+    return {
+      ok: false,
+      code: pageOriginAllowed(policy, currentBefore) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      detail: "当前页面不在授权范围",
+    };
+  }
+  const before = await hostedPageSensitivity(page, policy).catch(() => null);
+  if (!before || !before.allowed || before.uncertain) {
+    return { ok: false, code: "PAGE_NOT_ALLOWED", detail: "当前页面不在授权采集范围" };
+  }
+  if (before.login === true || (before.sensitive && page.url().includes("/login"))) {
+    return {
+      ok: false,
+      code: policy?.login ? "LOGIN_REQUIRED" : "SENSITIVE_PAGE",
+      detail: policy?.login ? "页面需要登录接管" : "登录页未配置登录策略",
+    };
+  }
+  if (before.sensitive) {
+    return { ok: false, code: "SENSITIVE_PAGE", detail: "疑似登录或敏感页面" };
+  }
+  if (input.kind === "click") {
+    await page.mouse.click(input.x, input.y, { timeout });
+  } else if (input.kind === "scroll") {
+    await page.mouse.move(input.x, input.y);
+    await page.mouse.wheel(0, input.delta_y);
+  } else if (input.kind === "key") {
+    await page.keyboard.press(input.key, { timeout });
+  } else if (input.kind === "text") {
+    await page.keyboard.type(input.text, { timeout, delay: 5 });
+  } else {
+    throw new Error("不支持的输入");
+  }
+  await page.waitForTimeout(150);
+  await page.waitForLoadState("domcontentloaded", { timeout: 1500 }).catch(() => {});
+  const violation = takeSessionViolation(session);
+  if (violation) {
+    return { ok: false, code: violation.code, detail: violation.detail };
+  }
+  const current = page.url();
+  if (!current || current === "about:blank") {
+    return { ok: false, code: "SITE_NOT_ALLOWED", detail: "页面尚未打开" };
+  }
+  if (!pageAllowed(policy, current)) {
+    return {
+      ok: false,
+      code: pageOriginAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      detail: "人工操作后页面不在授权范围",
+    };
+  }
+  const sensitivity = await hostedPageSensitivity(page, policy).catch(() => null);
+  if (!sensitivity) {
+    return { ok: false, code: "SENSITIVE_PAGE", detail: "无法确认页面安全状态" };
+  }
+  if (!sensitivity.allowed || sensitivity.uncertain) {
+    return { ok: false, code: "PAGE_NOT_ALLOWED", detail: "当前页面不在授权采集范围" };
+  }
+  if (sensitivity.login === true) {
+    return {
+      ok: false,
+      code: policy?.login ? "LOGIN_REQUIRED" : "SENSITIVE_PAGE",
+      detail: policy?.login ? "进入登录页，转入受保护的登录接管" : "登录页未配置登录策略",
+    };
+  }
+  if (sensitivity.sensitive) {
+    return { ok: false, code: "SENSITIVE_PAGE", detail: "疑似登录或敏感页面" };
+  }
+  return { ok: true, durationMs: performance.now() - started };
+}
+
 export async function verifyLoginIdentity(session, policy) {
   const login = policy?.login;
   if (!login) return { ok: false, code: "LOGIN_POLICY_MISSING" };

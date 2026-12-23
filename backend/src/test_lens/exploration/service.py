@@ -323,6 +323,7 @@ def _request_status(
         return ExplorationRequestStatus.QUEUED
     if execution.state in (
         ExplorationExecutionState.RUNNING.value,
+        ExplorationExecutionState.PAUSING.value,
         ExplorationExecutionState.CANCELLING.value,
     ):
         return ExplorationRequestStatus.RUNNING
@@ -348,7 +349,11 @@ async def _login_attention_map(
     running = {
         request_id: execution
         for request_id, execution in executions.items()
-        if execution.state == ExplorationExecutionState.RUNNING.value
+        if execution.state
+        in (
+            ExplorationExecutionState.RUNNING.value,
+            ExplorationExecutionState.PAUSING.value,
+        )
     }
     if not running:
         return {}
@@ -384,6 +389,7 @@ async def _login_attention_map(
                         [browser.session_id for browser in active_sessions.values()]
                     ),
                     BrowserLoginSessionModel.kind == "exploration",
+                    BrowserLoginSessionModel.mode == "login",
                     BrowserLoginSessionModel.ended_ms.is_(None),
                     BrowserLoginSessionModel.state.in_(
                         ("waiting", "controlling", "frozen", "verifying")
@@ -430,6 +436,10 @@ def _stage(
         return ExplorationStage.SAVED
     if execution.state == ExplorationExecutionState.QUEUED.value:
         return ExplorationStage.QUEUED
+    if execution.state == ExplorationExecutionState.PAUSING.value:
+        if attention is not None and attention.kind == ExplorationAttentionKind.LOGIN:
+            return ExplorationStage.WAITING_LOGIN
+        return ExplorationStage.PAUSING
     if execution.state == ExplorationExecutionState.CANCELLING.value:
         return ExplorationStage.STOPPING
     if execution.state in (
@@ -450,20 +460,24 @@ async def _question_attention_map(
     executions: dict[str, ExplorationExecutionModel],
     now: int,
 ) -> dict[str, ExplorationAttention]:
-    running = {
+    active = {
         request_id: execution
         for request_id, execution in executions.items()
-        if execution.state == ExplorationExecutionState.RUNNING.value
+        if execution.state
+        in (
+            ExplorationExecutionState.RUNNING.value,
+            ExplorationExecutionState.PAUSING.value,
+        )
     }
-    if not running:
+    if not active:
         return {}
     rows = list(
         (
             await session.scalars(
                 select(ExplorationInteractionModel)
                 .where(
-                    ExplorationInteractionModel.request_id.in_(list(running)),
-                    ExplorationInteractionModel.kind == "question",
+                    ExplorationInteractionModel.request_id.in_(list(active)),
+                    ExplorationInteractionModel.kind.in_(("question", "manual")),
                     ExplorationInteractionModel.state == "PENDING",
                     ExplorationInteractionModel.expires_ms > now,
                 )
@@ -476,11 +490,23 @@ async def _question_attention_map(
     )
     result: dict[str, ExplorationAttention] = {}
     for row in rows:
-        execution = running[row.request_id]
+        execution = active[row.request_id]
         if row.epoch != execution.epoch or row.request_id in result:
             continue
         remaining = max(0, row.expires_ms - now)
         if remaining <= 0:
+            continue
+        if row.kind == "manual":
+            result[row.request_id] = ExplorationAttention(
+                kind=ExplorationAttentionKind.MANUAL,
+                expires_ms=row.expires_ms,
+                remaining_ms=remaining,
+                action=ExplorationAttentionAction.TAKEOVER_PAGE,
+                interaction_id=row.id,
+                question=row.question,
+                reason=row.reason,
+                options=list(row.options) if isinstance(row.options, list) else [],
+            )
             continue
         result[row.request_id] = ExplorationAttention(
             kind=ExplorationAttentionKind.QUESTION,
@@ -871,6 +897,66 @@ async def _find_execution(request_id: str) -> ExplorationExecutionModel | None:
         return await session.get(ExplorationExecutionModel, request_id)
 
 
+async def pause_request(request_id: str, principal: Principal) -> ExplorationRequest:
+    changed = False
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                request = (
+                    await session.execute(
+                        select(ExplorationRequestModel)
+                        .where(ExplorationRequestModel.id == request_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if request is None:
+                    raise ApiError(404, "NOT_FOUND", "探索请求不存在")
+                execution = (
+                    await session.execute(
+                        select(ExplorationExecutionModel)
+                        .where(ExplorationExecutionModel.request_id == request_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if execution is None:
+                    raise ApiError(409, "EXPLORATION_NOT_STARTED", "探索请求尚未开始执行")
+                if execution.state == ExplorationExecutionState.PAUSING.value:
+                    result = await _exploration_for_request(session, request_id)
+                    latest = await _latest_review(session, result.id) if result else None
+                    attention = await _attention_for_execution(
+                        session, request_id, execution, now_ms()
+                    )
+                    return _request_response(request, result, latest, execution, attention)
+                if execution.state != ExplorationExecutionState.RUNNING.value:
+                    raise ApiError(409, "EXPLORATION_NOT_RUNNING", "探索当前不在运行中")
+                pending = await session.scalar(
+                    select(ExplorationInteractionModel.id).where(
+                        ExplorationInteractionModel.request_id == request_id,
+                        ExplorationInteractionModel.state == "PENDING",
+                    )
+                )
+                if pending is not None:
+                    raise ApiError(409, "INTERACTION_PENDING", "已有待处理交互，不能暂停")
+                attention = await _attention_for_execution(session, request_id, execution, now_ms())
+                if attention is not None and attention.kind == ExplorationAttentionKind.LOGIN:
+                    raise ApiError(409, "LOGIN_IN_PROGRESS", "正在等待登录，不能暂停")
+                execution.state = ExplorationExecutionState.PAUSING.value
+                changed = True
+    except DBAPIError as exc:
+        if is_lock_error(exc):
+            raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
+        raise
+    if changed:
+        try:
+            from test_lens.tasks import execute_exploration
+
+            await execute_exploration.kiq(request_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("pause wake hint failed for exploration %s: %s", request_id, exc)
+    return await get_request(request_id, principal)
+
+
 async def cancel_request(request_id: str, principal: Principal) -> ExplorationRequest:
     changed = False
     try:
@@ -898,6 +984,7 @@ async def cancel_request(request_id: str, principal: Principal) -> ExplorationRe
                 if execution.state in (
                     ExplorationExecutionState.QUEUED.value,
                     ExplorationExecutionState.RUNNING.value,
+                    ExplorationExecutionState.PAUSING.value,
                 ):
                     changed = True
                     cancelled_ms = now_ms()
@@ -932,9 +1019,9 @@ async def cancel_request(request_id: str, principal: Principal) -> ExplorationRe
     return await get_request(request_id, principal)
 
 
-def _interaction_reply_text(intent: str, raw: str | None) -> str | None:
+def _interaction_reply_text(intent: str, raw: str | None, *, kind: str = "question") -> str | None:
     text = (raw or "").strip()
-    if intent == "answer" and not text:
+    if intent == "answer" and not text and kind != "manual":
         raise ApiError(422, "VALIDATION_ERROR", "提交答复必须填写内容", "text")
     if text and any((ord(ch) < 0x20 and ch not in "\n\t") or ord(ch) == 0x7F for ch in text):
         raise ApiError(422, "VALIDATION_ERROR", "答复文本包含无效字符", "text")
@@ -955,7 +1042,16 @@ async def reply_interaction(
     principal: Principal,
 ) -> ExplorationRequest:
     intent = payload.intent.value
-    text = _interaction_reply_text(intent, payload.text)
+    async with async_session_factory() as lookup_session:
+        lookup = (
+            await lookup_session.execute(
+                select(ExplorationInteractionModel.kind).where(
+                    ExplorationInteractionModel.id == interaction_id,
+                    ExplorationInteractionModel.request_id == request_id,
+                )
+            )
+        ).scalar_one_or_none()
+    text = _interaction_reply_text(intent, payload.text, kind=lookup or "question")
     reply_sha = canonical_sha(
         {
             "request_id": request_id,
@@ -1002,7 +1098,13 @@ async def reply_interaction(
                 if interaction.state == "PENDING":
                     execution_live = (
                         execution is not None
-                        and execution.state == ExplorationExecutionState.RUNNING.value
+                        and (
+                            execution.state == ExplorationExecutionState.RUNNING.value
+                            or (
+                                interaction.kind == "manual"
+                                and execution.state == ExplorationExecutionState.PAUSING.value
+                            )
+                        )
                         and execution.epoch == interaction.epoch
                         and execution.lease_until_ms is not None
                         and execution.lease_until_ms > now

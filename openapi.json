@@ -1520,6 +1520,49 @@
         }
       }
     },
+    "/api/v1/exploration-requests/{request_id}/pause": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Pause Exploration Request",
+        "operationId": "pause_exploration_request_api_v1_exploration_requests__request_id__pause_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/exploration-requests/{request_id}/cancel": {
       "post": {
         "tags": [
@@ -2916,6 +2959,17 @@
             "type": "string",
             "title": "State"
           },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
           "generation": {
             "type": "integer",
             "title": "Generation"
@@ -3043,6 +3097,16 @@
             "default": false
           },
           "login": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserLoginState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manual": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/BrowserLoginState"
@@ -4715,7 +4779,8 @@
         "enum": [
           "takeover_login",
           "reconnect_login",
-          "answer_question"
+          "answer_question",
+          "takeover_page"
         ],
         "title": "ExplorationAttentionAction"
       },
@@ -4723,7 +4788,8 @@
         "type": "string",
         "enum": [
           "login",
-          "question"
+          "question",
+          "manual"
         ],
         "title": "ExplorationAttentionKind"
       },
@@ -4903,6 +4969,7 @@
         "enum": [
           "QUEUED",
           "RUNNING",
+          "PAUSING",
           "CANCELLING",
           "FINISHED",
           "CANCELLED"
@@ -5300,6 +5367,7 @@
           "SAVED",
           "QUEUED",
           "RUNNING",
+          "PAUSING",
           "WAITING_LOGIN",
           "WAITING_INFO",
           "STOPPING",

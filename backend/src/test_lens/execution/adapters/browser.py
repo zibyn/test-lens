@@ -403,6 +403,52 @@ class HostedExecutorClient:
             raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
         return data
 
+    def manual_grant(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST", f"/internal/browser/v1/sessions/{session_id}/manual/grant", payload
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def manual_freeze(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST", f"/internal/browser/v1/sessions/{session_id}/manual/freeze", payload
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def manual_revoke(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST", f"/internal/browser/v1/sessions/{session_id}/manual/revoke", payload
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def manual_input(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST",
+            f"/internal/browser/v1/sessions/{session_id}/manual/input",
+            payload,
+            timeout_ms=max(self.timeout_ms, 15_000),
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
+    def manual_verify(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST",
+            f"/internal/browser/v1/sessions/{session_id}/manual/verify",
+            payload,
+            timeout_ms=max(self.timeout_ms, 15_000),
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
     def stop(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         _status, data = self.request(
             "POST", f"/internal/browser/v1/sessions/{session_id}/stop", payload

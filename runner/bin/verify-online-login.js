@@ -227,23 +227,65 @@ function loginSuite(tag) {
 }
 
 async function startModelServer() {
+  const manualCounts = new Map();
+  const seenStates = [];
   const server = http.createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
-      const content = JSON.stringify({
-        action: "finish",
-        goal_reached: true,
-        basis: "登录后继续探索并核对完成",
-      });
-      const payload = JSON.stringify({
-        model: "verify-login-model",
-        choices: [{ message: { role: "assistant", content } }],
-      });
+    if (req.method === "GET" && req.url === "/__stats") {
+      const payload = JSON.stringify({ manualCounts: Object.fromEntries(manualCounts), seenStates });
       res.writeHead(200, {
         "Content-Type": "application/json",
         "Content-Length": Buffer.byteLength(payload),
       });
       res.end(payload);
+      return;
+    }
+    let raw = "";
+    req.on("data", (chunk) => {
+      if (raw.length < 256 * 1024) raw += chunk.toString("utf8");
+    });
+    req.on("end", () => {
+      let state = null;
+      try {
+        const body = raw ? JSON.parse(raw) : {};
+        const messages = Array.isArray(body.messages) ? body.messages : [];
+        const prompt = messages.length ? String(messages[messages.length - 1].content || "") : "";
+        const start = prompt.indexOf("{");
+        if (start >= 0) state = JSON.parse(prompt.slice(start));
+      } catch {
+        state = null;
+      }
+      if (state) seenStates.push(state);
+      const goal = typeof state?.goal === "string" ? state.goal : "";
+      const manual = goal.includes("人工接管普通页面");
+      let delay = 0;
+      if (manual) {
+        const count = (manualCounts.get(goal) || 0) + 1;
+        manualCounts.set(goal, count);
+        if (count === 1) delay = 10_000;
+      }
+      const respond = () => {
+        try {
+          const content = JSON.stringify({
+            action: "finish",
+            goal_reached: true,
+            basis: manual ? "人工交还在展开的新页面继续" : "登录后继续探索并核对完成",
+          });
+          const payload = JSON.stringify({
+            model: "verify-login-model",
+            choices: [{ message: { role: "assistant", content } }],
+          });
+          if (res.writableEnded || res.destroyed) return;
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+          });
+          res.end(payload);
+        } catch {
+          // paused clients may close the delayed response before it is written
+        }
+      };
+      if (delay > 0) setTimeout(respond, delay);
+      else respond();
     });
   });
   await new Promise((resolve, reject) => {
@@ -255,6 +297,7 @@ async function startModelServer() {
   if (!port) throw new Error("无法启动可控模型协议服务");
   return {
     url: `http://127.0.0.1:${port}/v1`,
+    statsUrl: `http://127.0.0.1:${port}/__stats`,
     async close() {
       await new Promise((resolve) => server.close(() => resolve()));
     },
@@ -403,6 +446,14 @@ async function main() {
             workspace: "测试空间",
           },
         },
+      },
+      {
+        id: "open-site",
+        name: "普通页面站",
+        entry_url: `${site.origin}/`,
+        allowed_origins: [site.origin],
+        dependency_origins: [],
+        login_mode: "none",
       },
     ];
     platform = await startIsolatedPlatform({
@@ -719,6 +770,175 @@ async function main() {
     await waitSlotAvailable(executor, 15_000);
     console.log(
       `[通过] 探索工作台登录等待超时回收名额、清除等待摘要并提示重做（请求 ${shortId(timeoutExploreId)}）`,
+    );
+
+    // 6) 探索工作台主动暂停与普通页面接管：两个连接只有一个可输入，期间自动写入为零，交还后从新页面继续。
+    const manualGoal = `人工接管普通页面 ${exploreTag}`;
+    const writesBeforeManual = [...site.writes];
+    const manualSaved = await api.request("POST", "/api/v1/exploration-requests", {
+      body: {
+        url: `${site.origin}/`,
+        goal: manualGoal,
+        authorized_origins: [site.origin],
+        target_id: "open-site",
+        budget: {
+          max_steps: 8,
+          max_model_calls: 6,
+          max_duration_ms: 40_000,
+          max_auto_duration_ms: 25_000,
+        },
+      },
+      headers: { "Idempotency-Key": "verify-online-login-manual-takeover" },
+      expect: [201],
+    });
+    const manualId = manualSaved.data.id;
+    await api.request("POST", `/api/v1/exploration-requests/${manualId}/start`, {
+      expect: [202],
+    });
+    await page.goto(`${root}explorations/tasks/${manualId}`, { waitUntil: "domcontentloaded" });
+    const pauseButton = page.getByRole("button", { name: "暂停探索", exact: true });
+    await pauseButton.waitFor({ timeout: 15_000 });
+    await waitUntil(async () => {
+      const stats = await fetch(modelServer.statsUrl).then((res) => res.json());
+      return (stats.seenStates || []).some((state) => state?.goal === manualGoal);
+    }, "探索首个模型观察未开始", 15_000);
+    const pauseResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().endsWith(`/api/v1/exploration-requests/${manualId}/pause`),
+    );
+    await pauseButton.click();
+    assert.equal((await pauseResponse).status(), 200, "工作台暂停请求应成功");
+    let pauseVisible = true;
+    try {
+      await page.getByText("探索已暂停", { exact: true }).first().waitFor({ timeout: 20_000 });
+    } catch {
+      pauseVisible = false;
+    }
+    if (!pauseVisible) {
+      const debugDetail = await api
+        .request("GET", `/api/v1/exploration-requests/${manualId}`, { expect: [200] })
+        .then((res) => res.data);
+      console.error(`[诊断] 暂停后任务状态: ${JSON.stringify(debugDetail)}`);
+      console.error(`[诊断] 暂停后页面文本: ${(await page.locator("body").innerText()).slice(0, 1200)}`);
+    }
+    assert.equal(pauseVisible, true, "工作台应显示探索已暂停");
+    const manualPaused = await waitExplorationRequest(
+      api,
+      manualId,
+      (detail) => detail.attention?.kind === "manual",
+      "等待人工暂停状态超时",
+      20_000,
+    );
+    assert.equal(manualPaused.stage, "PAUSING");
+    assert.equal(manualPaused.execution.state, "PAUSING");
+    assert.deepEqual(site.writes, writesBeforeManual, "暂停期间不得继续自动写入");
+
+    const manualRef = await api
+      .request("GET", `/api/v1/exploration-requests/${manualId}/browser-session`, {
+        expect: [200],
+      })
+      .then((res) => res.data);
+    assert.equal(manualRef.login_supported, false);
+    assert.equal(manualRef.manual.state, "waiting");
+    const manualSessionId = manualRef.session_id;
+    const takeoverPage = page.getByRole("button", { name: "接管页面", exact: true });
+    await takeoverPage.waitFor({ timeout: 15_000 });
+    await takeoverPage.click();
+    await page.getByText("正在控制页面", { exact: true }).first().waitFor({ timeout: 10_000 });
+    const manualSurface = page.getByRole("application", { name: "页面控制画面" });
+    await manualSurface.waitFor({ timeout: 10_000 });
+    const manualImage = manualSurface.locator("img");
+    await waitUntil(
+      () => manualImage.evaluate((element) => element.complete && element.naturalWidth > 0),
+      "页面控制画面未加载",
+      10_000,
+    );
+
+    // 第二连接与当前页面控制者并存时只能只读或得到忙碌冲突。
+    const manualSecondConnection = await page.evaluate((sid) => {
+      return new Promise((resolve) => {
+        const socket = new WebSocket(
+          `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/browser-sessions/${encodeURIComponent(sid)}/stream`,
+        );
+        const timer = setTimeout(() => {
+          try {
+            socket.close();
+          } catch {
+            // ignore
+          }
+          resolve("TIMEOUT");
+        }, 5000);
+        socket.onopen = () => socket.send(JSON.stringify({ type: "control_request" }));
+        socket.onmessage = (event) => {
+          let message = null;
+          try {
+            message = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+          if (message?.type === "error") {
+            clearTimeout(timer);
+            resolve(message.code);
+            socket.close();
+          } else if (message?.type === "control_granted") {
+            clearTimeout(timer);
+            resolve("GRANTED");
+            socket.close();
+          }
+        };
+        socket.onerror = () => {
+          clearTimeout(timer);
+          resolve("ERROR");
+        };
+      });
+    }, manualSessionId);
+    assert.equal(manualSecondConnection, "CONTROLLER_BUSY", JSON.stringify(manualSecondConnection));
+
+    await manualSurface.focus();
+    await manualSurface.press("Tab");
+    await manualSurface.press("Enter");
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.deepEqual(site.writes, writesBeforeManual, "人工控制期间自动写入必须为零");
+    await page.getByRole("button", { name: "交还并继续", exact: true }).click();
+    const manualFinished = await waitExplorationRequest(
+      api,
+      manualId,
+      (detail) => detail.status === "RESULT",
+      "等待人工交还后探索完成超时",
+      40_000,
+    );
+    assert.equal(
+      manualFinished.execution.stop_reason,
+      "GOAL_REACHED",
+      JSON.stringify(manualFinished.execution),
+    );
+    assert.equal(manualFinished.stage, "FINISHED");
+    assert.equal(manualFinished.attention ?? null, null);
+    assert.deepEqual(site.writes, writesBeforeManual, "交还后不得自动写入或重复提交");
+    const manualRecord = await api
+      .request("GET", `/api/v1/explorations/${manualFinished.result.id}`, { expect: [200] })
+      .then((res) => res.data);
+    const manualSteps = manualRecord.steps.filter((step) => step.source === "manual");
+    assert.equal(manualSteps.length, 1, JSON.stringify(manualRecord.steps));
+    assert.equal(manualSteps[0].facts.action, "manual_intervention");
+    assert.equal(manualSteps[0].facts.result, "handed_back");
+    assert.ok(manualSteps[0].facts.duration_ms > 0);
+    const manualFacts = JSON.stringify(manualSteps[0].facts);
+    assert.equal(manualFacts.includes("Tab"), false);
+    assert.equal(manualFacts.includes("Enter"), false);
+    const modelStats = await fetch(modelServer.statsUrl).then((res) => res.json());
+    const manualStates = (modelStats.seenStates || []).filter(
+      (state) => state && state.goal === manualGoal,
+    );
+    assert.ok(manualStates.length >= 1, "交还后应恢复模型调用");
+    assert.match(
+      String(manualStates[manualStates.length - 1].page?.text || ""),
+      /已展开标记/,
+      "交还后模型应先观察实际新页面再决策",
+    );
+    console.log(
+      `[通过] 探索暂停后普通页面接管：双连接互斥、人工控制时自动写入为零、交还后从新页面继续且不重复提交（请求 ${shortId(manualId)}）`,
     );
 
     if (process.env.TEST_LENS_REAL_LOGIN_APPROVED === "1") {

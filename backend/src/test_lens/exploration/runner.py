@@ -39,6 +39,7 @@ from test_lens.exploration.execution import (
     open_exploration_browser_session,
     renew_exploration_lease,
     resolve_exploration_interaction,
+    resume_exploration_execution,
     touch_exploration_browser_session,
     update_exploration_progress,
 )
@@ -351,6 +352,10 @@ class _Cancelled(Exception):
     pass
 
 
+class _Paused(Exception):
+    pass
+
+
 class _LeaseLost(Exception):
     pass
 
@@ -430,6 +435,7 @@ class HostedExplorationRunner:
         self.io_lock = asyncio.Lock()
         self.cancel_event = asyncio.Event()
         self.lost_event = asyncio.Event()
+        self.pause_event = asyncio.Event()
         self.done_event = asyncio.Event()
         self.monitor_task: asyncio.Task[None] | None = None
         self.executor_lost = False
@@ -451,6 +457,7 @@ class HostedExplorationRunner:
         self._clarifications: list[dict[str, str]] = []
         self._answered_questions: set[str] = set()
         self._pending_interaction_id: str | None = None
+        self._manual_resume_feedback: str | None = None
 
     def _login_supported(self) -> bool:
         return self.target is not None and self.target.login is not None
@@ -673,6 +680,474 @@ class HostedExplorationRunner:
             )
             await self._persist_progress()
 
+    def _record_manual_evidence(
+        self,
+        *,
+        started_ms: int,
+        ended_ms: int,
+        result: str,
+        control_used: bool = False,
+        direction: str | None = None,
+        generation: int | None = None,
+        detail: str | None = None,
+    ) -> None:
+        duration_ms = max(0, ended_ms - started_ms)
+        facts: dict[str, Any] = {
+            "action": "manual_intervention",
+            "started_ms": started_ms,
+            "ended_ms": ended_ms,
+            "duration_ms": duration_ms,
+            "result": result,
+        }
+        if control_used:
+            facts["control_used"] = True
+        if generation is not None:
+            facts["control_generation"] = int(generation)
+        if direction:
+            facts["direction"] = _sanitize_text(direction, 300, multiline=True)
+        if detail:
+            facts["detail"] = _sanitize_text(detail, 200)
+        step_no = len(self.evidence) + 1
+        try:
+            entry = Evidence.model_validate(
+                {
+                    "source": "manual",
+                    "step": step_no,
+                    "object": (self.current_path or "/")[:256],
+                    "observed_at_ms": ended_ms,
+                    "facts": facts,
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                }
+            ).model_dump(mode="json")
+        except ValidationError:
+            return
+        self.evidence.append(entry)
+
+    async def _revoke_manual_control(self) -> bool:
+        if self.session_id is None:
+            return True
+        try:
+            await asyncio.to_thread(
+                self.client.manual_revoke,
+                self.session_id,
+                {"task_id": self.task_id, "epoch": self.lease.epoch},
+            )
+            return True
+        except ExecutorClientError as exc:
+            logger.warning("manual control revoke failed for %s: %s", self.session_id, exc.code)
+            return False
+        except Exception:  # noqa: BLE001 - revocation failure keeps pause
+            logger.warning("manual control revoke failed for %s", self.session_id)
+            return False
+
+    async def _verify_manual_resume(self) -> tuple[str, str | None]:
+        if self.session_id is None:
+            return ("fail", "EXECUTOR_UNAVAILABLE")
+        try:
+            data = await asyncio.to_thread(
+                self.client.manual_verify,
+                self.session_id,
+                {"task_id": self.task_id, "epoch": self.lease.epoch},
+            )
+        except ExecutorClientError as exc:
+            return ("fail", exc.code)
+        if isinstance(data, dict) and data.get("ok") is True and data.get("verified") is True:
+            return ("ok", None)
+        raw_code = data.get("code") if isinstance(data, dict) else None
+        code = raw_code if isinstance(raw_code, str) and raw_code else "IDENTITY_UNVERIFIABLE"
+        if code == "LOGIN_REQUIRED" and self._login_supported():
+            return ("login", code)
+        if code in DENIED_CODES or code in (
+            "SENSITIVE_PAGE",
+            "PAGE_NOT_ALLOWED",
+            "SITE_NOT_ALLOWED",
+            "OUT_OF_SCOPE_ORIGIN",
+            "DENIED_PATH",
+            "NETWORK_OUT_OF_SCOPE",
+        ):
+            return ("safety", code)
+        return ("fail", code)
+
+    def _manual_safety_stop(self, code: str, detail: str | None = None) -> ExplorationOutcome:
+        if code in DENIED_CODES or code in (
+            "OUT_OF_SCOPE_ORIGIN",
+            "DENIED_PATH",
+            "NETWORK_OUT_OF_SCOPE",
+            "PAGE_NOT_ALLOWED",
+            "SITE_NOT_ALLOWED",
+        ):
+            message = _bounded_reason(detail, "人工操作后页面超出授权范围，已安全停止")
+            self._add_missing(message)
+            self._record_policy(self.last_action, "AUTHORIZATION_DENIED", code, message)
+            return self._outcome("AUTHORIZATION_DENIED", code)
+        sensitive_code = "SENSITIVE_PAGE" if code == "LOGIN_REQUIRED" else code
+        message = (
+            "人工操作进入登录页，但站点未配置登录策略，已安全停止"
+            if sensitive_code == "LOGIN_REQUIRED"
+            else "人工操作进入敏感页面且站点未配置对应策略，已安全停止"
+        )
+        self._add_missing(message)
+        self._record_policy(self.last_action, "LOGIN_REQUIRED", sensitive_code, message)
+        return self._outcome("LOGIN_REQUIRED", sensitive_code)
+
+    async def _finish_manual_pause(self) -> None:
+        self._pending_action = None
+        self._current_page = None
+        self._no_progress_observations = []
+        self._no_progress_streak = 0
+        self._last_reads = {}
+        self._action_feedback_override = None
+        ended = now_ms()
+        if not await resume_exploration_execution(self.lease, ended):
+            if self.cancel_event.is_set():
+                raise _Cancelled()
+            if self.deadline_reached:
+                raise _DeadlineReached()
+            if self.lost_event.is_set():
+                if self.db_lease_lost:
+                    raise _LeaseLost()
+                if self.executor_lost:
+                    raise _ExecutorLost()
+                raise _LeaseLost()
+            state = await fetch_execution_state(self.lease.request_id)
+            if state in ("CANCELLING", "CANCELLED"):
+                raise _Cancelled()
+            raise _LeaseLost()
+        self.pause_event.clear()
+
+    async def _handle_manual_pause(
+        self,
+    ) -> tuple[ExplorationOutcome | None, str | None]:
+        if self.session_id is None or self.deadline_ms is None:
+            raise _ExecutorFailure("EXECUTOR_UNAVAILABLE", "浏览器会话尚未准备")
+        now_wall = now_ms()
+        _, _, manual_remaining = self._remaining_time(now_wall)
+        wait_limit = settings.exploration_question_wait_timeout_ms
+        if manual_remaining is not None:
+            wait_limit = min(wait_limit, manual_remaining)
+        if wait_limit <= 0:
+            raise _ResultStopped("BUDGET_EXHAUSTED", "DURATION_EXCEEDED", "超过人工等待预算")
+        wait_expires = min(now_wall + wait_limit, max(now_wall + 1, self.deadline_ms - 1))
+        interaction_id = new_id("int")
+        created = await create_exploration_interaction(
+            self.lease,
+            interaction_id=interaction_id,
+            kind="manual",
+            question="探索已暂停",
+            reason="已停止自动操作，可继续、补充说明或接管页面",
+            options=[],
+            expires_ms=wait_expires,
+            now_ms_value=now_wall,
+        )
+        if not created:
+            if self.cancel_event.is_set():
+                raise _Cancelled()
+            if self.lost_event.is_set():
+                if self.db_lease_lost:
+                    raise _LeaseLost()
+                if self.executor_lost:
+                    raise _ExecutorLost()
+                raise _LeaseLost()
+            raise _ExecutorFailure("INTERACTION_STATE_LOST", "人工暂停交互状态丢失")
+        self._pending_interaction_id = interaction_id
+        handoff_open = await open_login_wait(
+            session_id=self.session_id,
+            task_id=self.task_id,
+            kind="exploration",
+            owner_user_id=self.lease.owner_user_id,
+            epoch=self.lease.epoch,
+            deadline_ms=self.deadline_ms,
+            wait_expires_ms=wait_expires,
+            mode="manual",
+            now=now_wall,
+        )
+        initial_generation = handoff_open.generation
+        self._append_timeline("notice", "manual_pause", "", "探索已暂停，等待用户操作")
+        self.wait_started_ms = now_wall
+        await self._persist_progress()
+        last_permission = 0.0
+        interaction_result: ExplorationInteractionSnapshot | None = None
+        handoff_result: Any = None
+        login_transition = False
+        try:
+            while True:
+                if self.cancel_event.is_set():
+                    await end_login(self.session_id, "cancelled", "CANCELLED", now_ms())
+                    raise _Cancelled()
+                if self.deadline_reached:
+                    await end_login(self.session_id, "expired", "MANUAL_TIMEOUT", now_ms())
+                    raise _DeadlineReached()
+                if self.lost_event.is_set():
+                    reason = "EXECUTOR_LOST" if self.executor_lost else "LEASE_LOST"
+                    await end_login(self.session_id, "cancelled", reason, now_ms())
+                    if self.db_lease_lost:
+                        raise _LeaseLost()
+                    if self.executor_lost:
+                        raise _ExecutorLost()
+                    raise _LeaseLost()
+                interaction = await fetch_exploration_interaction(interaction_id)
+                if interaction is None:
+                    raise _ExecutorFailure("INTERACTION_STATE_LOST", "人工暂停交互状态丢失")
+                if interaction.state in ("ANSWERED", "ENDED"):
+                    interaction_result = interaction
+                    break
+                if interaction.state == "EXPIRED":
+                    await end_login(self.session_id, "expired", "MANUAL_TIMEOUT", now_ms())
+                    raise _ResultStopped(
+                        "USER_INPUT_REQUIRED", "MANUAL_TIMEOUT", "等待人工操作超时"
+                    )
+                if interaction.state == "CANCELLED":
+                    raise _Cancelled()
+                current = now_ms()
+                if current >= interaction.expires_ms:
+                    expired = await resolve_exploration_interaction(
+                        interaction_id, self.lease, state="EXPIRED", now_ms_value=current
+                    )
+                    if not expired:
+                        row = await fetch_exploration_interaction(interaction_id)
+                        if row is not None and row.state in ("ANSWERED", "ENDED"):
+                            interaction_result = row
+                            break
+                    await end_login(self.session_id, "expired", "MANUAL_TIMEOUT", current)
+                    raise _ResultStopped(
+                        "USER_INPUT_REQUIRED", "MANUAL_TIMEOUT", "等待人工操作超时"
+                    )
+                handoff = await fetch_login(self.session_id)
+                if handoff is None:
+                    raise _ExecutorFailure("MANUAL_STATE_LOST", "人工控制状态丢失")
+                if handoff.mode == "login":
+                    login_transition = True
+                    handoff_result = handoff
+                    break
+                if handoff.mode == "manual":
+                    if handoff.state == "verified":
+                        handoff_result = handoff
+                        break
+                    if handoff.state == "cancelled":
+                        handoff_result = handoff
+                        break
+                    if handoff.state == "expired":
+                        handoff_result = handoff
+                        break
+                if time.monotonic() - last_permission >= 0.5:
+                    last_permission = time.monotonic()
+                    try:
+                        await self._require_permission()
+                    except _AccessDenied as exc:
+                        await end_login(self.session_id, "cancelled", exc.code, current)
+                        raise
+                await asyncio.sleep(0.05)
+        finally:
+            ended = now_ms()
+            if self.wait_started_ms is not None:
+                if self.split_time_budget:
+                    self.manual_used_ms += max(0, ended - self.wait_started_ms)
+                self.wait_started_ms = None
+            self._pending_interaction_id = None
+            await resolve_exploration_interaction(
+                interaction_id, self.lease, state="CANCELLED", now_ms_value=ended
+            )
+            await self._persist_progress()
+        ended = now_ms()
+        generation = getattr(handoff_result, "generation", None)
+        control_used = isinstance(generation, int) and generation > initial_generation
+
+        async def prepare_resume() -> ExplorationOutcome | None:
+            if self.cancel_event.is_set():
+                raise _Cancelled()
+            if self.deadline_reached:
+                raise _DeadlineReached()
+            if self.lost_event.is_set():
+                if self.db_lease_lost:
+                    raise _LeaseLost()
+                if self.executor_lost:
+                    raise _ExecutorLost()
+                raise _LeaseLost()
+            await self._require_permission()
+            if control_used:
+                status, code = await self._verify_manual_resume()
+                if status == "login":
+                    await self._enter_login_wait()
+                    await self._require_permission()
+                elif status == "safety":
+                    return self._manual_safety_stop(code or "SENSITIVE_PAGE")
+                elif status == "fail":
+                    return self._manual_safety_stop(code or "IDENTITY_UNVERIFIABLE")
+            return None
+
+        if login_transition:
+            await self._enter_login_wait()
+            self._record_manual_evidence(
+                started_ms=now_wall,
+                ended_ms=now_ms(),
+                result="login_verified",
+                control_used=True,
+                generation=generation,
+            )
+            self._add_missing("人工暂停/接管期间未自动取证，仅记录边界、耗时与脱敏结果")
+            self._append_timeline(
+                "notice",
+                "manual_resume",
+                "",
+                f"登录核验完成并继续，人工介入耗时 {max(0, now_ms() - now_wall)} ms",
+            )
+            await self._finish_manual_pause()
+            self._manual_resume_feedback = (
+                "用户接管期间进入登录页并完成身份核验，请从当前页面重新观察后继续。"
+            )
+            return None, self._manual_resume_feedback
+
+        if interaction_result is not None:
+            if interaction_result.state == "ENDED" or interaction_result.intent == "end":
+                await self._revoke_manual_control()
+                await end_login(self.session_id, "cancelled", "USER_ENDED", now_ms())
+                self._record_manual_evidence(
+                    started_ms=now_wall,
+                    ended_ms=now_ms(),
+                    result="ended",
+                    control_used=control_used,
+                    generation=generation,
+                )
+                self._append_timeline(
+                    "notice",
+                    "manual_resume",
+                    "",
+                    f"用户结束人工暂停，耗时 {max(0, now_ms() - now_wall)} ms",
+                )
+                raise _ResultStopped("USER_INPUT_REQUIRED", "USER_ENDED", "用户选择结束人工暂停")
+            text = (interaction_result.reply_text or "").strip()
+            if not await self._revoke_manual_control():
+                self._record_manual_evidence(
+                    started_ms=now_wall,
+                    ended_ms=now_ms(),
+                    result="CONTROL_REVOKE_FAILED",
+                    control_used=control_used,
+                    generation=generation,
+                )
+                raise _ResultStopped(
+                    "EXECUTION_ERROR", "CONTROL_REVOKE_FAILED", "无法撤销人工输入，已保持停止"
+                )
+            await end_login(self.session_id, "cancelled", "INTERACTION_ANSWERED", now_ms())
+            outcome = await prepare_resume()
+            if outcome is not None:
+                self._record_manual_evidence(
+                    started_ms=now_wall,
+                    ended_ms=now_ms(),
+                    result=_sanitize_text(outcome.stop_detail or "stopped", 80),
+                    control_used=control_used,
+                    direction=text or None,
+                    generation=generation,
+                )
+                return outcome, None
+            result_label = "supplement" if text else "continued"
+            if text:
+                sanitized_direction = _sanitize_text(text, 300, multiline=True)
+                self._clarifications.append(
+                    {"question": "探索暂停期间用户补充的方向", "answer": sanitized_direction}
+                )
+                if len(self._clarifications) > 6:
+                    del self._clarifications[:-6]
+                self._manual_resume_feedback = (
+                    "已收到用户在暂停期间补充的方向，请保留原始目标、站点与已发生事实，"
+                    "从当前页面重新观察后继续。"
+                )
+            else:
+                self._manual_resume_feedback = "用户已暂停并继续探索，请从当前页面重新观察后继续。"
+            self._record_manual_evidence(
+                started_ms=now_wall,
+                ended_ms=now_ms(),
+                result=result_label,
+                control_used=control_used,
+                direction=text or None,
+                generation=generation,
+            )
+            self._add_missing("人工暂停/接管期间未自动取证，仅记录边界、耗时与脱敏结果")
+            self._append_timeline(
+                "notice",
+                "manual_resume",
+                "",
+                f"人工介入结束（{result_label}），耗时 {max(0, now_ms() - now_wall)} ms",
+            )
+            await self._finish_manual_pause()
+            feedback = self._manual_resume_feedback
+            self._manual_resume_feedback = None
+            return None, feedback
+
+        if handoff_result is not None and getattr(handoff_result, "state", None) == "verified":
+            outcome = await prepare_resume()
+            if outcome is not None:
+                self._record_manual_evidence(
+                    started_ms=now_wall,
+                    ended_ms=now_ms(),
+                    result=_sanitize_text(outcome.stop_detail or "stopped", 80),
+                    control_used=True,
+                    generation=generation,
+                )
+                return outcome, None
+            self._record_manual_evidence(
+                started_ms=now_wall,
+                ended_ms=now_ms(),
+                result="handed_back",
+                control_used=True,
+                generation=generation,
+            )
+            self._add_missing("人工接管/暂停期间未自动取证，仅记录边界、耗时与脱敏结果")
+            self._append_timeline(
+                "notice",
+                "manual_resume",
+                "",
+                f"人工交还页面并复核，耗时 {max(0, now_ms() - now_wall)} ms",
+            )
+            await self._finish_manual_pause()
+            self._manual_resume_feedback = "用户已交还页面控制，请从当前页面重新观察后继续。"
+            feedback = self._manual_resume_feedback
+            self._manual_resume_feedback = None
+            return None, feedback
+
+        if handoff_result is not None and getattr(handoff_result, "state", None) == "cancelled":
+            reason = getattr(handoff_result, "reason", None) or "SENSITIVE_PAGE"
+            self._record_manual_evidence(
+                started_ms=now_wall,
+                ended_ms=ended,
+                result=_sanitize_text(reason, 80),
+                control_used=control_used,
+                generation=generation,
+            )
+            return self._manual_safety_stop(reason), None
+
+        self._record_manual_evidence(
+            started_ms=now_wall,
+            ended_ms=ended,
+            result="MANUAL_TIMEOUT",
+            control_used=control_used,
+            generation=generation,
+        )
+        await end_login(self.session_id, "expired", "MANUAL_TIMEOUT", ended)
+        raise _ResultStopped("USER_INPUT_REQUIRED", "MANUAL_TIMEOUT", "等待人工操作超时")
+
+    async def _manual_pause_step(self) -> tuple[ExplorationOutcome | None, str | None]:
+        try:
+            return await self._handle_manual_pause()
+        except _Cancelled:
+            return self._cancelled_outcome(), None
+        except _LeaseLost:
+            return self._deal_with_lease_lost(), None
+        except _ExecutorLost:
+            return self._executor_lost_outcome(), None
+        except _DeadlineReached:
+            return self._stop_budget("DURATION_EXCEEDED", "超过执行时长上限"), None
+        except _AccessDenied as exc:
+            return self._denied_outcome(exc), None
+        except _ExecutorFailure as exc:
+            if exc.code in ("SESSION_LEASE_LOST", "SESSION_EXPIRED"):
+                return self._executor_lost_outcome(), None
+            return self._executor_failure_outcome(exc), None
+        except _ResultStopped as exc:
+            self._add_missing(f"停止原因: {exc.detail}")
+            self._record_policy(self.last_action, exc.stop_reason, exc.code, exc.detail)
+            return self._outcome(exc.stop_reason, exc.code), None
+
     async def _after_login_resume(
         self, action_name: str
     ) -> tuple[ExplorationOutcome | None, dict[str, Any] | None]:
@@ -884,6 +1359,8 @@ class HostedExplorationRunner:
             if state in ("CANCELLING", "CANCELLED") and not self.cancel_event.is_set():
                 self.cancel_event.set()
                 await self._stop_session("cancelled")
+            elif state == "PAUSING":
+                self.pause_event.set()
             if (
                 self.deadline_ms is not None
                 and now_wall >= self.deadline_ms
@@ -922,7 +1399,7 @@ class HostedExplorationRunner:
             with contextlib.suppress(asyncio.CancelledError):
                 await self.monitor_task
 
-    async def _wait(self, coro: Any) -> Any:
+    async def _wait(self, coro: Any, *, honor_pause: bool = False) -> Any:
         task = asyncio.create_task(coro)
         try:
             while not task.done():
@@ -936,6 +1413,8 @@ class HostedExplorationRunner:
                     if self.executor_lost:
                         raise _ExecutorLost()
                     raise _LeaseLost()
+                if honor_pause and self.pause_event.is_set():
+                    raise _Paused()
                 await asyncio.wait({task}, timeout=0.05)
             return task.result()
         finally:
@@ -945,9 +1424,13 @@ class HostedExplorationRunner:
                     lambda item: item.exception() if not item.cancelled() else None
                 )
 
-    async def _execute_hosted(self, action: dict[str, Any]) -> dict[str, Any]:
+    async def _execute_hosted(
+        self, action: dict[str, Any], *, honor_pause: bool = True
+    ) -> dict[str, Any]:
         if self.session_id is None or self.deadline_ms is None:
             raise _ExecutorFailure("EXECUTOR_UNAVAILABLE", "浏览器会话尚未准备")
+        if honor_pause and self.pause_event.is_set():
+            raise _Paused()
         async with self.io_lock:
             try:
                 data = await self._wait(
@@ -1365,6 +1848,7 @@ class HostedExplorationRunner:
         locator: dict[str, Any] | None,
         extra_facts: dict[str, Any] | None = None,
         fill_sensitive: bool = False,
+        honor_pause: bool = True,
     ) -> ExplorationOutcome | None:
         self._action_feedback_override = None
         if isinstance(self._current_page, dict):
@@ -1386,7 +1870,7 @@ class HostedExplorationRunner:
         write_action = action_name in WRITE_ACTIONS
         while True:
             try:
-                result = await self._execute_hosted(action)
+                result = await self._execute_hosted(action, honor_pause=honor_pause)
             except _ExecutorFailure as exc:
                 if (
                     exc.code == "LOGIN_REQUIRED"
@@ -1852,6 +2336,7 @@ class HostedExplorationRunner:
         return path
 
     async def _loop(self) -> ExplorationOutcome | None:
+        previous_feedback: str | None = None
         try:
             await self._require_permission()
             if self.steps_executed >= self.max_steps:
@@ -1863,10 +2348,15 @@ class HostedExplorationRunner:
                 action_name="open",
                 target_display=starting_path,
                 locator=None,
+                honor_pause=False,
             )
             if outcome is not None:
                 return outcome
             self.current_path = starting_path
+        except _Paused:
+            outcome, previous_feedback = await self._manual_pause_step()
+            if outcome is not None:
+                return outcome
         except _Cancelled:
             return self._cancelled_outcome()
         except _LeaseLost:
@@ -1886,13 +2376,39 @@ class HostedExplorationRunner:
             self._record_policy(self.last_action, exc.stop_reason, exc.code, exc.detail)
             return self._outcome(exc.stop_reason, exc.code)
 
-        previous_feedback: str | None = None
         while True:
             try:
                 if self.cancel_event.is_set():
                     return self._cancelled_outcome()
                 if self.lost_event.is_set():
                     raise _LeaseLost()
+                if self.pause_event.is_set():
+                    if self._pending_action is not None:
+                        try:
+                            settled_page = await self._observe_hosted()
+                            await self._require_permission()
+                        except _Paused:
+                            raise
+                        if (
+                            settled_page.get("ok") is True
+                            and settled_page.get("sensitive") is not True
+                        ):
+                            self._current_page = settled_page
+                            progress_outcome, progress_feedback = self._finalize_pending_action(
+                                settled_page
+                            )
+                            if progress_outcome is not None:
+                                return progress_outcome
+                            if progress_feedback is not None:
+                                previous_feedback = progress_feedback
+                        else:
+                            self._pending_action = None
+                    outcome, pause_feedback = await self._manual_pause_step()
+                    if outcome is not None:
+                        return outcome
+                    if pause_feedback:
+                        previous_feedback = pause_feedback
+                    continue
                 await self._require_permission()
                 auto_remaining, hard_remaining, _ = self._remaining_time(now_ms())
                 if hard_remaining <= 0 or auto_remaining <= 0:
@@ -1927,6 +2443,13 @@ class HostedExplorationRunner:
                     return progress_outcome
                 if progress_feedback is not None:
                     previous_feedback = progress_feedback
+                if self.pause_event.is_set():
+                    outcome, pause_feedback = await self._manual_pause_step()
+                    if outcome is not None:
+                        return outcome
+                    if pause_feedback:
+                        previous_feedback = pause_feedback
+                    continue
                 self.model_calls += 1
                 await self._persist_progress()
                 auto_remaining, hard_remaining, _ = self._remaining_time(now_ms())
@@ -1937,16 +2460,38 @@ class HostedExplorationRunner:
                         max(0, min(auto_remaining, hard_remaining)),
                     ),
                 )
-                reply: ModelReply = await self._wait(
-                    model_client.call_model(
-                        system_prompt=model_client.SYSTEM_PROMPT,
-                        user_prompt=self._prompt(page, previous_feedback),
-                        timeout_ms=timeout_ms,
+                try:
+                    reply: ModelReply = await self._wait(
+                        model_client.call_model(
+                            system_prompt=model_client.SYSTEM_PROMPT,
+                            user_prompt=self._prompt(page, previous_feedback),
+                            timeout_ms=timeout_ms,
+                        ),
+                        honor_pause=True,
                     )
-                )
+                except _Paused:
+                    self._append_timeline(
+                        "notice", "suggestion_discarded", "", "暂停前未执行的模型建议已丢弃"
+                    )
+                    outcome, pause_feedback = await self._manual_pause_step()
+                    if outcome is not None:
+                        return outcome
+                    if pause_feedback:
+                        previous_feedback = pause_feedback
+                    continue
                 self.model_version = reply.model_version
                 self.last_action = "model"
                 await self._persist_progress()
+                if self.pause_event.is_set():
+                    self._append_timeline(
+                        "notice", "suggestion_discarded", "", "暂停前未执行的模型建议已丢弃"
+                    )
+                    outcome, pause_feedback = await self._manual_pause_step()
+                    if outcome is not None:
+                        return outcome
+                    if pause_feedback:
+                        previous_feedback = pause_feedback
+                    continue
                 parsed = model_client.parse_action_text(reply.text)
                 if parsed is None:
                     message = "模型输出无法解析为动作 JSON（格式错误）"
@@ -1954,6 +2499,16 @@ class HostedExplorationRunner:
                     self._record_policy("model", "MODEL_ERROR", "MODEL_INVALID_FORMAT", message)
                     return self._outcome("MODEL_ERROR", "MODEL_INVALID_FORMAT")
                 action_name = parsed.get("action") or parsed.get("type")
+                if self.pause_event.is_set():
+                    self._append_timeline(
+                        "notice", "suggestion_discarded", "", "暂停前未执行的模型建议已丢弃"
+                    )
+                    outcome, pause_feedback = await self._manual_pause_step()
+                    if outcome is not None:
+                        return outcome
+                    if pause_feedback:
+                        previous_feedback = pause_feedback
+                    continue
                 if action_name == "finish":
                     await self._require_permission()
                     basis = _clip(parsed.get("basis"), 480)
@@ -2208,6 +2763,16 @@ class HostedExplorationRunner:
                     f"未知动作 {str(action_name)}，只允许 navigate、click、read、fill、press、"
                     "select、check、hover、wait、ask_user、finish。",
                 )
+            except _Paused:
+                self._append_timeline(
+                    "notice", "suggestion_discarded", "", "暂停前未执行的模型建议已丢弃"
+                )
+                outcome, pause_feedback = await self._manual_pause_step()
+                if outcome is not None:
+                    return outcome
+                if pause_feedback:
+                    previous_feedback = pause_feedback
+                continue
             except _Cancelled:
                 return self._cancelled_outcome()
             except _DeadlineReached:
@@ -2386,6 +2951,9 @@ class HostedExplorationRunner:
         )
         self.session_row_opened = True
         self.start_monitor()
+        current_state = await fetch_execution_state(self.lease.request_id)
+        if current_state == "PAUSING":
+            self.pause_event.set()
         try:
             if self.hooks and self.dataset_id is not None:
                 reset_url, _cleanup_url = self.hooks

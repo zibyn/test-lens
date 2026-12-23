@@ -58,9 +58,11 @@ export function ExplorationTaskStatus({ request }: { request: ExplorationRequest
           >
             {attention.kind === 'question'
               ? '补充信息'
-              : attention.action === 'reconnect_login'
-                ? '重连登录'
-                : '接管登录'}
+              : attention.kind === 'manual'
+                ? '继续或接管'
+                : attention.action === 'reconnect_login'
+                  ? '重连登录'
+                  : '接管登录'}
           </Link>
         </div>
       )}
