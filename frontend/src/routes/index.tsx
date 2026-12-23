@@ -74,10 +74,10 @@ function OverviewPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <CompassIcon className="size-4" aria-hidden="true" />
-              探索网址
+              开始探索
             </CardTitle>
             <CardDescription>
-              填写网址和目标，由服务器浏览器与模型执行，完成后回到这里复核发现。
+              先选择授权站点、填写目标，网址会按站点入口自动填入；由服务器浏览器与模型执行，完成后回到这里复核发现。
             </CardDescription>
           </CardHeader>
           <CardContent>

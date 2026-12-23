@@ -154,7 +154,10 @@ test('一个入口、一条任务与一个工作台', async (t) => {
 
   const workbenchGoal = () => page.getByRole('heading', { level: 1, name: '探索任务' })
 
-  await t.test('从站点进入自动填入网址，可在入口范围内修改并进入稳定工作台', async () => {
+  await t.test('从站点进入自动填入网址，入口先选择站点再填写目标并进入稳定工作台', async () => {
+    const homeBody = await page.locator('body').innerText()
+    assert.match(homeBody, /选择授权站点、填写目标/)
+    assert.equal(homeBody.includes('填写网址和目标'), false)
     await page.goto(root + 'targets')
     const card = page.locator('[data-slot="card"]').filter({ hasText: '测试站点' })
     await card.getByRole('link', { name: '探索该站点', exact: true }).click()
@@ -163,6 +166,7 @@ test('一个入口、一条任务与一个工作台', async (t) => {
     )
     assert.equal(await page.getByLabel('网址').inputValue(), 'https://site.example/app/')
     const body = await page.locator('body').innerText()
+    assert.match(body, /先选择授权站点、填写目标/)
     assert.match(body, /写入测试数据/)
     assert.equal(body.includes('保存探索请求'), false)
     assert.equal(body.includes('执行代次'), false)
@@ -184,13 +188,13 @@ test('一个入口、一条任务与一个工作台', async (t) => {
     const saved = await created.json()
     await page.waitForURL((url) => url.pathname === `/explorations/tasks/${saved.id}`)
     await workbenchGoal().waitFor()
+    await page.getByText('排队', { exact: true }).first().waitFor()
     const detail = await getRequest(saved.id)
     assert.equal(detail.url, 'https://site.example/app/orders')
     assert.equal(detail.goal, '从站点进入的目标')
     assert.equal(detail.target_id, 'site')
     assert.equal(detail.status, 'QUEUED')
     assert.equal(detail.execution.state, 'QUEUED')
-    await page.getByText('排队', { exact: true }).first().waitFor()
     await page.getByText('从站点进入的目标').first().waitFor()
     await page.getByText('https://site.example/app/orders', { exact: true }).first().waitFor()
     await page.getByText('实时画面', { exact: false }).first().waitFor()
@@ -213,9 +217,11 @@ test('一个入口、一条任务与一个工作台', async (t) => {
     await page.getByLabel('网址').fill('https://site.example/app/lost-response')
     await page.getByLabel('目标').fill('响应丢失重试')
     const keys = []
+    const payloads = []
     const onRequest = (req) => {
       if (req.method() === 'POST' && req.url().endsWith('/api/v1/exploration-requests')) {
         keys.push(req.headers()['idempotency-key'])
+        payloads.push(req.postData())
       }
     }
     page.on('request', onRequest)
@@ -241,12 +247,15 @@ test('一个入口、一条任务与一个工作台', async (t) => {
       await page.getByRole('button', { name: '重试', exact: true }).click()
       await page.waitForURL((url) => url.pathname.startsWith('/explorations/tasks/req_'))
       await workbenchGoal().waitFor()
+      await page.getByText('排队', { exact: true }).first().waitFor()
     } finally {
       await page.unroute('**/api/v1/exploration-requests**', handler)
       page.off('request', onRequest)
     }
     assert.equal(keys.length, 2)
     assert.equal(keys[0], keys[1])
+    assert.equal(payloads.length, 2)
+    assert.equal(payloads[0], payloads[1])
     const requestId = new URL(page.url()).pathname.split('/').pop()
     const tasks = await api
       .request('GET', '/api/v1/exploration-requests?limit=100')
@@ -254,53 +263,180 @@ test('一个入口、一条任务与一个工作台', async (t) => {
     assert.equal(tasks.items.filter((item) => item.goal === '响应丢失重试').length, 1)
     await page.getByText('响应丢失重试', { exact: false }).first().waitFor()
     assert.equal((await getRequest(requestId)).execution.state, 'QUEUED')
+    assert.equal(new URL(page.url()).pathname, `/explorations/tasks/${requestId}`)
+    assert.equal(new URL(page.url()).search, '')
   })
 
-  await t.test('启动失败后只重试原编号的启动，双击不重复调度', async () => {
-    await page.goto(root + 'explorations/new?target=site')
-    await page.getByLabel('网址').fill('https://site.example/app/start-retry')
-    await page.getByLabel('目标').fill('启动失败重试')
+  await t.test('从已取消父任务重做启动失败后只在本轮编号恢复，双击不重复调度', async () => {
+    const goal = '重做启动恢复'
+    const url = 'https://site.example/app/recover'
+    const parent = await createRequest(goal, { url })
+    await startRequest(parent.id)
+    const cancelled = await api
+      .request('POST', `/api/v1/exploration-requests/${parent.id}/cancel`)
+      .then((res) => res.data)
+    assert.equal(cancelled.execution.state, 'CANCELLED')
+    const decoy = await createRequest(goal, { url })
+    assert.notEqual(decoy.id, parent.id)
+
     const createCalls = []
     const startCalls = []
     const onRequest = (req) => {
       const pathname = new URL(req.url()).pathname
       if (req.method() !== 'POST') return
       if (pathname.endsWith('/api/v1/exploration-requests')) createCalls.push(req.url())
-      if (pathname.endsWith('/start')) startCalls.push(req.url())
+      if (pathname.endsWith('/start')) startCalls.push(pathname)
     }
     page.on('request', onRequest)
-    let failed = false
+    let offline = true
+    const offlineBody = JSON.stringify({
+      code: 'WORKER_OFFLINE',
+      message: 'Worker 不在线',
+      field: null,
+      retryable: true,
+    })
     const handler = async (route) => {
       const req = route.request()
-      const pathname = new URL(req.url()).pathname
-      if (req.method() === 'POST' && pathname.endsWith('/start') && !failed) {
-        failed = true
-        await route.abort('failed')
+      if (
+        offline &&
+        req.method() === 'POST' &&
+        new URL(req.url()).pathname.endsWith('/start')
+      ) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: offlineBody,
+        })
         return
       }
       await route.continue()
     }
     await page.route('**/api/v1/exploration-requests/*/start', handler)
     try {
+      const childCreated = page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === '/api/v1/exploration-requests' &&
+          res.status() === 201,
+      )
+      await page.goto(root + 'explorations/new?retry=' + parent.id)
+      await page.waitForFunction(() => {
+        const input = document.getElementById('exploration-goal')
+        return input && input.value === '重做启动恢复'
+      })
+      assert.equal(await page.getByLabel('网址').inputValue(), url)
+      assert.equal(await page.getByLabel('授权站点').inputValue(), 'site')
       await page.getByRole('button', { name: '开始探索', exact: true }).click()
-      await page.getByText(/启动探索失败/).waitFor()
-      assert.equal(await page.getByLabel('目标').inputValue(), '启动失败重试')
-      await page.getByRole('button', { name: '重试', exact: true }).click()
-      await page.waitForURL((url) => url.pathname.startsWith('/explorations/tasks/req_'))
+      const child = await (await childCreated).json()
+      assert.equal(child.retry_of_request_id, parent.id)
+      assert.notEqual(child.id, decoy.id)
+      await page.waitForURL((url) => url.pathname === `/explorations/tasks/${child.id}`)
       await workbenchGoal().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
+      await page.getByText(/启动探索失败：Worker 不在线/).waitFor()
+      await page.getByText(goal, { exact: false }).first().waitFor()
+      await page.getByText(url, { exact: true }).first().waitFor()
+      await page.getByText(child.id, { exact: true }).waitFor()
+      const parentLink = page.getByRole('link', { name: new RegExp(parent.id.slice(0, 12)) })
+      assert.equal(
+        await parentLink.getAttribute('href'),
+        `/explorations/tasks/${parent.id}`,
+      )
+      assert.equal(createCalls.length, 1)
+      assert.equal(startCalls.length, 1)
+      assert.equal(startCalls[0], `/api/v1/exploration-requests/${child.id}/start`)
+      const assertRound = async (expectedExecution) => {
+        const list = await api
+          .request('GET', '/api/v1/exploration-requests?limit=100')
+          .then((res) => res.data)
+        const children = list.items.filter((item) => item.retry_of_request_id === parent.id)
+        assert.equal(children.length, 1)
+        assert.equal(children[0].id, child.id)
+        const detail = await getRequest(child.id)
+        assert.equal(detail.goal, goal)
+        assert.equal(detail.url, url)
+        assert.equal(detail.retry_of_request_id, parent.id)
+        assert.equal((await getRequest(decoy.id)).execution, null)
+        if (expectedExecution === 0) {
+          assert.equal(detail.execution, null)
+        } else {
+          assert.equal(detail.execution.state, 'QUEUED')
+        }
+      }
+      await assertRound(0)
+
+      // Worker 离线时在原页重试仍只重试本轮编号，刷新后不保留错误、不自动启动。
+      const retryResponse = page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname.endsWith('/start'),
+      )
+      await page.getByRole('button', { name: '重试', exact: true }).click()
+      assert.equal((await retryResponse).status(), 503)
+      await page.waitForTimeout(300)
+      assert.equal(startCalls.length, 2)
+      assert.equal(startCalls[1], `/api/v1/exploration-requests/${child.id}/start`)
+      await assertRound(0)
+
+      await page.reload()
+      await workbenchGoal().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
+      assert.equal(await page.getByText(/启动探索失败/).count(), 0)
+      await page.waitForTimeout(300)
+      assert.equal(startCalls.length, 2)
+      assert.equal(createCalls.length, 1)
+      await assertRound(0)
+
+      // 重新登录并从列表进入本轮，仍只有 1 个子请求、0 条执行。
+      await page.getByRole('button', { name: '退出登录', exact: true }).click()
+      await page.waitForURL((url) => url.pathname === '/login')
+      await page.getByLabel('用户名').fill(USERNAME)
+      await page.getByLabel('密码').fill(PASSWORD)
+      await page.getByRole('button', { name: '登录', exact: true }).click()
+      await page.waitForURL((url) => url.pathname === '/')
+      await page.goto(root + 'explorations')
+      const childRow = page
+        .getByRole('row')
+        .filter({ hasText: child.id.slice(0, 12) })
+        .first()
+      await childRow.getByRole('link', { name: '工作台', exact: true }).click()
+      await page.waitForURL((url) => url.pathname === `/explorations/tasks/${child.id}`)
+      await workbenchGoal().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
+      await page.waitForTimeout(300)
+      assert.equal(startCalls.length, 2)
+      assert.equal(createCalls.length, 1)
+      await assertRound(0)
+
+      // 恢复 Worker 后双击重试，仍只有 1 个请求、1 条执行。
+      await page.getByRole('button', { name: '开始探索', exact: true }).click()
+      await page.getByText(/启动探索失败：Worker 不在线/).waitFor()
+      await page.waitForFunction(() => {
+        const button = [...document.querySelectorAll('button')].find((item) =>
+          item.textContent?.includes('重试'),
+        )
+        return button && !button.disabled
+      })
+      await assertRound(0)
+      offline = false
+      const beforeRecovery = startCalls.length
+      await page.getByRole('button', { name: '重试', exact: true }).evaluate((button) => {
+        button.click()
+        button.click()
+      })
+      await page.getByText('排队', { exact: true }).first().waitFor()
+      await page.waitForTimeout(300)
+      assert.equal(startCalls.length, beforeRecovery + 1)
+      assert.equal(startCalls.at(-1), `/api/v1/exploration-requests/${child.id}/start`)
+      assert.equal(createCalls.length, 1)
+      await assertRound(1)
     } finally {
       await page.unroute('**/api/v1/exploration-requests/*/start', handler)
       page.off('request', onRequest)
     }
-    assert.equal(createCalls.length, 1)
-    assert.equal(startCalls.length, 2)
-    assert.equal(startCalls[0], startCalls[1])
-    const tasks = await api
-      .request('GET', '/api/v1/exploration-requests?limit=100')
-      .then((res) => res.data)
-    assert.equal(tasks.items.filter((item) => item.goal === '启动失败重试').length, 1)
+  })
 
-    // 创建响应延迟时双击只产生一次创建与一次启动。
+  await t.test('创建延迟时双击只创建并启动一次', async () => {
     await page.goto(root + 'explorations/new?target=site')
     await page.getByLabel('网址').fill('https://site.example/app/double-click')
     await page.getByLabel('目标').fill('双击只创建一次')
@@ -328,17 +464,126 @@ test('一个入口、一条任务与一个工作台', async (t) => {
       })
       await page.waitForURL((url) => url.pathname.startsWith('/explorations/tasks/req_'))
       await workbenchGoal().waitFor()
+      await page.getByText('排队', { exact: true }).first().waitFor()
     } finally {
       await page.unroute('**/api/v1/exploration-requests**', slowHandler)
       page.off('request', onDoubleRequest)
     }
     assert.equal(doubleCreates.length, 1)
     assert.equal(doubleStarts.length, 1)
-    // 已保存在原编号上的任务重试启动只会启动原编号，不会再次创建。
     const currentId = new URL(page.url()).pathname.split('/').pop()
+    assert.equal(
+      new URL(doubleStarts[0]).pathname,
+      `/api/v1/exploration-requests/${currentId}/start`,
+    )
     await page.goto(root + 'explorations/tasks/' + currentId)
     await workbenchGoal().waitFor()
     assert.equal((await getRequest(currentId)).execution.state, 'QUEUED')
+  })
+
+  await t.test('启动已受理后响应丢失先查询编号，查询失败提供重新查询且不重建', async () => {
+    // 服务端已受理但响应丢失时，按本轮编号查询后展示现状，不显示启动失败。
+    const accepted = await createRequest('已受理丢失响应', {
+      url: 'https://site.example/app/accepted-lost',
+    })
+    let acceptedStarts = 0
+    const acceptedHandler = async (route) => {
+      const req = route.request()
+      if (
+        req.method() === 'POST' &&
+        new URL(req.url()).pathname.endsWith('/start') &&
+        acceptedStarts === 0
+      ) {
+        acceptedStarts += 1
+        await route.fetch()
+        await route.abort('failed')
+        return
+      }
+      await route.continue()
+    }
+    await page.route('**/api/v1/exploration-requests/*/start', acceptedHandler)
+    try {
+      await page.goto(root + 'explorations/tasks/' + accepted.id)
+      await workbenchGoal().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
+      await page.getByRole('button', { name: '开始探索', exact: true }).click()
+      await page.getByText('排队', { exact: true }).first().waitFor()
+      await page.waitForTimeout(300)
+    } finally {
+      await page.unroute('**/api/v1/exploration-requests/*/start', acceptedHandler)
+    }
+    assert.equal(acceptedStarts, 1)
+    assert.equal((await getRequest(accepted.id)).execution.state, 'QUEUED')
+    assert.equal(await page.getByText(/启动探索失败/).count(), 0)
+    assert.equal(await page.getByText(/启动结果未确认/).count(), 0)
+
+    // 启动失败且查询也失败时只提供重新查询，不重新创建；查询确认未启动后才可重试。
+    const pending = await createRequest('查询失败重新查询', {
+      url: 'https://site.example/app/requery',
+    })
+    let startAttempts = 0
+    let startFailed = false
+    let allowQueries = false
+    const createCalls = []
+    const onRequest = (req) => {
+      if (
+        req.method() === 'POST' &&
+        new URL(req.url()).pathname === '/api/v1/exploration-requests'
+      ) {
+        createCalls.push(req.url())
+      }
+    }
+    page.on('request', onRequest)
+    const requeryHandler = async (route) => {
+      const req = route.request()
+      const pathname = new URL(req.url()).pathname
+      if (req.method() === 'POST' && pathname.endsWith('/start') && !startFailed) {
+        startFailed = true
+        startAttempts += 1
+        await route.abort('failed')
+        return
+      }
+      if (
+        req.method() === 'GET' &&
+        pathname === `/api/v1/exploration-requests/${pending.id}` &&
+        startFailed &&
+        !allowQueries
+      ) {
+        await route.abort('failed')
+        return
+      }
+      if (req.method() === 'POST' && pathname.endsWith('/start')) startAttempts += 1
+      await route.continue()
+    }
+    await page.route('**/api/v1/exploration-requests**', requeryHandler)
+    try {
+      await page.goto(root + 'explorations/tasks/' + pending.id)
+      await workbenchGoal().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
+      await page.getByRole('button', { name: '开始探索', exact: true }).click()
+      await page.getByRole('button', { name: '重新查询', exact: true }).waitFor()
+      assert.ok(
+        await page.getByRole('button', { name: '开始探索', exact: true }).isDisabled(),
+      )
+      assert.equal(createCalls.length, 0)
+      assert.equal(startAttempts, 1)
+      assert.equal((await getRequest(pending.id)).execution, null)
+      allowQueries = true
+      await page.getByRole('button', { name: '重新查询', exact: true }).click()
+      await page.getByRole('button', { name: '重试', exact: true }).waitFor()
+      assert.equal(createCalls.length, 0)
+      assert.equal(startAttempts, 1)
+      assert.equal((await getRequest(pending.id)).execution, null)
+      await page.getByRole('button', { name: '重试', exact: true }).click()
+      await page.getByText('排队', { exact: true }).first().waitFor()
+      await page.waitForTimeout(300)
+      assert.equal(createCalls.length, 0)
+      assert.equal(startAttempts, 2)
+      assert.equal((await getRequest(pending.id)).execution.state, 'QUEUED')
+    } finally {
+      await page.unroute('**/api/v1/exploration-requests**', requeryHandler)
+      page.off('request', onRequest)
+    }
   })
 
   await t.test('延迟响应不串到另一目标', async () => {
@@ -374,9 +619,11 @@ test('一个入口、一条任务与一个工作台', async (t) => {
       release.resolve()
       await page.waitForTimeout(400)
       assert.equal(new URL(page.url()).pathname, '/explorations/new')
+      assert.equal(await page.getByLabel('目标').inputValue(), '慢响应新目标')
       await page.getByRole('button', { name: '开始探索', exact: true }).click()
       await page.waitForURL((url) => url.pathname.startsWith('/explorations/tasks/req_'))
       await workbenchGoal().waitFor()
+      await page.getByText('排队', { exact: true }).first().waitFor()
     } finally {
       await page.unroute('**/api/v1/exploration-requests**', handler)
       page.off('request', onRequest)
@@ -385,6 +632,16 @@ test('一个入口、一条任务与一个工作台', async (t) => {
     await page.getByText('慢响应新目标', { exact: false }).first().waitFor()
     assert.ok(startIds.length >= 1)
     assert.ok(startIds.every((id) => id === newId))
+    const tasks = await api
+      .request('GET', '/api/v1/exploration-requests?limit=100')
+      .then((res) => res.data)
+    const oldTasks = tasks.items.filter((item) => item.goal === '慢响应旧目标')
+    assert.equal(oldTasks.length, 1)
+    assert.equal((await getRequest(oldTasks[0].id)).execution, null)
+    assert.equal(startIds.includes(oldTasks[0].id), false)
+    assert.equal((await getRequest(newId)).goal, '慢响应新目标')
+    assert.equal(new URL(page.url()).search, '')
+    assert.equal(new URL(page.url()).pathname, `/explorations/tasks/${newId}`)
   })
 
   await t.test('历史未启动项不自动执行，可手动启动、取消与重试', async () => {
@@ -402,10 +659,12 @@ test('一个入口、一条任务与一个工作台', async (t) => {
       await page.goto(root + 'explorations/tasks/' + saved.id)
       await workbenchGoal().waitFor()
       await page.getByText('未开始', { exact: true }).first().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
       await page.waitForTimeout(300)
       assert.equal(startCalls.length, 0)
       await page.reload()
       await page.getByText('未开始', { exact: true }).first().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
       await page.waitForTimeout(300)
       assert.equal(startCalls.length, 0)
 
@@ -467,11 +726,17 @@ test('一个入口、一条任务与一个工作台', async (t) => {
     await page.getByRole('button', { name: '开始探索', exact: true }).click()
     await page.waitForURL((url) => url.pathname.startsWith('/explorations/tasks/req_'))
     await workbenchGoal().waitFor()
+    await page.getByText('排队', { exact: true }).first().waitFor()
     const redoId = new URL(page.url()).pathname.split('/').pop()
     assert.notEqual(redoId, saved.id)
     const redone = await getRequest(redoId)
     assert.equal(redone.retry_of_request_id, saved.id)
     assert.equal(redone.goal, '历史未启动任务')
+    const parentLink = page.getByRole('link', { name: new RegExp(saved.id.slice(0, 12)) })
+    assert.equal(await parentLink.getAttribute('href'), `/explorations/tasks/${saved.id}`)
+    await page.getByText(redoId, { exact: true }).waitFor()
+    await page.getByText('历史未启动任务', { exact: false }).first().waitFor()
+    await page.getByText(redone.url, { exact: true }).first().waitFor()
   })
 
   await t.test('终态显示停止原因与报告入口，旧链接直达工作台', async () => {
