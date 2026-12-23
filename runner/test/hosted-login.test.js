@@ -56,10 +56,11 @@ function loginPolicy(origin) {
   };
 }
 
-async function openSession(service, origin, loginExtra = {}) {
+async function openSession(service, origin, loginExtra = {}, policyExtra = {}) {
   const base = loginPolicy(origin);
   const policy = {
     ...base,
+    ...policyExtra,
     login: { ...base.login, ...loginExtra },
   };
   const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
@@ -81,7 +82,7 @@ async function openSession(service, origin, loginExtra = {}) {
   return {
     session,
     act: (action) => call("actions", { action }),
-    observe: () => call("observe"),
+    observe: (body) => call("observe", body),
     stop: () => call("stop"),
     grant: (body) => call("login/grant", body),
     freeze: (body) => call("login/freeze", body),
@@ -563,6 +564,142 @@ test("auto_login_fills_form_verifies_identity_and_hides_credentials", async (t) 
   assert.match(operations, /login_auto/);
   assert.doesNotMatch(operations, /alice-password-1/);
   assert.deepEqual(site.writes, ["POST /login"]);
+  assert.equal(await ctx.stop().then((r) => r.json.cleanup.temp_removed), true);
+});
+
+test("observe_include_screenshot_returns_redacted_landing_capture_after_auto_login", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const { service } = await startExecutor(t);
+  const ctx = await openSession(
+    service,
+    site.origin,
+    {
+      auto: {
+        credential_ref: "alice",
+        username_selector: "#username",
+        password_selector: "#password",
+        submit_selector: "#submit",
+        success_path: "/app",
+        timeout_ms: 5000,
+      },
+    },
+    { capture: { region: "body", mask_selectors: [], sensitive_page_selectors: [] } },
+  );
+  let response = await ctx.act({ type: "open", path: "/login" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.login_required, true);
+
+  response = await ctx.loginAuto({ username: "alice", password: "alice-password-1" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.verified, true, JSON.stringify(response.json));
+
+  const withoutFlag = await ctx.observe();
+  assert.equal(withoutFlag.status, 200, JSON.stringify(withoutFlag.json));
+  assert.equal("screenshot" in withoutFlag.json.result, false, "未传参数时响应结构应保持兼容");
+
+  response = await ctx.observe({ include_screenshot: true });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  const result = response.json.result;
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.path, "/app");
+  const shot = result.screenshot;
+  assert.ok(shot, "observe 应返回截图");
+  assert.equal(shot.status, "AVAILABLE", JSON.stringify(shot));
+  assert.equal(shot.media_type, "image/png");
+  assert.equal(shot.redacted, true);
+  assert.equal(typeof shot.description, "string");
+  assert.ok(shot.description.length > 0);
+  assert.ok(shot.data_base64, "缺少截图字节");
+  assert.equal("local_path" in shot, false);
+  assert.doesNotMatch(
+    JSON.stringify(shot),
+    /alice-password-1|请登录|QR-LOGIN-SECRET-MARKER|LOGIN-REDIRECT-SECRET/,
+  );
+  assert.equal(await ctx.stop().then((r) => r.json.cleanup.temp_removed), true);
+});
+
+test("observe_include_screenshot_skips_login_and_sensitive_pages", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const { service } = await startExecutor(t);
+
+  const loginCtx = await openSession(
+    service,
+    site.origin,
+    {},
+    { capture: { region: "body", mask_selectors: [], sensitive_page_selectors: [] } },
+  );
+  let response = await loginCtx.act({ type: "open", path: "/login" });
+  assert.equal(response.json.result.login_required, true, JSON.stringify(response.json.result));
+  response = await loginCtx.observe({ include_screenshot: true });
+  assert.equal(response.status, 409, JSON.stringify(response.json));
+  assert.equal(response.json.code, "LOGIN_REQUIRED");
+  assert.doesNotMatch(JSON.stringify(response.json), /data_base64|QR-LOGIN-SECRET-MARKER/);
+  await loginCtx.stop();
+
+  const sensitiveCtx = await openSession(
+    service,
+    site.origin,
+    {},
+    {
+      entry_url: `${site.origin}/`,
+      capture: {
+        region: "#allowed",
+        mask_selectors: [],
+        sensitive_page_selectors: ["#secret"],
+      },
+    },
+  );
+  response = await sensitiveCtx.act({ type: "open", path: "/evidence" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await sensitiveCtx.observe({ include_screenshot: true });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  const result = response.json.result;
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.sensitive, true, JSON.stringify(result));
+  const shot = result.screenshot;
+  assert.ok(shot, "敏感页应返回缺失截图说明");
+  assert.equal(shot.status, "MISSING", JSON.stringify(shot));
+  assert.equal(shot.code, "SENSITIVE_PAGE");
+  assert.equal("data_base64" in shot, false);
+  assert.equal("sha256" in shot, false);
+  assert.doesNotMatch(JSON.stringify(result), /TOP-SECRET-EVIDENCE|INPUT-SECRET-EVIDENCE/);
+  assert.equal(await sensitiveCtx.stop().then((r) => r.json.cleanup.temp_removed), true);
+});
+
+test("observe_include_screenshot_skips_out_of_scope_page", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const other = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => other.close());
+  const { service } = await startExecutor(t);
+  const ctx = await openSession(
+    service,
+    site.origin,
+    {},
+    {
+      entry_url: `${site.origin}/`,
+      dependency_origins: [other.origin],
+      capture: { region: "body", mask_selectors: [], sensitive_page_selectors: [] },
+    },
+  );
+  let response = await ctx.act({
+    type: "open",
+    path: `/redirect?to=${encodeURIComponent(`${other.origin}/`)}`,
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  response = await ctx.observe({ include_screenshot: true });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  const result = response.json.result;
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.code, "OUT_OF_SCOPE_ORIGIN");
+  const shot = result.screenshot;
+  assert.ok(shot, "越界页应返回缺失截图说明");
+  assert.equal(shot.status, "MISSING", JSON.stringify(shot));
+  assert.equal(shot.code, "OUT_OF_SCOPE_ORIGIN");
+  assert.equal("data_base64" in shot, false);
+  assert.doesNotMatch(JSON.stringify(result), /隔离站点标记/);
   assert.equal(await ctx.stop().then((r) => r.json.cleanup.temp_removed), true);
 });
 

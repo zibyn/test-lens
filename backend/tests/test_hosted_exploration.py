@@ -3303,11 +3303,22 @@ async def test_hosted_exploration_auto_login(
         state = json.loads(prompt[start:]) if start >= 0 else {}
         text = state.get("page", {}).get("text", "")
         if "应用标记" in text:
+            landing_steps = [
+                entry["evidence_step"]
+                for entry in state.get("recent_actions", [])
+                if isinstance(entry, dict)
+                and entry.get("action") == "open"
+                and isinstance(entry.get("evidence_step"), int)
+            ]
             return json.dumps(
                 {
                     "action": "finish",
                     "goal_reached": True,
+                    "conclusion": "自动登录后进入应用首页并看到应用标记",
                     "basis": "自动登录后看到应用标记",
+                    "findings": [
+                        {"text": "应用首页显示应用标记", "steps": landing_steps},
+                    ],
                 },
                 ensure_ascii=False,
             )
@@ -3322,7 +3333,7 @@ async def test_hosted_exploration_auto_login(
         "auto-login-exploration-001",
         {
             "url": f"{origin}/login",
-            "goal": "登录后查看应用首页",
+            "goal": "只根据工作台首页回答：是否显示应用标记",
             "authorized_origins": [origin],
             "target_id": "auto-login-site",
             "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
@@ -3343,13 +3354,147 @@ async def test_hosted_exploration_auto_login(
         item.get("kind") == "notice" and item.get("action") == "auto_login" for item in timeline
     ), timeline
     exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
-    notes = " ".join(exploration["missing_evidence"])
-    assert "自动登录" in notes
+    report = exploration["report"]
+    assert report["conclusion"]["status"] == "VERIFIED", report["conclusion"]
+    assert report["conclusion"]["text"] == "自动登录后进入应用首页并看到应用标记"
+    assert report["findings"] and report["findings"][0]["action_only"] is False
+    assert report["unverified"] == []
+
+    steps = exploration["steps"]
+    open_step = next(
+        step for step in steps if step["source"] == "ui" and step["facts"].get("action") == "open"
+    )
+    assert open_step["object"] == "/app", open_step
+    assert open_step["facts"]["path"] == "/app", open_step
+    assert open_step["missing_reason"] is None, open_step
+    attachment_ref = open_step["attachment_ref"]
+    assert isinstance(attachment_ref, str) and attachment_ref, open_step
+    assert open_step["facts"].get("redacted") is True, open_step
+    media_note = open_step["facts"].get("media_note")
+    assert isinstance(media_note, str) and media_note, open_step
+
+    artifact_by_id = {item["id"]: item for item in exploration["artifacts"]}
+    assert attachment_ref in artifact_by_id, exploration["artifacts"]
+    artifact = artifact_by_id[attachment_ref]
+    assert artifact["step_id"] == f"step-{open_step['step']}"
+    assert artifact["media_type"] == "image/png"
+    response = await client.get(f"/api/v1/artifacts/{attachment_ref}")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("image/png")
+    assert len(response.content) == artifact["bytes"]
+    finding = report["findings"][0]
+    assert finding["steps"] == [open_step["step"]]
+    assert finding["evidence"][0]["attachment_status"] == "AVAILABLE"
+    assert finding["evidence"][0]["attachment_ref"] == attachment_ref
+
+    missing_evidence = exploration["missing_evidence"]
+    assert "自动登录期间未保存登录页面内容或截图" not in " ".join(missing_evidence)
+    assert not any("未保存登录页面" in note for note in missing_evidence), missing_evidence
     serialized = json.dumps({"detail": detail, "exploration": exploration}, ensure_ascii=False)
-    assert "alice-password-1" not in serialized
-    assert "alice-password-1" not in json.dumps(model_server.requests, ensure_ascii=False)
+    model_wire = json.dumps(model_server.requests, ensure_ascii=False)
+    for marker in (
+        "alice-password-1",
+        "请登录",
+        "QR-LOGIN-SECRET-MARKER",
+        "LOGIN-REDIRECT-SECRET",
+    ):
+        assert marker not in serialized, marker
+        assert marker not in model_wire, marker
     assert health_site.stats()["writes"].count("POST /login") == 1
     assert len(model_server.requests) == 1
+
+
+async def test_hosted_exploration_auto_login_credential_missing_keeps_gap(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(
+        settings,
+        "browser_login_credentials",
+        json.dumps(
+            {"alice": {"username": "alice", "password": "alice-password-1"}},
+            ensure_ascii=False,
+        ),
+    )
+    origin = health_site.origin
+    target = {
+        "id": "auto-login-missing-credential",
+        "name": "自动登录缺凭据测试站",
+        "entry_url": f"{origin}/",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "auto",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+            "auto": {
+                "credential_ref": "missing",
+                "username_selector": "#username",
+                "password_selector": "#password",
+                "submit_selector": "#submit",
+                "success_path": "/app",
+                "timeout_ms": 5000,
+            },
+        },
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    saved = await _save_request(
+        client,
+        "auto-login-missing-credential-001",
+        {
+            "url": f"{origin}/login",
+            "goal": "登录后查看应用首页",
+            "authorized_origins": [origin],
+            "target_id": "auto-login-missing-credential",
+            "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "LOGIN_REQUIRED", detail["execution"]
+    assert detail["execution"]["stop_detail"] == "LOGIN_CREDENTIALS_MISSING"
+    assert detail["execution"]["progress"]["model_calls"] == 0
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    notes = " ".join(exploration["missing_evidence"])
+    assert "自动登录凭据不可用" in notes, exploration["missing_evidence"]
+    open_step = next(
+        step
+        for step in exploration["steps"]
+        if step["source"] == "ui" and step["facts"].get("action") == "open"
+    )
+    assert open_step["object"] == "/login"
+    assert open_step["attachment_ref"] is None
+    assert open_step["missing_reason"] == "自动登录，未保存登录页面截图"
+    assert exploration["artifacts"] == []
+    assert model_server.requests == []
+    assert health_site.stats()["writes"] == []
 
 
 async def test_sensitive_page_stop_copy_with_login_policy(

@@ -527,7 +527,6 @@ class HostedExplorationRunner:
             raise _ExecutorFailure("PROTOCOL_ERROR", "浏览器执行器自动登录响应不匹配")
         if data.get("ok") is True and data.get("verified") is True:
             self._append_timeline("notice", "auto_login", "", "自动登录并身份核验完成")
-            self._add_missing("自动登录期间未保存登录页面内容或截图")
             return None
         raw_code = data.get("code")
         code = raw_code if isinstance(raw_code, str) and raw_code else "LOGIN_FAILED"
@@ -544,8 +543,8 @@ class HostedExplorationRunner:
             outcome = await self._auto_login(action_name)
             if outcome is not None:
                 return outcome, None
-        else:
-            await self._enter_login_wait()
+            return await self._after_login_resume(action_name, include_screenshot=True)
+        await self._enter_login_wait()
         return await self._after_login_resume(action_name)
 
     async def _enter_login_wait(self) -> None:
@@ -1294,10 +1293,10 @@ class HostedExplorationRunner:
             self._manual_cancel_state = None
 
     async def _after_login_resume(
-        self, action_name: str
+        self, action_name: str, *, include_screenshot: bool = False
     ) -> tuple[ExplorationOutcome | None, dict[str, Any] | None]:
         await self._require_permission()
-        page = await self._observe_hosted()
+        page = await self._observe_hosted(include_screenshot=include_screenshot)
         await self._require_permission()
         if page.get("sensitive") is True:
             return (
@@ -1610,16 +1609,19 @@ class HostedExplorationRunner:
             raise _ExecutorFailure("PROTOCOL_ERROR", "浏览器执行器缺少动作结果")
         return result
 
-    async def _observe_hosted(self) -> dict[str, Any]:
+    async def _observe_hosted(self, *, include_screenshot: bool = False) -> dict[str, Any]:
         if self.session_id is None or self.deadline_ms is None:
             raise _ExecutorFailure("EXECUTOR_UNAVAILABLE", "浏览器会话尚未准备")
+        payload: dict[str, Any] = {"task_id": self.task_id, "epoch": self.lease.epoch}
+        if include_screenshot:
+            payload["include_screenshot"] = True
         async with self.io_lock:
             try:
                 data = await self._wait(
                     asyncio.to_thread(
                         self.client.observe,
                         self.session_id,
-                        {"task_id": self.task_id, "epoch": self.lease.epoch},
+                        payload,
                     )
                 )
             except ExecutorClientError as exc:
@@ -1909,6 +1911,51 @@ class HostedExplorationRunner:
         self.artifacts.append(artifact)
         self.staged_keys.append(object_key)
         return artifact_id, None, {"media_note": description, "redacted": True}
+
+    async def _adopt_landing_evidence(
+        self, step_no: int | None, page: dict[str, Any] | None
+    ) -> None:
+        if not isinstance(step_no, int) or step_no < 1 or step_no > len(self.evidence):
+            return
+        if (
+            not isinstance(page, dict)
+            or page.get("ok") is not True
+            or page.get("sensitive") is True
+        ):
+            return
+        entry = self.evidence[step_no - 1]
+        if not isinstance(entry, dict) or entry.get("step") != step_no:
+            return
+        attachment_ref, missing_reason, screenshot_facts = await self._stage_screenshot(
+            step_no, page.get("screenshot")
+        )
+        path = _clip(self.current_path or page.get("path") or "/", 256) or "/"
+        facts = dict(entry.get("facts") or {})
+        facts.pop("capture_code", None)
+        facts["path"] = path
+        if facts.get("action") == "open":
+            facts["target"] = path
+        facts.update(screenshot_facts)
+        try:
+            updated = Evidence.model_validate(
+                {
+                    "source": entry.get("source") or "ui",
+                    "step": step_no,
+                    "object": path,
+                    "observed_at_ms": entry.get("observed_at_ms") or now_ms(),
+                    "facts": facts,
+                    "attachment_ref": attachment_ref,
+                    "missing_reason": missing_reason,
+                }
+            ).model_dump(mode="json")
+        except ValidationError:
+            logger.warning(
+                "invalid exploration landing evidence for %s step %s",
+                self.lease.request_id,
+                step_no,
+            )
+            return
+        self.evidence[step_no - 1] = updated
 
     def _record_action(
         self,
@@ -2246,9 +2293,11 @@ class HostedExplorationRunner:
             # Give SPA state updates a brief settle before the next observation.
             await asyncio.sleep(0.15)
         if login_after_success:
-            resumed_outcome, _resumed_page = await self._resolve_login(action_name)
+            resumed_outcome, resumed_page = await self._resolve_login(action_name)
             if resumed_outcome is not None:
                 return resumed_outcome
+            if self._auto_login_enabled():
+                await self._adopt_landing_evidence(evidence_step, resumed_page)
         return None
 
     def _action_feedback_text(self, entry: dict[str, Any]) -> str:
@@ -2579,11 +2628,15 @@ class HostedExplorationRunner:
                 await self._require_permission()
                 if page.get("sensitive") is True:
                     if page.get("login_required") is True and self._login_supported():
-                        resumed_outcome, _resumed_page = await self._resolve_login(
+                        resumed_outcome, resumed_page = await self._resolve_login(
                             self.last_action or "open"
                         )
                         if resumed_outcome is not None:
                             return resumed_outcome
+                        if self._auto_login_enabled() and self._pending_action is not None:
+                            await self._adopt_landing_evidence(
+                                self._pending_action.get("evidence_step"), resumed_page
+                            )
                         await self._require_permission()
                         continue
                     return self._sensitive_stop(

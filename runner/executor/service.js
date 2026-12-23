@@ -65,6 +65,7 @@ import {
   applyLoginInput,
   applyManualInput,
   autoLogin,
+  captureHostedScreenshot,
   captureLoginFrame,
   captureViewFrame,
   createIsolatedSession,
@@ -1260,6 +1261,28 @@ export async function startHostedExecutor({
       if (session.stopping || session.stopped) {
         sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
         return;
+      }
+      if (body.include_screenshot === true) {
+        let screenshot;
+        if (result && result.ok === true && result.sensitive !== true) {
+          try {
+            screenshot = await captureHostedScreenshot(session.session.page, session.policy);
+          } catch {
+            screenshot = missingScreenshot("CAPTURE_FAILED", "无法完成截图，未保存截图");
+          }
+        } else if (result && result.sensitive === true) {
+          const login = result.login_required === true;
+          screenshot = missingScreenshot(
+            login ? "LOGIN_REQUIRED" : "SENSITIVE_PAGE",
+            login ? "需要手动登录，未保存截图" : "疑似登录或敏感页面，未保存截图",
+          );
+        } else {
+          screenshot = missingScreenshot(
+            typeof result?.code === "string" && result.code ? result.code : "PAGE_NOT_ALLOWED",
+            "当前页面不在授权采集范围，未保存截图",
+          );
+        }
+        result = { ...(result || {}), screenshot };
       }
       if (result && result.login_required) {
         enterLoginWait(session, Date.now());
