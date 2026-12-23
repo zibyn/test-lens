@@ -211,7 +211,8 @@ export async function startHostedExecutor({
   let executor = makeExecutorInfo(null);
   const sessions = new Map();
   const preparingTasks = new Set();
-  let preparing = 0;
+  const inFlightPrepares = new Set();
+  let shuttingDown = false;
   const taskEpochs = new Map();
   const secrets = [token];
 
@@ -683,11 +684,15 @@ export async function startHostedExecutor({
         executor,
         browser_version: executor.browser_version,
         sandbox: true,
-        slot_available: sessions.size + preparing < capacity,
+        slot_available: sessions.size + preparingTasks.size < capacity,
       });
       return;
     }
     if (req.method === "POST" && pathname === `${BASE_PATH}/sessions/prepare`) {
+      if (shuttingDown) {
+        sendJson(res, 503, { code: "SHUTTING_DOWN", message: "执行器正在关闭" });
+        return;
+      }
       if (!readyState.ready) {
         sendJson(res, 503, {
           ready: false,
@@ -735,7 +740,7 @@ export async function startHostedExecutor({
         sendJson(res, 400, { code: "INVALID_LEASE", message: "租约截止时间无效" });
         return;
       }
-      if (sessions.size + preparing >= capacity) {
+      if (sessions.size + preparingTasks.size >= capacity) {
         sendJson(res, 409, { code: "SLOT_BUSY", message: "浏览器名额已被占用" });
         return;
       }
@@ -764,16 +769,28 @@ export async function startHostedExecutor({
         sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "执行代次冲突" });
         return;
       }
-      preparing += 1;
+      if (shuttingDown) {
+        sendJson(res, 503, { code: "SHUTTING_DOWN", message: "执行器正在关闭" });
+        return;
+      }
+      let releasePrepare;
+      const prepareDone = new Promise((resolve) => {
+        releasePrepare = resolve;
+      });
+      inFlightPrepares.add(prepareDone);
       preparingTasks.add(body.task_id);
       let sessionDir = null;
       let browser = null;
+      let isolated = null;
       try {
         sessionDir = await mkdtemp(path.join(tmpRoot, "session-"));
+        if (shuttingDown) throw new Error("执行器正在关闭");
         const launched = await launchChromium({ hosted: true, sessionDir });
         browser = launched.browser;
+        if (shuttingDown) throw new Error("执行器正在关闭");
         if (!browserVersion) browserVersion = browser.version();
-        const isolated = await createIsolatedSession(browser, policy, { hosted: true });
+        isolated = await createIsolatedSession(browser, policy, { hosted: true });
+        if (shuttingDown) throw new Error("执行器正在关闭");
         const sessionId = `browser_${randomBytes(12).toString("hex")}`;
         const session = {
           id: sessionId,
@@ -804,8 +821,6 @@ export async function startHostedExecutor({
         scheduleDeadline(session);
         sessions.set(sessionId, session);
         rememberTaskEpoch(body.task_id, body.epoch);
-        preparingTasks.delete(body.task_id);
-        preparing -= 1;
         sendJson(res, 200, {
           session_id: sessionId,
           task_id: body.task_id,
@@ -818,14 +833,17 @@ export async function startHostedExecutor({
           started_at_ms: session.startedMs,
         });
       } catch (error) {
-        preparingTasks.delete(body.task_id);
-        preparing -= 1;
+        if (isolated) await stopSession(isolated).catch(() => {});
         if (browser) await browser.close().catch(() => {});
         if (sessionDir) await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
         sendJson(res, 503, {
-          code: "BROWSER_UNAVAILABLE",
+          code: shuttingDown ? "SHUTTING_DOWN" : "BROWSER_UNAVAILABLE",
           message: sanitize(error?.message || String(error), secrets),
         });
+      } finally {
+        preparingTasks.delete(body.task_id);
+        inFlightPrepares.delete(prepareDone);
+        releasePrepare();
       }
       return;
     }
@@ -1486,7 +1504,9 @@ export async function startHostedExecutor({
     token,
     readyState: () => readyState,
     async stop() {
+      shuttingDown = true;
       clearInterval(reaper);
+      await Promise.all(Array.from(inFlightPrepares));
       await Promise.all(
         Array.from(sessions.values()).map((session) =>
           stopActive(session, "shutdown").catch(() => {}),
