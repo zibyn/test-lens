@@ -282,12 +282,12 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                   {execution.state === 'QUEUED' && (
                     <p className="text-sm text-muted-foreground">已进入排队，等待执行器领取。</p>
                   )}
-                  {execution.state === 'RUNNING' && (
+                  {!request.attention && execution.state === 'RUNNING' && (
                     <p className="text-sm text-muted-foreground">
                       正在探索目标站点；可在下方观看实时画面、暂停或取消探索。
                     </p>
                   )}
-                  {execution.state === 'PAUSING' && (
+                  {!request.attention && execution.state === 'PAUSING' && (
                     <p className="text-sm text-muted-foreground">
                       正在暂停自动操作并等待已派发动作结束；随后可继续、补充方向或接管页面。
                     </p>

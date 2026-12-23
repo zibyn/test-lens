@@ -836,6 +836,11 @@ test('探索复核与草稿', async (t) => {
     await page.getByText('待补充信息', { exact: true }).first().waitFor()
     await page.getByText('要操作哪个项目？', { exact: true }).waitFor()
     await page.getByText(/答复会发送给模型/).waitFor()
+    assert.equal(
+      (await page.locator('body').innerText()).includes('正在探索目标站点'),
+      false,
+      '等待答复时不得提示仍在自动操作',
+    )
     const reply = page.getByLabel('答复内容')
     const submit = button('提交答复')
     assert.ok(await submit.isDisabled())
@@ -889,11 +894,21 @@ test('探索复核与草稿', async (t) => {
     })
     await page.goto(root + 'explorations')
     const manualRow = page.locator('tr', { hasText: '人工暂停后继续核对订单' })
-    await manualRow.getByText('正在暂停', { exact: true }).waitFor()
+    await manualRow.getByText('已暂停', { exact: true }).waitFor()
+    assert.equal(await manualRow.getByText('正在暂停', { exact: true }).count(), 0)
     await manualRow.getByRole('link', { name: '继续或接管', exact: true }).waitFor()
+
+    await page.goto(root)
+    const homeManualRow = page.locator('tr', { hasText: '人工暂停后继续核对订单' })
+    await homeManualRow.getByText('已暂停', { exact: true }).waitFor()
+    assert.equal(await homeManualRow.getByText('正在暂停', { exact: true }).count(), 0)
 
     await page.goto(root + 'explorations/tasks/' + manualId)
     await page.getByText('探索已暂停', { exact: true }).first().waitFor()
+    await page.getByText('已暂停', { exact: true }).first().waitFor()
+    const manualBody = await page.locator('body').innerText()
+    assert.equal(manualBody.includes('正在暂停'), false, '已暂停时不得同时提示正在暂停')
+    assert.ok(await button('取消探索').isEnabled(), '已暂停时服务端允许取消')
     await page.getByLabel('补充方向').fill('重点核对订单状态')
     await page.getByText(/保留原始目标、站点和已发生事实/).waitFor()
     await button('提交补充说明').click()
@@ -915,6 +930,8 @@ test('探索复核与草稿', async (t) => {
     await page.goto(root + 'explorations/tasks/' + runningId)
     await button('暂停探索').click()
     await page.getByText('正在暂停', { exact: true }).first().waitFor()
+    const pauseBody = await page.locator('body').innerText()
+    assert.equal(pauseBody.includes('探索已暂停'), false, '尚无人工交互时只提示正在暂停')
     const paused = await api.request('GET', '/api/v1/exploration-requests/' + runningId)
     assert.equal(paused.data.execution.state, 'PAUSING')
     assert.equal(paused.data.stage, 'PAUSING')

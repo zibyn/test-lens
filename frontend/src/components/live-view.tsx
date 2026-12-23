@@ -213,6 +213,11 @@ function LiveBrowserStream({
   const composingRef = useRef(false)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
 
+  const controlling = controller !== null && roleRef.current === 'controller'
+  const controlExpired =
+    controlling && controller !== null && controller.expiresMs <= now
+  const activeControlling = controlling && !controlExpired
+
   function clearPendingText() {
     pendingTextRef.current = ''
     if (flushTimerRef.current !== null) {
@@ -221,17 +226,33 @@ function LiveBrowserStream({
     }
   }
 
+  function controlAllowsInput(): boolean {
+    const current = controllerRef.current
+    return (
+      roleRef.current === 'controller' &&
+      current !== null &&
+      current.expiresMs > Date.now()
+    )
+  }
+
+  function clearLocalControl() {
+    roleRef.current = 'viewer'
+    controlModeRef.current = null
+    wasControllerRef.current = false
+    inputSeqRef.current = 0
+    controllerRef.current = null
+    clearPendingText()
+    setController(null)
+    setControlMode(null)
+    setPendingAction(null)
+  }
+
   function sendRawInput(
     kind: 'click' | 'key' | 'text' | 'scroll',
     fields: Record<string, unknown>,
   ): boolean {
     const socket = socketRef.current
-    if (
-      !socket ||
-      socket.readyState !== WebSocket.OPEN ||
-      roleRef.current !== 'controller' ||
-      controllerRef.current === null
-    ) {
+    if (!socket || socket.readyState !== WebSocket.OPEN || !controlAllowsInput()) {
       return false
     }
     inputSeqRef.current += 1
@@ -253,7 +274,7 @@ function LiveBrowserStream({
   }
 
   function queueText(text: string) {
-    if (!text || roleRef.current !== 'controller' || controllerRef.current === null) return
+    if (!text || !controlAllowsInput()) return
     pendingTextRef.current += text
     if (pendingTextRef.current.length >= TEXT_BUFFER_MAX) {
       flushPendingText()
@@ -345,6 +366,7 @@ function LiveBrowserStream({
           if (mapped) {
             setStatus(mapped)
             if (mapped !== 'live' && mapped !== 'controlling') clearFrame()
+            if (mapped === 'ended') clearLocalControl()
           }
           return
         }
@@ -537,11 +559,41 @@ function LiveBrowserStream({
   }, [sessionId])
 
   useEffect(() => {
-    if (status !== 'waiting_login' && status !== 'controlling' && manualRef === null) return
+    if (!controlling && status !== 'waiting_login' && manualRef === null) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [status, manualRef])
+  }, [controlling, status, manualRef])
+
+  useEffect(() => {
+    if (!controlling || controller === null || pendingAction !== null) return
+    const mode = controlMode
+    if (mode === null) return
+    const controlRef = mode === 'manual' ? manualRef : loginRef
+    if (mode === 'manual' && manualRef === null) {
+      clearLocalControl()
+      setStatus('live')
+      setStreamError(null)
+      setNotice('页面控制已结束')
+      return
+    }
+    if (!controlRef) return
+    const superseded = controlRef.generation > controller.generation
+    const inactive =
+      controlRef.state !== 'controlling' && controlRef.state !== 'verifying'
+    if (!superseded && !(controlRef.generation >= controller.generation && inactive)) return
+    const notice = superseded
+      ? '控制已由新连接接管'
+      : controlRef.reason === 'REVOKED'
+        ? '输入控制已撤销'
+        : mode === 'manual' && controlRef.state === 'cancelled'
+          ? '页面控制已结束'
+          : '已失去控制'
+    clearLocalControl()
+    setStatus(mode === 'manual' ? 'live' : 'waiting_login')
+    setStreamError(null)
+    setNotice(notice)
+  }, [controlling, controller, controlMode, manualRef, loginRef, pendingAction])
 
   const activeViewport = frame?.viewport ?? viewport ?? { width: 1280, height: 720 }
 
@@ -622,11 +674,10 @@ function LiveBrowserStream({
     socket.send(JSON.stringify({ type }))
   }
 
-  const controlling = roleRef.current === 'controller' && controller !== null
-  const showFrame = (status === 'live' || status === 'controlling') && frame !== null
+  const showFrame = (status === 'live' || status === 'controlling' || controlling) && frame !== null
 
   useEffect(() => {
-    if (!controlling || !showFrame) return
+    if (!activeControlling || !showFrame) return
     const surface = surfaceRef.current
     if (!surface) return
     const wheelViewport: Viewport = {
@@ -635,7 +686,7 @@ function LiveBrowserStream({
     }
     const handleWheel = (event: globalThis.WheelEvent) => {
       event.preventDefault()
-      if (roleRef.current !== 'controller' || controllerRef.current === null) return
+      if (!controlAllowsInput()) return
       const point = toViewportPoint(
         event.clientX,
         event.clientY,
@@ -648,21 +699,31 @@ function LiveBrowserStream({
     }
     surface.addEventListener('wheel', handleWheel, { passive: false })
     return () => surface.removeEventListener('wheel', handleWheel)
-  }, [controlling, showFrame, activeViewport.width, activeViewport.height])
+  }, [activeControlling, showFrame, activeViewport.width, activeViewport.height])
 
-  const manualControlling = controlling && controlMode === 'manual'
+  const manualControlling = activeControlling && controlMode === 'manual'
   const manualMeta: { label: string; variant: BadgeVariant } = {
     label: '正在控制页面',
     variant: 'warning',
   }
-  const meta = status === 'controlling' && manualControlling ? manualMeta : STATUS_META[status]
+  const expiredMeta: { label: string; variant: BadgeVariant } = {
+    label: '控制已过期',
+    variant: 'warning',
+  }
+  const meta = activeControlling
+    ? manualControlling
+      ? manualMeta
+      : STATUS_META.controlling
+    : controlling
+      ? expiredMeta
+      : STATUS_META[status]
   const waitingDeadline =
     controller?.waitExpiresMs ?? loginRef?.wait_expires_ms ?? null
   const controlDeadline = controller?.expiresMs ?? loginRef?.control_expires_ms ?? null
   const waitingRemaining =
     status === 'waiting_login' && waitingDeadline !== null ? waitingDeadline - now : null
   const controlRemaining =
-    status === 'controlling' && controlDeadline !== null ? controlDeadline - now : null
+    controlling && controlDeadline !== null ? controlDeadline - now : null
   const totalRemaining =
     loginRef?.total_deadline_ms != null ? loginRef.total_deadline_ms - now : null
   const frozen = loginRef?.state === 'frozen'
@@ -691,7 +752,7 @@ function LiveBrowserStream({
             {meta.label}
           </Badge>
           <Badge variant="outline">
-            {controlling ? (manualControlling ? '页面控制' : '登录控制') : '只读观看'}
+            {activeControlling ? (manualControlling ? '页面控制' : '登录控制') : '只读观看'}
           </Badge>
         </CardTitle>
         <CardDescription>
@@ -699,14 +760,6 @@ function LiveBrowserStream({
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {status === 'live' && frame && (
-          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-            <span className="tabular-nums">帧 #{frame.seq}</span>
-            <span className="tabular-nums">
-              视口 {frame.viewport.width}×{frame.viewport.height}
-            </span>
-          </div>
-        )}
         {status === 'connecting' && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner />
@@ -719,26 +772,32 @@ function LiveBrowserStream({
             <span>等待首帧画面…</span>
           </div>
         )}
-        {showFrame && controlling && (
+        {showFrame && frame && (
           <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
             <span className="tabular-nums">帧 #{frame.seq}</span>
             <span className="tabular-nums">
               视口 {frame.viewport.width}×{frame.viewport.height}
             </span>
-            <span className="tabular-nums">控制代次 {controller.generation}</span>
-            {controlRemaining !== null && (
-              <span className="tabular-nums">本次控制剩余 {remainingText(controlRemaining)}</span>
+            {controlling && controller && (
+              <>
+                <span className="tabular-nums">控制代次 {controller.generation}</span>
+                {controlRemaining !== null && (
+                  <span className="tabular-nums">
+                    本次控制剩余 {remainingText(controlRemaining)}
+                  </span>
+                )}
+              </>
             )}
           </div>
         )}
-        {showFrame && !controlling && (
+        {showFrame && !activeControlling && (
           <img
             src={frame.url}
             alt="远程浏览器实时画面"
             className="w-full rounded-md border bg-muted"
           />
         )}
-        {showFrame && controlling && (
+        {showFrame && activeControlling && (
           <div
             ref={surfaceRef}
             role="application"
@@ -811,7 +870,7 @@ function LiveBrowserStream({
             </AlertDescription>
           </Alert>
         )}
-        {status === 'waiting_login' && (
+        {status === 'waiting_login' && !controlling && (
           <Alert className="border-warning/30">
             <AlertTitle className="text-warning">等待登录</AlertTitle>
             <AlertDescription>
@@ -851,7 +910,32 @@ function LiveBrowserStream({
             </AlertDescription>
           </Alert>
         )}
-        {status === 'controlling' && controller && (
+        {controlling && controlExpired && controller && (
+          <Alert className="border-warning/30">
+            <AlertTitle className="text-warning">控制已过期</AlertTitle>
+            <AlertDescription>
+              <div className="flex flex-col gap-2">
+                <span>
+                  {controlMode === 'manual'
+                    ? '页面控制有效期已过，输入已停止；请重新接管页面后再操作。'
+                    : '登录控制有效期已过，输入已停止；请重新接管登录后再操作。'}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={pendingAction !== null}
+                    onClick={() => sendControl('control_request')}
+                  >
+                    {pendingAction && <Spinner data-icon="inline-start" />}
+                    {controlMode === 'manual' ? '重新接管页面' : '重新接管登录'}
+                  </Button>
+                </div>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
+        {activeControlling && controller && (
           <Alert className="border-warning/30">
             <AlertTitle className="text-warning">
               {manualControlling ? '正在控制页面' : '正在控制登录'}

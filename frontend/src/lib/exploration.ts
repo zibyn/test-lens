@@ -92,6 +92,7 @@ export const runningRequestMeta: BadgeMeta = { label: '探索中', variant: 'def
 export const waitingLoginRequestMeta: BadgeMeta = { label: '等待登录', variant: 'warning' }
 export const waitingInfoRequestMeta: BadgeMeta = { label: '待补充信息', variant: 'warning' }
 export const pausingRequestMeta: BadgeMeta = { label: '正在暂停', variant: 'warning' }
+export const pausedRequestMeta: BadgeMeta = { label: '已暂停', variant: 'warning' }
 export const stoppingRequestMeta: BadgeMeta = { label: '正在停止', variant: 'warning' }
 export const finishedRequestMeta: BadgeMeta = { label: '已结束', variant: 'secondary' }
 export const unfinishedRequestMeta: BadgeMeta = { label: '未完成', variant: 'warning' }
@@ -117,9 +118,13 @@ export function isTerminalRequest(
 export function requestStatusMeta(
   request: Pick<ExplorationRequest, 'result' | 'status' | 'execution'> & {
     stage?: ExplorationStage | null
+    attention?: ExplorationAttention | null
   },
 ): BadgeMeta {
   const execution = request.execution
+  if (request.attention?.kind === 'manual') return pausedRequestMeta
+  if (request.attention?.kind === 'question') return waitingInfoRequestMeta
+  if (request.attention?.kind === 'login') return waitingLoginRequestMeta
   if (request.stage === 'PAUSING') return pausingRequestMeta
   if (request.stage === 'WAITING_LOGIN') return waitingLoginRequestMeta
   if (request.stage === 'WAITING_INFO') return waitingInfoRequestMeta
