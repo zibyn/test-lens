@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     # private hosted browser executor (not exposed to target pages)
     browser_executor_url: str = "http://127.0.0.1:8090"
     browser_executor_token: str = ""
+    browser_max_sessions: int = 1
     browser_executor_bind: str = "127.0.0.1"
     browser_executor_port: int = 8090
     browser_control_subnet: str = "172.30.240.0/24"
