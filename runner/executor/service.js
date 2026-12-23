@@ -89,6 +89,7 @@ const MAX_BODY_BYTES = 64 * 1024;
 const MAX_SESSION_MS = 300_000;
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const VIEW_FRAME_INTERVAL_MS = 350;
+const LOGIN_VIEW_FRAME_INTERVAL_MS = 120;
 const VIEW_HEARTBEAT_MS = 1500;
 const VIEWER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 const BASE_RETAINED_TASK_EPOCHS = 8;
@@ -485,7 +486,7 @@ export async function startHostedExecutor({
           sessions.get(session.id) === session &&
           !session.viewEnded
         ) {
-          session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
+          session.viewTimer = setTimeout(tick, LOGIN_VIEW_FRAME_INTERVAL_MS);
         }
         return;
       }
@@ -1262,7 +1263,12 @@ export async function startHostedExecutor({
             return;
           }
           if (!Number.isSafeInteger(seq) || seq !== login.inputSeq + 1) {
-            sendJson(res, 409, { code: "INPUT_SEQ_MISMATCH", message: "输入序号不匹配" });
+            sendJson(res, 409, {
+              code: "INPUT_SEQ_MISMATCH",
+              message: "输入序号不匹配",
+              input_seq: login.inputSeq,
+              login: loginPublic(session),
+            });
             return;
           }
           const checkedInput = validateLoginInput(body.input, viewportFor(session));
@@ -1273,10 +1279,22 @@ export async function startHostedExecutor({
               ok: false,
               code: "INVALID_INPUT",
             });
-            sendJson(res, 400, { code: "INVALID_INPUT", message: checkedInput.detail });
+            sendJson(res, 400, {
+              code: "INVALID_INPUT",
+              message: checkedInput.detail,
+              input_seq: login.inputSeq,
+              login: loginPublic(session),
+            });
             return;
           }
           login.inputSeq = seq;
+          if (Number.isSafeInteger(body.control_expires_ms)) {
+            login.controlExpiresMs = Math.min(
+              Math.max(login.controlExpiresMs || 0, body.control_expires_ms),
+              login.waitExpiresMs,
+              session.deadlineMs,
+            );
+          }
           let applied;
           try {
             applied = await applyLoginInput(session.session, session.policy, checkedInput.input);

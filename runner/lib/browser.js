@@ -1208,7 +1208,8 @@ export async function snapshotHostedPage(page, policy) {
               .map((item) => (item.innerText || item.textContent || "").trim())
               .filter(Boolean)
           : [];
-        let label = el.getAttribute("aria-label") || labelTexts.join(" ");
+        let label =
+          el.getAttribute("aria-label") || el.getAttribute("title") || labelTexts.join(" ");
         if (!label) {
           if (tag === "input" && ["submit", "button", "reset"].includes(inputType)) {
             label = el.value || "";
@@ -1236,6 +1237,12 @@ export async function snapshotHostedPage(page, policy) {
         } else if (["checkbox", "radio"].includes(el.getAttribute("role"))) {
           checked = el.getAttribute("aria-checked") === "true";
         }
+        let hasValue = null;
+        if (tag === "input" || tag === "textarea") {
+          hasValue = Boolean(el.value && el.value.length > 0);
+        } else if (el.isContentEditable) {
+          hasValue = Boolean((el.innerText || el.textContent || "").trim());
+        }
         const options =
           tag === "select"
             ? Array.from(el.options)
@@ -1257,6 +1264,7 @@ export async function snapshotHostedPage(page, policy) {
           disabled: Boolean(el.disabled) || el.getAttribute("aria-disabled") === "true",
           readonly: Boolean(el.readOnly) || el.getAttribute("aria-readonly") === "true",
           checked,
+          has_value: hasValue,
           options,
           policy: el.dataset.policy || null,
           sensitive_attr: el.hasAttribute("data-sensitive"),
@@ -1370,6 +1378,9 @@ export async function snapshotHostedPage(page, policy) {
       };
       if (element.checked !== null && element.checked !== undefined) {
         entry.checked = Boolean(element.checked);
+      }
+      if (typeof element.has_value === "boolean") {
+        entry.has_value = element.has_value;
       }
       if (element.tag === "select" && !candidate.classification.sensitive) {
         entry.options = (Array.isArray(element.options) ? element.options : [])

@@ -419,9 +419,11 @@ async def accept_login_input(
     connection_id: str,
     generation: int,
     seq: int,
+    control_timeout_ms: int | None = None,
     now: int | None = None,
 ) -> LoginSnapshot:
     current = now if now is not None else now_ms()
+    timeout = control_timeout_ms or settings.browser_login_control_timeout_ms
     error: ApiError | None = None
     snapshot: LoginSnapshot | None = None
     async with async_session_factory() as session:
@@ -453,6 +455,10 @@ async def accept_login_input(
                     error = _conflict("INPUT_SEQ_MISMATCH", "输入序号不匹配")
                 else:
                     row.input_seq = seq
+                    # 打字过程中顺延控制有效期，避免输入中途被固定超时打断。
+                    row.control_expires_ms = min(
+                        current + timeout, row.wait_expires_ms, row.total_deadline_ms
+                    )
                     _set_times(row, current)
                     await session.flush()
                     snapshot = _snapshot(row)

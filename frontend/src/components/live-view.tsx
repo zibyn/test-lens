@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent, type CompositionEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
@@ -37,6 +37,10 @@ const STATUS_META: Record<LiveStatus, { label: string; variant: BadgeVariant }> 
   disconnected: { label: '断线', variant: 'destructive' },
   ended: { label: '会话结束', variant: 'secondary' },
 }
+
+const TEXT_FLUSH_MS = 25
+const TEXT_BUFFER_MAX = 128
+const TEXT_MESSAGE_MAX = 256
 
 const SPECIAL_KEYS = new Set([
   'Enter',
@@ -146,6 +150,25 @@ function remainingText(ms: number | null | undefined): string {
   return `${Math.max(0, Math.ceil(ms / 1000))} 秒`
 }
 
+function toViewportPoint(
+  clientX: number,
+  clientY: number,
+  rect: DOMRect,
+  viewport: Viewport,
+): { x: number; y: number } | null {
+  if (rect.width <= 0 || rect.height <= 0) return null
+  return {
+    x: Math.min(
+      viewport.width - 1,
+      Math.max(0, Math.round(((clientX - rect.left) * viewport.width) / rect.width)),
+    ),
+    y: Math.min(
+      viewport.height - 1,
+      Math.max(0, Math.round(((clientY - rect.top) * viewport.height) / rect.height)),
+    ),
+  }
+}
+
 function LiveBrowserStream({
   sessionId,
   loginSupported,
@@ -169,7 +192,79 @@ function LiveBrowserStream({
   const roleRef = useRef<'viewer' | 'controller'>('viewer')
   const wasControllerRef = useRef(false)
   const inputSeqRef = useRef(0)
+  const controllerRef = useRef<ControllerState | null>(null)
+  const pendingTextRef = useRef('')
+  const flushTimerRef = useRef<number | null>(null)
+  const composingRef = useRef(false)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
+
+  function clearPendingText() {
+    pendingTextRef.current = ''
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current)
+      flushTimerRef.current = null
+    }
+  }
+
+  function sendRawInput(
+    kind: 'click' | 'key' | 'text' | 'scroll',
+    fields: Record<string, unknown>,
+  ): boolean {
+    const socket = socketRef.current
+    if (
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      roleRef.current !== 'controller' ||
+      controllerRef.current === null
+    ) {
+      return false
+    }
+    inputSeqRef.current += 1
+    socket.send(JSON.stringify({ type: 'input', kind, seq: inputSeqRef.current, ...fields }))
+    return true
+  }
+
+  function flushPendingText() {
+    const text = pendingTextRef.current
+    pendingTextRef.current = ''
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current)
+      flushTimerRef.current = null
+    }
+    if (!text) return
+    for (let start = 0; start < text.length; start += TEXT_MESSAGE_MAX) {
+      if (!sendRawInput('text', { text: text.slice(start, start + TEXT_MESSAGE_MAX) })) break
+    }
+  }
+
+  function queueText(text: string) {
+    if (!text || roleRef.current !== 'controller' || controllerRef.current === null) return
+    pendingTextRef.current += text
+    if (pendingTextRef.current.length >= TEXT_BUFFER_MAX) {
+      flushPendingText()
+      return
+    }
+    if (flushTimerRef.current === null) {
+      flushTimerRef.current = window.setTimeout(() => {
+        flushTimerRef.current = null
+        flushPendingText()
+      }, TEXT_FLUSH_MS)
+    }
+  }
+
+  function sendInput(kind: 'click' | 'key' | 'scroll', fields: Record<string, unknown>) {
+    flushPendingText()
+    sendRawInput(kind, fields)
+  }
+
+  function pasteText(text: string) {
+    const cleaned = text.replace(/[\u0000-\u001f\u007f]/g, '')
+    if (!cleaned) return
+    flushPendingText()
+    for (let start = 0; start < cleaned.length; start += TEXT_MESSAGE_MAX) {
+      if (!sendRawInput('text', { text: cleaned.slice(start, start + TEXT_MESSAGE_MAX) })) break
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -180,6 +275,9 @@ function LiveBrowserStream({
     roleRef.current = 'viewer'
     wasControllerRef.current = false
     inputSeqRef.current = 0
+    controllerRef.current = null
+    composingRef.current = false
+    clearPendingText()
     setController(null)
     setPendingAction(null)
     setNotice(null)
@@ -274,7 +372,10 @@ function LiveBrowserStream({
           roleRef.current = 'controller'
           wasControllerRef.current = true
           inputSeqRef.current = 0
-          setController({ generation, expiresMs: expires, waitExpiresMs: waitExpires })
+          clearPendingText()
+          const nextController = { generation, expiresMs: expires, waitExpiresMs: waitExpires }
+          controllerRef.current = nextController
+          setController(nextController)
           setStatus('controlling')
           setPendingAction(null)
           setStreamError(null)
@@ -286,6 +387,8 @@ function LiveBrowserStream({
           roleRef.current = 'viewer'
           wasControllerRef.current = false
           inputSeqRef.current = 0
+          controllerRef.current = null
+          clearPendingText()
           setController(null)
           setPendingAction(null)
           clearFrame()
@@ -298,6 +401,8 @@ function LiveBrowserStream({
           roleRef.current = 'viewer'
           wasControllerRef.current = false
           inputSeqRef.current = 0
+          controllerRef.current = null
+          clearPendingText()
           setController(null)
           setPendingAction(null)
           clearFrame()
@@ -306,6 +411,14 @@ function LiveBrowserStream({
           return
         }
         if (message.type === 'input_ack') {
+          setStreamError(null)
+          const expires = message.control_expires_ms
+          const current = controllerRef.current
+          if (typeof expires === 'number' && current && expires > current.expiresMs) {
+            const next = { ...current, expiresMs: expires }
+            controllerRef.current = next
+            setController(next)
+          }
           return
         }
         if (message.type === 'error') {
@@ -316,6 +429,9 @@ function LiveBrowserStream({
               : '实时画面出现错误'
           setStreamError(text)
           setPendingAction(null)
+          if (typeof message.input_seq === 'number') {
+            inputSeqRef.current = message.input_seq
+          }
           if (code === 'RECONNECT_EXPIRED' || code === 'RECONNECT_PENDING') {
             wasControllerRef.current = false
           }
@@ -323,6 +439,8 @@ function LiveBrowserStream({
             roleRef.current = 'viewer'
             if (code !== 'RECONNECT_PENDING') wasControllerRef.current = false
             inputSeqRef.current = 0
+            controllerRef.current = null
+            clearPendingText()
             setController(null)
             if (code !== 'LOGIN_POLICY_MISSING') setStatus('waiting_login')
           }
@@ -334,6 +452,9 @@ function LiveBrowserStream({
         socket = null
         socketRef.current = null
         clearFrame()
+        controllerRef.current = null
+        clearPendingText()
+        composingRef.current = false
         setController(null)
         setPendingAction(null)
         roleRef.current = 'viewer'
@@ -365,6 +486,7 @@ function LiveBrowserStream({
         socket.close()
       }
       if (socketRef.current === socket) socketRef.current = null
+      clearPendingText()
       revokeFrame()
     }
   }, [sessionId])
@@ -376,40 +498,37 @@ function LiveBrowserStream({
     return () => window.clearInterval(timer)
   }, [status])
 
-  function sendInput(kind: 'click' | 'key' | 'text' | 'scroll', fields: Record<string, unknown>) {
-    const socket = socketRef.current
-    if (
-      !socket ||
-      socket.readyState !== WebSocket.OPEN ||
-      roleRef.current !== 'controller' ||
-      !controller
-    ) {
-      return
-    }
-    inputSeqRef.current += 1
-    socket.send(JSON.stringify({ type: 'input', kind, seq: inputSeqRef.current, ...fields }))
-  }
+  const activeViewport = frame?.viewport ?? viewport ?? { width: 1280, height: 720 }
 
   function handleSurfaceClick(event: MouseEvent<HTMLDivElement>) {
     if (roleRef.current !== 'controller') return
     surfaceRef.current?.focus()
-    const currentViewport = frame?.viewport ?? viewport ?? { width: 1280, height: 720 }
-    const rect = event.currentTarget.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return
-    const x = Math.min(
-      currentViewport.width - 1,
-      Math.max(0, Math.round(((event.clientX - rect.left) * currentViewport.width) / rect.width)),
+    const point = toViewportPoint(
+      event.clientX,
+      event.clientY,
+      event.currentTarget.getBoundingClientRect(),
+      activeViewport,
     )
-    const y = Math.min(
-      currentViewport.height - 1,
-      Math.max(0, Math.round(((event.clientY - rect.top) * currentViewport.height) / rect.height)),
-    )
-    sendInput('click', { x, y })
+    if (!point) return
+    sendInput('click', point)
   }
 
   function handleSurfaceKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (roleRef.current !== 'controller') return
-    if (event.ctrlKey || event.metaKey || event.altKey) return
+    if (composingRef.current || event.nativeEvent.isComposing) return
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      if (event.key.toLowerCase() === 'v' && navigator.clipboard?.readText) {
+        event.preventDefault()
+        void navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (text && roleRef.current === 'controller') pasteText(text)
+          })
+          .catch(() => setStreamError('无法读取剪贴板，请直接输入或使用浏览器粘贴菜单'))
+      }
+      return
+    }
+    if (event.altKey) return
     if (SPECIAL_KEYS.has(event.key)) {
       event.preventDefault()
       sendInput('key', { key: event.key })
@@ -422,19 +541,27 @@ function LiveBrowserStream({
     }
     if (event.key.length === 1) {
       event.preventDefault()
-      sendInput('text', { text: event.key })
+      queueText(event.key)
+    }
+  }
+
+  function handleCompositionStart() {
+    composingRef.current = true
+  }
+
+  function handleCompositionEnd(event: CompositionEvent<HTMLDivElement>) {
+    composingRef.current = false
+    if (roleRef.current !== 'controller') return
+    if (event.data) {
+      queueText(event.data)
+      flushPendingText()
     }
   }
 
   function handleSurfacePaste(event: ClipboardEvent<HTMLDivElement>) {
     if (roleRef.current !== 'controller') return
     event.preventDefault()
-    const text = event.clipboardData.getData('text/plain')
-    if (!text) return
-    for (let start = 0; start < text.length; start += 256) {
-      const chunk = text.slice(start, start + 256).replace(/[\u0000-\u001f\u007f]/g, '')
-      if (chunk) sendInput('text', { text: chunk })
-    }
+    pasteText(event.clipboardData.getData('text/plain'))
   }
 
   function sendControl(type: 'control_request' | 'control_reconnect' | 'control_handoff' | 'control_release') {
@@ -443,15 +570,42 @@ function LiveBrowserStream({
       setStreamError('实时连接尚未就绪，请稍后重试')
       return
     }
+    flushPendingText()
     setStreamError(null)
     setNotice(null)
     setPendingAction(type)
     socket.send(JSON.stringify({ type }))
   }
 
-  const meta = STATUS_META[status]
   const controlling = roleRef.current === 'controller' && controller !== null
   const showFrame = (status === 'live' || status === 'controlling') && frame !== null
+
+  useEffect(() => {
+    if (!controlling || !showFrame) return
+    const surface = surfaceRef.current
+    if (!surface) return
+    const wheelViewport: Viewport = {
+      width: activeViewport.width,
+      height: activeViewport.height,
+    }
+    const handleWheel = (event: globalThis.WheelEvent) => {
+      event.preventDefault()
+      if (roleRef.current !== 'controller' || controllerRef.current === null) return
+      const point = toViewportPoint(
+        event.clientX,
+        event.clientY,
+        surface.getBoundingClientRect(),
+        wheelViewport,
+      )
+      const delta = Math.max(-4000, Math.min(4000, Math.round(event.deltaY)))
+      if (!point || delta === 0) return
+      sendInput('scroll', { ...point, delta_y: delta })
+    }
+    surface.addEventListener('wheel', handleWheel, { passive: false })
+    return () => surface.removeEventListener('wheel', handleWheel)
+  }, [controlling, showFrame, activeViewport.width, activeViewport.height])
+
+  const meta = STATUS_META[status]
   const waitingDeadline =
     controller?.waitExpiresMs ?? loginRef?.wait_expires_ms ?? null
   const controlDeadline = controller?.expiresMs ?? loginRef?.control_expires_ms ?? null
@@ -527,6 +681,8 @@ function LiveBrowserStream({
             tabIndex={0}
             onClick={handleSurfaceClick}
             onKeyDown={handleSurfaceKeyDown}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
             onPaste={handleSurfacePaste}
             className={cn(
               'relative w-full cursor-crosshair rounded-md border bg-muted outline-none',
@@ -540,7 +696,7 @@ function LiveBrowserStream({
               className="w-full select-none rounded-md"
             />
             <p className="pointer-events-none absolute left-2 top-2 rounded bg-background/90 px-2 py-1 text-xs text-muted-foreground shadow-sm">
-              点击画面聚焦后输入，支持按键、文字与粘贴
+              点击画面聚焦后输入，支持按键、文字、粘贴与滚动
             </p>
           </div>
         )}

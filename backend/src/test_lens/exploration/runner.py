@@ -937,6 +937,8 @@ class HostedExplorationRunner:
                 ]
             if isinstance(element.get("checked"), bool):
                 entry["checked"] = element["checked"]
+            if isinstance(element.get("has_value"), bool):
+                entry["has_value"] = element["has_value"]
             elements.append(entry)
         state = {
             "goal": self.request.goal,
