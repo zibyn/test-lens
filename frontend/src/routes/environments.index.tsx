@@ -280,7 +280,7 @@ function EnvironmentsPage() {
                       {JSON.stringify(env.config)}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
-                      {formatMs(env.created_ms)}
+                      {env.created_ms <= 0 ? '内置' : formatMs(env.created_ms)}
                     </TableCell>
                   </TableRow>
                 ))}

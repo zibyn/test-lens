@@ -62,6 +62,8 @@ import {
   countHelp,
   decisionMeta,
   isActive,
+  reasonLabel,
+  reasonLabels,
   rowStateMeta,
   runStateMeta,
   selectionLabel,
@@ -161,6 +163,21 @@ function formatFacts(facts: Record<string, unknown> | undefined): string {
     return '—'
   }
   return entries.map(([key, value]) => `${key}=${formatValue(value)}`).join('；')
+}
+
+function ReasonValue({ code }: { code: string | null | undefined }) {
+  if (!code) {
+    return <>—</>
+  }
+  const label = reasonLabels[code]
+  if (!label) {
+    return <>{code}</>
+  }
+  return (
+    <span title={`${label}（${code}）`}>
+      {label}（<span className="font-mono">{code}</span>）
+    </span>
+  )
 }
 
 function trialDisplay(trial: Trial): { label: string | null; expected: string; actual: string } {
@@ -677,7 +694,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                         <TableHead>实际</TableHead>
                         <TableHead>重复</TableHead>
                         <TableHead>状态</TableHead>
-                        <TableHead>Epoch</TableHead>
+                        <TableHead>代次</TableHead>
                         <TableHead>判定</TableHead>
                         <TableHead>原因</TableHead>
                       </TableRow>
@@ -736,9 +753,9 @@ function RunDetailPage({ runId }: { runId: string }) {
                               </TableCell>
                               <TableCell
                                 className="max-w-xs truncate text-muted-foreground"
-                                title={trial.reason ?? undefined}
+                                title={trial.reason ? reasonLabel(trial.reason) : undefined}
                               >
-                                {trial.reason ?? '—'}
+                                <ReasonValue code={trial.reason} />
                               </TableCell>
                             </TableRow>
                             {isSelected && (
@@ -772,10 +789,10 @@ function RunDetailPage({ runId }: { runId: string }) {
                                           </span>
                                         </span>
                                         <span>重复 {trial.rep}</span>
-                                        <span>Epoch {trial.epoch}</span>
+                                        <span>执行代次 {trial.epoch}</span>
                                         {trial.reason && (
                                           <span className="text-muted-foreground">
-                                            原因：{trial.reason}
+                                            原因：<ReasonValue code={trial.reason} />
                                           </span>
                                         )}
                                       </div>
@@ -1465,7 +1482,9 @@ function ComparisonView({
                           <StatusBadge meta={verdictMeta} code={entry.status} />
                         </div>
                         {entry.reason ? (
-                          <span className="block text-muted-foreground">{entry.reason}</span>
+                          <span className="block text-muted-foreground">
+                            <ReasonValue code={entry.reason} />
+                          </span>
                         ) : null}
                       </TableCell>
                       <TableCell className="font-mono text-xs">
@@ -1600,7 +1619,12 @@ function ChangeDetail({
                   <TableCell className="text-xs whitespace-normal">
                     <div>
                       {entry.status === 'UNKNOWN' ? '缺证' : '证据'}
-                      {entry.reason ? ` · ${entry.reason}` : ''}
+                      {entry.reason ? (
+                        <>
+                          {' · '}
+                          <ReasonValue code={entry.reason} />
+                        </>
+                      ) : null}
                     </div>
                     <div className="text-muted-foreground">
                       {entry.source_id || entry.sources.join('、') || '无来源'}
@@ -1812,7 +1836,11 @@ function TraceDiagnostics({ artifacts }: { artifacts: TrialDetail['artifacts'] }
                   {query.complete ? '完整' : '未查完'}
                 </TableCell>
                 <TableCell className="font-mono text-xs">
-                  {query.gap_reason ?? step.error_code ?? '—'}
+                  {query.gap_reason || step.error_code ? (
+                    <ReasonValue code={query.gap_reason || step.error_code} />
+                  ) : (
+                    '—'
+                  )}
                 </TableCell>
                 <TableCell className="text-xs">
                   {diagnostics.found ? `命中 ${diagnostics.build ?? '—'}` : '未找到'}
@@ -1879,7 +1907,7 @@ function describeBrowserOperation(operation: BrowserOperation): string {
       const outcome =
         operation.ok === true
           ? '成功'
-          : `失败（${String(operation.code ?? operation.stop_reason ?? 'ERROR')}）`
+          : `失败（${reasonLabel(String(operation.code ?? operation.stop_reason ?? 'ERROR'))}）`
       const url = typeof operation.url === 'string' && operation.url ? ` → ${operation.url}` : ''
       const text =
         typeof operation.text === 'string' && operation.text ? ` 文本：${operation.text}` : ''
@@ -1920,7 +1948,7 @@ function describeBrowserOperation(operation: BrowserOperation): string {
       const outcome =
         operation.ok === true
           ? '成功'
-          : `失败（${String(operation.code ?? 'ERROR')}）`
+          : `失败（${reasonLabel(String(operation.code ?? 'ERROR'))}）`
       const dataset =
         typeof operation.dataset_id === 'string' && operation.dataset_id
           ? ` 数据集：${operation.dataset_id}`
@@ -1943,11 +1971,13 @@ function describeBrowserOperation(operation: BrowserOperation): string {
       return `${String(operation.control ?? '')} ${
         operation.ok === true
           ? '成功'
-          : `失败（${String(operation.code ?? operation.reason ?? 'ERROR')}）`
+          : `失败（${reasonLabel(String(operation.code ?? operation.reason ?? 'ERROR'))}）`
       }`
     case 'login_input':
       return `${JSON.stringify(operation.input ?? {})} ${
-        operation.ok === true ? '成功' : `失败（${String(operation.code ?? 'ERROR')}）`
+        operation.ok === true
+          ? '成功'
+          : `失败（${reasonLabel(String(operation.code ?? 'ERROR'))}）`
       }`
     case 'page_error':
       return String(operation.message ?? '')
@@ -2093,7 +2123,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                       </TableCell>
                       <TableCell>{check.block ? '是' : '否'}</TableCell>
                       <TableCell className="whitespace-normal text-xs text-muted-foreground">
-                        {check.reason ?? '—'}
+                        <ReasonValue code={check.reason} />
                       </TableCell>
                       <TableCell className="text-xs whitespace-normal">
                         {check.status === 'FAIL' ? (
@@ -2175,7 +2205,9 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                   <TableCell className="whitespace-normal break-all font-mono text-xs">
                     {entry.attachment_ref ?? '—'}
                   </TableCell>
-                  <TableCell className="whitespace-normal">{entry.missing_reason ?? '—'}</TableCell>
+                  <TableCell className="whitespace-normal">
+                    <ReasonValue code={entry.missing_reason} />
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -2190,7 +2222,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Epoch</TableHead>
+                <TableHead>代次</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead>Worker</TableHead>
                 <TableHead>开始时间</TableHead>
@@ -2202,7 +2234,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
             <TableBody>
               {attempts.map((attempt) => (
                 <TableRow key={`${attempt.epoch}:${attempt.worker_id}`}>
-                  <TableCell className="tabular-nums">{attempt.epoch}</TableCell>
+                  <TableCell className="tabular-nums">执行代次 {attempt.epoch}</TableCell>
                   <TableCell>
                     <StatusBadge meta={attemptStateMeta} code={attempt.state} />
                   </TableCell>
@@ -2217,7 +2249,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                     {formatMs(attempt.ended_ms)}
                   </TableCell>
                   <TableCell className="font-mono text-xs">
-                    {attempt.error_code ?? '—'}
+                    <ReasonValue code={attempt.error_code} />
                   </TableCell>
                 </TableRow>
               ))}
@@ -2235,7 +2267,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
               <TableRow>
                 <TableHead>ID</TableHead>
                 <TableHead>步骤</TableHead>
-                <TableHead>Epoch</TableHead>
+                <TableHead>代次</TableHead>
                 <TableHead>媒体类型</TableHead>
                 <TableHead>大小</TableHead>
                 <TableHead>SHA-256</TableHead>
@@ -2247,7 +2279,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                 <TableRow key={artifact.id}>
                   <TableCell className="font-mono text-xs">{artifact.id}</TableCell>
                   <TableCell className="font-mono text-xs">{artifact.step_id}</TableCell>
-                  <TableCell className="tabular-nums">{artifact.epoch}</TableCell>
+                  <TableCell className="tabular-nums">执行代次 {artifact.epoch}</TableCell>
                   <TableCell className="font-mono text-xs">{artifact.media_type}</TableCell>
                   <TableCell className="tabular-nums">{artifact.bytes} B</TableCell>
                   <TableCell className="whitespace-normal break-all font-mono text-[11px]">

@@ -332,7 +332,7 @@ async def test_live_browser_three_rows(
     test_report = await client.get(f"/api/v1/runs/{run_id}/reports/test")
     analysis_report = await client.get(f"/api/v1/runs/{run_id}/reports/analysis")
     assert test_report.status_code == 200 and analysis_report.status_code == 200
-    assert "运行状态：`FINISHED`" in test_report.text
+    assert "运行状态：已结束（`FINISHED`）" in test_report.text
     gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
     assert gate["decision"] == "CLEAR"
 

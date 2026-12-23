@@ -231,7 +231,7 @@ async def test_cancel_running_and_ready_trials_e10(client: AsyncClient) -> None:
     assert detail["settled"] == 3
     assert detail["ended_ms"] is not None
     report = await client.get(f"/api/v1/runs/{run_id}/reports/test")
-    assert "运行状态：`CANCELLED`" in report.text
+    assert "运行状态：已取消（`CANCELLED`）" in report.text
 
     summary = (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
     assert summary["totals"]["planned"] == 3

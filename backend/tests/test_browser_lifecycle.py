@@ -650,7 +650,7 @@ async def test_cancel_vs_complete(
     assert unchanged["trial"]["state"] == "CANCELLED"
     assert unchanged["trial"]["verdict"] == "UNKNOWN"
     report = await client.get(f"/api/v1/runs/{running_id}/reports/test")
-    assert report.status_code == 200 and "运行状态：`CANCELLED`" in report.text
+    assert report.status_code == 200 and "运行状态：已取消（`CANCELLED`）" in report.text
 
 
 async def test_reset_before_target_and_cleanup_after_trial(

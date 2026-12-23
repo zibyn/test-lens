@@ -151,11 +151,13 @@ async def test_frozen_build_metadata_retest_and_comparison(client: AsyncClient) 
     analysis_report = await client.get(f"/api/v1/runs/{run_b['id']}/reports/analysis")
     assert test_report.status_code == 200
     assert test_report.headers["content-type"].startswith("text/markdown")
-    assert "运行状态：`FINISHED`" in test_report.text
+    assert "运行状态：已结束（`FINISHED`）" in test_report.text
+    assert "失败（`FAIL`）" in test_report.text
+    assert "断言失败（`ASSERTION_FAILED`）" in test_report.text
     assert "test-lens" in test_report.text and "v2" in test_report.text
     assert commit["id"] in test_report.text
     assert analysis_report.status_code == 200
-    assert "BLOCKED" in analysis_report.text
+    assert "阻断（`BLOCKED`）" in analysis_report.text
     assert "metadata" in analysis_report.text
     assert "commit" in analysis_report.text
 
@@ -979,7 +981,7 @@ async def test_external_task_evidence(client: AsyncClient) -> None:
     assert gate["decision"] == "BLOCKED"
     report = await client.get(f"/api/v1/runs/{run['id']}/reports/test")
     assert report.status_code == 200
-    assert "运行状态：`FINISHED`" in report.text
+    assert "运行状态：已结束（`FINISHED`）" in report.text
     assert "history" in report.text
     analysis = await client.get(f"/api/v1/runs/{run['id']}/reports/analysis")
     assert analysis.status_code == 200
@@ -1152,6 +1154,7 @@ async def test_mixed_failure_and_unknown_gates(
     assert gate["decision"] == expected
     analysis = await client.get(f"/api/v1/runs/{mixed}/reports/analysis")
     assert "存在未验证项：`history`/`ok`#`1`" in analysis.text
+    assert "缺少事实（`MISSING_FACT`）" in analysis.text
 
     for candidate, baseline, decision in ((clean, mixed, "INCOMPLETE"), (mixed, clean, expected)):
         compared = await client.post(

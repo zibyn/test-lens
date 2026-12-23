@@ -9,6 +9,59 @@ from typing import Any
 _PARTIAL_NOTICE = "本次为局部范围，结论仅适用于所选行，不能代替全量回归。"
 _BACKTICKS = re.compile(r"`+")
 
+_RUN_STATE_LABELS = {
+    "QUEUED": "排队中",
+    "RUNNING": "运行中",
+    "CANCELLING": "取消中",
+    "FINISHED": "已结束",
+    "CANCELLED": "已取消",
+}
+_TRIAL_STATE_LABELS = {
+    "READY": "待执行",
+    "RUNNING": "执行中",
+    "DONE": "已完成",
+    "CANCELLED": "已取消",
+}
+_VERDICT_LABELS = {"PASS": "通过", "FAIL": "失败", "UNKNOWN": "未知"}
+_DECISION_LABELS = {
+    "BLOCKED": "阻断",
+    "INCOMPLETE": "不完整",
+    "REGRESSION": "回归",
+    "FAILED": "失败",
+    "CLEAR": "通过",
+}
+_CHECK_STATUS_LABELS = {
+    "PASS": "通过",
+    "FAIL": "失败",
+    "UNKNOWN": "未知",
+    "SCORED": "已评分",
+    "UNSCORED": "未评分",
+}
+_STABILITY_LABELS = {"STABLE": "稳定", "UNSTABLE": "不稳定", "INCOMPLETE": "不完整"}
+_REASON_LABELS = {
+    "ASSERTION_FAILED": "断言失败",
+    "MISSING_FACT": "缺少事实",
+    "TARGET_NOT_FOUND": "未找到目标",
+    "TARGET_AMBIGUOUS": "目标不唯一",
+    "WAIT_TIMEOUT": "等待超时",
+    "ACTION_FAILED": "动作失败",
+    "TARGET_UNREACHABLE": "目标不可达",
+    "INVALID_TYPE": "类型不符",
+    "MISSING_RECORD": "缺少记录",
+    "NO_SCORE": "无评分",
+    "UNKNOWN": "未知原因",
+    "AUTHORIZATION_DENIED": "越权被拒",
+    "CANCELLED": "已取消",
+    "EFFECT_UNKNOWN": "效果未知",
+    "ENVIRONMENT_PREPARE_FAILED": "环境准备失败",
+    "EXECUTOR_LOST": "执行器失联",
+    "LEASE_LOST": "租约丢失",
+    "LOGIN_REQUIRED": "需要登录",
+    "START_FAILED": "启动失败",
+    "DURATION_EXCEEDED": "超过时长限制",
+    "SENSITIVE_PAGE": "敏感页面",
+}
+
 
 def _plain(value: Any) -> str:
     if isinstance(value, str):
@@ -29,6 +82,20 @@ def code(value: Any, *, table: bool = False) -> str:
     fence = "`" * (longest + 1)
     pad = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _labeled(labels: dict[str, str], value: Any) -> str:
+    text = str(value)
+    label = labels.get(text)
+    if label is None:
+        return code(value)
+    return f"{label}（{code(text)}）"
+
+
+def _reason_label(reason: Any) -> str:
+    if isinstance(reason, str) and reason in _REASON_LABELS:
+        return f"{_REASON_LABELS[reason]}（{code(reason)}）"
+    return code(reason)
 
 
 def _percent(numerator: int, denominator: int) -> str:
@@ -95,7 +162,7 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         f"- 重复数：{code(run['plan']['repeats'])}",
         "- 父运行 ID："
         f"{code(selection['parent_run_id']) if selection.get('parent_run_id') else '无'}",
-        f"- 运行状态：{code(run['state'])}",
+        f"- 运行状态：{_labeled(_RUN_STATE_LABELS, run['state'])}",
         "",
         "## 统计快照",
         "",
@@ -119,13 +186,17 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
 
     for trial in details["trials"]:
         result = trial.get("result")
-        verdict = trial.get("verdict") or "未判定"
+        verdict = trial.get("verdict")
+        verdict_text = _labeled(_VERDICT_LABELS, verdict) if verdict else "未判定"
         lines.append(
             f"### 试验 {code(trial['id'])} · {code(trial['case_id'])} / "
-            f"{code(trial['row_id'])} / 第 {code(trial['rep'])} 次 · {code(verdict)}"
+            f"{code(trial['row_id'])} / 第 {code(trial['rep'])} 次 · {verdict_text}"
         )
         lines.append("")
-        lines.append(f"- 状态：{code(trial['state'])}；原因：{code(trial.get('reason'))}")
+        lines.append(
+            f"- 状态：{_labeled(_TRIAL_STATE_LABELS, trial['state'])}；"
+            f"原因：{_reason_label(trial.get('reason'))}"
+        )
         row = trial.get("row", {})
         values = row.get("values", {})
         if values:
@@ -153,18 +224,19 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
             if status in ("SCORED", "UNSCORED"):
                 continue
             block_text = "；阻断" if check.get("block") else ""
-            reason_text = f"；原因 {code(check['reason'])}" if check.get("reason") else ""
+            reason_text = f"；原因 {_reason_label(check['reason'])}" if check.get("reason") else ""
             lines.append(
-                f"  - 检查 {code(check['id'])}：{code(status)}；"
+                f"  - 检查 {code(check['id'])}：{_labeled(_CHECK_STATUS_LABELS, status)}；"
                 f"实际 {code(check.get('actual'))}；预期 {code(check.get('expected'))}"
                 f"{block_text}{reason_text}"
             )
         for check in checks:
             if check["status"] in ("SCORED", "UNSCORED"):
+                status_text = _labeled(_CHECK_STATUS_LABELS, check["status"])
                 lines.append(
-                    f"  - 评分 {code(check['id'])}：{code(check['status'])}；"
+                    f"  - 评分 {code(check['id'])}：{status_text}；"
                     f"值 {code(check.get('actual'))}"
-                    + (f"；原因 {code(check['reason'])}" if check.get("reason") else "")
+                    + (f"；原因 {_reason_label(check['reason'])}" if check.get("reason") else "")
                 )
         lines.append(
             "- 失败检查：" + ("、".join(code(c["id"]) for c in failed) if failed else "无")
@@ -172,7 +244,7 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         lines.append(
             "- 缺证检查："
             + (
-                "、".join(f"{code(c['id'])}（{code(c.get('reason'))}）" for c in missing)
+                "、".join(f"{code(c['id'])}（{_reason_label(c.get('reason'))}）" for c in missing)
                 if missing
                 else "无"
             )
@@ -199,7 +271,7 @@ def render_analysis(
     for trial in trials:
         result = trial.get("result") or {}
         missing = [
-            f"{code(c['id'])}（{code(c.get('reason'))}）"
+            f"{code(c['id'])}（{_reason_label(c.get('reason'))}）"
             for c in result.get("checks", [])
             if c["status"] == "UNKNOWN"
         ]
@@ -218,7 +290,7 @@ def render_analysis(
     if baseline is not None:
         lines.append(f"- 基准运行 ID：{code(baseline.get('id'))}")
         lines.append(
-            f"- 对比范围：基准状态 {code(baseline.get('state'))}，"
+            f"- 对比范围：基准状态 {_labeled(_RUN_STATE_LABELS, baseline.get('state'))}，"
             f"基准选择范围 {code(_selection_label(baseline.get('selection', {})))}，"
             f"基准计划数 {code(baseline.get('planned'))}"
         )
@@ -252,7 +324,7 @@ def render_analysis(
         [
             "## 结论",
             "",
-            f"- 本次封存结论：{code(decision)}",
+            f"- 本次封存结论：{_labeled(_DECISION_LABELS, decision)}",
             "- 基线对比结论：未包含在本次封存报告中；版本对比需显式指定基线后单独读取。",
         ]
     )
@@ -284,7 +356,8 @@ def render_analysis(
             for change in regression_changes:
                 lines.append(
                     f"  - {code(change['case_id'])} / {code(change['row_id'])}："
-                    f"{code(change['before'])} → {code(change['after'])}"
+                    f"{_labeled(_STABILITY_LABELS, change['before'])} → "
+                    f"{_labeled(_STABILITY_LABELS, change['after'])}"
                 )
         else:
             lines.append("  - 无")
@@ -293,7 +366,8 @@ def render_analysis(
             for change in improved_changes:
                 lines.append(
                     f"  - {code(change['case_id'])} / {code(change['row_id'])}："
-                    f"{code(change['before'])} → {code(change['after'])}"
+                    f"{_labeled(_STABILITY_LABELS, change['before'])} → "
+                    f"{_labeled(_STABILITY_LABELS, change['after'])}"
                 )
         else:
             lines.append("  - 无")
@@ -305,7 +379,8 @@ def render_analysis(
             for change in other:
                 lines.append(
                     f"  - {code(change['case_id'])} / {code(change['row_id'])}："
-                    f"{code(change['before'])} → {code(change['after'])}"
+                    f"{_labeled(_STABILITY_LABELS, change['before'])} → "
+                    f"{_labeled(_STABILITY_LABELS, change['after'])}"
                 )
     lines.append("")
 
@@ -334,7 +409,8 @@ def render_analysis(
             lines.append(
                 f"- 试验 {code(trial['id'])}：{code(trial['case_id'])} / "
                 f"{code(trial['row_id'])}#{code(trial['rep'])}，"
-                f"原因 {code(trial.get('reason'))}；缺证检查：{('、'.join(missing)) or '无明细'}"
+                f"原因 {_reason_label(trial.get('reason'))}；"
+                f"缺证检查：{('、'.join(missing)) or '无明细'}"
             )
         affected_rows = sorted({(t["case_id"], t["row_id"]) for t, _ in missing_entries})
         lines.append(

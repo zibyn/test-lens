@@ -103,6 +103,35 @@ export function sourceLabel(source: RunSource): string {
   return sourceKindLabels.live
 }
 
+export const reasonLabels: Record<string, string> = {
+  ASSERTION_FAILED: '断言失败',
+  MISSING_FACT: '缺少事实',
+  TARGET_NOT_FOUND: '未找到目标',
+  TARGET_AMBIGUOUS: '目标不唯一',
+  WAIT_TIMEOUT: '等待超时',
+  ACTION_FAILED: '动作失败',
+  TARGET_UNREACHABLE: '目标不可达',
+  INVALID_TYPE: '类型不符',
+  MISSING_RECORD: '缺少记录',
+  NO_SCORE: '无评分',
+  UNKNOWN: '未知原因',
+  AUTHORIZATION_DENIED: '越权被拒',
+  CANCELLED: '已取消',
+  EFFECT_UNKNOWN: '效果未知',
+  ENVIRONMENT_PREPARE_FAILED: '环境准备失败',
+  EXECUTOR_LOST: '执行器失联',
+  LEASE_LOST: '租约丢失',
+  LOGIN_REQUIRED: '需要登录',
+  START_FAILED: '启动失败',
+  DURATION_EXCEEDED: '超过时长限制',
+  SENSITIVE_PAGE: '敏感页面',
+}
+
+export function reasonLabel(code: string): string {
+  const label = reasonLabels[code]
+  return label ? `${label}（${code}）` : code
+}
+
 export const countHelp = {
   planned: '本次运行的试验总数，等于参与行数乘以重复次数',
   passed: '判定为通过的试验数',
