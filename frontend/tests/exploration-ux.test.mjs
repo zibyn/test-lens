@@ -71,6 +71,49 @@ async function seedExecution(databaseUrl, payload) {
   })
 }
 
+const SEED_EXPLORATION_ARTIFACT_SCRIPT = `import asyncio, base64, hashlib, json, os
+from test_lens.exploration.models import ExplorationArtifactModel
+from test_lens.identity.models import UserModel  # noqa: F401
+from test_lens.shared import storage
+from test_lens.shared.db import async_session_factory, engine
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+payload = json.loads(os.environ["SEED_PAYLOAD"])
+
+async def main():
+    async with async_session_factory() as session:
+        async with session.begin():
+            for item in payload["artifacts"]:
+                object_key = f"exploration-artifacts/{payload['request_id']}/1/{item['id']}"
+                await storage.put_bytes(object_key, PNG, "image/png")
+                session.add(
+                    ExplorationArtifactModel(
+                        id=item["id"],
+                        request_id=payload["request_id"],
+                        owner_user_id=None,
+                        epoch=1,
+                        step_id=item["step_id"],
+                        media_type="image/png",
+                        object_key=object_key,
+                        sha256=hashlib.sha256(PNG).hexdigest(),
+                        bytes=len(PNG),
+                        created_ms=item["created_ms"],
+                    )
+                )
+    await engine.dispose()
+
+asyncio.run(main())
+`
+
+async function seedExplorationArtifacts(databaseUrl, payload) {
+  await execFileAsync(PYTHON, ['-c', SEED_EXPLORATION_ARTIFACT_SCRIPT], {
+    cwd: BACKEND_DIR,
+    env: { ...process.env, DATABASE_URL: databaseUrl, SEED_PAYLOAD: JSON.stringify(payload) },
+  })
+}
+
 const SEED_QUESTION_SCRIPT = `import asyncio, json, os
 from test_lens.exploration.models import (
     ExplorationExecutionModel,
@@ -1012,6 +1055,8 @@ test('探索复核与草稿', async (t) => {
     await page.getByText('待复核', { exact: true }).first().waitFor()
     await page.getByText('Redis 状态正常', { exact: true }).waitFor()
     await page.getByText('附件缺失', { exact: true }).first().waitFor()
+    await page.locator('[data-read-value="正常"]').waitFor()
+    await page.getByText('读取值', { exact: true }).first().waitFor()
     await page.getByText('转用例存在复现缺口', { exact: true }).first().waitFor()
     await page.getByText('使用页面控制', { exact: true }).first().waitFor()
     await page.getByText('执行状态', { exact: true }).waitFor()
@@ -1022,6 +1067,208 @@ test('探索复核与草稿', async (t) => {
     await button('确认并生成草稿').click()
     await page.locator('#task-draft').getByText('人工介入造成复现缺口').waitFor()
     await page.locator('#task-draft').getByText('补充人工操作对应的步骤').waitFor()
+  })
+
+  await t.test('未核实零项但有缺口时仍显示警示计数，工作台与复核页一致', async () => {
+    const now = Date.now()
+    const gapOnly = await loadHistorySamples({
+      databaseUrl: platform.databaseUrl,
+      request_id: 'req_gap_only_ux_1',
+      create_request: true,
+      url: root,
+      goal: '核对未核实零项但有缺口',
+      stop_reason: 'GOAL_NOT_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: now,
+          facts: { action: 'click', ok: true },
+          attachment_ref: null,
+          missing_reason: '未找到可见的可采集区域，未保存截图',
+        },
+        {
+          source: 'agent',
+          step: 2,
+          object: '/selftest',
+          observed_at_ms: now + 1,
+          facts: { action: 'finish', goal_reached: false, goal_basis: '未能确认状态' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    for (const target of [
+      `explorations/${gapOnly.exploration_id}`,
+      `explorations/tasks/${gapOnly.request_id}`,
+    ]) {
+      await page.goto(root + target)
+      await page.getByText('探索报告', { exact: true }).waitFor()
+      const unverifiedBadge = page.locator('[data-summary="unverified"]')
+      await unverifiedBadge.waitFor()
+      assert.equal((await unverifiedBadge.innerText()).trim(), '未核实 0 项')
+      assert.equal(await unverifiedBadge.getAttribute('data-variant'), 'secondary')
+      const gapBadge = page.locator('[data-summary="evidence-gaps"]')
+      assert.equal((await gapBadge.innerText()).trim(), '证据缺口 1 项')
+      assert.equal(await gapBadge.getAttribute('data-variant'), 'warning')
+      assert.equal(await page.locator('[data-summary="clean"]').count(), 0)
+      await page
+        .getByText('步骤 1：未找到可见的可采集区域，未保存截图', { exact: true })
+        .first()
+        .waitFor()
+    }
+  })
+
+  await t.test('报告提供有效截图链接并区分过期、不可用与从未提供附件', async () => {
+    const now = Date.now()
+    const linked = await loadHistorySamples({
+      databaseUrl: platform.databaseUrl,
+      request_id: 'req_evidence_link_ux_1',
+      create_request: true,
+      url: root,
+      goal: '核对可访问截图链接',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: now,
+          facts: { action: 'click', ok: true },
+          attachment_ref: 'art_seed_link_001',
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 2,
+          object: '/selftest',
+          observed_at_ms: now + 1,
+          facts: { action: 'finding', text: '展开后状态可见', step_refs: [1] },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 3,
+          object: '/selftest',
+          observed_at_ms: now + 2,
+          facts: {
+            action: 'finish',
+            goal_reached: true,
+            conclusion: '状态正常',
+            goal_basis: '截图可见',
+          },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    await seedExplorationArtifacts(platform.databaseUrl, {
+      request_id: linked.request_id,
+      artifacts: [{ id: 'art_seed_link_001', step_id: 'step-1', created_ms: now }],
+    })
+    await page.goto(root + 'explorations/' + linked.exploration_id)
+    await page.getByText('展开后状态可见', { exact: true }).waitFor()
+    await page.getByText('可核对结果', { exact: true }).first().waitFor()
+    const link = page.locator('a[href="/api/v1/artifacts/art_seed_link_001"]').first()
+    await link.waitFor()
+    assert.equal(await link.getAttribute('target'), '_blank')
+    await page.locator('img[alt="步骤 step-1 的脱敏截图"]').first().waitFor()
+
+    const unavailable = await loadHistorySamples({
+      databaseUrl: platform.databaseUrl,
+      request_id: 'req_evidence_status_ux_1',
+      create_request: true,
+      url: root,
+      goal: '核对过期不可用与未提供附件',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: now,
+          facts: { action: 'click', ok: true },
+          attachment_ref: 'art_seed_expired_001',
+          missing_reason: null,
+        },
+        {
+          source: 'ui',
+          step: 2,
+          object: '/selftest',
+          observed_at_ms: now + 1,
+          facts: { action: 'click', ok: true },
+          attachment_ref: 'art_missing_001',
+          missing_reason: null,
+        },
+        {
+          source: 'ui',
+          step: 3,
+          object: '/selftest',
+          observed_at_ms: now + 2,
+          facts: { action: 'click', ok: true },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 4,
+          object: '/selftest',
+          observed_at_ms: now + 3,
+          facts: { action: 'finding', text: '仅有操作的发现', step_refs: [1, 2, 3] },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 5,
+          object: '/selftest',
+          observed_at_ms: now + 4,
+          facts: {
+            action: 'finish',
+            goal_reached: true,
+            conclusion: '状态正常',
+            goal_basis: '仅操作记录',
+          },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    await seedExplorationArtifacts(platform.databaseUrl, {
+      request_id: unavailable.request_id,
+      artifacts: [
+        {
+          id: 'art_seed_expired_001',
+          step_id: 'step-1',
+          created_ms: now - 31 * 24 * 60 * 60 * 1000,
+        },
+      ],
+    })
+    await page.goto(root + 'explorations/' + unavailable.exploration_id)
+    await page.getByText('仅有操作的发现', { exact: true }).waitFor()
+    await page.getByText('仅有操作记录', { exact: true }).first().waitFor()
+    const gapBadge = page.locator('[data-summary="evidence-gaps"]')
+    await gapBadge.waitFor()
+    assert.equal((await gapBadge.innerText()).trim(), '证据缺口 2 项')
+    assert.equal(await gapBadge.getAttribute('data-variant'), 'warning')
+    const statuses = [
+      ['EXPIRED', '附件已过期', '附件已过期，不能作为可用截图核对。'],
+      ['UNAVAILABLE', '附件不可用', '附件不可用，无法在线查看截图。'],
+      ['NONE', '从未提供截图', '该步骤从未提供截图附件。'],
+    ]
+    for (const [status, label, note] of statuses) {
+      const refCard = page.locator(`[data-attachment-status="${status}"]`)
+      await refCard.waitFor()
+      assert.equal(await refCard.getAttribute('data-result-material'), 'false')
+      await refCard.getByText(label, { exact: true }).waitFor()
+      await refCard.getByText(note, { exact: true }).waitFor()
+      assert.equal(await refCard.locator('a[href^="/api/v1/artifacts/"]').count(), 0)
+    }
   })
 
   await t.test('工作台无封存结果时只显示已有进度摘要，不虚构成功记录', async () => {

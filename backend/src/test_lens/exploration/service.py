@@ -266,18 +266,35 @@ def _confirmation_block_reason(
     return _CONFIRMATION_BLOCK_REASON
 
 
+def _step_read_value(step: dict[str, Any]) -> str | None:
+    facts = step.get("facts")
+    if not isinstance(facts, dict):
+        return None
+    if facts.get("ok") is False or facts.get("action") != "read":
+        return None
+    text = facts.get("text")
+    if not isinstance(text, str):
+        return None
+    trimmed = text.strip()[:_REPORT_TEXT_LIMIT]
+    return trimmed or None
+
+
 def _report_step_ref(
     step: dict[str, Any],
     artifact_by_id: dict[str, ExplorationArtifactModel],
     now: int,
 ) -> dict[str, Any]:
+    status = _report_attachment_status(step, artifact_by_id, now)
+    read_value = _step_read_value(step)
     return {
         "step": step["step"],
         "object": str(step.get("object") or "/")[:256],
         "source": str(step.get("source") or ""),
         "attachment_ref": step.get("attachment_ref"),
-        "attachment_status": _report_attachment_status(step, artifact_by_id, now),
+        "attachment_status": status,
         "missing_reason": step.get("missing_reason"),
+        "read_value": read_value,
+        "result_material": status == "AVAILABLE" or read_value is not None,
     }
 
 
@@ -401,23 +418,32 @@ def _build_report(
                     valid_refs.append(ref)
             if not text or not valid_refs:
                 continue
+            evidence_refs = [
+                _report_step_ref(by_step[ref], artifact_by_id, now) for ref in valid_refs
+            ]
             findings.append(
                 {
                     "text": text,
                     "steps": valid_refs,
-                    "evidence": [
-                        _report_step_ref(by_step[ref], artifact_by_id, now) for ref in valid_refs
-                    ],
+                    "evidence": evidence_refs,
+                    "action_only": not any(ref["result_material"] for ref in evidence_refs),
                 }
             )
         rejected = sum(rejected_counts.values())
         if goal_reached:
-            if findings:
+            if findings and any(not item["action_only"] for item in findings):
                 status = "VERIFIED"
                 reason = None
+                for finding in findings:
+                    if finding["action_only"]:
+                        add_unverified(
+                            f"发现「{finding['text']}」仅有操作记录，缺少读值或可用截图，待核实"
+                        )
             else:
                 status = "UNVERIFIED"
-                if rejected:
+                if findings:
+                    reason = "模型声明目标达成，但发现仅有操作记录，缺少读值或可用截图，结果待核实"
+                elif rejected:
                     reason = (
                         "模型声明目标达成，但引用的步骤越界、指向自身或不属于本次页面事实，"
                         "已过滤且缺少有效证据，待核实"
@@ -511,8 +537,31 @@ def _build_report(
         seen_gaps.add(key)
         evidence_gaps.append({"step": step_no, "reason": text})
 
+    attachment_status_reasons = {
+        "MISSING": "附件缺失或未保存",
+        "EXPIRED": "附件已超过保留期限",
+        "UNAVAILABLE": "附件引用不可在线读取",
+    }
+    attachment_reasons: set[str] = set()
+    for step in steps:
+        step_reason = step.get("missing_reason")
+        if isinstance(step_reason, str) and step_reason.strip():
+            attachment_reasons.add(step_reason.strip()[:_REPORT_TEXT_LIMIT])
+    for finding in findings:
+        for evidence in finding["evidence"]:
+            status = evidence["attachment_status"]
+            if status == "MISSING":
+                detail = evidence.get("missing_reason")
+                text = (
+                    detail.strip()[:_REPORT_TEXT_LIMIT]
+                    if isinstance(detail, str) and detail.strip()
+                    else attachment_status_reasons[status]
+                )
+                attachment_reasons.add(text)
+            elif status in ("EXPIRED", "UNAVAILABLE"):
+                attachment_reasons.add(attachment_status_reasons[status])
     for note in row.missing_evidence:
-        if isinstance(note, str):
+        if isinstance(note, str) and note.strip()[:_REPORT_TEXT_LIMIT] not in attachment_reasons:
             add_gap(None, note)
     for step in steps:
         reason = step.get("missing_reason")
@@ -525,15 +574,17 @@ def _build_report(
     for finding in findings:
         for evidence in finding["evidence"]:
             status = evidence["attachment_status"]
-            if status in ("MISSING", "EXPIRED", "UNAVAILABLE"):
-                labels = {
-                    "MISSING": "附件缺失或未保存",
-                    "EXPIRED": "附件已超过保留期限",
-                    "UNAVAILABLE": "附件引用不可在线读取",
-                }
-                detail = evidence.get("missing_reason")
-                suffix = f"：{detail}" if detail else ""
-                add_gap(evidence["step"], f"步骤 {evidence['step']} {labels[status]}{suffix}")
+            if status in attachment_status_reasons:
+                if status == "MISSING":
+                    detail = evidence.get("missing_reason")
+                    reason = (
+                        detail
+                        if isinstance(detail, str) and detail.strip()
+                        else attachment_status_reasons[status]
+                    )
+                else:
+                    reason = attachment_status_reasons[status]
+                add_gap(evidence["step"], reason)
 
     cleanup_steps = [
         step

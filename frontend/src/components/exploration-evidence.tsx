@@ -18,8 +18,10 @@ import {
   conclusionStatusMeta,
   evidenceAction,
   evidenceNote,
+  evidenceRefHasResultMaterial,
   evidenceTarget,
   executionStateMeta,
+  findingIsActionOnly,
   reportReviewStatusMeta,
   stopDetailText,
   stopReasonMeta,
@@ -74,7 +76,7 @@ function AttachmentCell({
       </div>
     )
   }
-  return <span className="text-xs text-muted-foreground">无附件</span>
+  return <span className="text-xs text-muted-foreground">未提供截图</span>
 }
 
 function FactsCell({ facts }: { facts: Record<string, unknown> }) {
@@ -308,55 +310,104 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
             <EmptyState title="没有带有效步骤引用的发现" compact />
           ) : (
             <ul className="flex flex-col gap-4">
-              {findings.map((finding, index) => (
-                <li key={`${index}-${finding.text}`} className="rounded-lg border p-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{finding.text}</span>
-                    {finding.steps.map((stepNo) => (
-                      <Badge key={stepNo} variant="outline">
-                        步骤 {stepNo}
-                      </Badge>
-                    ))}
-                  </div>
-                  <div className="mt-3 flex flex-col gap-3">
-                    {finding.evidence.map((ref) => {
-                      const step = exploration.steps.find(
-                        (item) => item.step === ref.step && item.source === ref.source,
-                      )
-                      return (
-                        <div
-                          key={`${ref.source}:${ref.step}`}
-                          id={`evidence-step-${ref.step}`}
-                          className="flex flex-col gap-2 rounded-md bg-muted/40 p-2 text-xs"
-                        >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant="secondary">步骤 {ref.step}</Badge>
-                            <span className="break-all font-mono text-muted-foreground">
-                              {ref.object}
-                            </span>
-                            <Badge variant={ATTACHMENT_VARIANT[ref.attachment_status]}>
-                              {attachmentStatusLabel[ref.attachment_status]}
-                            </Badge>
-                            {ref.attachment_ref && (
-                              <span className="font-mono text-muted-foreground">
-                                {ref.attachment_ref}
+              {findings.map((finding, index) => {
+                const actionOnly = findingIsActionOnly(finding)
+                const hasMaterial = finding.evidence.some(evidenceRefHasResultMaterial)
+                const hasMixed = hasMaterial && finding.evidence.some(
+                  (ref) => !evidenceRefHasResultMaterial(ref),
+                )
+                return (
+                  <li
+                    key={`${index}-${finding.text}`}
+                    className="rounded-lg border p-3"
+                    data-action-only={actionOnly ? 'true' : 'false'}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{finding.text}</span>
+                      {finding.steps.map((stepNo) => (
+                        <Badge key={stepNo} variant="outline">
+                          步骤 {stepNo}
+                        </Badge>
+                      ))}
+                      {actionOnly ? (
+                        <Badge variant="warning">仅有操作记录</Badge>
+                      ) : hasMixed ? (
+                        <Badge variant="warning">部分仅有操作记录</Badge>
+                      ) : (
+                        <Badge variant="success">可核对结果</Badge>
+                      )}
+                    </div>
+                    <div className="mt-3 flex flex-col gap-3">
+                      {finding.evidence.map((ref) => {
+                        const step = exploration.steps.find(
+                          (item) => item.step === ref.step && item.source === ref.source,
+                        )
+                        const hasMaterialRef = evidenceRefHasResultMaterial(ref)
+                        return (
+                          <div
+                            key={`${ref.source}:${ref.step}`}
+                            id={`evidence-step-${ref.step}`}
+                            className="flex flex-col gap-2 rounded-md bg-muted/40 p-2 text-xs"
+                            data-result-material={hasMaterialRef ? 'true' : 'false'}
+                            data-attachment-status={ref.attachment_status}
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant="secondary">步骤 {ref.step}</Badge>
+                              <span className="break-all font-mono text-muted-foreground">
+                                {ref.object}
+                              </span>
+                              <Badge variant={ATTACHMENT_VARIANT[ref.attachment_status]}>
+                                {attachmentStatusLabel[ref.attachment_status]}
+                              </Badge>
+                              <Badge variant={hasMaterialRef ? 'success' : 'warning'}>
+                                {hasMaterialRef ? '可核对结果' : '仅有操作记录'}
+                              </Badge>
+                              {ref.attachment_ref && (
+                                <span className="font-mono text-muted-foreground">
+                                  {ref.attachment_ref}
+                                </span>
+                              )}
+                            </div>
+                            {ref.read_value && (
+                              <div
+                                className="flex flex-wrap items-baseline gap-2 rounded bg-background/70 px-2 py-1"
+                                data-read-value={ref.read_value}
+                              >
+                                <span className="text-muted-foreground">读取值</span>
+                                <span className="whitespace-pre-wrap break-words font-mono text-foreground">
+                                  {ref.read_value}
+                                </span>
+                              </div>
+                            )}
+                            {ref.missing_reason && (
+                              <span className="text-muted-foreground">{ref.missing_reason}</span>
+                            )}
+                            {ref.attachment_status === 'AVAILABLE' ? (
+                              step ? (
+                                <EvidenceMedia evidence={step} artifacts={artifacts} />
+                              ) : (
+                                <span className="text-muted-foreground">原步骤记录不可用</span>
+                              )
+                            ) : (
+                              <span className="text-muted-foreground">
+                                {ref.attachment_status === 'EXPIRED'
+                                  ? '附件已过期，不能作为可用截图核对。'
+                                  : ref.attachment_status === 'UNAVAILABLE'
+                                    ? '附件不可用，无法在线查看截图。'
+                                    : ref.attachment_status === 'NONE'
+                                      ? '该步骤从未提供截图附件。'
+                                      : ref.missing_reason
+                                        ? '截图缺失或未保存，不能作为可用截图核对。'
+                                        : '截图缺失，不能作为可用截图核对。'}
                               </span>
                             )}
                           </div>
-                          {ref.missing_reason && (
-                            <span className="text-muted-foreground">{ref.missing_reason}</span>
-                          )}
-                          {step ? (
-                            <EvidenceMedia evidence={step} artifacts={artifacts} />
-                          ) : (
-                            <span className="text-muted-foreground">原步骤记录不可用</span>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                </li>
-              ))}
+                        )
+                      })}
+                    </div>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </CardContent>
@@ -364,14 +415,28 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+          <CardTitle className="flex flex-wrap items-center gap-2">
             未核实与证据缺口
-            <Badge variant={unverified.length > 0 ? 'warning' : 'success'}>
-              {unverified.length > 0 ? `共 ${unverified.length} 项` : '无标记'}
+            <Badge
+              variant={unverified.length > 0 ? 'warning' : 'secondary'}
+              data-summary="unverified"
+            >
+              未核实 {unverified.length} 项
             </Badge>
+            <Badge
+              variant={evidenceGaps.length > 0 ? 'warning' : 'secondary'}
+              data-summary="evidence-gaps"
+            >
+              证据缺口 {evidenceGaps.length} 项
+            </Badge>
+            {unverified.length === 0 && evidenceGaps.length === 0 && (
+              <Badge variant="success" data-summary="clean">
+                无标记
+              </Badge>
+            )}
           </CardTitle>
           <CardDescription>
-            缺少智能体结论、模型声明无有效证据、停止原因、人工操作缺口与附件问题都在这里列出。
+            未核实数与去重后的证据缺口数分开统计，任一项大于零都会显示警示。缺少智能体结论、模型声明无有效证据、停止原因、人工操作缺口、仅有操作记录的发现与附件问题都在这里列出。
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -591,7 +656,14 @@ export function ExplorationEvidence({ exploration }: { exploration: Exploration 
                         {step.object}
                       </TableCell>
                       <TableCell className="whitespace-normal text-xs">
-                        {evidenceAction(step)}
+                        <div>{evidenceAction(step)}</div>
+                        {step.facts?.action === 'read' &&
+                          typeof step.facts?.text === 'string' &&
+                          step.facts.text && (
+                            <div className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
+                              读取值：{step.facts.text}
+                            </div>
+                          )}
                       </TableCell>
                       <TableCell className="whitespace-normal break-all font-mono text-xs">
                         {evidenceTarget(step)}

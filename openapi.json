@@ -5018,6 +5018,23 @@
               }
             ],
             "title": "Missing Reason"
+          },
+          "read_value": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Value"
+          },
+          "result_material": {
+            "type": "boolean",
+            "title": "Result Material",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -5228,6 +5245,11 @@
             },
             "type": "array",
             "title": "Evidence"
+          },
+          "action_only": {
+            "type": "boolean",
+            "title": "Action Only",
+            "default": false
           }
         },
         "additionalProperties": false,

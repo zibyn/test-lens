@@ -1253,6 +1253,596 @@ async def test_exploration_report_links_model_findings_to_real_steps(
     assert report["review_status"] == "PENDING"
 
 
+async def test_action_only_findings_are_unverified(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "main", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    def responder(body: dict[str, Any]) -> str:
+        prompt = body["messages"][-1]["content"]
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        text = state.get("page", {}).get("text", "")
+        if "PostgreSQL" in text and "正常" in text:
+            click_steps = [
+                entry["evidence_step"]
+                for entry in state.get("recent_actions", [])
+                if isinstance(entry, dict)
+                and entry.get("action") == "click"
+                and isinstance(entry.get("evidence_step"), int)
+            ]
+            assert click_steps == [2], state.get("recent_actions")
+            return json.dumps(
+                {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "健康检查三项依赖均正常",
+                    "basis": "展开后三项依赖均正常",
+                    "findings": [
+                        {"text": "PostgreSQL 显示正常", "steps": [2]},
+                        {"text": "Redis 显示正常", "steps": [2]},
+                        {"text": "RustFS 显示正常", "steps": [2]},
+                    ],
+                },
+                ensure_ascii=False,
+            )
+        for element in state.get("page", {}).get("elements", []):
+            if isinstance(element, dict) and element.get("label") == "展开":
+                return json.dumps(
+                    {"action": "click", "index": element["index"]}, ensure_ascii=False
+                )
+        return json.dumps(
+            {"action": "finish", "goal_reached": False, "basis": "未看到状态"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "action-only-findings-001",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED"
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    report = exploration["report"]
+    assert report["conclusion"]["status"] == "UNVERIFIED"
+    assert report["conclusion"]["goal_reached"] is True
+    assert report["conclusion"]["text"] == "健康检查三项依赖均正常"
+    assert report["conclusion"]["basis"] == "展开后三项依赖均正常"
+    reason = report["conclusion"]["reason"]
+    assert isinstance(reason, str) and "待核实" in reason
+    assert len(report["findings"]) == 3
+    assert [item["text"] for item in report["findings"]] == [
+        "PostgreSQL 显示正常",
+        "Redis 显示正常",
+        "RustFS 显示正常",
+    ]
+    for finding in report["findings"]:
+        assert finding["steps"] == [2]
+        assert finding["action_only"] is True
+        assert len(finding["evidence"]) == 1
+        ref = finding["evidence"][0]
+        assert ref["step"] == 2
+        assert ref["attachment_status"] == "MISSING"
+        assert ref["result_material"] is False
+        assert ref["read_value"] is None
+    assert any("待核实" in item for item in report["unverified"])
+    clicks = [
+        step
+        for step in exploration["steps"]
+        if step["source"] == "ui" and step["facts"].get("action") == "click"
+    ]
+    assert len(clicks) == 1 and clicks[0]["step"] == 2
+    assert clicks[0]["facts"].get("ok") is not False
+
+
+async def test_report_deduplicates_attachment_gaps(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "main", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    findings = [
+        {"text": "PostgreSQL 显示正常", "steps": [2]},
+        {"text": "Redis 显示正常", "steps": [2]},
+        {"text": "RustFS 显示正常", "steps": [2]},
+    ]
+
+    def responder(body: dict[str, Any]) -> str:
+        prompt = body["messages"][-1]["content"]
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        text = state.get("page", {}).get("text", "")
+        if "PostgreSQL" in text and "正常" in text:
+            return json.dumps(
+                {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "健康检查三项依赖均正常",
+                    "basis": "展开后三项依赖均正常",
+                    "findings": findings,
+                },
+                ensure_ascii=False,
+            )
+        for element in state.get("page", {}).get("elements", []):
+            if isinstance(element, dict) and element.get("label") == "展开":
+                return json.dumps(
+                    {"action": "click", "index": element["index"]}, ensure_ascii=False
+                )
+        return json.dumps(
+            {"action": "finish", "goal_reached": False, "basis": "未看到状态"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "attachment-gaps-dedup-001",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    report = exploration["report"]
+    assert len(report["findings"]) == 3
+    gaps = report["evidence_gaps"]
+    assert [(gap["step"], gap["reason"]) for gap in gaps] == [
+        (1, "未找到可见的可采集区域，未保存截图"),
+        (2, "未找到可见的可采集区域，未保存截图"),
+    ]
+    assert [gap["step"] for gap in gaps].count(2) == 1
+    assert len({gap["reason"] for gap in gaps}) == 1
+
+    now = now_ms()
+    seeded = await seed_history_sample(
+        url="https://example.org/selftest",
+        goal="核对不同缺图原因",
+        stop_reason="GOAL_REACHED",
+        missing_evidence=["截图上传失败，未保存", "记录级不同说明"],
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/selftest",
+                "observed_at_ms": now,
+                "facts": {"action": "click", "ok": True},
+                "attachment_ref": None,
+                "missing_reason": "截图上传失败，未保存",
+            },
+            {
+                "source": "ui",
+                "step": 2,
+                "object": "/selftest",
+                "observed_at_ms": now + 1,
+                "facts": {"action": "open", "path": "/selftest"},
+                "attachment_ref": None,
+                "missing_reason": "未找到可见的可采集区域，未保存截图",
+            },
+            {
+                "source": "agent",
+                "step": 3,
+                "object": "/selftest",
+                "observed_at_ms": now + 2,
+                "facts": {
+                    "action": "finding",
+                    "text": "两个步骤都已点击",
+                    "step_refs": [1, 2],
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "agent",
+                "step": 4,
+                "object": "/selftest",
+                "observed_at_ms": now + 3,
+                "facts": {"action": "finding", "text": "仅引用步骤 1", "step_refs": [1]},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "agent",
+                "step": 5,
+                "object": "/selftest",
+                "observed_at_ms": now + 4,
+                "facts": {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "两项均完成",
+                    "goal_basis": "点击记录",
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+    )
+    seeded_exploration = (
+        await client.get(f"/api/v1/explorations/{seeded['exploration_id']}")
+    ).json()
+    seeded_report = seeded_exploration["report"]
+    assert len(seeded_report["findings"]) == 2
+    assert [(gap["step"], gap["reason"]) for gap in seeded_report["evidence_gaps"]] == [
+        (None, "记录级不同说明"),
+        (1, "截图上传失败，未保存"),
+        (2, "未找到可见的可采集区域，未保存截图"),
+    ]
+    assert seeded_report["conclusion"]["status"] == "UNVERIFIED"
+
+
+async def test_read_value_survives_missing_capture(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        entry_path="/feedback",
+        capture={"region": "main", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    def responder(body: dict[str, Any]) -> str:
+        prompt = body["messages"][-1]["content"]
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        elements = state.get("page", {}).get("elements", [])
+        text = state.get("page", {}).get("text", "")
+        if "READ-4242" in text and not any(
+            entry.get("action") == "read" for entry in state.get("recent_actions", [])
+        ):
+            target = next(item for item in elements if item.get("label") == "读取反馈值")
+            return json.dumps({"action": "read", "index": target["index"]}, ensure_ascii=False)
+        if any(entry.get("action") == "read" for entry in state.get("recent_actions", [])):
+            return json.dumps(
+                {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "读取到反馈值",
+                    "basis": "页面显示 READ-4242",
+                    "findings": [
+                        {"text": "读取到反馈值 READ-4242", "steps": [2]},
+                        {"text": "页面存在反馈值", "steps": [1]},
+                        {"text": "跨任务引用", "steps": [999]},
+                        {"text": "自引发现", "steps": [3]},
+                    ],
+                },
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"action": "finish", "goal_reached": False, "basis": "未看到反馈值"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "read-value-missing-capture-001",
+        {
+            "url": f"{health_site.origin}/feedback",
+            "goal": "读取反馈值并核对证据",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 6, "max_model_calls": 5, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED"
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    report = exploration["report"]
+    assert report["conclusion"]["status"] == "VERIFIED"
+    assert report["conclusion"]["text"] == "读取到反馈值"
+    assert len(report["findings"]) == 2
+    read_finding, action_finding = report["findings"]
+    assert read_finding["text"] == "读取到反馈值 READ-4242"
+    assert read_finding["action_only"] is False
+    read_ref = read_finding["evidence"][0]
+    assert read_ref["step"] == 2
+    assert read_ref["attachment_status"] == "MISSING"
+    assert read_ref["read_value"] == "反馈值 READ-4242"
+    assert read_ref["result_material"] is True
+    assert action_finding["text"] == "页面存在反馈值"
+    assert action_finding["action_only"] is True
+    action_ref = action_finding["evidence"][0]
+    assert action_ref["step"] == 1
+    assert action_ref["attachment_status"] == "MISSING"
+    assert action_ref["read_value"] is None
+    assert action_ref["result_material"] is False
+    assert [(gap["step"], gap["reason"]) for gap in report["evidence_gaps"]] == [
+        (1, "未找到可见的可采集区域，未保存截图"),
+        (2, "未找到可见的可采集区域，未保存截图"),
+    ]
+    unverified = report["unverified"]
+    assert any("越界" in item for item in unverified)
+    assert any("自引" in item for item in unverified)
+    assert any("仅有操作记录" in item for item in unverified)
+
+    # 正确采集区域下真实截图可核对；超过保留期限后不得继续冒充可用截图。
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    def click_responder(body: dict[str, Any]) -> str:
+        prompt = body["messages"][-1]["content"]
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        text = state.get("page", {}).get("text", "")
+        if "PostgreSQL" in text and "正常" in text:
+            click_steps = [
+                entry["evidence_step"]
+                for entry in state.get("recent_actions", [])
+                if isinstance(entry, dict)
+                and entry.get("action") == "click"
+                and isinstance(entry.get("evidence_step"), int)
+            ]
+            return json.dumps(
+                {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "三项状态正常",
+                    "basis": "展开后状态可见",
+                    "findings": [{"text": "展开后状态可见", "steps": click_steps}],
+                },
+                ensure_ascii=False,
+            )
+        for element in state.get("page", {}).get("elements", []):
+            if isinstance(element, dict) and element.get("label") == "展开":
+                return json.dumps(
+                    {"action": "click", "index": element["index"]}, ensure_ascii=False
+                )
+        return json.dumps(
+            {"action": "finish", "goal_reached": False, "basis": "未看到状态"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = click_responder
+    saved_active = await _save_request(
+        client,
+        "expired-screenshot-control-001",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "展开健康检查并核对截图",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started_active = await client.post(f"/api/v1/exploration-requests/{saved_active['id']}/start")
+    assert started_active.status_code == 202, started_active.text
+    lease_active = await claim_next_exploration("explore-worker", now_ms())
+    assert lease_active is not None and lease_active.request_id == saved_active["id"]
+    await process_exploration_lease(lease_active)
+    active_detail = (await client.get(f"/api/v1/exploration-requests/{saved_active['id']}")).json()
+    assert active_detail["status"] == "RESULT", active_detail
+    active_exploration = (
+        await client.get(f"/api/v1/explorations/{active_detail['result']['id']}")
+    ).json()
+    active_report = active_exploration["report"]
+    assert active_report["conclusion"]["status"] == "VERIFIED"
+    active_finding = active_report["findings"][0]
+    assert active_finding["action_only"] is False
+    available_ref = active_finding["evidence"][0]
+    assert available_ref["step"] == 2
+    assert available_ref["attachment_status"] == "AVAILABLE"
+    assert available_ref["result_material"] is True
+    artifact_ref = available_ref["attachment_ref"]
+    assert isinstance(artifact_ref, str) and artifact_ref
+
+    from test_lens.exploration.models import ExplorationArtifactModel
+    from test_lens.shared.db import async_session_factory
+
+    async with async_session_factory() as session:
+        async with session.begin():
+            artifact = await session.get(ExplorationArtifactModel, artifact_ref)
+            assert artifact is not None
+            artifact.created_ms = now_ms() - (settings.evidence_retention_days + 1) * 86_400_000
+    expired_exploration = (
+        await client.get(f"/api/v1/explorations/{active_detail['result']['id']}")
+    ).json()
+    expired_report = expired_exploration["report"]
+    expired_finding = expired_report["findings"][0]
+    expired_ref = expired_finding["evidence"][0]
+    assert expired_ref["attachment_status"] == "EXPIRED"
+    assert expired_ref["result_material"] is False
+    assert expired_ref["read_value"] is None
+    assert expired_finding["action_only"] is True
+    assert expired_report["conclusion"]["status"] == "UNVERIFIED"
+    assert "待核实" in expired_report["conclusion"]["reason"]
+    assert [(gap["step"], gap["reason"]) for gap in expired_report["evidence_gaps"]] == [
+        (2, "附件已超过保留期限")
+    ]
+
+    # 旧记录中的未提供、不可用引用与失败/越界/自引过滤。
+    now = now_ms()
+    seeded_unavailable = await seed_history_sample(
+        url="https://example.org/selftest",
+        goal="核对旧附件状态",
+        stop_reason="GOAL_REACHED",
+        missing_evidence=[],
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/selftest",
+                "observed_at_ms": now,
+                "facts": {"action": "click", "ok": True},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 2,
+                "object": "/selftest",
+                "observed_at_ms": now + 1,
+                "facts": {"action": "click", "ok": True},
+                "attachment_ref": "art_missing001",
+                "missing_reason": None,
+            },
+            {
+                "source": "ui",
+                "step": 3,
+                "object": "/selftest",
+                "observed_at_ms": now + 2,
+                "facts": {
+                    "action": "read",
+                    "ok": False,
+                    "code": "TARGET_NOT_FOUND",
+                    "text": "未完成的读取",
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "agent",
+                "step": 4,
+                "object": "/selftest",
+                "observed_at_ms": now + 3,
+                "facts": {
+                    "action": "finding",
+                    "text": "无素材发现",
+                    "step_refs": [1, 2, 3],
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "agent",
+                "step": 5,
+                "object": "/selftest",
+                "observed_at_ms": now + 4,
+                "facts": {"action": "finding", "text": "越界发现", "step_refs": [99]},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "agent",
+                "step": 6,
+                "object": "/selftest",
+                "observed_at_ms": now + 5,
+                "facts": {"action": "finding", "text": "自引发现", "step_refs": [4]},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "agent",
+                "step": 7,
+                "object": "/selftest",
+                "observed_at_ms": now + 6,
+                "facts": {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "声称完成",
+                    "goal_basis": "仅操作记录",
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+    )
+    seeded_exploration = (
+        await client.get(f"/api/v1/explorations/{seeded_unavailable['exploration_id']}")
+    ).json()
+    seeded_report = seeded_exploration["report"]
+    assert len(seeded_report["findings"]) == 1
+    legacy_finding = seeded_report["findings"][0]
+    assert legacy_finding["text"] == "无素材发现"
+    assert legacy_finding["action_only"] is True
+    legacy_refs = {ref["step"]: ref for ref in legacy_finding["evidence"]}
+    assert set(legacy_refs) == {1, 2}
+    assert legacy_refs[1]["attachment_status"] == "NONE"
+    assert legacy_refs[1]["result_material"] is False
+    assert legacy_refs[1]["read_value"] is None
+    assert legacy_refs[2]["attachment_status"] == "UNAVAILABLE"
+    assert legacy_refs[2]["result_material"] is False
+    assert legacy_refs[2]["read_value"] is None
+    assert seeded_report["conclusion"]["status"] == "UNVERIFIED"
+    assert [(gap["step"], gap["reason"]) for gap in seeded_report["evidence_gaps"]] == [
+        (2, "附件引用不可在线读取")
+    ]
+    rejected_notes = " ".join(seeded_report["unverified"])
+    assert "越界" in rejected_notes
+    assert "自引" in rejected_notes
+    assert "失败动作" in rejected_notes
+
+
 async def test_dispatched_lease_reclaim_marks_unknown_without_replay(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,

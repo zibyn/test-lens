@@ -1530,6 +1530,13 @@ export interface components {
             attachment_status: components["schemas"]["ExplorationAttachmentStatus"];
             /** Missing Reason */
             missing_reason?: string | null;
+            /** Read Value */
+            read_value?: string | null;
+            /**
+             * Result Material
+             * @default false
+             */
+            result_material: boolean;
         };
         /** ExplorationExecution */
         ExplorationExecution: {
@@ -1579,6 +1586,11 @@ export interface components {
             steps: number[];
             /** Evidence */
             evidence: components["schemas"]["ExplorationEvidenceRef"][];
+            /**
+             * Action Only
+             * @default false
+             */
+            action_only: boolean;
         };
         /**
          * ExplorationInteractionIntent

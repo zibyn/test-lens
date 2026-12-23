@@ -76,7 +76,24 @@ export const attachmentStatusLabel: Record<ExplorationAttachmentStatus, string> 
   MISSING: '附件缺失',
   EXPIRED: '附件已过期',
   UNAVAILABLE: '附件不可用',
-  NONE: '无附件',
+  NONE: '从未提供截图',
+}
+
+export function evidenceRefHasResultMaterial(
+  ref: Pick<
+    components['schemas']['ExplorationEvidenceRef'],
+    'attachment_status' | 'read_value' | 'result_material'
+  >,
+): boolean {
+  if (typeof ref.result_material === 'boolean') return ref.result_material
+  return ref.attachment_status === 'AVAILABLE' || Boolean(ref.read_value)
+}
+
+export function findingIsActionOnly(
+  finding: Pick<components['schemas']['ExplorationFinding'], 'evidence' | 'action_only'>,
+): boolean {
+  if (typeof finding.action_only === 'boolean') return finding.action_only
+  return !finding.evidence.some(evidenceRefHasResultMaterial)
 }
 
 export const reportReviewStatusMeta: Record<ExplorationReviewStatus, BadgeMeta> = {

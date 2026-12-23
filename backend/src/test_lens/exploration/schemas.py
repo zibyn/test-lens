@@ -183,12 +183,15 @@ class ExplorationEvidenceRef(StrictModel):
     attachment_ref: str | None = None
     attachment_status: ExplorationAttachmentStatus
     missing_reason: str | None = None
+    read_value: str | None = Field(default=None, max_length=500)
+    result_material: bool = False
 
 
 class ExplorationFinding(StrictModel):
     text: str = Field(min_length=1, max_length=500)
     steps: list[int] = Field(min_length=1)
     evidence: list[ExplorationEvidenceRef]
+    action_only: bool = False
 
 
 class ExplorationEvidenceGap(StrictModel):
