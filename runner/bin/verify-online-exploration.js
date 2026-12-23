@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -203,6 +204,75 @@ async def main():
 asyncio.run(main())
 `;
 
+function startModelProxy(targetBaseUrl, apiKey) {
+  let count = 0;
+  let closed = false;
+  const server = createServer((req, res) => {
+    if (closed) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "model disabled for replay" } }));
+      return;
+    }
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", async () => {
+      count += 1;
+      try {
+        const target = `${targetBaseUrl.replace(/\/+$/, "")}/chat/completions`;
+        const response = await fetch(target, {
+          method: "POST",
+          headers: {
+            "Content-Type": req.headers["content-type"] || "application/json",
+            Accept: "application/json",
+            Authorization: req.headers.authorization || `Bearer ${apiKey}`,
+          },
+          body: Buffer.concat(chunks),
+          signal: AbortSignal.timeout(120_000),
+        });
+        const body = Buffer.from(await response.arrayBuffer());
+        res.writeHead(response.status, { "Content-Type": "application/json" });
+        res.end(body);
+      } catch (error) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "model proxy failed" } }));
+      }
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = address && typeof address === "object" ? address.port : null;
+      if (!port) {
+        reject(new Error("无法分配模型代理端口"));
+        return;
+      }
+      resolve({
+        url: `http://127.0.0.1:${port}/v1`,
+        count: () => count,
+        isClosed: () => closed,
+        close() {
+          closed = true;
+          return new Promise((done) => server.close(() => done()));
+        },
+      });
+    });
+  });
+}
+
+async function startRunFromWeb({ root, page, systemId, buildId, suiteId, version, environmentId }) {
+  await page.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=${version}`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByLabel("被测系统", { exact: true }).selectOption(systemId);
+  await page.getByLabel("构建版本", { exact: true }).selectOption(buildId);
+  await page.getByLabel("运行环境", { exact: true }).selectOption(environmentId);
+  await page.getByRole("radio", { name: "全部", exact: true }).click();
+  await page.getByRole("button", { name: "开始运行", exact: true }).click();
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/);
+  return page.url().split("/").pop();
+}
+
 async function main() {
   if (!modelBaseUrl || !modelName || !modelApiKey) {
     console.error(
@@ -215,8 +285,10 @@ async function main() {
   let platform = null;
   let frontend = null;
   let browser = null;
+  let modelProxy = null;
   try {
     executor = await startExecutor();
+    modelProxy = await startModelProxy(modelBaseUrl, modelApiKey);
     const frontendPort = await freePort();
     const frontendUrl = `http://127.0.0.1:${frontendPort}`;
     const targets = [
@@ -237,7 +309,7 @@ async function main() {
       isolatedTestMode: false,
       env: {
         ...process.env,
-        EXPLORATION_MODEL_BASE_URL: modelBaseUrl,
+        EXPLORATION_MODEL_BASE_URL: modelProxy.url,
         EXPLORATION_MODEL_NAME: modelName,
         EXPLORATION_MODEL_API_KEY: modelApiKey,
         TEST_LENS_ISOLATED_REDIS_URL: "redis://localhost:6379/12",
@@ -351,14 +423,23 @@ async function main() {
     assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
     assert.equal(exploration.safe_actions.length, 0, "复核前不得暴露可回放摘要");
 
+    // 报告在工作台与详情中可直接读取，区分执行状态、智能体结论与复核状态。
+    assert.ok(exploration.report, "缺少探索报告");
+    assert.equal(exploration.report.review_status, "PENDING");
+    assert.ok(
+      ["VERIFIED", "UNVERIFIED"].includes(exploration.report.conclusion.status),
+      "缺少智能体结论状态",
+    );
+    await page.getByText("探索报告", { exact: true }).first().waitFor();
+    await page.getByText("智能体结论", { exact: true }).first().waitFor();
+    await page.getByText("复核状态", { exact: true }).first().waitFor();
+
     // 复核入口：从工作台打开探索详情，核对截图与人工复核表单。
-    await page.goto(`${root}explorations/tasks/${requestId}`, {
-      waitUntil: "domcontentloaded",
-    });
     await page.getByText("已结束", { exact: true }).first().waitFor();
     await page.getByText("目标到达", { exact: true }).first().waitFor();
     await page.getByRole("link", { name: "打开探索记录并复核", exact: true }).click();
     await page.waitForURL(new RegExp(`/explorations/exp_`));
+    await page.getByText("探索报告", { exact: true }).first().waitFor();
     await page.getByText("人工复核", { exact: true }).waitFor();
     await page.getByText("观察记录", { exact: true }).waitFor();
     const image = page.locator('img[alt^="步骤 step-"]').first();
@@ -374,7 +455,10 @@ async function main() {
     const reviewed = await api
       .request("GET", `/api/v1/explorations/${finished.result.id}`)
       .then((res) => res.data);
-    assert.equal(reviewed.reviews.at(-1)?.decision, "CONFIRMED");
+    const confirmedReview = reviewed.reviews.at(-1);
+    assert.equal(confirmedReview?.decision, "CONFIRMED");
+    assert.equal(reviewed.report.latest_review_id, confirmedReview.id);
+    assert.equal(reviewed.report.review_status, "CONFIRMED");
     assert.ok(reviewed.safe_actions.some((action) => action.action === "open"));
     assert.ok(
       reviewed.safe_actions.some(
@@ -387,9 +471,173 @@ async function main() {
     const suitesAfter = await api.request("GET", "/api/v1/suites").then((res) => res.data);
     assert.equal(suitesAfter.total, 0, "探索与复核不得自动发布任务版本");
 
+    // 复核后明确转用例：补充读取稳定标记的步骤与独立期望，再经网页发布。
+    const replaySuiteId = "explore-replay";
+    const readStepId = "verify-read";
+    const waitStepId = "verify-wait";
+    const draft = await waitUntil(async () => {
+      const res = await api.request(
+        "GET",
+        `/api/v1/suite-drafts?source_exploration_id=${finished.result.id}&kind=discovery&limit=100`,
+      );
+      return res.data.items.find((item) => item.source?.review_id === confirmedReview.id) ?? null;
+    }, "等待网页生成任务草稿超时", 20_000);
+    const content = draft.content;
+    const steps = Array.isArray(content.steps) ? [...content.steps] : [];
+    if (!steps.some((step) => step.id === waitStepId)) {
+      steps.push({
+        id: waitStepId,
+        action: "wait",
+        path: "",
+        locatorMode: "testid",
+        role: "",
+        name: "",
+        testid: "health-redis-status",
+        label: "",
+        placeholder: "",
+        nth: null,
+        valueMode: "",
+        value: "",
+        valueRowKey: "",
+        key: "",
+        optionType: "",
+        waitMode: "target",
+        observedText: "",
+      });
+    }
+    if (!steps.some((step) => step.id === readStepId)) {
+      steps.push({
+        id: readStepId,
+        action: "read",
+        path: "",
+        locatorMode: "testid",
+        role: "",
+        name: "",
+        testid: "health-redis-status",
+        label: "",
+        placeholder: "",
+        nth: null,
+        valueMode: "",
+        value: "",
+        valueRowKey: "",
+        key: "",
+        optionType: "",
+        waitMode: "",
+        observedText: "",
+      });
+    }
+    const updatedDraft = await api.request("PUT", `/api/v1/suite-drafts/${draft.id}`, {
+      body: {
+        expected_revision: draft.revision,
+        target_suite_id: replaySuiteId,
+        base_version: 0,
+        source: { exploration_id: finished.result.id, review_id: confirmedReview.id },
+        content: {
+          ...content,
+          suiteId: replaySuiteId,
+          name: "真实探索回放",
+          goal: exploration.goal,
+          caseId: "case-1",
+          caseName: "真实探索回放",
+          binding: "steps",
+          rows: [{ id: "row-1", fields: [] }],
+          sources: [],
+          steps,
+          checks: [
+            {
+              id: "redis_status",
+              actual: `facts.${readStepId}.text`,
+              op: "eq",
+              expectedMode: "literal",
+              expectedLiteral: "",
+              expectedType: "text",
+              expectedRowKey: "",
+              block: true,
+            },
+          ],
+        },
+      },
+      expect: [200],
+    });
+    assert.equal(updatedDraft.data.revision, draft.revision + 1);
+    await page.goto(`${root}explorations/${finished.result.id}`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.locator("#draft-steps").waitFor();
+    await page.getByLabel("测试集 ID").fill(replaySuiteId);
+    await page.getByLabel("任务名称").fill("真实探索回放");
+    const expectedInput = page.getByLabel("验收条件 1 预期值");
+    await expectedInput.waitFor();
+    await expectedInput.fill("正常");
+    await page.getByRole("button", { name: "发布任务版本", exact: true }).click();
+    await page.getByText("任务版本已发布", { exact: true }).waitFor();
+    const version = await api.getSuiteVersion(replaySuiteId, 1);
+    assert.equal(version.status, 200, version.text);
+    assert.deepEqual(version.data.source, {
+      exploration_id: finished.result.id,
+      review_id: confirmedReview.id,
+    });
+    const spec = version.data.spec;
+    assert.equal(spec.execution_binding, "steps");
+    assert.ok(spec.cases[0].steps.some((step) => step.uses === "browser.open@1"));
+    assert.ok(spec.cases[0].steps.some((step) => step.uses === "browser.click@1"));
+    assert.ok(spec.cases[0].steps.some((step) => step.uses === "browser.read@1"));
+    assert.equal(spec.cases[0].checks[0].expected, "正常");
+
+    // 关闭隔离实例的模型后，回放刚发布的同一版本并核对真实标记与判定。
+    await api.request("POST", "/api/v1/systems", {
+      body: { id: SYSTEM_ID, name: "见微真实探索回放", description: "" },
+      expect: [201],
+    });
+    const build = await api.request("POST", `/api/v1/systems/${SYSTEM_ID}/builds`, {
+      body: { build: "explore-v1" },
+      expect: [201],
+    });
+    await api.request("POST", "/api/v1/environments", {
+      body: {
+        id: "browser",
+        name: "服务器浏览器（真实探索回放）",
+        adapter: "browser",
+        config: { target_id: "health" },
+      },
+      expect: [201],
+    });
+    await modelProxy.close();
+    const modelCallsAtClose = modelProxy.count();
+    assert.equal(modelProxy.isClosed(), true);
+    const runId = await startRunFromWeb({
+      root,
+      page,
+      systemId: SYSTEM_ID,
+      buildId: build.data.id,
+      suiteId: replaySuiteId,
+      version: 1,
+      environmentId: "browser",
+    });
+    const runState = await waitUntil(async () => {
+      const run = await api.getRun(runId);
+      return run.state === "FINISHED" ? run : null;
+    }, "关闭模型后的回放运行未完成", 45_000);
+    assert.equal(runState.state, "FINISHED");
+    assert.equal(runState.suite?.id, replaySuiteId);
+    assert.equal(runState.suite?.version, 1);
+    const trials = await api.listTrials(runId);
+    assert.equal(trials.items.length, 1);
+    assert.equal(trials.items[0].verdict, "PASS");
+    const trial = await api.getTrial(trials.items[0].id);
+    assert.equal(trial.result.facts[readStepId].text, "正常", "回放未读到真实稳定标记");
+    const redisCheck = trial.result.checks.find((check) => check.id === "redis_status");
+    assert.ok(redisCheck, "回放运行缺少验收条件结果");
+    assert.equal(redisCheck.status, "PASS");
+    assert.equal(redisCheck.expected, "正常");
+    assert.equal(modelProxy.count(), modelCallsAtClose, "回放阶段不得调用模型");
+    assert.equal(modelProxy.isClosed(), true);
+
     console.log("[通过] 真实兼容模型完成隔离健康检查探索：展开动作、停止原因与执行版本可核对");
-    console.log("[通过] 本人可经受控 API 回读脱敏截图，页面对应步骤与复核入口可见");
-    console.log("[通过] 复核后仅生成安全动作摘要与草稿入口，未自动发布任务或改变门禁");
+    console.log("[通过] 本人可经受控 API 回读脱敏截图，工作台报告与复核入口可见");
+    console.log("[通过] 网页复核确认并显式发布本次探索的步骤与独立期望，版本保留来源报告与复核轮次");
+    console.log("[通过] 关闭模型后回放同一版本，真实标记与运行判定通过且回放阶段零模型调用");
+    console.log("[通过] 真实模型探索全链路单独记录；固定历史样本回放由 make verify-online-replay 单独执行");
   } catch (error) {
     if (error?.kind === "unverified") {
       console.error(`[未验证] ${sanitize(error.message)}`);
@@ -402,6 +650,7 @@ async function main() {
     if (frontend) await frontend.close().catch(() => {});
     if (platform) await platform.stop().catch(() => {});
     if (executor) await executor.stop().catch(() => {});
+    if (modelProxy && !modelProxy.isClosed()) await modelProxy.close().catch(() => {});
   }
 }
 

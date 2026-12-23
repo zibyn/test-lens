@@ -1122,6 +1122,98 @@ async def test_exploration_evidence_owner(
     assert (await client.get("/api/v1/runs")).json()["total"] == 0
 
 
+async def test_exploration_report_links_model_findings_to_real_steps(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    def responder(body: dict[str, Any]) -> str:
+        prompt = body["messages"][-1]["content"]
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        text = state.get("page", {}).get("text", "")
+        if "PostgreSQL" in text and "正常" in text:
+            steps = [
+                entry["evidence_step"]
+                for entry in state.get("recent_actions", [])
+                if isinstance(entry, dict)
+                and entry.get("action") in ("open", "click")
+                and isinstance(entry.get("evidence_step"), int)
+            ]
+            return json.dumps(
+                {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "健康检查三项依赖均正常",
+                    "basis": "展开后读取到 PostgreSQL、Redis 和 RustFS 正常",
+                    "findings": [
+                        {"text": "展开后三项依赖显示正常", "steps": steps[:2]},
+                        {"text": "越界引用", "steps": [999]},
+                    ],
+                },
+                ensure_ascii=False,
+            )
+        for element in state.get("page", {}).get("elements", []):
+            if isinstance(element, dict) and element.get("label") == "展开":
+                return json.dumps(
+                    {"action": "click", "index": element["index"]}, ensure_ascii=False
+                )
+        return json.dumps(
+            {"action": "finish", "goal_reached": False, "basis": "未看到状态"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "report-findings-exploration-001",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    report = exploration["report"]
+    assert report["conclusion"]["status"] == "VERIFIED"
+    assert report["conclusion"]["text"] == "健康检查三项依赖均正常"
+    assert report["conclusion"]["basis"]
+    assert len(report["findings"]) == 1
+    finding = report["findings"][0]
+    assert finding["text"] == "展开后三项依赖显示正常"
+    ui_steps = {step["step"] for step in exploration["steps"] if step["source"] == "ui"}
+    assert finding["steps"] and set(finding["steps"]) <= ui_steps
+    assert all(ref["attachment_status"] == "AVAILABLE" for ref in finding["evidence"])
+    assert any("越界" in item for item in report["unverified"])
+    assert report["review_status"] == "PENDING"
+
+
 async def test_dispatched_lease_reclaim_marks_unknown_without_replay(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -1306,6 +1398,10 @@ async def test_hosted_exploration_reset_failure_and_cleanup_failure(
     assert cleanup_step["facts"]["ok"] is False
     assert "HTTP 500" in cleanup_step["facts"]["detail"]
     assert any("清理失败" in note for note in exploration["missing_evidence"])
+    report = exploration["report"]
+    assert report["cleanup"]["status"] == "FAILED"
+    assert "HTTP 500" in report["cleanup"]["detail"]
+    assert any("清理失败" in item for item in report["unverified"])
     assert any(
         step["source"] == "agent" and step["facts"].get("goal_reached") is True
         for step in exploration["steps"]
@@ -2187,6 +2283,12 @@ async def test_model_not_configured_and_executor_offline(
     exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
     assert exploration["steps"] == []
     assert any("模型未配置" in note for note in exploration["missing_evidence"])
+    report = exploration["report"]
+    assert report["conclusion"]["status"] == "NOT_RECORDED"
+    assert report["conclusion"]["text"] is None
+    assert report["cleanup"]["status"] == "NOT_CONFIGURED"
+    assert any("模型未配置" in gap["reason"] for gap in report["evidence_gaps"])
+    assert any("模型未配置" in item for item in report["unverified"])
     assert model_server.requests == []
 
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
@@ -2210,6 +2312,10 @@ async def test_model_not_configured_and_executor_offline(
         await client.get(f"/api/v1/explorations/{offline_detail['result']['id']}")
     ).json()
     assert any("执行器不可用" in note for note in offline_exploration["missing_evidence"])
+    offline_report = offline_exploration["report"]
+    assert offline_report["conclusion"]["status"] == "NOT_RECORDED"
+    assert offline_report["execution"]["stop_detail"] == "EXECUTOR_UNAVAILABLE"
+    assert any("执行器不可用" in item for item in offline_report["unverified"])
     assert model_server.requests == []
 
 

@@ -59,7 +59,7 @@ flowchart LR
 
 `make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。项目侧执行器通过前端的同源代理访问 API。它登记系统、构建和[测试集版本](../selftest/suite.json)，运行[浏览器脚本](../selftest/regression.mjs)，再调用 `POST /api/v1/runs/import`。平台按测试集规则判定每一行并封存报告。自测核对试验详情中的证据、页面门禁、报告终态与接口结果。此流程无需 Worker 或模型。
 
-服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目以双会话配置验证执行器与沙箱、容量拒绝、名额释放和清理，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布浏览器步骤复验，`make verify-online-exploration` 使用获授权兼容模型端点验证智能探索。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。
+服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目以双会话配置验证执行器与沙箱、容量拒绝、名额释放和清理，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布浏览器步骤复验，`make verify-online-exploration` 使用获授权兼容模型端点验证探索报告、网页复核发布与关闭模型后的同版本回放全链路，与固定历史样本回放 `make verify-online-replay` 分开记录。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。
 
 不执行写操作的回归无需重置数据；涉及写操作时应使用可恢复的测试环境。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。托管站点的写操作同样应由管理员配置成对的 `reset_url` 与 `cleanup_url`，未配置钩子的站点保持只读友好行为，不会把缺失的重置记录显示成已重置。
 

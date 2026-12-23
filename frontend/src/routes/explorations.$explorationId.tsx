@@ -5,7 +5,7 @@ import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { DiscoveryDraftForm } from '@/components/discovery-draft-form'
-import { ExplorationEvidence } from '@/components/exploration-evidence'
+import { ExplorationEvidence, ExplorationReportCard } from '@/components/exploration-evidence'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { StatusBadge } from '@/components/status-badge'
@@ -192,6 +192,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
 
       {exploration && (
         <>
+          <ExplorationReportCard exploration={exploration} />
           <ExplorationEvidence exploration={exploration} />
 
           <Card>

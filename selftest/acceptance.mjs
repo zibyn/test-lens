@@ -27,7 +27,7 @@ const CHECKS = [
   },
   {
     id: "online-exploration",
-    label: "服务端智能探索（使用部署侧授权模型）",
+    label: "真实模型探索全链路（网页复核发布后关闭模型回放）",
     script: "runner/bin/verify-online-exploration.js",
     scope: "third-party",
   },
@@ -45,7 +45,7 @@ const CHECKS = [
   },
   {
     id: "online-replay",
-    label: "复核发布、关闭模型后的局部与全量复验",
+    label: "固定历史样本的复核发布与关闭模型复验",
     script: "runner/bin/verify-online-replay.js",
     scope: "automated",
   },
@@ -499,6 +499,7 @@ function markdownRecord({ startedAt, finishedAt, version, manual, checks, evalua
   lines.push("- 缺少另一台电脑、获授权模型、真实站点授权或真人登录时，对应项保持未验证；不能用同机隔离上下文冒充跨设备实测。");
   lines.push("- 本记录只保留脱敏后的文本结果和任务编号，不包含真实凭据、Cookie、验证码或原始画面。");
   lines.push("- 旧项目侧探索 CLI 与外部写入探索结果接口已移除；模型验收统一由服务端托管入口执行，缺少授权时报告未验证。");
+  lines.push("- 真实模型探索全链路（含网页复核发布与关闭模型回放）记录在 online-exploration；固定历史样本回放记录在 online-replay，两者分开保留。");
   lines.push("");
   lines.push("## 逐项输出摘要");
   lines.push("");

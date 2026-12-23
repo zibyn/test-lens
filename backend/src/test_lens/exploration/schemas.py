@@ -128,6 +128,108 @@ class SafeAction(StrictModel):
     key: str | None = Field(default=None, max_length=32, exclude_if=lambda value: value is None)
 
 
+class ReviewDecision(StrEnum):
+    REJECTED = "REJECTED"
+    NEEDS_EVIDENCE = "NEEDS_EVIDENCE"
+    CONFIRMED = "CONFIRMED"
+
+
+class ExplorationReviewStatus(StrEnum):
+    PENDING = "PENDING"
+    REJECTED = "REJECTED"
+    NEEDS_EVIDENCE = "NEEDS_EVIDENCE"
+    CONFIRMED = "CONFIRMED"
+
+
+class ExplorationConclusionStatus(StrEnum):
+    VERIFIED = "VERIFIED"
+    UNVERIFIED = "UNVERIFIED"
+    NOT_REACHED = "NOT_REACHED"
+    NOT_RECORDED = "NOT_RECORDED"
+
+
+class ExplorationAttachmentStatus(StrEnum):
+    AVAILABLE = "AVAILABLE"
+    MISSING = "MISSING"
+    EXPIRED = "EXPIRED"
+    UNAVAILABLE = "UNAVAILABLE"
+    NONE = "NONE"
+
+
+class ExplorationCleanupStatus(StrEnum):
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    NOT_CONFIGURED = "NOT_CONFIGURED"
+
+
+class ExplorationExecutionSummary(StrictModel):
+    state: ExplorationExecutionState | None = None
+    stop_reason: str = Field(min_length=1)
+    stop_detail: str | None = None
+
+
+class ExplorationConclusion(StrictModel):
+    status: ExplorationConclusionStatus
+    goal_reached: bool | None = None
+    text: str | None = None
+    basis: str | None = None
+    reason: str | None = None
+
+
+class ExplorationEvidenceRef(StrictModel):
+    step: int = Field(ge=1)
+    object: str
+    source: str
+    attachment_ref: str | None = None
+    attachment_status: ExplorationAttachmentStatus
+    missing_reason: str | None = None
+
+
+class ExplorationFinding(StrictModel):
+    text: str = Field(min_length=1, max_length=500)
+    steps: list[int] = Field(min_length=1)
+    evidence: list[ExplorationEvidenceRef]
+
+
+class ExplorationEvidenceGap(StrictModel):
+    step: int | None = Field(default=None, ge=1)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class ExplorationManualInterval(StrictModel):
+    step: int = Field(ge=1)
+    started_ms: int = Field(ge=0)
+    ended_ms: int = Field(ge=0)
+    duration_ms: int = Field(ge=0)
+    result: str
+    control_used: bool = False
+    direction: str | None = None
+
+
+class ExplorationReplayGap(StrictModel):
+    step: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=500)
+    result: str
+
+
+class ExplorationCleanup(StrictModel):
+    status: ExplorationCleanupStatus
+    detail: str | None = None
+
+
+class ExplorationReport(StrictModel):
+    execution: ExplorationExecutionSummary
+    conclusion: ExplorationConclusion
+    review_status: ExplorationReviewStatus = ExplorationReviewStatus.PENDING
+    latest_review_id: IdStr | None = None
+    findings: list[ExplorationFinding] = Field(default_factory=list)
+    unverified: list[str] = Field(default_factory=list)
+    evidence_gaps: list[ExplorationEvidenceGap] = Field(default_factory=list)
+    manual_interventions: list[ExplorationManualInterval] = Field(default_factory=list)
+    replay_gaps: list[ExplorationReplayGap] = Field(default_factory=list)
+    cleanup: ExplorationCleanup
+
+
 class Exploration(StrictModel):
     id: IdStr
     url: str
@@ -140,13 +242,8 @@ class Exploration(StrictModel):
     artifacts: list[ExplorationArtifact] = Field(default_factory=list)
     safe_actions: list[SafeAction] = Field(default_factory=list)
     reviews: list[ExplorationReview] = Field(default_factory=list)
+    report: ExplorationReport
     created_ms: int = Field(ge=0)
-
-
-class ReviewDecision(StrEnum):
-    REJECTED = "REJECTED"
-    NEEDS_EVIDENCE = "NEEDS_EVIDENCE"
-    CONFIRMED = "CONFIRMED"
 
 
 class SaveExplorationReview(StrictModel):

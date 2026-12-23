@@ -2,7 +2,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { api, formatApiError, unwrap } from '@/api/client'
 import { CopyButton } from '@/components/copy-button'
-import { ExplorationTimeline } from '@/components/exploration-evidence'
+import {
+  ExplorationReportCard,
+  ExplorationTimeline,
+} from '@/components/exploration-evidence'
 import { ExplorationQuestionPanel } from '@/components/exploration-question'
 import { AttentionCountdown } from '@/components/exploration-task-summary'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
@@ -109,6 +112,9 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
   const terminal = request ? isTerminalRequest(request) : false
   const stopReason = result?.stop_reason ?? execution?.stop_reason ?? null
   const stopDetail = request ? requestStopDetail(request) : ''
+  const sealed = result !== null
+  const noResultTerminal =
+    request !== null && !sealed && terminal && (execution?.state === 'FINISHED' || execution?.state === 'CANCELLED')
 
   return (
     <div className="flex flex-col gap-6">
@@ -406,6 +412,64 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
               </div>
             </CardContent>
           </Card>
+
+          {result && explorationQuery.data && (
+            <ExplorationReportCard exploration={explorationQuery.data} />
+          )}
+          {result && explorationQuery.isError && (
+            <ErrorAlert
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void explorationQuery.refetch()}
+                >
+                  重试
+                </Button>
+              }
+            >
+              加载探索报告失败：{formatApiError(explorationQuery.error)}
+            </ErrorAlert>
+          )}
+
+          {noResultTerminal && execution && (
+            <Card data-partial-summary="true">
+              <CardHeader>
+                <CardTitle className="flex flex-wrap items-center gap-2">
+                  未封存的执行摘要
+                  <Badge variant={requestStatusMeta(request).variant}>
+                    {requestStatusMeta(request).label}
+                  </Badge>
+                  {stopReason && (
+                    <Badge variant={stopReasonMeta(stopReason).variant} title={stopReason}>
+                      {stopReasonMeta(stopReason).label}
+                    </Badge>
+                  )}
+                </CardTitle>
+                <CardDescription>
+                  本次执行没有生成封存探索记录，以下仅展示已有进度，不代表目标达成或已通过验收。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3 text-sm">
+                <div className="text-xs text-muted-foreground">
+                  {requestExecutionSummary(request)}
+                </div>
+                <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-muted-foreground">
+                  <li>未核实：缺少封存的探索报告与智能体结论。</li>
+                  <li>
+                    原因：{stopDetail || stopReasonMeta(stopReason ?? 'CANCELLED').label}
+                    {stopReason ? `（${stopReason}）` : ''}
+                  </li>
+                </ul>
+                {execution.progress.last_action && (
+                  <div className="text-xs text-muted-foreground">
+                    最近动作：{execution.progress.last_action}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
           {execution && (
             <ExplorationTimeline entries={execution.progress.timeline} />

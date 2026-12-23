@@ -170,8 +170,8 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 | `make test-ux` | 在隔离实例验证探索、草稿、回归、对比和复测 |
 | `make verify-browser` | 执行执行器与前端工程测试、浏览器边界与自测；真实模型探索验收统一由 `make verify-online-exploration` 执行，未授权时报告未验证 |
 | `make verify-browser-runtime` | 在隔离 Compose 项目验证服务端浏览器沙箱、双会话并发、容量拒绝、打开/点击/读取与回收 |
-| `make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` | 在隔离全栈经网页验收首次无模型回归、只读观看、同页登录接管、复核发布浏览器步骤与复验 |
-| `make verify-online-exploration` | 使用获授权兼容模型端点验证服务端智能探索；未配置时标为未验证 |
+| `make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` | 在隔离全栈经网页验收首次无模型回归、只读观看、同页登录接管、固定历史样本的复核发布与复验 |
+| `make verify-online-exploration` | 使用获授权兼容模型端点验证探索报告、网页复核发布并关闭模型回放同一版本的全链路；未配置时标为未验证 |
 | `make verify-online-browser` | 串行运行上述隔离验收入口，区分自动化范围与完整验收；缺少真实模型、真实站点、真人登录或另一台电脑时标为未验证并返回非零。记录模板见[验收记录模板](selftest/acceptance-template.md) |
 | `make verify-decision` | 验证版本比较与 CI 退出码 |
 | `make -C runner/analysis verify` | 检查分析结果的证据引用和模型不可用时的行为 |

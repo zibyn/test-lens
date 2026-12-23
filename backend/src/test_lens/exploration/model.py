@@ -35,8 +35,13 @@ SYSTEM_PROMPT = (
     '- {"action":"hover","index":N}：将鼠标悬停在列表中的控件上。\n'
     '- {"action":"wait","index":N} 或 {"action":"wait","path":"/站内路径"}：'
     "等待目标控件可见或当前页到达指定站内路径。\n"
-    '- {"action":"finish","goal_reached":true,"basis":"用一句话说明页面上观察到的目标到达依据"}：'
-    "目标达成时结束；未达成返回 goal_reached:false 并说明依据。\n"
+    '- {"action":"finish","goal_reached":true,"conclusion":"对目标的简洁结论",'
+    '"basis":"用一句话说明页面上观察到的目标到达依据",'
+    '"findings":[{"text":"页面观察到的事实","steps":[证据编号]}]}：'
+    "目标达成时结束；未达成返回 goal_reached:false 并说明依据。"
+    "findings 每项必须引用 recent_actions 中真实页面步骤的 evidence_step，"
+    "只能写页面事实或有效附件，不得引用自身、人工记录、策略或未执行的建议；"
+    "没有可追溯证据的目标声明会显示为待核实。\n"
     '- {"action":"ask_user","question":"一个具体问题","reason":"缺少哪项必要信息",'
     '"options":["可选候选项"]}：仅当完成目标必需、只能由用户提供的业务信息缺失时提问；'
     "options 可省略且最多 6 项。不得询问密码、验证码、令牌等敏感凭据，"

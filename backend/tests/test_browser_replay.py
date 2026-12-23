@@ -331,6 +331,82 @@ async def test_only_confirmed_steps_publish(client: AsyncClient) -> None:
     assert original["safe_actions"][0]["action"] == "open"
 
 
+async def test_manual_gap_excluded_from_replay(client: AsyncClient) -> None:
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/selftest",
+        goal="展开健康检查并核对 Redis 状态",
+        stop_reason="GOAL_REACHED",
+        missing_evidence=[],
+        steps=[
+            *_exploration_steps(),
+            {
+                "source": "manual",
+                "step": 4,
+                "object": "/selftest",
+                "observed_at_ms": 1760000000003,
+                "facts": {
+                    "action": "manual_intervention",
+                    "started_ms": 1760000000100,
+                    "ended_ms": 1760000000200,
+                    "duration_ms": 100,
+                    "result": "handed_back",
+                    "control_used": True,
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "agent",
+                "step": 5,
+                "object": "/selftest",
+                "observed_at_ms": 1760000000004,
+                "facts": {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "Redis 状态正常",
+                    "goal_basis": "读取到 Redis 正常",
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+    )
+    exploration_id = seeded["exploration_id"]
+    review = await _review(client, exploration_id, "CONFIRMED", "replay-manual-gap-confirm-01")
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration_id}")).json()
+    assert [action["step"] for action in reviewed["safe_actions"]] == [1, 2, 3]
+    assert all(action["action"] != "manual_intervention" for action in reviewed["safe_actions"])
+    report = reviewed["report"]
+    assert report["manual_interventions"] == [
+        {
+            "step": 4,
+            "started_ms": 1760000000100,
+            "ended_ms": 1760000000200,
+            "duration_ms": 100,
+            "result": "handed_back",
+            "control_used": True,
+            "direction": None,
+        }
+    ]
+    assert [gap["step"] for gap in report["replay_gaps"]] == [4]
+    assert "补充" in report["replay_gaps"][0]["reason"]
+    assert "片段" in report["replay_gaps"][0]["reason"]
+    assert report["latest_review_id"] == review["id"]
+    assert report["review_status"] == "CONFIRMED"
+    source = {"exploration_id": exploration_id, "review_id": review["id"]}
+    created = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-manual-gap",
+            "base_version": 0,
+            "source": source,
+            "content": _replay_content(),
+        },
+    )
+    assert created.status_code == 201, created.text
+
+
 async def test_replay_requires_confirmed_expected_value(client: AsyncClient) -> None:
     exploration = await _create_exploration()
     review = await _review(client, exploration["id"], "CONFIRMED", "replay-expected-confirm-01")

@@ -1265,6 +1265,21 @@ function DiscoveryDraftFormContent({
       </CardHeader>
       <CardContent>
         <form onSubmit={handleSubmit} inert={publishing} className="flex flex-col gap-6">
+          {(exploration.report?.replay_gaps ?? []).length > 0 && (
+            <Alert className="border-warning/30">
+              <AlertTitle className="text-warning">人工介入造成复现缺口</AlertTitle>
+              <AlertDescription>
+                <ul className="flex list-disc flex-col gap-1 pl-4 text-xs">
+                  {(exploration.report?.replay_gaps ?? []).map((gap) => (
+                    <li key={gap.step}>{gap.reason}</li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs">
+                  请补充人工操作对应的步骤，或只保留可独立回放的片段后再发布。
+                </p>
+              </AlertDescription>
+            </Alert>
+          )}
           <FieldGroup className="grid gap-4 sm:grid-cols-2">
             <Field data-invalid={fieldErrors.suiteId ? true : undefined}>
               <FieldLabel htmlFor="draft-suiteId">测试集 ID</FieldLabel>

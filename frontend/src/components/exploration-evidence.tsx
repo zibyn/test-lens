@@ -1,6 +1,7 @@
 import { AlertTriangleIcon } from 'lucide-react'
 import { EvidenceMedia } from '@/components/evidence-media'
 import { EmptyState } from '@/components/feedback'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -12,14 +13,20 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import {
+  attachmentStatusLabel,
+  cleanupStatusMeta,
+  conclusionStatusMeta,
   evidenceAction,
   evidenceNote,
   evidenceTarget,
+  executionStateMeta,
+  reportReviewStatusMeta,
   stopDetailText,
   stopReasonMeta,
   type Evidence,
   type Exploration,
   type ExplorationArtifact,
+  type ExplorationAttachmentStatus,
   type ExplorationTimelineEntry,
 } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
@@ -167,6 +174,285 @@ export function ExplorationTimeline({
         </ol>
       </CardContent>
     </Card>
+  )
+}
+
+const ATTACHMENT_VARIANT: Record<
+  ExplorationAttachmentStatus,
+  'success' | 'warning' | 'destructive' | 'secondary'
+> = {
+  AVAILABLE: 'success',
+  MISSING: 'warning',
+  EXPIRED: 'warning',
+  UNAVAILABLE: 'destructive',
+  NONE: 'secondary',
+}
+
+function durationText(ms: number): string {
+  if (ms < 1000) return `${ms} ms`
+  const seconds = ms / 1000
+  return `${seconds.toFixed(1)} 秒`
+}
+
+export function ExplorationReportCard({ exploration }: { exploration: Exploration }) {
+  const report = exploration.report
+  const findings = report.findings ?? []
+  const unverified = report.unverified ?? []
+  const evidenceGaps = report.evidence_gaps ?? []
+  const manualInterventions = report.manual_interventions ?? []
+  const replayGaps = report.replay_gaps ?? []
+  const artifacts = exploration.artifacts ?? []
+  const conclusionMeta = conclusionStatusMeta[report.conclusion.status]
+  const reviewMeta = reportReviewStatusMeta[report.review_status]
+  const cleanupMeta = cleanupStatusMeta[report.cleanup.status]
+  const executionMeta = stopReasonMeta(report.execution.stop_reason)
+  const executionState = report.execution.state
+  const stopDetail = stopDetailText(
+    report.execution.stop_detail,
+    report.execution.stop_reason,
+  )
+
+  return (
+    <div className="flex flex-col gap-6" data-report-status={report.conclusion.status}>
+      <Card>
+        <CardHeader>
+          <CardTitle>探索报告</CardTitle>
+          <CardDescription>
+            直接回答探索目标；执行状态、智能体结论与复核状态分开显示。模型引用只表示可追溯，
+            不等于人工验收通过。
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-5">
+          <dl className="grid gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <dt className="text-xs text-muted-foreground">目标</dt>
+              <dd className="mt-1 text-sm">{exploration.goal}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">执行状态</dt>
+              <dd className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+                <Badge variant={executionMeta.variant}>{executionMeta.label}</Badge>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {executionState ? executionStateMeta[executionState].label : '历史记录'}
+                </span>
+                {stopDetail && (
+                  <span className="basis-full text-xs text-muted-foreground">{stopDetail}</span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">复核状态</dt>
+              <dd className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+                <Badge variant={reviewMeta.variant}>{reviewMeta.label}</Badge>
+                {report.latest_review_id && (
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {report.latest_review_id}
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-xs text-muted-foreground">智能体结论</dt>
+              <dd className="mt-1 flex flex-col gap-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={conclusionMeta.variant}>{conclusionMeta.label}</Badge>
+                  {report.conclusion.goal_reached !== null && (
+                    <span className="text-xs text-muted-foreground">
+                      {report.conclusion.goal_reached ? '模型声明目标已达成' : '模型结论为未达成'}
+                    </span>
+                  )}
+                </div>
+                {report.conclusion.text && (
+                  <p className="whitespace-pre-wrap">{report.conclusion.text}</p>
+                )}
+                {report.conclusion.basis && (
+                  <p className="text-xs text-muted-foreground">
+                    简短依据：{report.conclusion.basis}
+                  </p>
+                )}
+                {report.conclusion.reason && (
+                  <p className="text-xs text-warning">{report.conclusion.reason}</p>
+                )}
+              </dd>
+            </div>
+          </dl>
+          <div className="flex flex-wrap items-center gap-2 border-t pt-4 text-sm">
+            <span className="text-xs text-muted-foreground">测试数据清理</span>
+            <Badge variant={cleanupMeta.variant}>{cleanupMeta.label}</Badge>
+            {report.cleanup.detail && (
+              <span className="text-xs text-muted-foreground">{report.cleanup.detail}</span>
+            )}
+            {report.cleanup.status === 'NOT_CONFIGURED' && (
+              <span className="text-xs text-muted-foreground">
+                站点未配置清理钩子，清理状态未确认。
+              </span>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            发现与证据
+            <Badge variant={findings.length > 0 ? 'secondary' : 'outline'}>
+              {findings.length} 条
+            </Badge>
+          </CardTitle>
+          <CardDescription>
+            每条发现定位到本次任务的真实步骤与脱敏附件；越界、自引或没有步骤依据的模型自述已被过滤。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {findings.length === 0 ? (
+            <EmptyState title="没有带有效步骤引用的发现" compact />
+          ) : (
+            <ul className="flex flex-col gap-4">
+              {findings.map((finding, index) => (
+                <li key={`${index}-${finding.text}`} className="rounded-lg border p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">{finding.text}</span>
+                    {finding.steps.map((stepNo) => (
+                      <Badge key={stepNo} variant="outline">
+                        步骤 {stepNo}
+                      </Badge>
+                    ))}
+                  </div>
+                  <div className="mt-3 flex flex-col gap-3">
+                    {finding.evidence.map((ref) => {
+                      const step = exploration.steps.find(
+                        (item) => item.step === ref.step && item.source === ref.source,
+                      )
+                      return (
+                        <div
+                          key={`${ref.source}:${ref.step}`}
+                          id={`evidence-step-${ref.step}`}
+                          className="flex flex-col gap-2 rounded-md bg-muted/40 p-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="secondary">步骤 {ref.step}</Badge>
+                            <span className="break-all font-mono text-muted-foreground">
+                              {ref.object}
+                            </span>
+                            <Badge variant={ATTACHMENT_VARIANT[ref.attachment_status]}>
+                              {attachmentStatusLabel[ref.attachment_status]}
+                            </Badge>
+                            {ref.attachment_ref && (
+                              <span className="font-mono text-muted-foreground">
+                                {ref.attachment_ref}
+                              </span>
+                            )}
+                          </div>
+                          {ref.missing_reason && (
+                            <span className="text-muted-foreground">{ref.missing_reason}</span>
+                          )}
+                          {step ? (
+                            <EvidenceMedia evidence={step} artifacts={artifacts} />
+                          ) : (
+                            <span className="text-muted-foreground">原步骤记录不可用</span>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            未核实与证据缺口
+            <Badge variant={unverified.length > 0 ? 'warning' : 'success'}>
+              {unverified.length > 0 ? `共 ${unverified.length} 项` : '无标记'}
+            </Badge>
+          </CardTitle>
+          <CardDescription>
+            缺少智能体结论、模型声明无有效证据、停止原因、人工操作缺口与附件问题都在这里列出。
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          {unverified.length === 0 ? (
+            <EmptyState title="没有未核实项" compact />
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {unverified.map((item) => (
+                <li key={item} className="flex items-start gap-2 text-sm">
+                  <AlertTriangleIcon
+                    className="mt-0.5 size-4 shrink-0 text-warning"
+                    aria-hidden="true"
+                  />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex flex-col gap-2">
+            <h3 className="text-sm font-medium">证据缺口</h3>
+            {evidenceGaps.length === 0 ? (
+              <span className="text-xs text-muted-foreground">没有记录证据缺口</span>
+            ) : (
+              <ul className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                {evidenceGaps.map((gap, index) => (
+                  <li key={`${index}-${gap.step ?? 'note'}-${gap.reason}`}>
+                    {gap.step !== null ? `步骤 ${gap.step}：` : ''}
+                    {gap.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {(manualInterventions.length > 0 || replayGaps.length > 0) && (
+        <Card>
+          <CardHeader>
+            <CardTitle>人工介入</CardTitle>
+            <CardDescription>
+              人工接管时段、补充方向与脱敏结果。人工操作和暂停前未执行的建议不会编译成自动回放步骤。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            {manualInterventions.length > 0 && (
+              <ul className="flex flex-col gap-2">
+                {manualInterventions.map((item) => (
+                  <li key={`${item.step}:${item.started_ms}`} className="rounded-md border p-3 text-sm">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <Badge variant="secondary">步骤 {item.step}</Badge>
+                      <span>耗时 {durationText(item.duration_ms)}</span>
+                      <span>结果 {item.result}</span>
+                      {item.control_used && <Badge variant="warning">使用页面控制</Badge>}
+                    </div>
+                    {item.direction && (
+                      <p className="mt-2 whitespace-pre-wrap text-xs">补充方向：{item.direction}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {replayGaps.length > 0 && (
+              <Alert className="border-warning/30">
+                <AlertTitle className="text-warning">转用例存在复现缺口</AlertTitle>
+                <AlertDescription>
+                  <ul className="flex list-disc flex-col gap-1 pl-4 text-xs">
+                    {replayGaps.map((gap) => (
+                      <li key={gap.step}>{gap.reason}</li>
+                    ))}
+                  </ul>
+                  <p className="mt-2 text-xs">
+                    转成回归用例时请在草稿中补充缺失步骤，或仅保留可独立回放的片段。
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
+          </CardContent>
+        </Card>
+      )}
+    </div>
   )
 }
 

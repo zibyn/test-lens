@@ -920,4 +920,112 @@ test('探索复核与草稿', async (t) => {
     assert.equal(paused.data.stage, 'PAUSING')
   })
 
+
+  await t.test('探索报告未复核可读，展示步骤证据、未核实与人工缺口', async () => {
+    const now = Date.now()
+    const record = await seedExploration({
+      url: root,
+      goal: '核对健康检查状态',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: ['操作录像'],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: now,
+          facts: { action: 'open', path: '/selftest' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'ui',
+          step: 2,
+          object: '/selftest',
+          observed_at_ms: now + 1,
+          facts: { action: 'read', target: 'Redis', text: '正常' },
+          attachment_ref: null,
+          missing_reason: '未采集截图',
+        },
+        {
+          source: 'manual',
+          step: 3,
+          object: '/selftest',
+          observed_at_ms: now + 2,
+          facts: {
+            action: 'manual_intervention',
+            started_ms: now + 10,
+            ended_ms: now + 30,
+            duration_ms: 20,
+            result: 'handed_back',
+            control_used: true,
+          },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 4,
+          object: '/selftest',
+          observed_at_ms: now + 3,
+          facts: { action: 'finding', text: 'Redis 状态正常', step_refs: [2, 99] },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 5,
+          object: '/selftest',
+          observed_at_ms: now + 4,
+          facts: {
+            action: 'finish',
+            goal_reached: true,
+            conclusion: '健康检查正常',
+            goal_basis: '读取到 Redis 正常',
+          },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    await page.goto(root + 'explorations/' + record)
+    await page.getByText('探索报告', { exact: true }).waitFor()
+    await page.getByText('健康检查正常', { exact: true }).waitFor()
+    await page.getByText('证据可追溯（待人工复核）', { exact: true }).waitFor()
+    await page.getByText('待复核', { exact: true }).first().waitFor()
+    await page.getByText('Redis 状态正常', { exact: true }).waitFor()
+    await page.getByText('附件缺失', { exact: true }).first().waitFor()
+    await page.getByText('转用例存在复现缺口', { exact: true }).first().waitFor()
+    await page.getByText('使用页面控制', { exact: true }).first().waitFor()
+    await page.getByText('执行状态', { exact: true }).waitFor()
+    await page.getByText('智能体结论', { exact: true }).waitFor()
+    await page.getByText('复核状态', { exact: true }).waitFor()
+
+    await page.locator('#review-reason').fill('确认转为回归用例')
+    await button('确认并生成草稿').click()
+    await page.locator('#task-draft').getByText('人工介入造成复现缺口').waitFor()
+    await page.locator('#task-draft').getByText('补充人工操作对应的步骤').waitFor()
+  })
+
+  await t.test('工作台无封存结果时只显示已有进度摘要，不虚构成功记录', async () => {
+    const requestId = 'req_partial_ux_1'
+    const now = Date.now()
+    await seedExecution(platform.databaseUrl, {
+      request_id: requestId,
+      url: 'https://lost.example/app',
+      goal: '核对失联后的部分摘要',
+      origin: 'https://lost.example',
+      now,
+      stop_reason: 'EXECUTION_ERROR',
+      stop_detail: 'EXECUTOR_LOST',
+      progress: { steps: 2, model_calls: 1, last_action: 'click' },
+    })
+    await page.goto(root + 'explorations/tasks/' + requestId)
+    await page.getByText(/未封存的执行摘要/).waitFor()
+    await page.getByText(/缺少封存的探索报告与智能体结论/).waitFor()
+    await page.getByText(/执行器失联/).first().waitFor()
+    const detail = await api.request('GET', '/api/v1/exploration-requests/' + requestId)
+    assert.equal(detail.data.result, null)
+    assert.equal(detail.data.execution.state, 'FINISHED')
+  })
 })

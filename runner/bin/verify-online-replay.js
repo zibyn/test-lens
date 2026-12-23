@@ -274,8 +274,8 @@ async function main() {
   const loaded = loadRecord();
   const sourceLabel =
     loaded.source === "isolated-site"
-      ? `隔离站点经授权保存的脱敏探索记录 ${path.relative(ROOT, loaded.path)}（不替代 06 真实模型验收）`
-      : `保存的脱敏探索记录 ${loaded.path}（来源标记 ${loaded.source}，不替代 06 真实模型验收）`;
+      ? `固定脱敏历史样本 ${path.relative(ROOT, loaded.path)}（与真实模型探索全链路分开记录，不替代 make verify-online-exploration）`
+      : `固定脱敏历史样本 ${loaded.path}（来源标记 ${loaded.source}，与真实模型探索全链路分开记录）`;
   let executor = null;
   let platform = null;
   let frontend = null;
@@ -616,6 +616,7 @@ async function main() {
     assert.deepEqual(await snapshotRun(api, fullRunId), fullSnapshot);
     console.log("[通过] 由失败建立问题：修复后局部复测通过仍提示全量，全量复测后核验通过");
     console.log("[通过] 每次复测产生新运行，原基线/候选/复测报告、汇总与门禁保持不变");
+    console.log("[记录] 本入口验证固定历史样本回放；真实模型探索、复核发布与关闭模型回放全链路由 make verify-online-exploration 单独记录");
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (frontend) await frontend.close().catch(() => {});

@@ -587,6 +587,137 @@ async def test_exploration_missing_evidence_count(
     assert listed["items"][0]["missing_evidence_count"] == expected
 
 
+async def test_goal_claim_without_evidence_is_unverified(client: AsyncClient) -> None:
+    seeded = await seed_history_sample(
+        url="http://localhost/selftest",
+        goal="确认健康检查正常",
+        stop_reason="GOAL_REACHED",
+        missing_evidence=[],
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/selftest",
+                "observed_at_ms": 100,
+                "facts": {"action": "open", "path": "/selftest"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            {
+                "source": "agent",
+                "step": 2,
+                "object": "/selftest",
+                "observed_at_ms": 101,
+                "facts": {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "goal_basis": "页面看起来正常",
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+    )
+    fetched = await client.get(f"/api/v1/explorations/{seeded['exploration_id']}")
+    assert fetched.status_code == 200, fetched.text
+    exploration = fetched.json()
+    report = exploration["report"]
+    assert report["execution"]["stop_reason"] == "GOAL_REACHED"
+    assert report["conclusion"]["status"] == "UNVERIFIED"
+    assert report["conclusion"]["goal_reached"] is True
+    assert report["conclusion"]["basis"] == "页面看起来正常"
+    assert report["conclusion"]["text"] is None
+    assert report["findings"] == []
+    assert report["review_status"] == "PENDING"
+    assert any("证据" in item or "待核实" in item for item in report["unverified"])
+
+
+async def test_report_rejects_foreign_or_agent_only_refs(client: AsyncClient) -> None:
+    findings = [
+        ("Redis 状态为正常", [1]),
+        ("不存在的步骤", [99]),
+        ("引用人工操作", [2]),
+        ("引用自身", [6]),
+        ("混合引用", [1, 2, 77]),
+    ]
+    finding_steps = [
+        {
+            "source": "agent",
+            "step": index,
+            "object": "/selftest",
+            "observed_at_ms": 100 + index,
+            "facts": {"action": "finding", "text": text, "step_refs": refs},
+            "attachment_ref": None,
+            "missing_reason": None,
+        }
+        for index, (text, refs) in enumerate(findings, start=3)
+    ]
+    seeded = await seed_history_sample(
+        url="http://localhost/selftest",
+        goal="确认健康检查正常",
+        stop_reason="GOAL_REACHED",
+        missing_evidence=[],
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/selftest",
+                "observed_at_ms": 100,
+                "facts": {
+                    "action": "read",
+                    "path": "/selftest",
+                    "target": "Redis",
+                    "text": "正常",
+                },
+                "attachment_ref": "shot-known",
+                "missing_reason": None,
+            },
+            {
+                "source": "manual",
+                "step": 2,
+                "object": "/selftest",
+                "observed_at_ms": 110,
+                "facts": {
+                    "action": "manual_intervention",
+                    "started_ms": 102,
+                    "ended_ms": 110,
+                    "duration_ms": 8,
+                    "result": "handed_back",
+                    "control_used": True,
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+            *finding_steps,
+            {
+                "source": "agent",
+                "step": 8,
+                "object": "/selftest",
+                "observed_at_ms": 120,
+                "facts": {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "健康检查正常",
+                    "goal_basis": "读取到 Redis 正常",
+                },
+                "attachment_ref": None,
+                "missing_reason": None,
+            },
+        ],
+    )
+    fetched = await client.get(f"/api/v1/explorations/{seeded['exploration_id']}")
+    assert fetched.status_code == 200, fetched.text
+    report = fetched.json()["report"]
+    assert [item["text"] for item in report["findings"]] == ["Redis 状态为正常", "混合引用"]
+    assert [item["steps"] for item in report["findings"]] == [[1], [1]]
+    assert report["findings"][0]["evidence"][0]["attachment_status"] == "UNAVAILABLE"
+    assert report["conclusion"]["status"] == "VERIFIED"
+    assert report["manual_interventions"][0]["step"] == 2
+    assert report["manual_interventions"][0]["control_used"] is True
+    assert report["replay_gaps"]
+    assert report["evidence_gaps"]
+
+
 def _external_version_spec() -> dict[str, Any]:
     return {
         "name": "测试集版本计数",

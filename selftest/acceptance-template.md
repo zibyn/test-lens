@@ -36,12 +36,12 @@ node selftest/acceptance.mjs --manual /path/to/manual-acceptance.json
 | --- | --- | --- |
 | 服务端浏览器运行时 | `make verify-browser-runtime` | 隔离 Compose 构建、沙箱与执行器就绪、打开/点击/读取、名额与临时文件回收、测试站零写入 |
 | 首次无模型在线回归 | `make verify-online-run` | 网页发布三行清单、服务器浏览器执行、关闭工作台重登查看结果与脱敏截图、重启执行器后回读、另一账号拒绝读取截图；另覆盖取消、Worker/执行器中断与下一任务成功 |
-| 智能探索（第三方模型） | `make verify-online-exploration` | 配置 `EXPLORATION_MODEL_*` 后由服务端调用兼容模型，保存步骤、停止原因、脱敏截图与复核入口；未配置时返回未验证 |
+| 真实模型探索全链路（第三方模型） | `make verify-online-exploration` | 配置 `EXPLORATION_MODEL_*` 后由服务端调用兼容模型探索带稳定标记的页面，网页复核确认并明确发布，随后关闭该隔离实例的模型回放同一版本，核对真实标记、运行判定与零模型调用；未配置时返回未验证 |
 | 只读实时观看 | `make verify-online-view` | 经部署代理的 WebSocket 观看、画面连续变化、断线重开、结束后拒绝重连与断网/过期控制 |
 | 登录接管 | `make verify-online-login` | 同一标签页等待登录、接管、断线重连换代、交还身份核验、错误身份保持暂停、取消与登录等待超时回收名额；真实站点登录默认未验证 |
-| 复核发布与复验 | `make verify-online-replay` | 从脱敏探索记录复核发布浏览器步骤、关闭模型后执行基线、制造显示变化、建立问题、局部与全量复验并核对旧报告不变 |
+| 固定历史样本复核发布与复验 | `make verify-online-replay` | 从固定脱敏历史样本复核发布浏览器步骤、关闭模型后执行基线、制造显示变化、建立问题、局部与全量复验并核对旧报告不变；与真实模型全链路分开记录 |
 
-工程自测（`make lint`、`make typecheck`、`make test`、`make test-ux`、`make verify-decision`、`make self-test`、`runner` 测试）与上述验收命令分开记录，不互相替代。
+真实模型探索全链路与固定历史样本回放分开保留在各自入口日志与验收记录的 `online-exploration`、`online-replay` 条目中，不互相替代。工程自测（`make lint`、`make typecheck`、`make test`、`make test-ux`、`make verify-decision`、`make self-test`、`runner` 测试）与上述验收命令分开记录，不互相替代。
 
 ## 三、第三方接入与外部条件
 

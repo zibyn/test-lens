@@ -17,6 +17,13 @@ export type ExplorationTimelineEntry = components['schemas']['ExplorationTimelin
 export type SafeAction = components['schemas']['SafeAction']
 export type ExplorationReview = components['schemas']['ExplorationReview']
 export type ReviewDecision = components['schemas']['ReviewDecision']
+export type ExplorationReport = components['schemas']['ExplorationReport']
+export type ExplorationConclusionStatus =
+  components['schemas']['ExplorationConclusionStatus']
+export type ExplorationCleanupStatus = components['schemas']['ExplorationCleanupStatus']
+export type ExplorationAttachmentStatus =
+  components['schemas']['ExplorationAttachmentStatus']
+export type ExplorationReviewStatus = components['schemas']['ExplorationReviewStatus']
 export type Evidence = components['schemas']['Evidence']
 export type SuiteDefinition = components['schemas']['SuiteDefinition']
 export type ExecutionBinding = components['schemas']['ExecutionBinding']
@@ -50,6 +57,34 @@ export const reviewDecisionMeta: Record<ReviewDecision, BadgeMeta> = {
 }
 
 export const pendingReviewMeta: BadgeMeta = { label: '待复核', variant: 'secondary' }
+
+export const conclusionStatusMeta: Record<ExplorationConclusionStatus, BadgeMeta> = {
+  VERIFIED: { label: '证据可追溯（待人工复核）', variant: 'secondary' },
+  UNVERIFIED: { label: '待核实', variant: 'warning' },
+  NOT_REACHED: { label: '未达成目标', variant: 'warning' },
+  NOT_RECORDED: { label: '无智能体结论', variant: 'secondary' },
+}
+
+export const cleanupStatusMeta: Record<ExplorationCleanupStatus, BadgeMeta> = {
+  SUCCEEDED: { label: '清理成功', variant: 'success' },
+  FAILED: { label: '清理失败', variant: 'destructive' },
+  NOT_CONFIGURED: { label: '未配置清理钩子', variant: 'secondary' },
+}
+
+export const attachmentStatusLabel: Record<ExplorationAttachmentStatus, string> = {
+  AVAILABLE: '附件可用',
+  MISSING: '附件缺失',
+  EXPIRED: '附件已过期',
+  UNAVAILABLE: '附件不可用',
+  NONE: '无附件',
+}
+
+export const reportReviewStatusMeta: Record<ExplorationReviewStatus, BadgeMeta> = {
+  PENDING: pendingReviewMeta,
+  REJECTED: reviewDecisionMeta.REJECTED,
+  NEEDS_EVIDENCE: reviewDecisionMeta.NEEDS_EVIDENCE,
+  CONFIRMED: reviewDecisionMeta.CONFIRMED,
+}
 
 export const savedRequestMeta: BadgeMeta = { label: '未开始', variant: 'secondary' }
 export const queuedRequestMeta: BadgeMeta = { label: '排队', variant: 'secondary' }
@@ -315,6 +350,9 @@ export function evidenceTarget(step: Evidence): string {
 
 export function evidenceNote(step: Evidence): string {
   const facts = step.facts ?? {}
+  if (facts.action === 'finding' && typeof facts.text === 'string' && facts.text.length > 0) {
+    return `发现：${facts.text}`
+  }
   if (typeof facts.goal_basis === 'string' && facts.goal_basis.length > 0) return facts.goal_basis
   if (typeof facts.stop_reason === 'string') {
     const code = typeof facts.code === 'string' ? `（${facts.code}）` : ''

@@ -208,10 +208,349 @@ def _safe_actions(
     return replay_safe_actions(steps, latest)
 
 
+_REPORT_TEXT_LIMIT = 500
+_MAX_REPORT_FINDINGS = 20
+_REPORT_PAGE_SOURCES = frozenset({"ui", "browser"})
+
+
+def _report_attachment_status(
+    step: dict[str, Any],
+    artifact_by_id: dict[str, ExplorationArtifactModel],
+    now: int,
+) -> str:
+    if step.get("missing_reason"):
+        return "MISSING"
+    ref = step.get("attachment_ref")
+    if not isinstance(ref, str) or not ref:
+        return "NONE"
+    artifact = artifact_by_id.get(ref)
+    if artifact is None:
+        return "UNAVAILABLE"
+    retention_ms = max(0, settings.evidence_retention_days) * 24 * 60 * 60 * 1000
+    if retention_ms and now - artifact.created_ms > retention_ms:
+        return "EXPIRED"
+    return "AVAILABLE"
+
+
+def _report_step_ref(
+    step: dict[str, Any],
+    artifact_by_id: dict[str, ExplorationArtifactModel],
+    now: int,
+) -> dict[str, Any]:
+    return {
+        "step": step["step"],
+        "object": str(step.get("object") or "/")[:256],
+        "source": str(step.get("source") or ""),
+        "attachment_ref": step.get("attachment_ref"),
+        "attachment_status": _report_attachment_status(step, artifact_by_id, now),
+        "missing_reason": step.get("missing_reason"),
+    }
+
+
+def _normalize_finding_refs(raw: Any) -> list[int]:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    refs: list[int] = []
+    for item in raw:
+        if isinstance(item, int) and not isinstance(item, bool) and item >= 1 and item not in refs:
+            refs.append(item)
+    return refs[:20]
+
+
+def _build_report(
+    row: ExplorationModel,
+    reviews: list[ExplorationReviewModel] | None,
+    artifacts: list[ExplorationArtifactModel] | None,
+    execution: ExplorationExecutionModel | None,
+    now: int,
+) -> dict[str, Any]:
+    steps = [step for step in row.steps if isinstance(step, dict)]
+    by_step = {
+        step["step"]: step
+        for step in steps
+        if isinstance(step.get("step"), int) and not isinstance(step.get("step"), bool)
+    }
+    artifact_by_id = {item.id: item for item in artifacts or []}
+    latest_review = reviews[-1] if reviews else None
+    stop_reason = row.stop_reason
+    stop_detail = execution.stop_detail if execution is not None else None
+
+    finish_step: dict[str, Any] | None = None
+    for step in steps:
+        facts = step.get("facts")
+        if (
+            step.get("source") == "agent"
+            and isinstance(facts, dict)
+            and facts.get("action") == "finish"
+        ):
+            finish_step = step
+
+    findings: list[dict[str, Any]] = []
+    unverified: list[str] = []
+    rejected_counts = {"foreign": 0, "agent": 0, "non_page": 0, "failed": 0}
+
+    def add_unverified(text: str) -> None:
+        clipped = text.strip()[:_REPORT_TEXT_LIMIT]
+        if clipped and clipped not in unverified:
+            unverified.append(clipped)
+
+    if finish_step is None:
+        reason = stop_detail or stop_reason
+        conclusion = {
+            "status": "NOT_RECORDED",
+            "goal_reached": None,
+            "text": None,
+            "basis": None,
+            "reason": reason,
+        }
+        add_unverified(f"缺少可核实的智能体结论，目标待核实（{reason}）")
+    else:
+        raw_finish_facts = finish_step.get("facts")
+        finish_facts: dict[str, Any] = (
+            raw_finish_facts if isinstance(raw_finish_facts, dict) else {}
+        )
+        goal_reached = finish_facts.get("goal_reached") is True
+        raw_conclusion = finish_facts.get("conclusion")
+        conclusion_text = (
+            raw_conclusion.strip()[:_REPORT_TEXT_LIMIT]
+            if isinstance(raw_conclusion, str) and raw_conclusion.strip()
+            else None
+        )
+        raw_basis = finish_facts.get("goal_basis")
+        basis = (
+            raw_basis.strip()[:_REPORT_TEXT_LIMIT]
+            if isinstance(raw_basis, str) and raw_basis.strip()
+            else None
+        )
+        raw_findings: list[dict[str, Any]] = []
+        for step in steps:
+            step_facts = step.get("facts")
+            if (
+                step.get("source") == "agent"
+                and isinstance(step_facts, dict)
+                and step_facts.get("action") == "finding"
+            ):
+                raw_findings.append(step_facts)
+        inline_findings = finish_facts.get("findings")
+        if isinstance(inline_findings, list):
+            raw_findings.extend(item for item in inline_findings if isinstance(item, dict))
+        for item in raw_findings[:_MAX_REPORT_FINDINGS]:
+            raw_text = item.get("text")
+            text = (
+                raw_text.strip()[:_REPORT_TEXT_LIMIT]
+                if isinstance(raw_text, str) and raw_text.strip()
+                else ""
+            )
+            refs = _normalize_finding_refs(item.get("steps", item.get("step")))
+            if not refs:
+                refs = _normalize_finding_refs(item.get("step_refs"))
+            valid_refs: list[int] = []
+            for ref in refs:
+                target = by_step.get(ref)
+                if target is None:
+                    rejected_counts["foreign"] += 1
+                    continue
+                source = target.get("source")
+                if source == "agent" or target is finish_step:
+                    rejected_counts["agent"] += 1
+                    continue
+                if source not in _REPORT_PAGE_SOURCES:
+                    rejected_counts["non_page"] += 1
+                    continue
+                target_facts = target.get("facts")
+                if isinstance(target_facts, dict) and target_facts.get("ok") is False:
+                    rejected_counts["failed"] += 1
+                    continue
+                if ref not in valid_refs:
+                    valid_refs.append(ref)
+            if not text or not valid_refs:
+                continue
+            findings.append(
+                {
+                    "text": text,
+                    "steps": valid_refs,
+                    "evidence": [
+                        _report_step_ref(by_step[ref], artifact_by_id, now) for ref in valid_refs
+                    ],
+                }
+            )
+        rejected = sum(rejected_counts.values())
+        if goal_reached:
+            if findings:
+                status = "VERIFIED"
+                reason = None
+            else:
+                status = "UNVERIFIED"
+                if rejected:
+                    reason = (
+                        "模型声明目标达成，但引用的步骤越界、指向自身或不属于本次页面事实，"
+                        "已过滤且缺少有效证据，待核实"
+                    )
+                else:
+                    reason = "模型声明目标达成，但缺少可追溯到页面步骤的有效证据，待核实"
+                add_unverified(reason)
+        else:
+            status = "NOT_REACHED"
+            reason = basis or "模型结论为未达成目标"
+        if rejected:
+            parts = []
+            if rejected_counts["foreign"]:
+                parts.append(f"越界 {rejected_counts['foreign']} 处")
+            if rejected_counts["agent"]:
+                parts.append(f"自引 {rejected_counts['agent']} 处")
+            if rejected_counts["non_page"]:
+                parts.append(f"非页面事实 {rejected_counts['non_page']} 处")
+            if rejected_counts["failed"]:
+                parts.append(f"失败动作 {rejected_counts['failed']} 处")
+            add_unverified(f"已过滤模型发现中无有效证据的步骤引用（{'、'.join(parts)}）")
+        conclusion = {
+            "status": status,
+            "goal_reached": goal_reached,
+            "text": conclusion_text,
+            "basis": basis,
+            "reason": reason,
+        }
+
+    manual_interventions: list[dict[str, Any]] = []
+    replay_gaps: list[dict[str, Any]] = []
+    for step in steps:
+        facts = step.get("facts")
+        if step.get("source") != "manual" or not isinstance(facts, dict):
+            continue
+        if facts.get("action") != "manual_intervention":
+            continue
+        step_no = step.get("step")
+        if not isinstance(step_no, int) or isinstance(step_no, bool) or step_no < 1:
+            continue
+        started = facts.get("started_ms")
+        ended = facts.get("ended_ms")
+        duration = facts.get("duration_ms")
+        started_ms = started if isinstance(started, int) and started >= 0 else 0
+        ended_ms = ended if isinstance(ended, int) and ended >= 0 else started_ms
+        duration_ms = (
+            duration
+            if isinstance(duration, int) and duration >= 0
+            else max(0, ended_ms - started_ms)
+        )
+        result = str(facts.get("result") or "")[:80] or "unknown"
+        control_used = facts.get("control_used") is True
+        direction = facts.get("direction")
+        manual_interventions.append(
+            {
+                "step": step_no,
+                "started_ms": started_ms,
+                "ended_ms": ended_ms,
+                "duration_ms": duration_ms,
+                "result": result,
+                "control_used": control_used,
+                "direction": (
+                    str(direction)[:300]
+                    if isinstance(direction, str) and direction.strip()
+                    else None
+                ),
+            }
+        )
+        if control_used or result == "login_verified":
+            replay_gaps.append(
+                {
+                    "step": step_no,
+                    "result": result,
+                    "reason": (
+                        f"步骤 {step_no} 的人工介入（{result}）可能改变页面状态或登录态，"
+                        "自动回放不能重现该段操作；请补充步骤或选择可独立回放的片段"
+                    ),
+                }
+            )
+
+    evidence_gaps: list[dict[str, Any]] = []
+    seen_gaps: set[tuple[int | None, str]] = set()
+
+    def add_gap(step_no: int | None, reason: str) -> None:
+        text = reason.strip()[:_REPORT_TEXT_LIMIT]
+        if not text:
+            return
+        key = (step_no, text)
+        if key in seen_gaps:
+            return
+        seen_gaps.add(key)
+        evidence_gaps.append({"step": step_no, "reason": text})
+
+    for note in row.missing_evidence:
+        if isinstance(note, str):
+            add_gap(None, note)
+    for step in steps:
+        reason = step.get("missing_reason")
+        step_no = step.get("step")
+        if isinstance(reason, str) and reason.strip():
+            add_gap(
+                step_no if isinstance(step_no, int) and not isinstance(step_no, bool) else None,
+                reason,
+            )
+    for finding in findings:
+        for evidence in finding["evidence"]:
+            status = evidence["attachment_status"]
+            if status in ("MISSING", "EXPIRED", "UNAVAILABLE"):
+                labels = {
+                    "MISSING": "附件缺失或未保存",
+                    "EXPIRED": "附件已超过保留期限",
+                    "UNAVAILABLE": "附件引用不可在线读取",
+                }
+                detail = evidence.get("missing_reason")
+                suffix = f"：{detail}" if detail else ""
+                add_gap(evidence["step"], f"步骤 {evidence['step']} {labels[status]}{suffix}")
+
+    cleanup_steps = [
+        step
+        for step in steps
+        if step.get("source") == "environment"
+        and isinstance(step.get("facts"), dict)
+        and step["facts"].get("action") == "cleanup"
+    ]
+    if not cleanup_steps:
+        cleanup = {"status": "NOT_CONFIGURED", "detail": None}
+    else:
+        step = cleanup_steps[-1]
+        facts = step["facts"]
+        ok = facts.get("ok") is True
+        raw_detail = facts.get("detail") if not ok else None
+        detail = (
+            str(raw_detail)[:_REPORT_TEXT_LIMIT]
+            if isinstance(raw_detail, str) and raw_detail.strip()
+            else (step.get("missing_reason") if not ok else None)
+        )
+        cleanup = {"status": "SUCCEEDED" if ok else "FAILED", "detail": detail}
+
+    if cleanup["status"] == "FAILED":
+        add_unverified(f"测试数据清理失败：{cleanup['detail'] or '原因未知'}")
+    for gap in evidence_gaps:
+        if gap["step"] is None:
+            add_unverified(gap["reason"])
+
+    return {
+        "execution": {
+            "state": execution.state if execution is not None else None,
+            "stop_reason": stop_reason,
+            "stop_detail": stop_detail,
+        },
+        "conclusion": conclusion,
+        "review_status": latest_review.decision if latest_review is not None else "PENDING",
+        "latest_review_id": latest_review.id if latest_review is not None else None,
+        "findings": findings,
+        "unverified": unverified,
+        "evidence_gaps": evidence_gaps,
+        "manual_interventions": manual_interventions,
+        "replay_gaps": replay_gaps,
+        "cleanup": cleanup,
+    }
+
+
 def _response(
     row: ExplorationModel,
     reviews: list[ExplorationReviewModel] | None = None,
     artifacts: list[ExplorationArtifactModel] | None = None,
+    execution: ExplorationExecutionModel | None = None,
 ) -> Exploration:
     return Exploration.model_validate(
         {
@@ -226,6 +565,7 @@ def _response(
             "artifacts": [_artifact_response(item) for item in artifacts or []],
             "safe_actions": _safe_actions(row.steps, reviews),
             "reviews": [_review_response(review) for review in reviews or []],
+            "report": _build_report(row, reviews, artifacts, execution, now_ms()),
             "created_ms": row.created_ms,
         }
     )
@@ -696,7 +1036,12 @@ async def get_exploration(exploration_id: str, principal: Principal) -> Explorat
             raise ApiError(404, "NOT_FOUND", "探索记录不存在")
         reviews = await _reviews_for(session, exploration_id)
         artifacts = await _artifacts_for(session, row.exploration_request_id)
-    return _response(row, reviews, artifacts)
+        execution = (
+            await session.get(ExplorationExecutionModel, row.exploration_request_id)
+            if row.exploration_request_id is not None
+            else None
+        )
+    return _response(row, reviews, artifacts, execution)
 
 
 async def reviewed_safe_actions(exploration_id: str, principal: Principal) -> list[SafeAction]:

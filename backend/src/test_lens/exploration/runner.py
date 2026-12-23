@@ -2511,21 +2511,69 @@ class HostedExplorationRunner:
                     continue
                 if action_name == "finish":
                     await self._require_permission()
-                    basis = _clip(parsed.get("basis"), 480)
+                    basis = _sanitize_text(parsed.get("basis"), 480)
+                    conclusion_text = _sanitize_text(parsed.get("conclusion"), 480)
                     goal_reached = parsed.get("goal_reached") is True
+                    raw_findings = parsed.get("findings")
+                    findings: list[dict[str, Any]] = []
+                    if isinstance(raw_findings, list):
+                        for item in raw_findings[:20]:
+                            if not isinstance(item, dict):
+                                continue
+                            text = _sanitize_text(item.get("text"), 480)
+                            raw_refs = item.get("steps", item.get("step_refs", item.get("step")))
+                            if isinstance(raw_refs, int) and not isinstance(raw_refs, bool):
+                                raw_refs = [raw_refs]
+                            if not isinstance(raw_refs, list):
+                                raw_refs = []
+                            refs: list[int] = []
+                            for ref in raw_refs:
+                                if (
+                                    isinstance(ref, int)
+                                    and not isinstance(ref, bool)
+                                    and 1 <= ref <= 100_000
+                                    and ref not in refs
+                                ):
+                                    refs.append(ref)
+                            if text and refs:
+                                findings.append({"text": text, "step_refs": refs[:20]})
+                    for finding in findings:
+                        finding_step = len(self.evidence) + 1
+                        try:
+                            finding_evidence = Evidence.model_validate(
+                                {
+                                    "source": "agent",
+                                    "step": finding_step,
+                                    "object": (self.current_path or "/")[:256],
+                                    "observed_at_ms": now_ms(),
+                                    "facts": {
+                                        "action": "finding",
+                                        "text": finding["text"],
+                                        "step_refs": finding["step_refs"],
+                                    },
+                                    "attachment_ref": None,
+                                    "missing_reason": None,
+                                }
+                            ).model_dump(mode="json")
+                            self.evidence.append(finding_evidence)
+                        except ValidationError:
+                            pass
                     step_no = len(self.evidence) + 1
                     try:
+                        finish_facts: dict[str, Any] = {
+                            "action": "finish",
+                            "goal_reached": goal_reached,
+                            "goal_basis": basis,
+                        }
+                        if conclusion_text:
+                            finish_facts["conclusion"] = conclusion_text
                         finish_evidence = Evidence.model_validate(
                             {
                                 "source": "agent",
                                 "step": step_no,
                                 "object": (self.current_path or "/")[:256],
                                 "observed_at_ms": now_ms(),
-                                "facts": {
-                                    "action": "finish",
-                                    "goal_reached": goal_reached,
-                                    "goal_basis": basis,
-                                },
+                                "facts": finish_facts,
                                 "attachment_ref": None,
                                 "missing_reason": None,
                             }

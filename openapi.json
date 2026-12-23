@@ -4612,6 +4612,9 @@
             "type": "array",
             "title": "Reviews"
           },
+          "report": {
+            "$ref": "#/components/schemas/ExplorationReport"
+          },
           "created_ms": {
             "type": "integer",
             "minimum": 0.0,
@@ -4628,6 +4631,7 @@
           "sources",
           "steps",
           "missing_evidence",
+          "report",
           "created_ms"
         ],
         "title": "Exploration"
@@ -4679,6 +4683,17 @@
           "bytes"
         ],
         "title": "ExplorationArtifact"
+      },
+      "ExplorationAttachmentStatus": {
+        "type": "string",
+        "enum": [
+          "AVAILABLE",
+          "MISSING",
+          "EXPIRED",
+          "UNAVAILABLE",
+          "NONE"
+        ],
+        "title": "ExplorationAttachmentStatus"
       },
       "ExplorationAttention": {
         "properties": {
@@ -4836,6 +4851,185 @@
         ],
         "title": "ExplorationBudget"
       },
+      "ExplorationCleanup": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ExplorationCleanupStatus"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ExplorationCleanup"
+      },
+      "ExplorationCleanupStatus": {
+        "type": "string",
+        "enum": [
+          "SUCCEEDED",
+          "FAILED",
+          "NOT_CONFIGURED"
+        ],
+        "title": "ExplorationCleanupStatus"
+      },
+      "ExplorationConclusion": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ExplorationConclusionStatus"
+          },
+          "goal_reached": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Reached"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ExplorationConclusion"
+      },
+      "ExplorationConclusionStatus": {
+        "type": "string",
+        "enum": [
+          "VERIFIED",
+          "UNVERIFIED",
+          "NOT_REACHED",
+          "NOT_RECORDED"
+        ],
+        "title": "ExplorationConclusionStatus"
+      },
+      "ExplorationEvidenceGap": {
+        "properties": {
+          "step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ExplorationEvidenceGap"
+      },
+      "ExplorationEvidenceRef": {
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "object": {
+            "type": "string",
+            "title": "Object"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "attachment_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Ref"
+          },
+          "attachment_status": {
+            "$ref": "#/components/schemas/ExplorationAttachmentStatus"
+          },
+          "missing_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step",
+          "object",
+          "source",
+          "attachment_status"
+        ],
+        "title": "ExplorationEvidenceRef"
+      },
       "ExplorationExecution": {
         "properties": {
           "request_id": {
@@ -4976,6 +5170,75 @@
         ],
         "title": "ExplorationExecutionState"
       },
+      "ExplorationExecutionSummary": {
+        "properties": {
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationExecutionState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stop_reason": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Stop Reason"
+          },
+          "stop_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stop_reason"
+        ],
+        "title": "ExplorationExecutionSummary"
+      },
+      "ExplorationFinding": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "steps": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Steps"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationEvidenceRef"
+            },
+            "type": "array",
+            "title": "Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "steps",
+          "evidence"
+        ],
+        "title": "ExplorationFinding"
+      },
       "ExplorationInteractionIntent": {
         "type": "string",
         "enum": [
@@ -5108,6 +5371,60 @@
         ],
         "title": "ExplorationListItem"
       },
+      "ExplorationManualInterval": {
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "started_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Started Ms"
+          },
+          "ended_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Ended Ms"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duration Ms"
+          },
+          "result": {
+            "type": "string",
+            "title": "Result"
+          },
+          "control_used": {
+            "type": "boolean",
+            "title": "Control Used",
+            "default": false
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step",
+          "started_ms",
+          "ended_ms",
+          "duration_ms",
+          "result"
+        ],
+        "title": "ExplorationManualInterval"
+      },
       "ExplorationProgress": {
         "properties": {
           "steps": {
@@ -5149,6 +5466,105 @@
           "model_calls"
         ],
         "title": "ExplorationProgress"
+      },
+      "ExplorationReplayGap": {
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "result": {
+            "type": "string",
+            "title": "Result"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step",
+          "reason",
+          "result"
+        ],
+        "title": "ExplorationReplayGap"
+      },
+      "ExplorationReport": {
+        "properties": {
+          "execution": {
+            "$ref": "#/components/schemas/ExplorationExecutionSummary"
+          },
+          "conclusion": {
+            "$ref": "#/components/schemas/ExplorationConclusion"
+          },
+          "review_status": {
+            "$ref": "#/components/schemas/ExplorationReviewStatus",
+            "default": "PENDING"
+          },
+          "latest_review_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Review Id"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationFinding"
+            },
+            "type": "array",
+            "title": "Findings"
+          },
+          "unverified": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unverified"
+          },
+          "evidence_gaps": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationEvidenceGap"
+            },
+            "type": "array",
+            "title": "Evidence Gaps"
+          },
+          "manual_interventions": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationManualInterval"
+            },
+            "type": "array",
+            "title": "Manual Interventions"
+          },
+          "replay_gaps": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationReplayGap"
+            },
+            "type": "array",
+            "title": "Replay Gaps"
+          },
+          "cleanup": {
+            "$ref": "#/components/schemas/ExplorationCleanup"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "execution",
+          "conclusion",
+          "cleanup"
+        ],
+        "title": "ExplorationReport"
       },
       "ExplorationRequest": {
         "properties": {
@@ -5360,6 +5776,16 @@
           "created_ms"
         ],
         "title": "ExplorationReview"
+      },
+      "ExplorationReviewStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "REJECTED",
+          "NEEDS_EVIDENCE",
+          "CONFIRMED"
+        ],
+        "title": "ExplorationReviewStatus"
       },
       "ExplorationStage": {
         "type": "string",

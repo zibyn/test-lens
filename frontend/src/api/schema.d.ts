@@ -1418,6 +1418,7 @@ export interface components {
             safe_actions?: components["schemas"]["SafeAction"][];
             /** Reviews */
             reviews?: components["schemas"]["ExplorationReview"][];
+            report: components["schemas"]["ExplorationReport"];
             /** Created Ms */
             created_ms: number;
         };
@@ -1436,6 +1437,11 @@ export interface components {
             /** Bytes */
             bytes: number;
         };
+        /**
+         * ExplorationAttachmentStatus
+         * @enum {string}
+         */
+        ExplorationAttachmentStatus: "AVAILABLE" | "MISSING" | "EXPIRED" | "UNAVAILABLE" | "NONE";
         /** ExplorationAttention */
         ExplorationAttention: {
             kind: components["schemas"]["ExplorationAttentionKind"];
@@ -1476,6 +1482,55 @@ export interface components {
             /** Max Auto Duration Ms */
             max_auto_duration_ms?: number | null;
         };
+        /** ExplorationCleanup */
+        ExplorationCleanup: {
+            status: components["schemas"]["ExplorationCleanupStatus"];
+            /** Detail */
+            detail?: string | null;
+        };
+        /**
+         * ExplorationCleanupStatus
+         * @enum {string}
+         */
+        ExplorationCleanupStatus: "SUCCEEDED" | "FAILED" | "NOT_CONFIGURED";
+        /** ExplorationConclusion */
+        ExplorationConclusion: {
+            status: components["schemas"]["ExplorationConclusionStatus"];
+            /** Goal Reached */
+            goal_reached?: boolean | null;
+            /** Text */
+            text?: string | null;
+            /** Basis */
+            basis?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
+         * ExplorationConclusionStatus
+         * @enum {string}
+         */
+        ExplorationConclusionStatus: "VERIFIED" | "UNVERIFIED" | "NOT_REACHED" | "NOT_RECORDED";
+        /** ExplorationEvidenceGap */
+        ExplorationEvidenceGap: {
+            /** Step */
+            step?: number | null;
+            /** Reason */
+            reason: string;
+        };
+        /** ExplorationEvidenceRef */
+        ExplorationEvidenceRef: {
+            /** Step */
+            step: number;
+            /** Object */
+            object: string;
+            /** Source */
+            source: string;
+            /** Attachment Ref */
+            attachment_ref?: string | null;
+            attachment_status: components["schemas"]["ExplorationAttachmentStatus"];
+            /** Missing Reason */
+            missing_reason?: string | null;
+        };
         /** ExplorationExecution */
         ExplorationExecution: {
             /** Request Id */
@@ -1508,6 +1563,23 @@ export interface components {
          * @enum {string}
          */
         ExplorationExecutionState: "QUEUED" | "RUNNING" | "PAUSING" | "CANCELLING" | "FINISHED" | "CANCELLED";
+        /** ExplorationExecutionSummary */
+        ExplorationExecutionSummary: {
+            state?: components["schemas"]["ExplorationExecutionState"] | null;
+            /** Stop Reason */
+            stop_reason: string;
+            /** Stop Detail */
+            stop_detail?: string | null;
+        };
+        /** ExplorationFinding */
+        ExplorationFinding: {
+            /** Text */
+            text: string;
+            /** Steps */
+            steps: number[];
+            /** Evidence */
+            evidence: components["schemas"]["ExplorationEvidenceRef"][];
+        };
         /**
          * ExplorationInteractionIntent
          * @enum {string}
@@ -1549,6 +1621,26 @@ export interface components {
             /** Created Ms */
             created_ms: number;
         };
+        /** ExplorationManualInterval */
+        ExplorationManualInterval: {
+            /** Step */
+            step: number;
+            /** Started Ms */
+            started_ms: number;
+            /** Ended Ms */
+            ended_ms: number;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Result */
+            result: string;
+            /**
+             * Control Used
+             * @default false
+             */
+            control_used: boolean;
+            /** Direction */
+            direction?: string | null;
+        };
         /** ExplorationProgress */
         ExplorationProgress: {
             /** Steps */
@@ -1559,6 +1651,35 @@ export interface components {
             last_action?: string | null;
             /** Timeline */
             timeline?: components["schemas"]["ExplorationTimelineEntry"][];
+        };
+        /** ExplorationReplayGap */
+        ExplorationReplayGap: {
+            /** Step */
+            step: number;
+            /** Reason */
+            reason: string;
+            /** Result */
+            result: string;
+        };
+        /** ExplorationReport */
+        ExplorationReport: {
+            execution: components["schemas"]["ExplorationExecutionSummary"];
+            conclusion: components["schemas"]["ExplorationConclusion"];
+            /** @default PENDING */
+            review_status: components["schemas"]["ExplorationReviewStatus"];
+            /** Latest Review Id */
+            latest_review_id?: string | null;
+            /** Findings */
+            findings?: components["schemas"]["ExplorationFinding"][];
+            /** Unverified */
+            unverified?: string[];
+            /** Evidence Gaps */
+            evidence_gaps?: components["schemas"]["ExplorationEvidenceGap"][];
+            /** Manual Interventions */
+            manual_interventions?: components["schemas"]["ExplorationManualInterval"][];
+            /** Replay Gaps */
+            replay_gaps?: components["schemas"]["ExplorationReplayGap"][];
+            cleanup: components["schemas"]["ExplorationCleanup"];
         };
         /** ExplorationRequest */
         ExplorationRequest: {
@@ -1617,6 +1738,11 @@ export interface components {
             /** Created Ms */
             created_ms: number;
         };
+        /**
+         * ExplorationReviewStatus
+         * @enum {string}
+         */
+        ExplorationReviewStatus: "PENDING" | "REJECTED" | "NEEDS_EVIDENCE" | "CONFIRMED";
         /**
          * ExplorationStage
          * @enum {string}
