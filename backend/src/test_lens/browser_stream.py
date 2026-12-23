@@ -158,8 +158,7 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
         if run_row is not None:
             record, run, trial = run_row
             if (
-                record.owner_user_id != principal.user_id
-                or record.ended_ms is not None
+                record.ended_ms is not None
                 or record.lease_until_ms <= current
                 or record.deadline_ms <= current
                 or run.state not in ("QUEUED", "RUNNING")
@@ -202,8 +201,7 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
             raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
         record, execution, request = exp_row
         if (
-            record.owner_user_id != principal.user_id
-            or record.ended_ms is not None
+            record.ended_ms is not None
             or record.lease_until_ms <= current
             or record.deadline_ms <= current
             or execution.state != "RUNNING"
@@ -214,7 +212,7 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
         target_id = execution.target_id or request.target_id
         url = request.url
         origins = list(request.authorized_origins)
-        owner_user_id = record.owner_user_id
+        owner_user_id = record.owner_user_id or principal.user_id
     try:
         target_config = await authorize_execution_target(
             owner_user_id,
@@ -898,7 +896,7 @@ async def revoke_browser_login_control(
 ) -> BrowserLoginStatus:
     target = await resolve_stream_target(session_id, principal)
     snapshot = await fetch_login(session_id)
-    if snapshot is None or snapshot.owner_user_id != principal.user_id:
+    if snapshot is None:
         raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
     await freeze_login_control(
         session_id,

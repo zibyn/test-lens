@@ -8,6 +8,7 @@ dependencies = [
     "asyncpg>=0.32",
     "boto3>=1.45",
     "fastapi>=0.168",
+    "httpx>=0.29.0",
     "pwdlib[argon2]>=0.4.2",
     "pydantic-settings>=2.16",
     "redis>=8.2",
@@ -23,7 +24,6 @@ test-lens-openapi = "test_lens.export_openapi:main"
 [dependency-groups]
 dev = [
     "asgi-lifespan>=2.1",
-    "httpx>=0.29",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
     "ruff>=0.17",

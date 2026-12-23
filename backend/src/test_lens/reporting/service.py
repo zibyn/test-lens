@@ -15,7 +15,6 @@ from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialRes
 from test_lens.evaluation.results import summarize
 from test_lens.execution import service as execution_service
 from test_lens.execution.models import ArtifactModel, RunModel, TrialModel
-from test_lens.identity.ownership import visible_to
 from test_lens.identity.principal import Principal
 from test_lens.reporting.comparison import (
     build_rule_evidence,
@@ -419,7 +418,7 @@ async def _items_for_run(
 async def get_report(run_id: str, kind: str, principal: Principal) -> str:
     async with async_session_factory() as session:
         run = await session.get(RunModel, run_id)
-        if run is None or not visible_to(run.owner_user_id, principal.user_id):
+        if run is None:
             raise ApiError(404, "NOT_FOUND", "运行不存在")
         report = await session.get(ReportModel, run_id)
         if report is None:
@@ -434,7 +433,7 @@ async def get_report(run_id: str, kind: str, principal: Principal) -> str:
 async def get_gate_decision(run_id: str, principal: Principal) -> GateDecision:
     async with async_session_factory() as session:
         run = await session.get(RunModel, run_id)
-        if run is None or not visible_to(run.owner_user_id, principal.user_id):
+        if run is None:
             raise ApiError(404, "NOT_FOUND", "运行不存在")
         report = await session.get(ReportModel, run_id)
         if report is None:
@@ -455,15 +454,13 @@ async def create_comparison(
         raise ApiError(422, exc.code, exc.message, exc.field) from exc
     async with async_session_factory() as session:
         run = await session.get(RunModel, run_id)
-        if run is None or not visible_to(run.owner_user_id, principal.user_id):
+        if run is None:
             raise ApiError(404, "NOT_FOUND", "运行不存在")
         if payload.basis_run_id == run_id:
             raise ApiError(422, "VALIDATION_ERROR", "不能与自身对比", "basis_run_id")
         basis = await session.get(RunModel, payload.basis_run_id)
         if basis is None:
             raise ApiError(422, "INVALID_REFERENCE", "基线运行不存在", "basis_run_id")
-        if not visible_to(basis.owner_user_id, principal.user_id):
-            raise ApiError(404, "NOT_FOUND", "基线运行不存在", "basis_run_id")
         if basis.state != "FINISHED":
             raise ApiError(422, "BASIS_MISMATCH", "基线运行尚未完成", "basis_run_id")
         current_summary = await session.get(SummaryModel, run_id)

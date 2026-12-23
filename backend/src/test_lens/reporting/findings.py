@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
 from test_lens.execution.models import ArtifactModel, RunModel, TrialModel
-from test_lens.identity.ownership import visible_clause, visible_to
 from test_lens.identity.principal import Principal
 from test_lens.reporting.comparison import COMPARISON_DIMENSIONS, comparison_conditions
 from test_lens.reporting.models import FindingModel, FindingRetestModel, ReportModel
@@ -428,7 +427,7 @@ async def _replay_finding(key: str, request_sha: str, principal: Principal) -> F
         ).scalar_one_or_none()
         if row is None:
             return None
-        if not visible_to(row.owner_user_id, principal.user_id) or row.request_sha != request_sha:
+        if row.request_sha != request_sha:
             raise ApiError(
                 409,
                 "IDEMPOTENCY_CONFLICT",
@@ -442,7 +441,7 @@ async def _existing_origin(
     session: AsyncSession, payload: FindingCreate, principal: Principal
 ) -> tuple[RunModel, TrialModel, TrialResultModel, dict[str, Any]]:
     run = await session.get(RunModel, payload.run_id)
-    if run is None or not visible_to(run.owner_user_id, principal.user_id):
+    if run is None:
         raise ApiError(404, "NOT_FOUND", "运行不存在")
     trial = await session.get(TrialModel, payload.trial_id)
     if trial is None:
@@ -496,8 +495,6 @@ async def create_finding(
             )
         ).scalar_one_or_none()
         if existing is not None:
-            if not visible_to(existing.owner_user_id, principal.user_id):
-                raise ApiError(404, "NOT_FOUND", "问题不存在")
             return await _finding_response(session, existing)
     row = FindingModel(
         id=new_id("fnd"),
@@ -519,7 +516,7 @@ async def create_finding(
             async with session.begin():
                 await set_lock_timeout(session)
                 session.add(row)
-    except IntegrityError as exc:
+    except IntegrityError:
         async with async_session_factory() as session:
             existing = (
                 await session.execute(
@@ -531,8 +528,6 @@ async def create_finding(
                 )
             ).scalar_one_or_none()
             if existing is not None:
-                if not visible_to(existing.owner_user_id, principal.user_id):
-                    raise ApiError(404, "NOT_FOUND", "问题不存在") from exc
                 return await _finding_response(session, existing)
             if idempotency_key is not None:
                 replayed = await _replay_finding(idempotency_key, request_sha or "", principal)
@@ -545,7 +540,7 @@ async def create_finding(
 async def get_finding(finding_id: str, principal: Principal) -> Finding:
     async with async_session_factory() as session:
         row = await session.get(FindingModel, finding_id)
-        if row is None or not visible_to(row.owner_user_id, principal.user_id):
+        if row is None:
             raise ApiError(404, "NOT_FOUND", "问题不存在")
         return await _finding_response(session, row)
 
@@ -554,10 +549,10 @@ async def list_findings(
     run_id: str | None, offset: int, limit: int, principal: Principal
 ) -> FindingList:
     async with async_session_factory() as session:
-        filters = [visible_clause(FindingModel.owner_user_id, principal.user_id)]
+        filters: list[Any] = []
         if run_id is not None:
             run_row = await session.get(RunModel, run_id)
-            if run_row is None or not visible_to(run_row.owner_user_id, principal.user_id):
+            if run_row is None:
                 return FindingList(items=[], total=0)
             associated = select(FindingRetestModel.finding_id).where(
                 FindingRetestModel.run_id == run_id
@@ -675,12 +670,7 @@ async def _replay_retest(
         if row is None:
             return None
         finding = await session.get(FindingModel, row.finding_id)
-        if (
-            finding is None
-            or not visible_to(finding.owner_user_id, principal.user_id)
-            or row.finding_id != finding_id
-            or row.request_sha != request_sha
-        ):
+        if finding is None or row.finding_id != finding_id or row.request_sha != request_sha:
             raise ApiError(
                 409,
                 "IDEMPOTENCY_CONFLICT",
@@ -704,13 +694,11 @@ async def associate_retest(
             return replayed
     async with async_session_factory() as session:
         finding = await session.get(FindingModel, finding_id)
-        if finding is None or not visible_to(finding.owner_user_id, principal.user_id):
+        if finding is None:
             raise ApiError(404, "NOT_FOUND", "问题不存在")
         run = await session.get(RunModel, payload.run_id)
         if run is None:
             raise ApiError(422, "INVALID_REFERENCE", "关联运行不存在", "run_id")
-        if not visible_to(run.owner_user_id, principal.user_id):
-            raise ApiError(404, "NOT_FOUND", "关联运行不存在", "run_id")
         origin_run = await session.get(RunModel, finding.origin_run_id)
         assert origin_run is not None
         await _validate_retest(session, finding, origin_run, run)

@@ -193,7 +193,6 @@ def _configure_target(monkeypatch: pytest.MonkeyPatch, *, build_id: str | None) 
     target: dict[str, Any] = {
         "id": "health",
         "name": "见微健康检查",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{TARGET_ORIGIN}/selftest",
         "allowed_origins": [TARGET_ORIGIN],
         "dependency_origins": [],

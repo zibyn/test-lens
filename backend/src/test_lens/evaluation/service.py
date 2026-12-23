@@ -17,7 +17,6 @@ from test_lens.evaluation.results import (
 )
 from test_lens.evaluation.schemas import Summary
 from test_lens.execution.models import RunModel
-from test_lens.identity.ownership import visible_to
 from test_lens.identity.principal import Principal
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
@@ -171,7 +170,7 @@ async def store_summary(session: AsyncSession, summary: dict[str, Any]) -> None:
 async def get_summary(run_id: str, principal: Principal) -> Summary:
     async with async_session_factory() as session:
         run = await session.get(RunModel, run_id)
-        if run is None or not visible_to(run.owner_user_id, principal.user_id):
+        if run is None:
             raise ApiError(404, "NOT_FOUND", "运行不存在")
         row = await session.get(SummaryModel, run_id)
         if row is None:

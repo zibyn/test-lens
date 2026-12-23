@@ -9,7 +9,6 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 
 from test_lens.exploration.schemas import canonical_http_url, http_origin, http_url_origin
-from test_lens.identity.principal import Principal
 from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.schemas import IdStr, StrictModel
 
@@ -191,7 +190,6 @@ class LoginConfig(StrictModel):
 class TargetConfig(StrictModel):
     id: IdStr
     name: str = Field(min_length=1, max_length=200)
-    allowed_users: list[IdStr] = Field(default_factory=list, max_length=1000)
     entry_url: str = Field(min_length=1, max_length=2048)
     allowed_origins: list[str] = Field(default_factory=list, max_length=100)
     dependency_origins: list[str] = Field(default_factory=list, max_length=100)
@@ -231,7 +229,6 @@ class TargetConfig(StrictModel):
         if entry_origin not in self.allowed_origins:
             self.allowed_origins.insert(0, entry_origin)
         self.allowed_origins = list(dict.fromkeys(self.allowed_origins))
-        self.allowed_users = list(dict.fromkeys(self.allowed_users))
         if self.login_mode == "none" and self.login is not None:
             raise ValueError("免登录站点不能配置登录策略")
         if self.login is not None:
@@ -270,7 +267,6 @@ class TargetConfig(StrictModel):
             {
                 "id": self.id,
                 "name": self.name,
-                "allowed_users": sorted(self.allowed_users),
                 "entry_url": self.entry_url,
                 "allowed_origins": list(self.allowed_origins),
                 "dependency_origins": list(self.dependency_origins),
@@ -327,17 +323,14 @@ def target_allows_url(target: TargetConfig, url: str) -> bool:
     )
 
 
-def require_target_access(
-    principal: Principal, targets: list[TargetConfig], target_id: str
-) -> TargetConfig:
-    for target in targets:
-        if target.id == target_id and principal.user_id in target.allowed_users:
-            return target
-    raise PermissionError("站点未授权")
+class TargetSelectionError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 
 def select_target(
-    principal: Principal,
     targets: list[TargetConfig],
     *,
     url: str,
@@ -346,20 +339,19 @@ def select_target(
 ) -> TargetConfig | None:
     if not targets:
         if target_id is not None:
-            raise PermissionError("站点未授权")
+            raise TargetSelectionError("TARGET_NOT_CONFIGURED", "探索请求关联的站点未配置")
         return None
-    allowed = [target for target in targets if principal.user_id in target.allowed_users]
     requested_origins = set(authorized_origins)
     if target_id is not None:
-        for target in allowed:
-            if target.id == target_id:
-                if not target_allows_url(target, url) or not requested_origins.issubset(
-                    target.allowed_origins
-                ):
-                    raise PermissionError("站点未授权")
-                return target
-        raise PermissionError("站点未授权")
-    for target in allowed:
+        target = next((item for item in targets if item.id == target_id), None)
+        if target is None:
+            raise TargetSelectionError("TARGET_NOT_CONFIGURED", "探索请求关联的站点未配置")
+        if not target_allows_url(target, url) or not requested_origins.issubset(
+            target.allowed_origins
+        ):
+            raise TargetSelectionError("TARGET_URL_INVALID", "探索网址必须位于所选站点的入口来源内")
+        return target
+    for target in targets:
         if target_allows_url(target, url) and requested_origins.issubset(target.allowed_origins):
             return target
-    raise PermissionError("站点未授权")
+    raise TargetSelectionError("TARGET_NOT_CONFIGURED", "未找到与探索网址匹配的站点")

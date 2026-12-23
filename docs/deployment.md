@@ -1,6 +1,6 @@
 # 部署、就绪检查、排障与关闭服务
 
-见微由管理员在部署侧维护个人账号、授权站点、模型与服务器浏览器执行器。普通用户只需要 HTTPS 网址和账号，无需安装客户端、运行脚本或配置密钥。
+见微由管理员在部署侧维护个人账号、授权站点、模型与服务器浏览器执行器；已配置站点对所有登录账号可用。普通用户只需要 HTTPS 网址和账号，无需安装客户端、运行脚本或配置密钥。
 
 本文区分两类入口：
 
@@ -52,7 +52,7 @@ curl -fsS https://testlens.example.com/api/health
 
 - **持久存储**：确认 `postgres-data`、`redis-data`、`rustfs-data` 卷存在且已挂载；重启容器后原构建、草稿、外部结果、封存报告与证据记录仍可查询。对象存储中证据对象按 `EVIDENCE_RETENTION_DAYS` 在部署侧清理。
 - **配置完整性**：`GET /api/health` 应返回 `ok`；`BROWSER_EXECUTOR_TOKEN` 为空、`BROWSER_TARGETS` 为空或不是合法 JSON、启用了无身份校验的运行模式时，后端或执行器会拒绝启动并在日志给出原因。可运行 `make verify-browser-runtime` 在隔离 Compose 项目验证执行器沙箱、双会话并发、就绪、读取与回收。
-- **身份与站点**：网页登录后打开“我的测试站点”，只应看到当前账号获准的站点；管理员未写入 `allowed_users` 的用户看不到对应站点。
+- **身份与站点**：网页登录后打开“我的测试站点”，应看到部署侧配置的全部站点；站点不按账号区分，登录后即可使用。
 - **禁止替代**：服务端执行器或模型未就绪时，必须按提示修复部署配置；不要用用户电脑上的项目侧执行器或本机模型命令冒充服务器能力完成验收。
 
 ### 服务端浏览器执行器隔离
@@ -74,7 +74,7 @@ curl -fsS https://testlens.example.com/api/health
   当前按单 Worker 进程（`--workers 1`）与单 `browser-executor` 容器验收，多 Worker 或多执行器副本之间的名额协调不在范围；`WORKER_SLOTS` 小于 `BROWSER_MAX_SESSIONS` 时启动日志告警且实际并发受前者限制。
 - `make verify-browser-runtime` 在独立 Compose 项目（独立的子网、端口、网络与卷）以 `BROWSER_MAX_SESSIONS=2` 启动隔离执行器，验证执行器就绪与沙箱、同时准备两个会话且准备不访问目标站、第三个会话收到 409 `SLOT_BUSY`、两个会话独立打开并读取各自页面、续租、点击、读回标记、停止一个会话后名额释放并成功准备第三个会话、全部会话停止后的临时文件与名额回收，并核对测试站实际请求计数与零写入。失败时命令返回非零（就绪/沙箱不可用为 2，其他校验失败为 1）并输出脱敏诊断；不会停止或修改已部署的 `test-lens` 项目。默认 Compose 仍为单名额配置，单名额执行器契约与既有测试保持通过。
 
-## 3. 初始化个人账号与授权站点
+## 3. 初始化个人账号与测试站点
 
 密码从交互式输入或权限为 `600` 的受保护文件读取，不会出现在命令行参数、输出或导出文件中：
 
@@ -87,7 +87,6 @@ uv run python -m test_lens.identity.cli create-user --username bob --password-fi
 命令输出稳定用户编号（例如 `created user usr_xxx (alice)`）。把用户编号写入 `.env` 的 `BROWSER_TARGETS`，每项包含：
 
 - `id`、`name`：站点编号与显示名称；
-- `allowed_users`：获准访问该站点的稳定用户编号列表；
 - `entry_url`、`allowed_origins`（可省略，默认取入口来源）、`dependency_origins`：入口与允许访问的来源；
 - `login_mode`：`none` 免登录或 `manual` 同页手动登录；
 - `capture`（可选）：脱敏截图的可采集区域 `region`、遮挡选择器 `mask_selectors` 与敏感页选择器 `sensitive_page_selectors`；未配置时托管运行不会保存截图，只记录缺证原因；
@@ -103,7 +102,7 @@ uv run python -m test_lens.identity.cli disable-user --username alice
 uv run python -m test_lens.identity.cli reset-password --username alice --password-file /run/secrets/alice-pw
 ```
 
-修改 `BROWSER_TARGETS` 后需要重建或重启 backend/worker（例如 `docker compose up -d --force-recreate backend worker`），页面刷新后即按新白名单放行或拒绝。
+修改 `BROWSER_TARGETS` 后需要重建或重启 backend/worker（例如 `docker compose up -d --force-recreate backend worker`），页面刷新后即按新配置生效。
 
 ### 站点登录探针与登录策略
 
@@ -182,10 +181,10 @@ make verify-online-browser
 | 现象 / 提示 | 排查与处理 |
 | --- | --- |
 | `启用服务端浏览器时必须启用身份校验` | 启用 `HOSTED_BROWSER_ENABLED=true` 时可能同时设置了 `TEST_LENS_ISOLATED_TEST_MODE=1`；生产必须关闭隔离测试模式。 |
-| `启用服务端浏览器时必须配置授权站点` / `BROWSER_TARGETS 配置无效` | 检查 `BROWSER_TARGETS` 是否为合法 JSON 数组、`allowed_users` 是否为 `create-user` 输出的 `usr_` 编号、来源是否为 http/https、登录策略与重置/清理钩子来源是否在授权来源内、`reset_url` 与 `cleanup_url` 是否成对且不含账号密码、是否重复站点 ID。 |
+| `启用服务端浏览器时必须配置授权站点` / `BROWSER_TARGETS 配置无效` | 检查 `BROWSER_TARGETS` 是否为合法 JSON 数组、来源是否为 http/https、登录策略与重置/清理钩子来源是否在授权来源内、`reset_url` 与 `cleanup_url` 是否成对且不含账号密码、是否重复站点 ID。 |
 | `浏览器执行器未就绪` / `EXECUTOR_UNAVAILABLE` | 检查 `BROWSER_EXECUTOR_TOKEN` 是否非空且与执行器一致、控制网络和地址是否可达、执行器日志是否显示沙箱不可用（宿主机需允许非特权 user namespace，保持 `seccomp=unconfined` 且不要用 `--no-sandbox` 绕过）。 |
 | 模型相关提示 | `MODEL_NOT_CONFIGURED`：配置 `EXPLORATION_MODEL_*`；`MODEL_AUTH_FAILED`：检查密钥；`MODEL_UNREACHABLE` / `MODEL_TIMEOUT`：检查服务器到端点的网络与超时；`MODEL_HTTP_ERROR`：核对端点兼容 Chat Completions。模型不可用仍可运行已发布的无模型回归。 |
-| `TARGET_NOT_AUTHORIZED` / 站点列表为空 | 核对当前用户编号是否在对应站点的 `allowed_users`，修改配置后重建 backend/worker；禁用账号后旧会话会失效。 |
+| `TARGET_NOT_CONFIGURED` / 站点列表为空 | 检查 `BROWSER_TARGETS` 配置后重建 backend/worker；禁用账号后旧会话会失效。 |
 | 登录接管保持暂停 | 核对 `login.page_paths` / `page_selectors`、`allowed_requests` 与 `identity` 选择器和预期账号/空间文本；错误身份或无法核验时不会恢复自动化。登录等待超时后会话与名额回收，业务记为未知。 |
 | `LOGIN_TIMEOUT` / 取消 / 执行器中断 | 登录等待过期后名额自动释放；从运行列表取消只中止当前会话并保留已观察事实；执行器失联时已派发任务记未知且不自动重放，下一任务应恢复可用。 |
 | `SLOT_BUSY` / 浏览器任务持续排队 | 核对 `BROWSER_MAX_SESSIONS`、`WORKER_SLOTS` 与 `BROWSER_EXECUTOR_*` 资源是否匹配；容量已满时新任务保持在 `READY`/`QUEUED`，完成、取消、到期或停止一个会话释放名额后自动继续。正常排队不应出现 `SLOT_BUSY` 失败；若出现，确认 Worker 与执行器的 `BROWSER_MAX_SESSIONS` 一致且只有一个 Worker 进程。 |

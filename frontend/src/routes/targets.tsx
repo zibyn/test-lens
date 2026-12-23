@@ -18,14 +18,14 @@ function TargetsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="我的测试站点"
-        description="这里只列出当前账号获准访问的站点。站点授权由部署管理员维护。"
+        description="这里列出当前部署配置的测试站点，所有登录账号均可使用。"
         actions={
           <Button asChild>
             <Link to="/explorations/new">探索网址</Link>
           </Button>
         }
       />
-      {targets.isPending && <LoadingState label="加载授权站点…" />}
+      {targets.isPending && <LoadingState label="加载测试站点…" />}
       {targets.isError && (
         <ErrorAlert
           action={
@@ -39,13 +39,13 @@ function TargetsPage() {
             </Button>
           }
         >
-          加载授权站点失败：{formatApiError(targets.error)}
+          加载测试站点失败：{formatApiError(targets.error)}
         </ErrorAlert>
       )}
       {targets.data && targets.data.items.length === 0 && (
         <EmptyState
           title="暂无可用站点"
-          description="请联系管理员为你的账号授权测试站点后再发起探索。"
+          description="请先在部署侧配置 BROWSER_TARGETS 测试站点后再发起探索。"
         />
       )}
       {targets.data && targets.data.items.length > 0 && (

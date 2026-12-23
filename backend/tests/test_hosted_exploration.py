@@ -26,15 +26,10 @@ REQUEST_BODY: dict[str, Any] = {
 }
 
 
-def _configure_target(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    allowed_users: list[str] | None = None,
-) -> None:
+def _configure_target(monkeypatch: pytest.MonkeyPatch) -> None:
     target = {
         "id": "example",
         "name": "示例站点",
-        "allowed_users": allowed_users or ["usr_tester"],
         "entry_url": "https://example.org/",
         "allowed_origins": ["https://example.org"],
         "dependency_origins": [],
@@ -930,7 +925,6 @@ def _configure_site(
     target: dict[str, Any] = {
         "id": "health",
         "name": "见微健康检查",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{site_origin}/selftest",
         "allowed_origins": [site_origin],
         "dependency_origins": [],
@@ -1049,11 +1043,11 @@ async def test_exploration_evidence_owner(
 
     await identity_service.create_user("other", "other-password-1", "usr_other")
     other = await _login(client_factory, "other", "other-password-1")
-    assert (await other.get(f"/api/v1/exploration-requests/{saved['id']}")).status_code == 404
-    assert (await other.get(f"/api/v1/explorations/{exploration['id']}")).status_code == 404
-    denied = await other.get(f"/api/v1/artifacts/{shot['id']}")
-    assert denied.status_code == 404
-    assert not denied.content.startswith(b"\x89PNG")
+    assert (await other.get(f"/api/v1/exploration-requests/{saved['id']}")).status_code == 200
+    assert (await other.get(f"/api/v1/explorations/{exploration['id']}")).status_code == 200
+    shared_shot = await other.get(f"/api/v1/artifacts/{shot['id']}")
+    assert shared_shot.status_code == 200
+    assert shared_shot.content == response.content
 
     review = await client.post(
         f"/api/v1/explorations/{exploration['id']}/reviews",
@@ -1343,7 +1337,6 @@ async def test_hosted_exploration_fill_and_press_form(
     target = {
         "id": "form-site",
         "name": "表单测试站",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{health_site.origin}/",
         "allowed_origins": [health_site.origin],
         "dependency_origins": [],
@@ -1460,7 +1453,6 @@ async def test_hosted_exploration_sensitive_snapshot_raw_executor_value_redacted
     target = {
         "id": "form-site",
         "name": "表单测试站",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{health_site.origin}/",
         "allowed_origins": [health_site.origin],
         "dependency_origins": [],
@@ -1570,7 +1562,6 @@ async def test_hosted_exploration_select_check_hover_wait(
     target = {
         "id": "controls-site",
         "name": "控件测试站",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{health_site.origin}/controls",
         "allowed_origins": [health_site.origin],
         "dependency_origins": [],
@@ -1870,7 +1861,6 @@ async def test_model_failure_hints_and_site_unreachable(
     target = {
         "id": "dead",
         "name": "不可达站点",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{dead_origin}/selftest",
         "allowed_origins": [dead_origin],
         "dependency_origins": [],
@@ -2053,7 +2043,6 @@ async def test_login_page_stops_hosted_capture(
     target = {
         "id": "login",
         "name": "登录页面站点",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{health_site.origin}/evidence-login",
         "allowed_origins": [health_site.origin],
         "dependency_origins": [],
@@ -2114,7 +2103,6 @@ async def test_sensitive_page_stop_copy_with_login_policy(
     target = {
         "id": "sensitive-login-policy",
         "name": "配置登录策略的敏感页面站点",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{origin}/evidence",
         "allowed_origins": [origin],
         "dependency_origins": [],
@@ -2248,10 +2236,8 @@ async def test_cancel_running_worker_and_active_session(
             assert browser_executor["token"] not in repr(active)
             same = await get_active_exploration_session(active.session_id, owner)
             assert same == active
-            with pytest.raises(ApiError):
-                await get_active_exploration_session(active.session_id, other)
-            with pytest.raises(ApiError):
-                await get_active_exploration_session_for_request(saved["id"], other)
+            assert await get_active_exploration_session(active.session_id, other) == active
+            assert await get_active_exploration_session_for_request(saved["id"], other) == active
 
             cancelling = await client.post(f"/api/v1/exploration-requests/{saved['id']}/cancel")
             assert cancelling.status_code == 200, cancelling.text
@@ -2367,7 +2353,6 @@ async def test_exploration_login_precheck_retries_unfinished_action(
     target = {
         "id": "login-site",
         "name": "登录探索站",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{origin}/app",
         "allowed_origins": [origin],
         "dependency_origins": [],

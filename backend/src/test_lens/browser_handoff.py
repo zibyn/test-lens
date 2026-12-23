@@ -85,11 +85,6 @@ def _conflict(code: str, message: str, status: int = 409) -> ApiError:
     return ApiError(status, code, message)
 
 
-def _check_owner(row: BrowserLoginSessionModel, user_id: str) -> None:
-    if row.owner_user_id != user_id:
-        raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
-
-
 def _effective(row: BrowserLoginSessionModel, now: int) -> None:
     if row.ended_ms is not None:
         return
@@ -228,7 +223,6 @@ async def claim_login_control(
                 ).scalar_one_or_none()
                 if row is None or row.ended_ms is not None:
                     raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
-                _check_owner(row, user_id)
                 if current >= row.wait_expires_ms or current >= row.total_deadline_ms:
                     _expire_wait_login(row, current)
                     error = _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
@@ -291,7 +285,6 @@ async def reconnect_login_control(
             ).scalar_one_or_none()
             if row is None or row.ended_ms is not None:
                 raise ApiError(404, "NOT_FOUND", "登录会话不存在或已结束")
-            _check_owner(row, user_id)
             if current >= row.wait_expires_ms or current >= row.total_deadline_ms:
                 _expire_wait_login(row, current)
                 error = _conflict("LOGIN_EXPIRED", "登录等待已超时", 410)
@@ -602,10 +595,7 @@ def login_public(
     current = now if now is not None else now_ms()
     remaining = max(0, min(snapshot.wait_expires_ms, snapshot.total_deadline_ms) - current)
     can_take_over = (
-        snapshot.owner_user_id == user_id
-        and snapshot.ended_ms is None
-        and snapshot.state in ("waiting", "frozen")
-        and remaining > 0
+        snapshot.ended_ms is None and snapshot.state in ("waiting", "frozen") and remaining > 0
     )
     return {
         "state": snapshot.state,

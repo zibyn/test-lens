@@ -1393,13 +1393,11 @@ def _configure_replay_target(
     site_origin: str,
     *,
     capture_region: str = "body",
-    allowed_users: list[str] | None = None,
     entry_path: str = "/selftest",
 ) -> None:
     target = {
         "id": "health",
         "name": "回放健康检查",
-        "allowed_users": allowed_users or ["usr_tester"],
         "entry_url": f"{site_origin}{entry_path}",
         "allowed_origins": [site_origin],
         "dependency_origins": [],

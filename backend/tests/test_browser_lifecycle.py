@@ -236,7 +236,6 @@ def _configure_target(
     *,
     site_origin: str,
     target_id: str = "health",
-    allowed_users: list[str] | None = None,
     system_id: str = "test-lens",
     build_id: str | None = None,
     reset_url: str | None = None,
@@ -245,7 +244,6 @@ def _configure_target(
     target: dict[str, Any] = {
         "id": target_id,
         "name": "见微健康检查",
-        "allowed_users": allowed_users or ["usr_tester"],
         "entry_url": f"{site_origin}/selftest",
         "allowed_origins": [site_origin],
         "dependency_origins": [],
@@ -266,7 +264,6 @@ async def _seed_browser(
     monkeypatch: pytest.MonkeyPatch,
     *,
     site_origin: str,
-    allowed_users: list[str] | None = None,
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
@@ -281,7 +278,6 @@ async def _seed_browser(
     _configure_target(
         monkeypatch,
         site_origin=site_origin,
-        allowed_users=allowed_users,
         build_id=build["id"],
     )
     return build
@@ -1062,11 +1058,13 @@ async def test_browser_session_lookup(
         assert "url" not in repr(active) and browser_runtime["token"] not in repr(active)
         same = await execution_service.get_active_browser_session(active.session_id, owner)
         assert same == active
-        with pytest.raises(ApiError) as denied:
-            await execution_service.get_active_browser_session(active.session_id, other)
-        assert denied.value.status_code == 404
-        with pytest.raises(ApiError):
+        assert (
+            await execution_service.get_active_browser_session(active.session_id, other) == active
+        )
+        assert (
             await execution_service.get_active_browser_session_for_trial(lease.trial_id, other)
+            == active
+        )
 
         cancelled = await client.post(f"/api/v1/runs/{run_id}/cancel")
         assert cancelled.status_code == 200

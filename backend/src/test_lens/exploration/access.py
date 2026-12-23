@@ -7,10 +7,10 @@ from sqlalchemy import select
 from test_lens.config import settings
 from test_lens.exploration.schemas import canonical_http_url, http_url_origin
 from test_lens.identity.models import UserModel
-from test_lens.identity.principal import Principal
 from test_lens.identity.targets import (
     TargetConfig,
     TargetConfigError,
+    TargetSelectionError,
     parse_targets,
     select_target,
 )
@@ -49,17 +49,15 @@ async def authorize_execution_target(
         raise ExplorationAccessError("CONFIGURATION_ERROR", "站点配置无效", 503) from exc
     if not targets:
         raise ExplorationAccessError("TARGET_NOT_CONFIGURED", "未配置授权站点", 422)
-    principal = Principal(user_id=owner_user_id, username="", kind="worker")
     try:
         target = select_target(
-            principal,
             targets,
             url=canonical_http_url(url),
             authorized_origins=authorized_origins,
             target_id=target_id,
         )
-    except PermissionError as exc:
-        raise ExplorationAccessError("TARGET_NOT_AUTHORIZED", "无权访问该站点", 403) from exc
+    except TargetSelectionError as exc:
+        raise ExplorationAccessError(exc.code, exc.message, 422) from exc
     if target is None:
         raise ExplorationAccessError("TARGET_NOT_CONFIGURED", "探索请求关联的站点未配置", 422)
     if http_url_origin(url) != http_url_origin(target.entry_url):
