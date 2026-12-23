@@ -169,7 +169,7 @@ function ReasonValue({ code }: { code: string | null | undefined }) {
   if (!code) {
     return <>—</>
   }
-  const label = reasonLabels[code]
+  const label = Object.hasOwn(reasonLabels, code) ? reasonLabels[code] : undefined
   if (!label) {
     return <>{code}</>
   }
@@ -2206,7 +2206,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                     {entry.attachment_ref ?? '—'}
                   </TableCell>
                   <TableCell className="whitespace-normal">
-                    <ReasonValue code={entry.missing_reason} />
+                    {entry.missing_reason ?? '—'}
                   </TableCell>
                 </TableRow>
               ))}
