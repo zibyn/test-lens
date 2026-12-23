@@ -1373,4 +1373,223 @@ test('一个入口、一条任务与一个工作台', async (t) => {
       page.off('request', onRequest)
     }
   })
+
+  await t.test('启动结果未确认后经 SPA 返回本轮，不再显示过期错误且可重新开始', async () => {
+    const saved = await createRequest('SPA 返回清除未确认启动', {
+      url: 'https://site.example/app/spa-start-outcome',
+    })
+    const detailPath = `/api/v1/exploration-requests/${saved.id}`
+    let failStart = true
+    let failDetail = false
+    const handler = async (route) => {
+      const req = route.request()
+      const pathname = new URL(req.url()).pathname
+      if (failStart && req.method() === 'POST' && pathname === `${detailPath}/start`) {
+        failStart = false
+        failDetail = true
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'WORKER_OFFLINE',
+            message: 'Worker 不在线',
+            field: null,
+            retryable: true,
+          }),
+        })
+        return
+      }
+      if (failDetail && req.method() === 'GET' && pathname === detailPath) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SERVICE_UNAVAILABLE',
+            message: '暂时不可用',
+            field: null,
+            retryable: true,
+          }),
+        })
+        return
+      }
+      await route.continue()
+    }
+    await page.route(/\/api\/v1\/exploration-requests\/[^/?]+(?:\/start)?$/, handler)
+    try {
+      await page.goto(root + 'explorations/tasks/' + saved.id)
+      await workbenchGoal().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
+      await page.getByRole('button', { name: '开始探索', exact: true }).click()
+      await page.getByText(/启动结果未确认/).waitFor()
+      assert.ok(await page.getByRole('button', { name: '开始探索', exact: true }).isDisabled())
+
+      failDetail = false
+      await page.getByRole('link', { name: '返回探索任务', exact: true }).click()
+      await page.waitForURL((url) => url.pathname === '/explorations')
+      const row = page
+        .getByRole('row')
+        .filter({ hasText: saved.id.slice(0, 12) })
+        .first()
+      await row.getByRole('link', { name: '工作台', exact: true }).click()
+      await page.waitForURL((url) => url.pathname === `/explorations/tasks/${saved.id}`)
+      await workbenchGoal().waitFor()
+      await page.getByText('已保存、未启动', { exact: true }).waitFor()
+      await page.waitForTimeout(300)
+      assert.equal(await page.getByText(/启动结果未确认/).count(), 0)
+      assert.equal(await page.getByText(/启动探索失败/).count(), 0)
+      assert.equal(await page.getByRole('button', { name: '重新查询', exact: true }).count(), 0)
+      const startButton = page.getByRole('button', { name: '开始探索', exact: true })
+      assert.equal(await startButton.isDisabled(), false)
+      assert.equal((await getRequest(saved.id)).execution, null)
+    } finally {
+      await page.unroute(/\/api\/v1\/exploration-requests\/[^/?]+(?:\/start)?$/, handler)
+    }
+  })
+
+  await t.test('重做表单忽略同页缓存中的旧补证决定，刷新失败时不显示旧理由', async () => {
+    const goal = '缓存补证重做目标'
+    const url = 'https://site.example/app/cached-review'
+    let reviewKey = 0
+    const review = async (explorationId, decision, reason) => {
+      reviewKey += 1
+      return api
+        .request('POST', `/api/v1/explorations/${explorationId}/reviews`, {
+          body: { decision, reason },
+          headers: { 'Idempotency-Key': `workspace-cached-review-${reviewKey}` },
+        })
+        .then((res) => res.data)
+    }
+    const makeReviewedParent = async (reason) => {
+      const parent = await createRequest(goal, { url })
+      const seeded = await seed({
+        request_id: parent.id,
+        url: parent.url,
+        goal: parent.goal,
+        stop_reason: 'GOAL_NOT_REACHED',
+        missing_evidence: [],
+        steps: [
+          {
+            source: 'ui',
+            step: 1,
+            object: '/app/cached',
+            observed_at_ms: Date.now(),
+            facts: { action: 'read', target: '状态', text: '待确认' },
+            attachment_ref: null,
+            missing_reason: null,
+          },
+          {
+            source: 'agent',
+            step: 2,
+            object: '/app/cached',
+            observed_at_ms: Date.now() + 1,
+            facts: { action: 'finish', goal_reached: false, goal_basis: '缺少状态截图' },
+            attachment_ref: null,
+            missing_reason: null,
+          },
+        ],
+      })
+      await review(seeded.exploration_id, 'NEEDS_EVIDENCE', reason)
+      return { parent, explorationId: seeded.exploration_id }
+    }
+    const detailRoute = /\/api\/v1\/exploration-requests\/[^/?]+$/
+
+    // 同标签页任务缓存为“需补证”，另一会话已改为“已确认”；延迟刷新期间不得展示旧理由或旧预填。
+    const staleReason = '旧补证理由-延迟刷新期间不应出现'
+    const first = await makeReviewedParent(staleReason)
+    await page.goto(root + 'explorations/tasks/' + first.parent.id)
+    await workbenchGoal().waitFor()
+    await page.getByText(first.parent.goal, { exact: false }).first().waitFor()
+    await review(first.explorationId, 'CONFIRMED', '已补充截图核对')
+    let releaseFetch
+    const heldFetch = new Promise((resolve) => {
+      releaseFetch = resolve
+    })
+    let holdFetch = true
+    const holdHandler = async (route) => {
+      const req = route.request()
+      if (
+        holdFetch &&
+        req.method() === 'GET' &&
+        new URL(req.url()).pathname === `/api/v1/exploration-requests/${first.parent.id}`
+      ) {
+        holdFetch = false
+        await heldFetch
+      }
+      await route.continue()
+    }
+    await page.route(detailRoute, holdHandler)
+    try {
+      await page.getByRole('link', { name: '重做', exact: true }).click()
+      await page.waitForURL(
+        (u) =>
+          u.pathname === '/explorations/new' &&
+          u.searchParams.get('retry') === first.parent.id,
+      )
+      await page.locator(`[data-retry-source="${first.parent.id}"]`).waitFor()
+      await page.waitForTimeout(300)
+      assert.equal(await page.locator('[data-supplement-reason]').count(), 0)
+      assert.equal(await page.getByLabel('目标').inputValue(), '')
+      assert.ok(await page.getByRole('button', { name: '开始探索', exact: true }).isDisabled())
+      assert.equal(await page.getByText('加载原请求内容…').count(), 1)
+      releaseFetch()
+      await page.waitForFunction((expected) => {
+        const input = document.getElementById('exploration-goal')
+        return input && input.value === expected
+      }, goal)
+      assert.equal(await page.locator('[data-supplement-reason]').count(), 0)
+      assert.equal((await page.locator('body').innerText()).includes(staleReason), false)
+      assert.equal(await page.getByRole('button', { name: '开始探索', exact: true }).isDisabled(), false)
+    } finally {
+      releaseFetch()
+      await page.unroute(detailRoute, holdHandler)
+    }
+
+    // 同标签页任务缓存为“需补证”，另一会话已改为“已确认”且刷新失败；不得残留旧理由或旧预填。
+    const failedReason = '旧补证理由-刷新失败后不应残留'
+    const second = await makeReviewedParent(failedReason)
+    await page.goto(root + 'explorations/tasks/' + second.parent.id)
+    await workbenchGoal().waitFor()
+    await page.getByText(second.parent.goal, { exact: false }).first().waitFor()
+    await review(second.explorationId, 'CONFIRMED', '已补充截图并确认')
+    let failRetryFetch = true
+    const failHandler = async (route) => {
+      const req = route.request()
+      if (
+        failRetryFetch &&
+        req.method() === 'GET' &&
+        new URL(req.url()).pathname === `/api/v1/exploration-requests/${second.parent.id}`
+      ) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SERVICE_UNAVAILABLE',
+            message: '暂时不可用',
+            field: null,
+            retryable: true,
+          }),
+        })
+        return
+      }
+      await route.continue()
+    }
+    await page.route(detailRoute, failHandler)
+    try {
+      await page.getByRole('link', { name: '重做', exact: true }).click()
+      await page.waitForURL(
+        (u) =>
+          u.pathname === '/explorations/new' &&
+          u.searchParams.get('retry') === second.parent.id,
+      )
+      await page.getByText(/加载原请求失败/).waitFor({ timeout: 20000 })
+      failRetryFetch = false
+      assert.equal(await page.locator('[data-supplement-reason]').count(), 0)
+      assert.equal((await page.locator('body').innerText()).includes(failedReason), false)
+      assert.equal(await page.getByLabel('目标').inputValue(), '')
+      assert.ok(await page.getByRole('button', { name: '开始探索', exact: true }).isDisabled())
+    } finally {
+      failRetryFetch = false
+      await page.unroute(detailRoute, failHandler)
+    }
+  })
 })

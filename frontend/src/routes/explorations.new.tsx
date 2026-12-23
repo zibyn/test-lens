@@ -144,23 +144,22 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
     enabled: retryId !== null,
     refetchOnMount: 'always',
   })
+  const retryFresh = retryQuery.isSuccess && retryQuery.isFetchedAfterMount
   const retryRequest =
-    retryQuery.data && retryQuery.data.id === retryId ? retryQuery.data : null
+    retryFresh && retryQuery.data && retryQuery.data.id === retryId ? retryQuery.data : null
   const retryTarget = retryRequest?.target_id
     ? (targets.find((item) => item.id === retryRequest.target_id) ?? null)
     : null
   const retrySupplementReason = supplementReasonOf(retryRequest?.result?.latest_review)
 
   useEffect(() => {
-    const original =
-      retryQuery.data && retryQuery.data.id === retryId ? retryQuery.data : null
-    if (!retryId || !original || retryAppliedRef.current === retryId) return
+    if (!retryId || !retryRequest || retryAppliedRef.current === retryId) return
     retryAppliedRef.current = retryId
     urlInitializedRef.current = true
-    setUrl(original.url)
-    setGoal(original.goal)
-    setTargetId(original.target_id ?? '')
-  }, [retryId, retryQuery.data])
+    setUrl(retryRequest.url)
+    setGoal(retryRequest.goal)
+    setTargetId(retryRequest.target_id ?? '')
+  }, [retryId, retryRequest])
 
   useEffect(() => {
     if (urlInitializedRef.current || retryId !== null) return
@@ -169,8 +168,8 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
     setUrl(selectedTarget.entry_url)
   }, [selectedTarget, retryId])
 
-  const retryLoading = retryId !== null && retryQuery.isPending
-  const canSubmit = hasTargets && !pending && !retryLoading
+  const retryLoading = retryId !== null && !retryFresh && !retryQuery.isError
+  const canSubmit = hasTargets && !pending && (retryId === null || retryFresh)
 
   function markEdited() {
     seqRef.current += 1
