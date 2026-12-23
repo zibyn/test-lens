@@ -2,11 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { api, formatApiError, unwrap } from '@/api/client'
 import { CopyButton } from '@/components/copy-button'
+import { AttentionCountdown } from '@/components/exploration-task-summary'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { BrowserLivePanel } from '@/components/live-view'
 import { PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import {
@@ -74,6 +76,16 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
   const request = requestQuery.data
   const execution = request?.execution ?? null
   const result = request?.result ?? null
+  const explorationQuery = useQuery({
+    queryKey: ['exploration', result?.id],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/explorations/{exploration_id}', {
+          params: { path: { exploration_id: result!.id } },
+        }),
+      ),
+    enabled: result !== null,
+  })
   const active = execution !== null && (execution.state === 'QUEUED' || execution.state === 'RUNNING')
   const terminal = request ? isTerminalRequest(request) : false
   const stopReason = result?.stop_reason ?? execution?.stop_reason ?? null
@@ -178,6 +190,13 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                     </p>
                   )}
                   {stopDetail && <div className="text-xs text-muted-foreground">{stopDetail}</div>}
+                  {explorationQuery.data && explorationQuery.data.missing_evidence.length > 0 && (
+                    <ul className="flex list-disc flex-col gap-0.5 pl-4 text-xs text-muted-foreground">
+                      {explorationQuery.data.missing_evidence.map((note, index) => (
+                        <li key={`${index}-${note}`}>{note}</li>
+                      ))}
+                    </ul>
+                  )}
                   <div>
                     <Button asChild>
                       <Link
@@ -207,6 +226,19 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                   <div className="text-xs text-muted-foreground">
                     {requestExecutionSummary(request)}
                   </div>
+                  {request.attention?.kind === 'login' && (
+                    <Alert className="border-warning/30">
+                      <AlertTitle className="text-warning">等待登录</AlertTitle>
+                      <AlertDescription>
+                        <div className="flex flex-col gap-1">
+                          <span>
+                            当前探索已暂停自动操作并保留浏览器会话，请在下方实时画面接管登录。
+                          </span>
+                          <AttentionCountdown attention={request.attention} />
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  )}
                   {execution.state === 'QUEUED' && (
                     <p className="text-sm text-muted-foreground">已进入排队，等待执行器领取。</p>
                   )}
@@ -319,10 +351,12 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
           </Card>
 
           {execution && (
-            <BrowserLivePanel
-              target={{ kind: 'explorationRequest', requestId }}
-              active={active}
-            />
+            <div id="browser-live">
+              <BrowserLivePanel
+                target={{ kind: 'explorationRequest', requestId }}
+                active={active}
+              />
+            </div>
           )}
         </>
       )}

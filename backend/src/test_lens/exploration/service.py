@@ -8,13 +8,16 @@ from typing import Any
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from test_lens.config import settings
 from test_lens.execution.heartbeat import worker_online
+from test_lens.execution.models import BrowserLoginSessionModel
 from test_lens.exploration.access import (
     ExplorationAccessError,
     authorize_execution_target,
 )
 from test_lens.exploration.models import (
     ExplorationArtifactModel,
+    ExplorationBrowserSessionModel,
     ExplorationExecutionModel,
     ExplorationModel,
     ExplorationRequestModel,
@@ -22,6 +25,9 @@ from test_lens.exploration.models import (
 )
 from test_lens.exploration.schemas import (
     Exploration,
+    ExplorationAttention,
+    ExplorationAttentionAction,
+    ExplorationAttentionKind,
     ExplorationExecution,
     ExplorationExecutionState,
     ExplorationList,
@@ -31,6 +37,7 @@ from test_lens.exploration.schemas import (
     ExplorationRequestResult,
     ExplorationRequestStatus,
     ExplorationReview,
+    ExplorationStage,
     SafeAction,
     SafeLocator,
     SaveExplorationRequest,
@@ -250,11 +257,16 @@ async def _replay_request(
         execution = (
             await session.get(ExplorationExecutionModel, row.id) if row is not None else None
         )
+        attention = (
+            await _attention_for_execution(session, row.id, execution, now_ms())
+            if row is not None
+            else None
+        )
     if row is None:
         return None
     if row.request_sha != request_sha:
         raise _replay_conflict()
-    return _request_response(row, execution=execution)
+    return _request_response(row, execution=execution, attention=attention)
 
 
 def _execution_response(row: ExplorationExecutionModel) -> ExplorationExecution:
@@ -299,11 +311,136 @@ def _request_status(
     return ExplorationRequestStatus.STOPPED
 
 
+def _default_budget() -> dict[str, Any]:
+    total = settings.exploration_default_total_duration_ms
+    auto = min(settings.exploration_default_auto_duration_ms, total)
+    return {
+        "max_steps": settings.exploration_default_max_steps,
+        "max_model_calls": settings.exploration_default_max_model_calls,
+        "max_duration_ms": total,
+        "max_auto_duration_ms": auto,
+    }
+
+
+async def _login_attention_map(
+    session: Any,
+    executions: dict[str, ExplorationExecutionModel],
+    now: int,
+) -> dict[str, ExplorationAttention]:
+    running = {
+        request_id: execution
+        for request_id, execution in executions.items()
+        if execution.state == ExplorationExecutionState.RUNNING.value
+    }
+    if not running:
+        return {}
+    browser_rows = list(
+        (
+            await session.scalars(
+                select(ExplorationBrowserSessionModel)
+                .where(
+                    ExplorationBrowserSessionModel.request_id.in_(list(running)),
+                    ExplorationBrowserSessionModel.ended_ms.is_(None),
+                    ExplorationBrowserSessionModel.lease_until_ms > now,
+                    ExplorationBrowserSessionModel.deadline_ms > now,
+                )
+                .order_by(
+                    ExplorationBrowserSessionModel.created_ms.desc(),
+                    ExplorationBrowserSessionModel.session_id.desc(),
+                )
+            )
+        ).all()
+    )
+    active_sessions: dict[str, ExplorationBrowserSessionModel] = {}
+    for browser in browser_rows:
+        execution = running[browser.request_id]
+        if browser.epoch == execution.epoch and browser.task_id == f"{browser.request_id}:explore":
+            active_sessions.setdefault(browser.request_id, browser)
+    if not active_sessions:
+        return {}
+    login_rows = list(
+        (
+            await session.scalars(
+                select(BrowserLoginSessionModel).where(
+                    BrowserLoginSessionModel.session_id.in_(
+                        [browser.session_id for browser in active_sessions.values()]
+                    ),
+                    BrowserLoginSessionModel.kind == "exploration",
+                    BrowserLoginSessionModel.ended_ms.is_(None),
+                    BrowserLoginSessionModel.state.in_(
+                        ("waiting", "controlling", "frozen", "verifying")
+                    ),
+                    BrowserLoginSessionModel.wait_expires_ms > now,
+                    BrowserLoginSessionModel.total_deadline_ms > now,
+                )
+            )
+        ).all()
+    )
+    by_session = {row.session_id: row for row in login_rows}
+    result: dict[str, ExplorationAttention] = {}
+    for request_id, browser in active_sessions.items():
+        login = by_session.get(browser.session_id)
+        if login is None or login.epoch != browser.epoch or login.task_id != browser.task_id:
+            continue
+        expires = min(login.wait_expires_ms, login.total_deadline_ms)
+        remaining = max(0, expires - now)
+        if remaining <= 0:
+            continue
+        action = (
+            ExplorationAttentionAction.RECONNECT_LOGIN
+            if login.state == "frozen"
+            else ExplorationAttentionAction.TAKEOVER_LOGIN
+        )
+        result[request_id] = ExplorationAttention(
+            kind=ExplorationAttentionKind.LOGIN,
+            expires_ms=expires,
+            remaining_ms=remaining,
+            action=action,
+            state=login.state,
+        )
+    return result
+
+
+def _stage(
+    result: ExplorationModel | None,
+    execution: ExplorationExecutionModel | None,
+    attention: ExplorationAttention | None,
+) -> ExplorationStage:
+    if result is not None:
+        return ExplorationStage.FINISHED
+    if execution is None:
+        return ExplorationStage.SAVED
+    if execution.state == ExplorationExecutionState.QUEUED.value:
+        return ExplorationStage.QUEUED
+    if execution.state == ExplorationExecutionState.CANCELLING.value:
+        return ExplorationStage.STOPPING
+    if execution.state in (
+        ExplorationExecutionState.FINISHED.value,
+        ExplorationExecutionState.CANCELLED.value,
+    ):
+        return ExplorationStage.STOPPED
+    if attention is not None and attention.kind == ExplorationAttentionKind.LOGIN:
+        return ExplorationStage.WAITING_LOGIN
+    return ExplorationStage.RUNNING
+
+
+async def _attention_for_execution(
+    session: Any,
+    request_id: str,
+    execution: ExplorationExecutionModel | None,
+    now: int,
+) -> ExplorationAttention | None:
+    if execution is None:
+        return None
+    return (await _login_attention_map(session, {request_id: execution}, now)).get(request_id)
+
+
 def _request_response(
     row: ExplorationRequestModel,
     result: ExplorationModel | None = None,
     latest_review: ExplorationReviewModel | None = None,
     execution: ExplorationExecutionModel | None = None,
+    attention: ExplorationAttention | None = None,
 ) -> ExplorationRequest:
     result_ref = (
         None
@@ -329,6 +466,8 @@ def _request_response(
             "target_id": row.target_id,
             "retry_of_request_id": row.retry_of_request_id,
             "status": _request_status(result, execution),
+            "stage": _stage(result, execution, attention),
+            "attention": attention,
             "execution": _execution_response(execution) if execution is not None else None,
             "result": result_ref,
             "created_ms": row.created_ms,
@@ -355,6 +494,7 @@ async def create_request(
     )
     wire = payload.model_dump(mode="json")
     request_sha = canonical_sha(wire)
+    budget = wire["budget"] if wire.get("budget") is not None else _default_budget()
     if idempotency_key is not None:
         existing = await _replay_request(idempotency_key, request_sha, principal)
         if existing is not None:
@@ -374,7 +514,7 @@ async def create_request(
         url=payload.url,
         goal=payload.goal,
         authorized_origins=wire["authorized_origins"],
-        budget=wire["budget"],
+        budget=budget,
         target_id=target_id,
         retry_of_request_id=payload.retry_of_request_id,
         owner_user_id=principal.user_id,
@@ -467,7 +607,8 @@ async def get_request(request_id: str, principal: Principal) -> ExplorationReque
         result = await _exploration_for_request(session, request_id)
         latest = await _latest_review(session, result.id) if result is not None else None
         execution = await session.get(ExplorationExecutionModel, request_id)
-    return _request_response(row, result, latest, execution)
+        attention = await _attention_for_execution(session, request_id, execution, now_ms())
+    return _request_response(row, result, latest, execution, attention)
 
 
 async def list_requests(offset: int, limit: int, principal: Principal) -> ExplorationRequestList:
@@ -514,6 +655,7 @@ async def list_requests(offset: int, limit: int, principal: Principal) -> Explor
             if ids
             else []
         )
+        attention_by_request = await _login_attention_map(session, executions, now_ms())
         result_ids = [item.id for item in results]
         reviews = (
             list(
@@ -539,7 +681,15 @@ async def list_requests(offset: int, limit: int, principal: Principal) -> Explor
     for row in rows:
         result = results_by_request.get(row.id)
         latest = latest_by_exploration.get(result.id) if result is not None else None
-        items.append(_request_response(row, result, latest, executions.get(row.id)))
+        items.append(
+            _request_response(
+                row,
+                result,
+                latest,
+                executions.get(row.id),
+                attention_by_request.get(row.id),
+            )
+        )
     return ExplorationRequestList(items=items, total=int(total or 0))
 
 
@@ -581,7 +731,10 @@ async def start_request(request_id: str, principal: Principal) -> ExplorationReq
                 if existing is not None:
                     result = await _exploration_for_request(session, request_id)
                     latest = await _latest_review(session, result.id) if result else None
-                    return _request_response(row, result, latest, existing)
+                    attention = await _attention_for_execution(
+                        session, request_id, existing, now_ms()
+                    )
+                    return _request_response(row, result, latest, existing, attention)
                 delivered = await _exploration_for_request(session, request_id)
                 if delivered is not None:
                     raise ApiError(

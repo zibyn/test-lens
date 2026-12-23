@@ -1399,6 +1399,27 @@ export interface components {
             /** Bytes */
             bytes: number;
         };
+        /** ExplorationAttention */
+        ExplorationAttention: {
+            kind: components["schemas"]["ExplorationAttentionKind"];
+            /** Expires Ms */
+            expires_ms: number;
+            /** Remaining Ms */
+            remaining_ms: number;
+            action: components["schemas"]["ExplorationAttentionAction"];
+            /** State */
+            state?: ("waiting" | "controlling" | "frozen" | "verifying") | null;
+        };
+        /**
+         * ExplorationAttentionAction
+         * @enum {string}
+         */
+        ExplorationAttentionAction: "takeover_login" | "reconnect_login";
+        /**
+         * ExplorationAttentionKind
+         * @enum {string}
+         */
+        ExplorationAttentionKind: "login";
         /** ExplorationBudget */
         ExplorationBudget: {
             /** Max Steps */
@@ -1407,6 +1428,8 @@ export interface components {
             max_model_calls: number;
             /** Max Duration Ms */
             max_duration_ms: number;
+            /** Max Auto Duration Ms */
+            max_auto_duration_ms?: number | null;
         };
         /** ExplorationExecution */
         ExplorationExecution: {
@@ -1494,6 +1517,8 @@ export interface components {
             /** Retry Of Request Id */
             retry_of_request_id?: string | null;
             status: components["schemas"]["ExplorationRequestStatus"];
+            stage: components["schemas"]["ExplorationStage"];
+            attention?: components["schemas"]["ExplorationAttention"] | null;
             execution?: components["schemas"]["ExplorationExecution"] | null;
             result?: components["schemas"]["ExplorationRequestResult"] | null;
             /** Created Ms */
@@ -1533,6 +1558,11 @@ export interface components {
             /** Created Ms */
             created_ms: number;
         };
+        /**
+         * ExplorationStage
+         * @enum {string}
+         */
+        ExplorationStage: "SAVED" | "QUEUED" | "RUNNING" | "WAITING_LOGIN" | "STOPPING" | "STOPPED" | "FINISHED";
         /** Finding */
         Finding: {
             /** Id */
@@ -2061,7 +2091,7 @@ export interface components {
             goal: string;
             /** Authorized Origins */
             authorized_origins: string[];
-            budget: components["schemas"]["ExplorationBudget"];
+            budget?: components["schemas"]["ExplorationBudget"] | null;
             /** Target Id */
             target_id?: string | null;
             /** Retry Of Request Id */

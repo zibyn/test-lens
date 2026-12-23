@@ -217,6 +217,8 @@ class _ModelServer:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.request_times: list[int] = []
+        self.responder: Any = None
+        self.states: list[dict[str, Any]] = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -234,37 +236,41 @@ class _ModelServer:
                     prompt = messages[-1].get("content", "")
                 start = prompt.find("{")
                 state = json.loads(prompt[start:]) if start >= 0 else {}
-                page = state.get("page", {})
-                elements = page.get("elements", [])
-                picked = next(
-                    (
-                        element
-                        for element in elements
-                        if isinstance(element, dict)
-                        and isinstance(element.get("label"), str)
-                        and element["label"].startswith("tab-")
-                    ),
-                    None,
-                )
-                feedback = state.get("previous_action_result") or ""
-                if picked is not None and "read" not in feedback:
-                    content = json.dumps(
-                        {"action": "read", "index": picked["index"]}, ensure_ascii=False
-                    )
-                elif "应用标记" in (page.get("text") or ""):
-                    content = json.dumps(
-                        {
-                            "action": "finish",
-                            "goal_reached": True,
-                            "basis": "已读到登录后同一标签页标记",
-                        },
-                        ensure_ascii=False,
-                    )
+                outer.states.append(state)
+                if outer.responder is not None:
+                    content = outer.responder(state, body)
                 else:
-                    content = json.dumps(
-                        {"action": "finish", "goal_reached": False, "basis": "未看到应用页"},
-                        ensure_ascii=False,
+                    page = state.get("page", {})
+                    elements = page.get("elements", [])
+                    picked = next(
+                        (
+                            element
+                            for element in elements
+                            if isinstance(element, dict)
+                            and isinstance(element.get("label"), str)
+                            and element["label"].startswith("tab-")
+                        ),
+                        None,
                     )
+                    feedback = state.get("previous_action_result") or ""
+                    if picked is not None and "read" not in feedback:
+                        content = json.dumps(
+                            {"action": "read", "index": picked["index"]}, ensure_ascii=False
+                        )
+                    elif "应用标记" in (page.get("text") or ""):
+                        content = json.dumps(
+                            {
+                                "action": "finish",
+                                "goal_reached": True,
+                                "basis": "已读到登录后同一标签页标记",
+                            },
+                            ensure_ascii=False,
+                        )
+                    else:
+                        content = json.dumps(
+                            {"action": "finish", "goal_reached": False, "basis": "未看到应用页"},
+                            ensure_ascii=False,
+                        )
                 payload = json.dumps(
                     {
                         "model": "compat-model-2026",
@@ -1682,3 +1688,310 @@ async def test_exploration_handoff_resumes_same_tab(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+
+async def test_login_visible_in_task_list(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(
+        settings,
+        "browser_targets",
+        json.dumps([_login_target(site.origin)], ensure_ascii=False),
+    )
+    tag = f"tab-{secrets.token_hex(4)}"
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/login?tag={tag}",
+            "goal": "登录后读取应用页的标签页标记",
+            "authorized_origins": [site.origin],
+            "target_id": "login-site",
+            "budget": {
+                "max_steps": 5,
+                "max_model_calls": 4,
+                "max_duration_ms": 30_000,
+                "max_auto_duration_ms": 20_000,
+            },
+        },
+        headers={"Idempotency-Key": "handoff-explore-visible-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    assert saved.json()["budget"]["max_auto_duration_ms"] == 20_000
+    started = await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        ref: dict[str, Any] | None = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = await client.get(
+                f"/api/v1/exploration-requests/{request_id}/browser-session"
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data.get("login"), dict) and data["login"].get("state") == "waiting":
+                    ref = data
+                    break
+            await asyncio.sleep(0.1)
+        assert ref is not None, "探索未进入等待登录"
+        detail = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert detail["stage"] == "WAITING_LOGIN", detail
+        attention = detail["attention"]
+        assert attention is not None
+        assert attention["kind"] == "login"
+        assert attention["action"]
+        assert attention["expires_ms"] == ref["login"]["wait_expires_ms"]
+        assert attention["remaining_ms"] > 0
+        listed = (await client.get("/api/v1/exploration-requests")).json()
+        item = next(entry for entry in listed["items"] if entry["id"] == request_id)
+        assert item["stage"] == "WAITING_LOGIN"
+        assert item["attention"]["kind"] == "login"
+        assert item["attention"]["expires_ms"] == attention["expires_ms"]
+    finally:
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_exploration_wait_spares_active_time_without_extending_deadline(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(
+        settings,
+        "browser_targets",
+        json.dumps([_login_target(site.origin)], ensure_ascii=False),
+    )
+    tag = f"tab-{secrets.token_hex(4)}"
+    login_path = f"/login?tag={tag}"
+    calls = {"count": 0}
+
+    def responder(state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        page = state.get("page", {})
+        if calls["count"] == 1:
+            picked = next(
+                element
+                for element in page.get("elements", [])
+                if isinstance(element, dict)
+                and isinstance(element.get("label"), str)
+                and element["label"].startswith("tab-")
+            )
+            return json.dumps({"action": "read", "index": picked["index"]}, ensure_ascii=False)
+        if calls["count"] == 2:
+            return json.dumps({"action": "navigate", "path": login_path}, ensure_ascii=False)
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "两次登录后核对同一标签页"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    started_ms = now_ms()
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}{login_path}",
+            "goal": "两次登录后读取标签页标记",
+            "authorized_origins": [site.origin],
+            "target_id": "login-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 14_000,
+                "max_auto_duration_ms": 6_000,
+            },
+        },
+        headers={"Idempotency-Key": "handoff-explore-time-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+    websockets_to_close: list[Any] = []
+
+    async def wait_login_ref() -> dict[str, Any]:
+        deadline = time.monotonic() + 15
+        last: Any = None
+        while time.monotonic() < deadline:
+            response = await client.get(
+                f"/api/v1/exploration-requests/{request_id}/browser-session"
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data.get("login"), dict) and data["login"].get("state") == "waiting":
+                    return data
+                last = data
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"探索未进入等待登录: {last}")
+
+    async def handoff(ws: Any) -> None:
+        await ws.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        await _type_login(ws, username="alice", password="alice-password-1")
+        await ws.send(json.dumps({"type": "control_handoff"}))
+        handed = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 10
+        )
+        assert handed[-1]["type"] == "control_handed_off", handed[-1]
+
+    try:
+        first_ref = await wait_login_ref()
+        assert first_ref["deadline_ms"] == first_ref["login"]["total_deadline_ms"]
+        first_detail = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        first_attention = first_detail["attention"]
+        assert first_detail["stage"] == "WAITING_LOGIN"
+        assert first_attention["kind"] == "login"
+        assert first_attention["remaining_ms"] <= 8_000, first_attention
+        assert first_attention["expires_ms"] <= first_ref["deadline_ms"]
+        assert first_ref["login"]["wait_expires_ms"] <= first_ref["deadline_ms"]
+        assert model_server.requests == []
+
+        # 第一次等待 3 秒后同一标签页完成登录并交还。
+        await asyncio.sleep(3.0)
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{first_ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        websockets_to_close.append(ws)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await handoff(ws)
+        assert model_server.requests == []
+
+        # 第二次进入登录页，人工剩余时间从原预算继续扣减，硬截止保持不变。
+        second_ref = await wait_login_ref()
+        assert second_ref["session_id"] == first_ref["session_id"]
+        assert second_ref["deadline_ms"] == first_ref["deadline_ms"]
+        assert second_ref["login"]["total_deadline_ms"] == first_ref["deadline_ms"]
+        second_detail = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        second_attention = second_detail["attention"]
+        assert second_detail["stage"] == "WAITING_LOGIN"
+        assert second_attention["kind"] == "login"
+        assert 0 < second_attention["remaining_ms"] <= 6_000, second_attention
+        assert second_attention["expires_ms"] <= first_ref["deadline_ms"]
+        assert model_server.requests, "首次交还后应恢复模型调用"
+
+        await asyncio.sleep(3.0)
+        await handoff(ws)
+        await asyncio.wait_for(task, timeout=20)
+        detail = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert detail["status"] == "RESULT", detail
+        assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+        assert detail["stage"] == "FINISHED"
+        assert detail["attention"] is None
+        assert len(model_server.requests) == 3, len(model_server.requests)
+        # 自动可用时长只看自动预算与硬截止较小值，不把等待时间算回自动时间。
+        for state in model_server.states:
+            assert state["remaining_budget"]["duration_ms"] <= 6_000, state["remaining_budget"]
+        wall_elapsed = model_server.request_times[-1] - started_ms
+        assert wall_elapsed > 6_000, "两次等待应让总墙钟时间超过自动预算以验证暂停计时"
+        async with async_session_factory() as session:
+            session_row = (
+                await session.execute(
+                    text(
+                        "SELECT deadline_ms FROM exploration_browser_sessions "
+                        "WHERE session_id = :session_id"
+                    ),
+                    {"session_id": first_ref["session_id"]},
+                )
+            ).first()
+        assert session_row is not None and session_row.deadline_ms == first_ref["deadline_ms"]
+        assert site.stats()["writes"] == ["POST /login", "POST /login"]
+    finally:
+        for ws in websockets_to_close:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_exploration_wait_timeout_releases_slot(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(
+        settings,
+        "browser_targets",
+        json.dumps([_login_target(site.origin)], ensure_ascii=False),
+    )
+    tag = f"tab-{secrets.token_hex(4)}"
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/login?tag={tag}",
+            "goal": "登录等待超时",
+            "authorized_origins": [site.origin],
+            "target_id": "login-site",
+            "budget": {
+                "max_steps": 5,
+                "max_model_calls": 4,
+                "max_duration_ms": 20_000,
+                "max_auto_duration_ms": 18_500,
+            },
+        },
+        headers={"Idempotency-Key": "handoff-explore-timeout-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    started_at = time.monotonic()
+    task = asyncio.create_task(process_exploration_lease(lease))
+    await asyncio.wait_for(task, timeout=8)
+    assert time.monotonic() - started_at < 10_000
+    detail = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "LOGIN_REQUIRED", detail["execution"]
+    assert detail["execution"]["stop_detail"] == "LOGIN_TIMEOUT", detail["execution"]
+    assert detail["result"]["stop_reason"] == "LOGIN_REQUIRED"
+    assert detail["stage"] == "FINISHED"
+    assert detail["attention"] is None
+    ref = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+    assert ref.status_code == 404, ref.text
+    status, ready = _fetch_json(
+        f"{browser_runtime['url']}/internal/browser/v1/ready",
+        token=browser_runtime["token"],
+    )
+    assert status == 200 and ready.get("slot_available") is True, ready

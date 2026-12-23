@@ -430,3 +430,38 @@ async def test_external_exploration_post_removed(client: AsyncClient) -> None:
     detail = (await client.get(f"/api/v1/exploration-requests/{saved_request['id']}")).json()
     assert detail["status"] == "SAVED"
     assert detail["result"] is None
+
+
+async def test_server_default_budget_and_legacy_semantics(client: AsyncClient) -> None:
+    created = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": REQUEST_BODY["url"],
+            "goal": REQUEST_BODY["goal"],
+            "authorized_origins": REQUEST_BODY["authorized_origins"],
+        },
+        headers={"Idempotency-Key": "default-budget-001"},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["budget"] == {
+        "max_steps": 20,
+        "max_model_calls": 24,
+        "max_duration_ms": 270_000,
+        "max_auto_duration_ms": 150_000,
+    }
+    legacy = await _save_request(client, "legacy-budget-001")
+    assert legacy["budget"] == REQUEST_BODY["budget"]
+    assert "max_auto_duration_ms" not in legacy["budget"]
+    invalid = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            **REQUEST_BODY,
+            "budget": {
+                **REQUEST_BODY["budget"],
+                "max_duration_ms": 10_000,
+                "max_auto_duration_ms": 20_000,
+            },
+        },
+        headers={"Idempotency-Key": "invalid-auto-budget-001"},
+    )
+    assert invalid.status_code == 422, invalid.text

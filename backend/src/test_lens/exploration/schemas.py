@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, StrictInt, StringConstraints, field_validator
+from pydantic import Field, StrictInt, StringConstraints, ValidationInfo, field_validator
 
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, StrictModel
@@ -174,6 +174,18 @@ class ExplorationBudget(StrictModel):
     max_steps: StrictInt = Field(ge=1, le=100)
     max_model_calls: StrictInt = Field(ge=0, le=100)
     max_duration_ms: StrictInt = Field(ge=1, le=3_600_000)
+    # 新增的可选自动执行预算；缺省时沿用旧的总时长语义，人工上限为总时长与自动预算的差值。
+    max_auto_duration_ms: StrictInt | None = Field(
+        default=None, ge=1, le=3_600_000, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("max_auto_duration_ms")
+    @classmethod
+    def _auto_within_total(cls, value: int | None, info: ValidationInfo) -> int | None:
+        total = info.data.get("max_duration_ms")
+        if value is not None and isinstance(total, int) and value > total:
+            raise ValueError("自动执行时长不能超过总时长")
+        return value
 
 
 OriginText = Annotated[str, StringConstraints(min_length=1, max_length=512)]
@@ -183,7 +195,7 @@ class SaveExplorationRequest(StrictModel):
     url: str = Field(min_length=1, max_length=2048)
     goal: str = Field(min_length=1, max_length=4000)
     authorized_origins: list[OriginText] = Field(min_length=1, max_length=20)
-    budget: ExplorationBudget
+    budget: ExplorationBudget | None = None
     target_id: IdStr | None = None
     retry_of_request_id: IdStr | None = None
 
@@ -230,6 +242,33 @@ class ExplorationProgress(StrictModel):
     last_action: str | None = Field(default=None, max_length=200)
 
 
+class ExplorationStage(StrEnum):
+    SAVED = "SAVED"
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    WAITING_LOGIN = "WAITING_LOGIN"
+    STOPPING = "STOPPING"
+    STOPPED = "STOPPED"
+    FINISHED = "FINISHED"
+
+
+class ExplorationAttentionKind(StrEnum):
+    LOGIN = "login"
+
+
+class ExplorationAttentionAction(StrEnum):
+    TAKEOVER_LOGIN = "takeover_login"
+    RECONNECT_LOGIN = "reconnect_login"
+
+
+class ExplorationAttention(StrictModel):
+    kind: ExplorationAttentionKind
+    expires_ms: int = Field(ge=0)
+    remaining_ms: int = Field(ge=0)
+    action: ExplorationAttentionAction
+    state: Literal["waiting", "controlling", "frozen", "verifying"] | None = None
+
+
 class ExplorationExecution(StrictModel):
     request_id: IdStr
     state: ExplorationExecutionState
@@ -262,6 +301,8 @@ class ExplorationRequest(StrictModel):
     target_id: IdStr | None = None
     retry_of_request_id: IdStr | None = None
     status: ExplorationRequestStatus
+    stage: ExplorationStage
+    attention: ExplorationAttention | None = None
     execution: ExplorationExecution | None = None
     result: ExplorationRequestResult | None = None
     created_ms: int = Field(ge=0)

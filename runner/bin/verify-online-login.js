@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -225,6 +226,50 @@ function loginSuite(tag) {
   };
 }
 
+async function startModelServer() {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const content = JSON.stringify({
+        action: "finish",
+        goal_reached: true,
+        basis: "登录后继续探索并核对完成",
+      });
+      const payload = JSON.stringify({
+        model: "verify-login-model",
+        choices: [{ message: { role: "assistant", content } }],
+      });
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(payload),
+      });
+      res.end(payload);
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  const port = address && typeof address === "object" ? address.port : null;
+  if (!port) throw new Error("无法启动可控模型协议服务");
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    async close() {
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function waitExplorationRequest(api, requestId, predicate, message, timeoutMs = 30_000) {
+  return waitUntil(async () => {
+    const detail = await api
+      .request("GET", `/api/v1/exploration-requests/${requestId}`)
+      .then((res) => res.data);
+    return predicate(detail) ? detail : null;
+  }, message, timeoutMs);
+}
+
 async function startRun(api, key) {
   const created = await api.request("POST", "/api/v1/runs", {
     body: {
@@ -301,6 +346,7 @@ async function waitControlSurface(page) {
 
 async function clickViewport(page, x, y) {
   const surface = await waitControlSurface(page);
+  await surface.scrollIntoViewIfNeeded();
   const box = await surface.boundingBox();
   assert.ok(box && box.width > 0 && box.height > 0, "登录画面尺寸无效");
   await page.mouse.click(
@@ -328,8 +374,10 @@ async function main() {
   let platform = null;
   let frontend = null;
   let browser = null;
+  let modelServer = null;
   const site = await startTestSite({ host: "127.0.0.1", port: 0 });
   try {
+    modelServer = await startModelServer();
     executor = await startExecutor();
     const frontendPort = await freePort();
     const frontendUrl = `http://127.0.0.1:${frontendPort}`;
@@ -368,9 +416,9 @@ async function main() {
         BROWSER_EXECUTOR_TOKEN: token,
         BROWSER_TARGETS: JSON.stringify(targets),
         HOSTED_BROWSER_ENABLED: "true",
-        EXPLORATION_MODEL_BASE_URL: "",
-        EXPLORATION_MODEL_NAME: "",
-        EXPLORATION_MODEL_API_KEY: "",
+        EXPLORATION_MODEL_BASE_URL: modelServer.url,
+        EXPLORATION_MODEL_NAME: "verify-login-model",
+        EXPLORATION_MODEL_API_KEY: "verify-login-model-key",
         TEST_LENS_WORKER_LOOP: "",
         SESSION_COOKIE_SECURE: "false",
         CORS_ORIGINS: frontendUrl,
@@ -550,6 +598,129 @@ async function main() {
       `[通过] 登录等待超时回收会话与名额，业务结果未知（运行 ${shortId(timeoutRun)}）`,
     );
 
+    // 4) 探索工作台：首页/列表显示等待登录与接管入口，刷新后仍可接管并继续同一任务。
+    const exploreTag = `tab-${randomBytes(4).toString("hex")}`;
+    const exploreGoal = `探索登录后继续 ${exploreTag}`;
+    const exploreSaved = await api.request("POST", "/api/v1/exploration-requests", {
+      body: {
+        url: `${site.origin}/login?tag=${exploreTag}`,
+        goal: exploreGoal,
+        authorized_origins: [site.origin],
+        target_id: "login-site",
+        budget: {
+          max_steps: 5,
+          max_model_calls: 4,
+          max_duration_ms: 40_000,
+          max_auto_duration_ms: 20_000,
+        },
+      },
+      headers: { "Idempotency-Key": "verify-online-login-explore-main" },
+      expect: [201],
+    });
+    const exploreId = exploreSaved.data.id;
+    await api.request("POST", `/api/v1/exploration-requests/${exploreId}/start`, {
+      expect: [202],
+    });
+    await page.goto(root, { waitUntil: "domcontentloaded" });
+    const homeExploreRow = page.getByRole("row").filter({ hasText: exploreGoal }).first();
+    await homeExploreRow.getByText("等待登录", { exact: true }).waitFor({ timeout: 25_000 });
+    await homeExploreRow.getByText(/等待剩余 \d+ 秒/).waitFor({ timeout: 10_000 });
+    await homeExploreRow
+      .getByRole("link", { name: "接管登录", exact: true })
+      .waitFor({ timeout: 10_000 });
+    await page.goto(`${root}explorations`, { waitUntil: "domcontentloaded" });
+    const listExploreRow = page.getByRole("row").filter({ hasText: exploreGoal }).first();
+    await listExploreRow.getByText("等待登录", { exact: true }).waitFor({ timeout: 15_000 });
+    await listExploreRow.getByRole("link", { name: "接管登录", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === `/explorations/tasks/${exploreId}`);
+    await page.getByText("等待登录", { exact: true }).first().waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: "接管登录", exact: true }).waitFor({ timeout: 15_000 });
+
+    // 刷新工作台后仍从同一标签页接管登录。
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByText("等待登录", { exact: true }).first().waitFor({ timeout: 15_000 });
+    const exploreTakeover = page.getByRole("button", { name: "接管登录", exact: true });
+    await exploreTakeover.waitFor({ timeout: 15_000 });
+    await exploreTakeover.click();
+    await waitControlSurface(page);
+    // 控制连接刷新后断线，本人限时重连并换代后继续接管同一探索。
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const exploreReconnect = page.getByRole("button", { name: "重连登录", exact: true });
+    await exploreReconnect.waitFor({ timeout: 15_000 });
+    await exploreReconnect.click();
+    await waitControlSurface(page);
+    await loginThroughUi(page, "alice", "alice-password-1");
+    await page.getByRole("button", { name: "交还并继续", exact: true }).click();
+    const exploreFinished = await waitExplorationRequest(
+      api,
+      exploreId,
+      (detail) => detail.status === "RESULT",
+      "等待探索在登录交还后完成超时",
+      40_000,
+    );
+    assert.equal(
+      exploreFinished.execution.stop_reason,
+      "GOAL_REACHED",
+      JSON.stringify(exploreFinished.execution),
+    );
+    assert.equal(exploreFinished.stage, "FINISHED");
+    assert.equal(exploreFinished.attention ?? null, null);
+    const exploreRecord = await api
+      .request("GET", `/api/v1/explorations/${exploreFinished.result.id}`, { expect: [200] })
+      .then((res) => res.data);
+    const explorePayload = JSON.stringify(exploreRecord);
+    for (const marker of ["alice-password-1", "LOGIN-REDIRECT-SECRET", "sid-"]) {
+      assert.equal(explorePayload.includes(marker), false, `登录数据不得进入探索证据: ${marker}`);
+    }
+    console.log(
+      `[通过] 探索工作台从首页/列表显示等待登录，刷新后可接管并继续同一任务（请求 ${shortId(exploreId)}）`,
+    );
+
+    // 5) 探索工作台等待登录超时：刷新后仍可见等待状态，到期回收名额并提示重做。
+    const timeoutGoal = `探索登录超时 ${exploreTag}`;
+    const timeoutSaved = await api.request("POST", "/api/v1/exploration-requests", {
+      body: {
+        url: `${site.origin}/login?tag=${exploreTag}`,
+        goal: timeoutGoal,
+        authorized_origins: [site.origin],
+        target_id: "login-site",
+        budget: {
+          max_steps: 5,
+          max_model_calls: 4,
+          max_duration_ms: 20_000,
+          max_auto_duration_ms: 15_000,
+        },
+      },
+      headers: { "Idempotency-Key": "verify-online-login-explore-timeout" },
+      expect: [201],
+    });
+    const timeoutExploreId = timeoutSaved.data.id;
+    await api.request("POST", `/api/v1/exploration-requests/${timeoutExploreId}/start`, {
+      expect: [202],
+    });
+    await page.goto(`${root}explorations/tasks/${timeoutExploreId}`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.getByText("等待登录", { exact: true }).first().waitFor({ timeout: 25_000 });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByText("等待登录", { exact: true }).first().waitFor({ timeout: 15_000 });
+    const exploreTimeout = await waitExplorationRequest(
+      api,
+      timeoutExploreId,
+      (detail) => detail.status === "RESULT",
+      "等待探索登录超时结果超时",
+      25_000,
+    );
+    assert.equal(exploreTimeout.execution.stop_reason, "LOGIN_REQUIRED");
+    assert.equal(exploreTimeout.execution.stop_detail, "LOGIN_TIMEOUT");
+    assert.equal(exploreTimeout.attention ?? null, null);
+    await page.getByText(/登录等待超时/).first().waitFor({ timeout: 10_000 });
+    await page.getByRole("link", { name: "重做", exact: true }).waitFor({ timeout: 5_000 });
+    await waitSlotAvailable(executor, 15_000);
+    console.log(
+      `[通过] 探索工作台登录等待超时回收名额、清除等待摘要并提示重做（请求 ${shortId(timeoutExploreId)}）`,
+    );
+
     if (process.env.TEST_LENS_REAL_LOGIN_APPROVED === "1") {
       console.log(
         "[未验证] 真实站点同页人工登录需获授权用户人工交互，请在部署验收中独立完成并记录脱敏任务编号。",
@@ -565,6 +736,7 @@ async function main() {
     if (platform) await platform.stop().catch(() => {});
     await site.close().catch(() => {});
     if (executor) await executor.stop().catch(() => {});
+    if (modelServer) await modelServer.close().catch(() => {});
   }
 }
 

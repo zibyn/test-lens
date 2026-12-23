@@ -171,11 +171,6 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
       url: parsed.href,
       goal: trimmedGoal,
       authorized_origins: [parsed.origin],
-      budget: {
-        max_steps: 8,
-        max_model_calls: 8,
-        max_duration_ms: 120_000,
-      },
       ...(selectedTarget ? { target_id: selectedTarget.id } : {}),
       ...(retryId ? { retry_of_request_id: retryId } : {}),
     }

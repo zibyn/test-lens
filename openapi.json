@@ -4553,6 +4553,67 @@
         ],
         "title": "ExplorationArtifact"
       },
+      "ExplorationAttention": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ExplorationAttentionKind"
+          },
+          "expires_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expires Ms"
+          },
+          "remaining_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Remaining Ms"
+          },
+          "action": {
+            "$ref": "#/components/schemas/ExplorationAttentionAction"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "waiting",
+                  "controlling",
+                  "frozen",
+                  "verifying"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "expires_ms",
+          "remaining_ms",
+          "action"
+        ],
+        "title": "ExplorationAttention"
+      },
+      "ExplorationAttentionAction": {
+        "type": "string",
+        "enum": [
+          "takeover_login",
+          "reconnect_login"
+        ],
+        "title": "ExplorationAttentionAction"
+      },
+      "ExplorationAttentionKind": {
+        "type": "string",
+        "enum": [
+          "login"
+        ],
+        "title": "ExplorationAttentionKind"
+      },
       "ExplorationBudget": {
         "properties": {
           "max_steps": {
@@ -4572,6 +4633,19 @@
             "maximum": 3600000.0,
             "minimum": 1.0,
             "title": "Max Duration Ms"
+          },
+          "max_auto_duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 3600000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Auto Duration Ms"
           }
         },
         "additionalProperties": false,
@@ -4910,6 +4984,19 @@
           "status": {
             "$ref": "#/components/schemas/ExplorationRequestStatus"
           },
+          "stage": {
+            "$ref": "#/components/schemas/ExplorationStage"
+          },
+          "attention": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationAttention"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "execution": {
             "anyOf": [
               {
@@ -4945,6 +5032,7 @@
           "authorized_origins",
           "budget",
           "status",
+          "stage",
           "created_ms"
         ],
         "title": "ExplorationRequest"
@@ -5054,6 +5142,19 @@
           "created_ms"
         ],
         "title": "ExplorationReview"
+      },
+      "ExplorationStage": {
+        "type": "string",
+        "enum": [
+          "SAVED",
+          "QUEUED",
+          "RUNNING",
+          "WAITING_LOGIN",
+          "STOPPING",
+          "STOPPED",
+          "FINISHED"
+        ],
+        "title": "ExplorationStage"
       },
       "Finding": {
         "properties": {
@@ -6963,7 +7064,14 @@
             "title": "Authorized Origins"
           },
           "budget": {
-            "$ref": "#/components/schemas/ExplorationBudget"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationBudget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "target_id": {
             "anyOf": [
@@ -6995,8 +7103,7 @@
         "required": [
           "url",
           "goal",
-          "authorized_origins",
-          "budget"
+          "authorized_origins"
         ],
         "title": "SaveExplorationRequest"
       },

@@ -191,6 +191,17 @@ class HostedExplorationRunner:
         self.max_steps = int(self.budget.get("max_steps", 8))
         self.max_model_calls = int(self.budget.get("max_model_calls", 8))
         self.max_duration_ms = int(self.budget.get("max_duration_ms", 120_000))
+        raw_auto = self.budget.get("max_auto_duration_ms")
+        self.split_time_budget = type(raw_auto) is int
+        if self.split_time_budget:
+            auto_budget = int(self.budget["max_auto_duration_ms"])
+            self.auto_budget_ms = max(1, min(auto_budget, self.max_duration_ms))
+            self.manual_budget_ms: int | None = max(0, self.max_duration_ms - self.auto_budget_ms)
+        else:
+            self.auto_budget_ms = self.max_duration_ms
+            self.manual_budget_ms = None
+        self.manual_used_ms = 0
+        self.wait_started_ms: int | None = None
         self.task_id = f"{lease.request_id}:explore"
         self.client = HostedExecutorClient(
             settings.browser_executor_url, settings.browser_executor_token, timeout_ms=30_000
@@ -235,11 +246,18 @@ class HostedExplorationRunner:
         if self.session_id is None or self.deadline_ms is None:
             raise _ExecutorFailure("EXECUTOR_UNAVAILABLE", "浏览器会话尚未准备")
         now_wall = now_ms()
+        _, _, manual_remaining = self._remaining_time(now_wall)
+        wait_limit = settings.browser_login_wait_timeout_ms
+        if manual_remaining is not None:
+            wait_limit = min(wait_limit, manual_remaining)
+        if wait_limit <= 0:
+            await self._stop_session("login_timeout")
+            raise _ResultStopped("LOGIN_REQUIRED", "LOGIN_TIMEOUT", "登录等待超时")
         wait_expires = min(
-            now_wall + settings.browser_login_wait_timeout_ms,
+            now_wall + wait_limit,
             max(now_wall + 1, self.deadline_ms - 1),
         )
-        await open_login_wait(
+        snapshot = await open_login_wait(
             session_id=self.session_id,
             task_id=self.task_id,
             kind="exploration",
@@ -249,50 +267,60 @@ class HostedExplorationRunner:
             wait_expires_ms=wait_expires,
             now=now_wall,
         )
+        self.wait_started_ms = snapshot.wait_started_ms
+        await self._persist_progress()
         self._add_missing("人工登录等待，未保存登录页面内容或截图")
         last_permission = 0.0
-        while True:
-            if self.cancel_event.is_set():
-                await end_login(self.session_id, "cancelled", "CANCELLED", now_ms())
-                raise _Cancelled()
-            if self.deadline_reached:
-                await end_login(self.session_id, "expired", "LOGIN_TIMEOUT", now_ms())
-                raise _DeadlineReached()
-            if self.lost_event.is_set():
-                reason = "EXECUTOR_LOST" if self.executor_lost else "LEASE_LOST"
-                await end_login(self.session_id, "cancelled", reason, now_ms())
-                if self.db_lease_lost:
+        try:
+            while True:
+                if self.cancel_event.is_set():
+                    await end_login(self.session_id, "cancelled", "CANCELLED", now_ms())
+                    raise _Cancelled()
+                if self.deadline_reached:
+                    await end_login(self.session_id, "expired", "LOGIN_TIMEOUT", now_ms())
+                    raise _DeadlineReached()
+                if self.lost_event.is_set():
+                    reason = "EXECUTOR_LOST" if self.executor_lost else "LEASE_LOST"
+                    await end_login(self.session_id, "cancelled", reason, now_ms())
+                    if self.db_lease_lost:
+                        raise _LeaseLost()
+                    if self.executor_lost:
+                        raise _ExecutorLost()
                     raise _LeaseLost()
-                if self.executor_lost:
-                    raise _ExecutorLost()
-                raise _LeaseLost()
-            row = await fetch_login(self.session_id)
-            if row is None:
-                raise _ExecutorFailure("LOGIN_STATE_LOST", "登录状态丢失")
-            if row.state == "verified":
-                return
-            if row.state == "expired":
-                raise _ResultStopped(
-                    "LOGIN_REQUIRED", row.reason or "LOGIN_TIMEOUT", "登录等待超时"
-                )
-            if row.state == "cancelled":
-                if row.reason == "AUTHORIZATION_DENIED":
-                    raise _AccessDenied("TARGET_NOT_AUTHORIZED", "站点授权已撤销")
-                raise _Cancelled()
-            current = now_ms()
-            if current >= row.wait_expires_ms:
-                await end_login(self.session_id, "expired", "LOGIN_TIMEOUT", current)
-                await self._stop_session("login_timeout")
-                raise _ResultStopped("LOGIN_REQUIRED", "LOGIN_TIMEOUT", "登录等待超时")
-            if time.monotonic() - last_permission >= 0.5:
-                last_permission = time.monotonic()
-                try:
-                    await self._require_permission()
-                except _AccessDenied as exc:
-                    await end_login(self.session_id, "cancelled", exc.code, current)
-                    await self._stop_session("authorization_denied")
-                    raise
-            await asyncio.sleep(0.08)
+                row = await fetch_login(self.session_id)
+                if row is None:
+                    raise _ExecutorFailure("LOGIN_STATE_LOST", "登录状态丢失")
+                if row.state == "verified":
+                    return
+                if row.state == "expired":
+                    raise _ResultStopped(
+                        "LOGIN_REQUIRED", row.reason or "LOGIN_TIMEOUT", "登录等待超时"
+                    )
+                if row.state == "cancelled":
+                    if row.reason == "AUTHORIZATION_DENIED":
+                        raise _AccessDenied("TARGET_NOT_AUTHORIZED", "站点授权已撤销")
+                    raise _Cancelled()
+                current = now_ms()
+                if current >= row.wait_expires_ms:
+                    await end_login(self.session_id, "expired", "LOGIN_TIMEOUT", current)
+                    await self._stop_session("login_timeout")
+                    raise _ResultStopped("LOGIN_REQUIRED", "LOGIN_TIMEOUT", "登录等待超时")
+                if time.monotonic() - last_permission >= 0.5:
+                    last_permission = time.monotonic()
+                    try:
+                        await self._require_permission()
+                    except _AccessDenied as exc:
+                        await end_login(self.session_id, "cancelled", exc.code, current)
+                        await self._stop_session("authorization_denied")
+                        raise
+                await asyncio.sleep(0.08)
+        finally:
+            ended = now_ms()
+            if self.wait_started_ms is not None:
+                if self.split_time_budget:
+                    self.manual_used_ms += max(0, ended - self.wait_started_ms)
+                self.wait_started_ms = None
+                await self._persist_progress()
 
     async def _after_login_resume(self, action_name: str) -> ExplorationOutcome | None:
         await self._require_permission()
@@ -318,11 +346,40 @@ class HostedExplorationRunner:
         if text and text not in self.missing_evidence and len(self.missing_evidence) < 100:
             self.missing_evidence.append(text)
 
+    def _timing_state(self) -> dict[str, Any]:
+        return {
+            "started_ms": self.started_wall,
+            "auto_budget_ms": self.auto_budget_ms,
+            "manual_budget_ms": self.manual_budget_ms,
+            "manual_used_ms": self.manual_used_ms,
+            "wait_started_ms": self.wait_started_ms,
+            "hard_deadline_ms": self.deadline_ms,
+            "split": self.split_time_budget,
+        }
+
+    def _remaining_time(self, now: int) -> tuple[int, int, int | None]:
+        if self.deadline_ms is None:
+            hard_deadline = self.started_wall + min(
+                self.max_duration_ms, settings.exploration_hard_deadline_ms
+            )
+        else:
+            hard_deadline = self.deadline_ms
+        hard_remaining = max(0, hard_deadline - now)
+        if not self.split_time_budget:
+            return hard_remaining, hard_remaining, None
+        waiting = max(0, now - self.wait_started_ms) if self.wait_started_ms is not None else 0
+        manual_used = self.manual_used_ms + waiting
+        auto_elapsed = max(0, (now - self.started_wall) - manual_used)
+        auto_remaining = max(0, self.auto_budget_ms - auto_elapsed)
+        manual_remaining = max(0, (self.manual_budget_ms or 0) - manual_used)
+        return auto_remaining, hard_remaining, manual_remaining
+
     def _progress(self) -> dict[str, Any]:
         return {
             "steps": self.steps_executed,
             "model_calls": self.model_calls,
             "last_action": self.last_action,
+            "timing": self._timing_state(),
         }
 
     async def _persist_progress(self) -> None:
@@ -906,11 +963,11 @@ class HostedExplorationRunner:
         return None
 
     def _prompt(self, page: dict[str, Any], previous_feedback: str | None) -> str:
-        elapsed = max(0, now_ms() - self.started_wall)
+        auto_remaining, hard_remaining, _ = self._remaining_time(now_ms())
         remaining = {
             "steps": max(0, self.max_steps - self.steps_executed),
             "model_calls": max(0, self.max_model_calls - self.model_calls),
-            "duration_ms": max(0, self.max_duration_ms - elapsed),
+            "duration_ms": max(0, min(auto_remaining, hard_remaining)),
         }
         elements = []
         for element in page.get("elements", [])[:80]:
@@ -1083,8 +1140,8 @@ class HostedExplorationRunner:
                 if self.lost_event.is_set():
                     raise _LeaseLost()
                 await self._require_permission()
-                elapsed = max(0, now_ms() - self.started_wall)
-                if elapsed >= self.max_duration_ms:
+                auto_remaining, hard_remaining, _ = self._remaining_time(now_ms())
+                if hard_remaining <= 0 or auto_remaining <= 0:
                     return self._stop_budget("DURATION_EXCEEDED", "超过执行时长预算")
                 if self.model_calls >= self.max_model_calls:
                     return self._stop_budget("MODEL_CALLS_EXCEEDED", "超过模型调用预算")
@@ -1111,11 +1168,12 @@ class HostedExplorationRunner:
                     return self._outcome(stop_reason, code)
                 self.model_calls += 1
                 await self._persist_progress()
+                auto_remaining, hard_remaining, _ = self._remaining_time(now_ms())
                 timeout_ms = max(
                     100,
                     min(
                         settings.exploration_model_timeout_ms,
-                        max(0, self.max_duration_ms - elapsed),
+                        max(0, min(auto_remaining, hard_remaining)),
                     ),
                 )
                 reply: ModelReply = await self._wait(
@@ -1429,7 +1487,9 @@ class HostedExplorationRunner:
             return self._outcome(exc.stop_reason, exc.code)
         now_wall = now_ms()
         self.started_wall = now_wall
-        self.deadline_ms = now_wall + min(self.max_duration_ms, 290_000)
+        self.deadline_ms = now_wall + min(
+            self.max_duration_ms, settings.exploration_hard_deadline_ms
+        )
         lease_until = min(now_wall + settings.lease_ms, self.deadline_ms)
         assert self.target is not None
         if self.target.reset_url and self.target.cleanup_url:

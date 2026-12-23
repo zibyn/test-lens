@@ -489,6 +489,7 @@ _EXECUTOR_ERROR_MESSAGES = {
     "CONTROL_GENERATION_CONFLICT": "控制代次冲突",
     "LOGIN_NOT_CONTROLLING": "当前连接不持有输入控制",
     "CONTROL_EXPIRED": "控制有效期已过",
+    "CONTROL_REVOKE_FAILED": "无法撤销登录输入，已保持暂停",
     "LOGIN_EXPIRED": "登录等待已超时",
     "INPUT_SEQ_MISMATCH": "输入序号不匹配",
     "INVALID_INPUT": "输入内容不符合限制",
@@ -680,12 +681,20 @@ async def _handle_client_message(
             await send(_error_message(exc.code, exc.message))
             return
         # Revoke input on the executor before verifying identity.
-        await _executor_login_call(
+        _, revoke_code = await _executor_login_call(
             client,
             "login_freeze",
             session_id,
             {**task_payload, "generation": generation},
         )
+        if revoke_code is not None:
+            await finish_login_handoff(
+                session_id, verified=False, code="CONTROL_REVOKE_FAILED", now=now_ms()
+            )
+            control_state["generation"] = None
+            control_state["input_seq"] = 0
+            await send(_executor_error("CONTROL_REVOKE_FAILED"))
+            return
         verified, error_code = await _executor_login_call(
             client,
             "login_verify",

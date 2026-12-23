@@ -7,6 +7,8 @@ export type ExplorationListItem = components['schemas']['ExplorationListItem']
 export type ExplorationRequest = components['schemas']['ExplorationRequest']
 export type ExplorationRequestResult = components['schemas']['ExplorationRequestResult']
 export type ExplorationRequestStatus = components['schemas']['ExplorationRequestStatus']
+export type ExplorationStage = components['schemas']['ExplorationStage']
+export type ExplorationAttention = components['schemas']['ExplorationAttention']
 export type ExplorationExecution = components['schemas']['ExplorationExecution']
 export type ExplorationExecutionState = components['schemas']['ExplorationExecutionState']
 export type SafeAction = components['schemas']['SafeAction']
@@ -49,6 +51,7 @@ export const pendingReviewMeta: BadgeMeta = { label: '待复核', variant: 'seco
 export const savedRequestMeta: BadgeMeta = { label: '未开始', variant: 'secondary' }
 export const queuedRequestMeta: BadgeMeta = { label: '排队', variant: 'secondary' }
 export const runningRequestMeta: BadgeMeta = { label: '探索中', variant: 'default' }
+export const waitingLoginRequestMeta: BadgeMeta = { label: '等待登录', variant: 'warning' }
 export const stoppingRequestMeta: BadgeMeta = { label: '正在停止', variant: 'warning' }
 export const finishedRequestMeta: BadgeMeta = { label: '已结束', variant: 'secondary' }
 export const unfinishedRequestMeta: BadgeMeta = { label: '未完成', variant: 'warning' }
@@ -71,9 +74,12 @@ export function isTerminalRequest(
 }
 
 export function requestStatusMeta(
-  request: Pick<ExplorationRequest, 'result' | 'status' | 'execution'>,
+  request: Pick<ExplorationRequest, 'result' | 'status' | 'execution'> & {
+    stage?: ExplorationStage | null
+  },
 ): BadgeMeta {
   const execution = request.execution
+  if (request.stage === 'WAITING_LOGIN') return waitingLoginRequestMeta
   if (!execution) {
     if (request.result) return finishedRequestMeta
     return savedRequestMeta
@@ -147,7 +153,7 @@ const STOP_DETAIL_LABELS: Record<string, string> = {
   TARGET_NOT_CONFIGURED: '未配置授权站点',
   TARGET_URL_INVALID: '探索网址不在站点入口来源内',
   USER_DISABLED: '探索账号不存在或已禁用',
-  SENSITIVE_PAGE: '遇到登录或敏感页面，站点未配置授权登录策略，已阻止自动处理',
+  SENSITIVE_PAGE: '遇到登录或敏感页面，已停止自动探索；敏感页面不自动采集',
   LOGIN_REQUIRED: '遇到登录或敏感页面，未完成登录接管或身份核验，已停止',
   LOGIN_TIMEOUT: '登录等待超时，会话与浏览器名额已回收',
   LOGIN_INCOMPLETE: '交还时仍在登录页，未恢复自动化',

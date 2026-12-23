@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     evidence_retention_days: int = 30
 
     # 服务端智能探索的兼容 OpenAI 模型接口（仅 Worker/后端持有，不下发页面或执行器）
+    exploration_default_max_steps: int = 20
+    exploration_default_max_model_calls: int = 24
+    exploration_default_auto_duration_ms: int = 150_000
+    exploration_default_total_duration_ms: int = 270_000
+    exploration_hard_deadline_ms: int = 290_000
     exploration_model_base_url: str = ""
     exploration_model_name: str = ""
     exploration_model_api_key: str = ""
