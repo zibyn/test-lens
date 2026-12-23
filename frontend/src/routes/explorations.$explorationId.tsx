@@ -131,8 +131,8 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
             <CopyButton value={explorationId} label="复制探索 ID" />
             {exploration?.exploration_request_id && (
               <Link
-                to="/explorations/new"
-                search={{ request: exploration.exploration_request_id }}
+                to="/explorations/tasks/$requestId"
+                params={{ requestId: exploration.exploration_request_id }}
                 className="font-mono text-xs underline-offset-4 hover:underline"
               >
                 请求 {shortId(exploration.exploration_request_id)}

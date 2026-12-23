@@ -740,14 +740,23 @@ async def save_review(
     return _review_response(row)
 
 
-async def list_explorations(offset: int, limit: int, principal: Principal) -> ExplorationList:
+async def list_explorations(
+    offset: int, limit: int, principal: Principal, *, unlinked: bool = False
+) -> ExplorationList:
+    condition = ExplorationModel.exploration_request_id.is_(None) if unlinked else None
     async with async_session_factory() as session:
-        total = await session.scalar(select(func.count()).select_from(ExplorationModel))
+        count_query = select(func.count()).select_from(ExplorationModel)
+        rows_query = select(ExplorationModel)
+        if condition is not None:
+            count_query = count_query.where(condition)
+            rows_query = rows_query.where(condition)
+        total = await session.scalar(count_query)
         rows = list(
             (
                 await session.scalars(
-                    select(ExplorationModel)
-                    .order_by(ExplorationModel.created_ms.desc(), ExplorationModel.id.desc())
+                    rows_query.order_by(
+                        ExplorationModel.created_ms.desc(), ExplorationModel.id.desc()
+                    )
                     .offset(offset)
                     .limit(limit)
                 )

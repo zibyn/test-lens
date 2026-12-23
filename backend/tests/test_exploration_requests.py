@@ -341,6 +341,84 @@ async def test_request_listing_pagination(client: AsyncClient) -> None:
     assert page_two["items"][0]["result"] is None
 
 
+async def test_unlinked_filter_before_pagination(client: AsyncClient) -> None:
+    request_a = await _save_request(client, "unlinked-filter-a")
+    request_b = await _save_request(client, "unlinked-filter-b")
+    steps = _result_payload(request_a, "GOAL_REACHED", "列表筛选")["steps"]
+    linked_new = await seed_history_sample(
+        request_id=request_a["id"],
+        url=request_a["url"],
+        goal=request_a["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=steps,
+        missing_evidence=[],
+        created_ms=6000,
+    )
+    unlinked_new = await seed_history_sample(
+        url="https://legacy.example/one",
+        goal="旧记录一",
+        stop_reason="GOAL_REACHED",
+        steps=steps,
+        missing_evidence=[],
+        created_ms=5000,
+    )
+    linked_old = await seed_history_sample(
+        request_id=request_b["id"],
+        url=request_b["url"],
+        goal=request_b["goal"],
+        stop_reason="GOAL_NOT_REACHED",
+        steps=steps,
+        missing_evidence=[],
+        created_ms=4500,
+    )
+    unlinked_mid = await seed_history_sample(
+        url="https://legacy.example/two",
+        goal="旧记录二",
+        stop_reason="GOAL_NOT_REACHED",
+        steps=steps,
+        missing_evidence=[],
+        created_ms=4000,
+    )
+    unlinked_old = await seed_history_sample(
+        url="https://legacy.example/three",
+        goal="旧记录三",
+        stop_reason="GOAL_REACHED",
+        steps=steps,
+        missing_evidence=[],
+        created_ms=3000,
+    )
+
+    # 未筛选时返回全部结果，新旧记录交错。
+    page_all = (await client.get("/api/v1/explorations?limit=2")).json()
+    assert page_all["total"] == 5
+    assert [item["id"] for item in page_all["items"]] == [
+        linked_new["exploration_id"],
+        unlinked_new["exploration_id"],
+    ]
+
+    # 历史筛选仅保留未关联请求的记录，且分页总数按过滤后的集合计算。
+    page_one = (await client.get("/api/v1/explorations?unlinked=true&limit=2")).json()
+    assert page_one["total"] == 3
+    assert [item["id"] for item in page_one["items"]] == [
+        unlinked_new["exploration_id"],
+        unlinked_mid["exploration_id"],
+    ]
+    assert all(item["exploration_request_id"] is None for item in page_one["items"])
+
+    page_two = (await client.get("/api/v1/explorations?unlinked=true&limit=2&offset=2")).json()
+    assert page_two["total"] == 3
+    assert [item["id"] for item in page_two["items"]] == [unlinked_old["exploration_id"]]
+
+    # 默认列表与显式 false 均不丢记录，已关联记录仍可直接查询。
+    unfiltered = (await client.get("/api/v1/explorations?unlinked=false&limit=10")).json()
+    assert unfiltered["total"] == 5
+    linked_ids = {item["id"] for item in unfiltered["items"]}
+    assert {
+        linked_new["exploration_id"],
+        linked_old["exploration_id"],
+    }.issubset(linked_ids)
+
+
 async def test_external_exploration_post_removed(client: AsyncClient) -> None:
     saved_request = await _save_request(client, "external-post-removed")
     payload = _result_payload(saved_request, "GOAL_REACHED", "旧外部写入")

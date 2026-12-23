@@ -115,21 +115,31 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   assert.equal(await page.getByText('免登录', { exact: true }).count(), 1)
   assert.equal(await page.getByText('手动登录', { exact: true }).count(), 1)
 
-  await page.goto(`${root}explorations/new?target=site-a`)
-  await page.getByLabel('授权站点').waitFor()
+  await page.goto(`${root}targets`)
+  await page.getByRole('link', { name: '探索该站点' }).first().click()
+  await page.waitForURL((url) => url.pathname === '/explorations/new' && url.searchParams.get('target') === 'site-a')
+  assert.equal(await page.getByLabel('网址').inputValue(), 'https://site-a.example/app/')
   await page.getByLabel('网址').fill('https://site-a.example/app/visible')
   await page.getByLabel('目标').fill('确认站点甲入口')
+  let createCalls = 0
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().endsWith('/api/v1/exploration-requests')) createCalls += 1
+  })
   const savedResponse = page.waitForResponse(
     (res) =>
       res.request().method() === 'POST' &&
       res.url().endsWith('/api/v1/exploration-requests') &&
       res.status() === 201,
   )
-  await page.getByRole('button', { name: '保存探索请求', exact: true }).click()
+  await page.getByRole('button', { name: '开始探索', exact: true }).click()
   const saved = await (await savedResponse).json()
   assert.equal(saved.target_id, 'site-a')
-  await page.waitForURL((url) => url.searchParams.get('request') === saved.id)
-  await page.getByText('确认站点甲入口', { exact: true }).first().waitFor()
+  // Worker 未启动时启动失败，保留目标与原任务；重试只重试原编号的启动。
+  await page.getByText(/启动探索失败/).waitFor()
+  assert.equal(await page.getByLabel('目标').inputValue(), '确认站点甲入口')
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await page.getByText(/启动探索失败/).waitFor()
+  assert.equal(createCalls, 1)
 
   const sessionCookie = (await page.context().cookies(root)).find(
     (cookie) => cookie.name === 'test_lens_session',
@@ -153,8 +163,9 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   await page.waitForURL((url) => url.pathname === '/login')
   await login('bob', 'bob-password-1')
   await page.goto(`${root}explorations/new?request=${saved.id}`)
-  await page.getByText('确认站点甲入口', { exact: true }).first().waitFor()
-  assert.equal(await page.getByText(/加载探索请求失败/).count(), 0)
+  await page.waitForURL((url) => url.pathname === `/explorations/tasks/${saved.id}`)
+  await page.getByText('确认站点甲入口', { exact: false }).first().waitFor()
+  assert.equal(await page.getByText(/加载探索任务失败/).count(), 0)
   await page.goto(`${root}targets`)
   await page.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
   await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()

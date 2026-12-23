@@ -288,9 +288,10 @@ async function main() {
       .getByLabel("目标", { exact: true })
       .fill("展开健康检查，查看 PostgreSQL、Redis 和 RustFS 的状态是否正常");
     await page.getByRole("button", { name: "开始探索", exact: true }).click();
-    await page.waitForURL((url) => url.href.includes("request=req_"));
-    const requestId = new URL(page.url()).searchParams.get("request");
+    await page.waitForURL((url) => url.pathname.startsWith("/explorations/tasks/req_"));
+    const requestId = new URL(page.url()).pathname.split("/").pop();
     assert.ok(requestId && requestId.startsWith("req_"), "缺少探索请求编号");
+    await page.getByRole("heading", { level: 1, name: "探索任务", exact: true }).waitFor();
 
     const finished = await waitUntil(async () => {
       const detail = await getRequest(requestId);
@@ -351,10 +352,11 @@ async function main() {
     assert.equal(exploration.safe_actions.length, 0, "复核前不得暴露可回放摘要");
 
     // 复核入口：从工作台打开探索详情，核对截图与人工复核表单。
-    await page.goto(`${root}explorations/new?request=${requestId}`, {
+    await page.goto(`${root}explorations/tasks/${requestId}`, {
       waitUntil: "domcontentloaded",
     });
-    await page.getByText("已收到结果", { exact: true }).first().waitFor();
+    await page.getByText("已结束", { exact: true }).first().waitFor();
+    await page.getByText("目标到达", { exact: true }).first().waitFor();
     await page.getByRole("link", { name: "打开探索记录并复核", exact: true }).click();
     await page.waitForURL(new RegExp(`/explorations/exp_`));
     await page.getByText("人工复核", { exact: true }).waitFor();

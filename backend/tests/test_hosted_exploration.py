@@ -172,6 +172,61 @@ async def test_start_is_idempotent_and_historical_result_blocks_dispatch(
     assert missing_redo.json()["field"] == "retry_of_request_id"
 
 
+async def test_start_retry_keeps_single_execution(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.asyncio import Redis
+
+    from test_lens import tasks
+    from test_lens.execution.heartbeat import HEARTBEAT_KEY
+    from test_lens.shared.clock import now_ms
+
+    _configure_target(monkeypatch)
+    scheduled: list[str] = []
+
+    async def fake_kiq(request_id: str) -> None:
+        scheduled.append(request_id)
+
+    monkeypatch.setattr(tasks.execute_exploration, "kiq", fake_kiq)
+
+    saved = await _save_request(client, "start-retry-single-execution")
+    redis = Redis.from_url(settings.redis_url)
+    try:
+        # Worker 不在线时启动失败，不落执行记录也不派发。
+        await redis.delete(HEARTBEAT_KEY)
+        offline = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert offline.status_code == 503, offline.text
+        assert offline.json()["code"] == "WORKER_OFFLINE"
+        assert scheduled == []
+        idle = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert idle["status"] == "SAVED"
+        assert idle["execution"] is None
+
+        # 同一原编号重试启动后建立一个执行，重复或并发重试仍复用该执行。
+        await redis.set(HEARTBEAT_KEY, str(now_ms()), ex=120)
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        execution = started.json()["execution"]
+        assert execution["request_id"] == saved["id"]
+        assert execution["state"] == "QUEUED"
+        assert execution["epoch"] == 0
+
+        retried = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert retried.status_code == 202, retried.text
+        assert retried.json()["execution"] == execution
+
+        concurrent = await asyncio.gather(
+            client.post(f"/api/v1/exploration-requests/{saved['id']}/start"),
+            client.post(f"/api/v1/exploration-requests/{saved['id']}/start"),
+        )
+        assert [res.status_code for res in concurrent] == [202, 202]
+        assert all(res.json()["execution"] == execution for res in concurrent)
+        assert scheduled == [saved["id"]]
+    finally:
+        await redis.aclose()
+
+
 async def test_cancel_and_reject_stale_result(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,

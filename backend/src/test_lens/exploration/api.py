@@ -123,5 +123,6 @@ async def list_explorations(
     principal: Annotated[Principal, Depends(require_principal)],
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    unlinked: Annotated[bool, Query()] = False,
 ) -> ExplorationList:
-    return await service.list_explorations(offset, limit, principal)
+    return await service.list_explorations(offset, limit, principal, unlinked=unlinked)

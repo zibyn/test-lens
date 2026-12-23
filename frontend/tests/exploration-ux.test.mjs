@@ -6,7 +6,7 @@ import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
 import { serveFrontend } from './serve.mjs'
 
-test('探索请求和复核草稿', async (t) => {
+test('探索复核与草稿', async (t) => {
   const platform = await startIsolatedPlatform({
     label: 'exploration_ux',
     env: {
@@ -34,280 +34,6 @@ test('探索请求和复核草稿', async (t) => {
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
   const button = name => page.getByRole('button', { name, exact: true })
-  const saveRequest = button('保存探索请求')
-  const savedStatus = () => page.getByText('已保存，未开始', { exact: true })
-  const getRequest = id =>
-    api.request('GET', `/api/v1/exploration-requests/${id}`).then(r => r.data)
-  async function saveFromForm() {
-    const responsePromise = page.waitForResponse(
-      res =>
-        res.request().method() === 'POST' &&
-        res.url().endsWith('/api/v1/exploration-requests') &&
-        res.ok(),
-    )
-    await saveRequest.click()
-    const response = await responsePromise
-    const saved = await response.json()
-    await savedStatus().first().waitFor()
-    await page.waitForURL(url => url.href.includes(`request=${saved.id}`))
-    return saved
-  }
-
-  await t.test('拒绝含账号密码的网址，改目标或网址后保存状态失效', async () => {
-    await page.goto(root + 'explorations/new')
-    await page.getByText(/请勿在链接中附带访问令牌/).waitFor()
-    await page.getByLabel('网址').fill('https://user:pass@example.org/systems')
-    await page.getByLabel('目标').fill('凭证检查')
-    await saveRequest.click()
-    await page.getByText(/不能包含账号或密码/).waitFor()
-    assert.equal(await savedStatus().count(), 0)
-
-    await page.getByLabel('网址').fill(root)
-    await page.getByLabel('目标').fill('初始目标')
-    let saved = await saveFromForm()
-    assert.ok((await savedStatus().count()) > 0)
-    assert.equal(await page.getByRole('button', { name: '下载探索请求', exact: true }).count(), 0)
-    assert.equal(await page.getByText('项目侧执行命令').count(), 0)
-    assert.equal((await page.locator('body').innerText()).includes('explore.js'), false)
-    for (const [key, value] of [
-      ['目标', '核对名称'],
-      ['网址', 'https://example.org/systems'],
-    ]) {
-      await page.getByLabel(key).fill(value)
-      assert.equal(await page.getByText('项目侧执行命令').count(), 0)
-      assert.equal(await savedStatus().count(), 0)
-      await page.getByText(/请重新保存/).waitFor()
-      saved = await saveFromForm()
-    }
-    const savedId = saved.id
-    assert.match(savedId, /^req_/)
-    assert.equal(saved.url, 'https://example.org/systems')
-    assert.equal(saved.goal, '核对名称')
-    assert.deepEqual(saved.authorized_origins, ['https://example.org'])
-    await page.waitForURL(url => url.href.includes(`request=${savedId}`))
-    await page.getByText('查看请求内容').click()
-    const expectedFile = {
-      kind: 'exploration',
-      exploration_request_id: savedId,
-      url: 'https://example.org/systems',
-      goal: '核对名称',
-      authorized_origins: ['https://example.org'],
-      budget: saved.budget,
-    }
-    assert.deepEqual(JSON.parse(await page.locator('details pre').innerText()), expectedFile)
-    assert.equal((await getRequest(savedId)).result, null)
-
-    await page.reload()
-    await savedStatus().first().waitFor()
-    await page.getByText('核对名称', { exact: true }).waitFor()
-    const reopened = await getRequest(savedId)
-    assert.equal(reopened.id, savedId)
-    assert.equal(reopened.goal, '核对名称')
-  })
-
-  await t.test('请求保存期间编辑也能作废旧结果', async () => {
-    await page.goto(root + 'explorations/new')
-    await page.getByLabel('网址').fill(root)
-    await page.getByLabel('目标').fill('旧目标')
-    const started = page.waitForRequest(
-      req => req.method() === 'POST' && req.url().endsWith('/api/v1/exploration-requests'),
-    )
-    const resume = Promise.withResolvers()
-    await page.route(
-      '**/api/v1/exploration-requests',
-      async route => {
-        await resume.promise
-        await route.continue()
-      },
-      { times: 1 },
-    )
-    await saveRequest.click()
-    await started
-    await page.getByLabel('目标').fill('新目标')
-    const finished = page.waitForResponse(
-      res =>
-        res.request().method() === 'POST' &&
-        res.url().endsWith('/api/v1/exploration-requests'),
-    )
-    resume.resolve()
-    await (await finished).finished()
-    await page.waitForTimeout(150)
-    await page.getByText(/请重新保存/).waitFor()
-    assert.equal(await page.getByLabel('目标').inputValue(), '新目标')
-    assert.equal(await savedStatus().count(), 0)
-    assert.ok(!page.url().includes('request='))
-  })
-
-  await t.test('保存失败保留输入，同次重试复用幂等键，主动重新提交生成新编号', async () => {
-    await page.goto(root + 'explorations/new')
-    await page.getByLabel('网址').fill(root)
-    await page.getByLabel('目标').fill('保存失败重试')
-    const keys = []
-    const onRequest = req => {
-      if (req.method() === 'POST' && req.url().endsWith('/api/v1/exploration-requests')) {
-        keys.push(req.headers()['idempotency-key'])
-      }
-    }
-    page.on('request', onRequest)
-    await page.route(
-      '**/api/v1/exploration-requests',
-      route => {
-        if (route.request().method() === 'POST') return route.abort('failed')
-        return route.continue()
-      },
-      { times: 1 },
-    )
-    await saveRequest.click()
-    await page.getByText(/保存探索请求失败/).waitFor()
-    assert.equal(await page.getByLabel('网址').inputValue(), root)
-    assert.equal(await page.getByLabel('目标').inputValue(), '保存失败重试')
-    assert.equal(await savedStatus().count(), 0)
-    assert.equal(await page.getByRole('button', { name: '下载探索请求', exact: true }).count(), 0)
-
-    const retryResponse = page.waitForResponse(
-      res =>
-        res.request().method() === 'POST' &&
-        res.url().endsWith('/api/v1/exploration-requests') &&
-        res.ok(),
-    )
-    await saveRequest.click()
-    const retried = await (await retryResponse).json()
-    await savedStatus().first().waitFor()
-    assert.equal(keys.length, 2)
-    assert.equal(keys[0], keys[1])
-
-    const resubmitResponse = page.waitForResponse(
-      res =>
-        res.request().method() === 'POST' &&
-        res.url().endsWith('/api/v1/exploration-requests') &&
-        res.ok(),
-    )
-    await saveRequest.click()
-    const resubmitted = await (await resubmitResponse).json()
-    await savedStatus().first().waitFor()
-    assert.equal(keys.length, 3)
-    assert.notEqual(keys[2], keys[0])
-    assert.notEqual(resubmitted.id, retried.id)
-    page.off('request', onRequest)
-  })
-
-  await t.test('两个同目标请求按编号各自重开和倒序关联结果', async () => {
-    await page.goto(root + 'explorations/new')
-    await page.getByLabel('网址').fill(root)
-    await page.getByLabel('目标').fill('同一目标')
-    const requestA = await saveFromForm()
-    assert.equal(requestA.goal, '同一目标')
-
-    const requestB = await saveFromForm()
-    assert.notEqual(requestB.id, requestA.id)
-    assert.equal(requestB.url, requestA.url)
-    assert.equal((await getRequest(requestA.id)).id, requestA.id)
-
-    await page.reload()
-    await savedStatus().first().waitFor()
-    await page.waitForURL(url => url.href.includes(`request=${requestB.id}`))
-    assert.equal((await getRequest(requestB.id)).id, requestB.id)
-    await page.goto(root + 'explorations/new?request=' + requestA.id)
-    await savedStatus().first().waitFor()
-    assert.equal(await page.getByText('同一目标', { exact: true }).count(), 1)
-    assert.equal((await getRequest(requestA.id)).id, requestA.id)
-
-    // 使用已知脱敏记录经公开接口交付：只验证编号关联与列表/页面展示，不证明真实浏览器执行。
-    const recordB = await seedExploration({
-      request_id: requestB.id,
-      url: requestB.url,
-      goal: requestB.goal,
-      stop_reason: 'GOAL_REACHED',
-      steps: [
-        {
-          source: 'ui',
-          step: 1,
-          object: 'systems',
-          observed_at_ms: Date.now(),
-          facts: { action: 'open', note: '第二个请求的脱敏记录' },
-          attachment_ref: null,
-          missing_reason: null,
-        },
-      ],
-      missing_evidence: [],
-    })
-    assert.equal((await getRequest(requestA.id)).result, null)
-    assert.equal((await getRequest(requestB.id)).result.id, recordB)
-
-    await page.goto(root + 'explorations/new?request=' + requestA.id)
-    await page.getByText('已保存，未开始', { exact: true }).waitFor()
-    assert.equal(await page.getByText('已收到结果', { exact: true }).count(), 0)
-    await page.goto(root + 'explorations/new?request=' + requestB.id)
-    await page.getByText('已收到结果', { exact: true }).first().waitFor()
-    assert.equal(
-      await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
-      `/explorations/${recordB}`,
-    )
-    await page.getByText('目标到达', { exact: true }).waitFor()
-    await page.getByText('待复核', { exact: true }).waitFor()
-    await page.getByText(/保存时间：/).waitFor()
-    await page.getByText(/收到结果时间：/).waitFor()
-
-    const recordA = await seedExploration({
-      request_id: requestA.id,
-      url: requestA.url,
-      goal: requestA.goal,
-      stop_reason: 'GOAL_NOT_REACHED',
-      steps: [
-        {
-          source: 'ui',
-          step: 1,
-          object: 'systems',
-          observed_at_ms: Date.now(),
-          facts: { action: 'open', note: '第一个请求的脱敏记录' },
-          attachment_ref: null,
-          missing_reason: null,
-        },
-      ],
-      missing_evidence: [],
-    })
-    assert.notEqual(recordA, recordB)
-    assert.equal((await getRequest(requestB.id)).result.id, recordB)
-    assert.equal((await getRequest(requestA.id)).result.id, recordA)
-    await page.reload()
-    await page.getByText('已收到结果', { exact: true }).first().waitFor()
-    assert.equal(
-      await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
-      `/explorations/${recordB}`,
-    )
-    await page.goto(root + 'explorations/new?request=' + requestA.id)
-    await page.getByText('已收到结果', { exact: true }).first().waitFor()
-    assert.equal(
-      await page.getByRole('link', { name: '打开探索记录并复核' }).getAttribute('href'),
-      `/explorations/${recordA}`,
-    )
-  })
-
-  await t.test('请求与已封存记录分组并分别计数，状态可区分', async () => {
-    const requestsList = await api
-      .request('GET', '/api/v1/exploration-requests?limit=100')
-      .then(r => r.data)
-    const explorationsList = await api
-      .request('GET', '/api/v1/explorations?limit=100')
-      .then(r => r.data)
-    await page.goto(root + 'explorations')
-    await page.getByText('已保存的探索请求', { exact: true }).waitFor()
-    await page.getByText('已封存的探索记录', { exact: true }).waitFor()
-    await page.getByText(`共 ${requestsList.total} 条保存请求`, { exact: false }).waitFor()
-    await page
-      .getByText(`共 ${explorationsList.total} 条已封存探索记录`, { exact: false })
-      .waitFor()
-    const requestTable = page.locator('table').first()
-    assert.equal(await requestTable.getByRole('cell').filter({ hasText: '同一目标' }).count(), 2)
-    assert.ok((await page.getByText('已收到结果', { exact: true }).count()) >= 2)
-    assert.ok((await page.getByText('已保存，未开始', { exact: true }).count()) >= 1)
-    assert.ok((await page.getByText('目标到达', { exact: true }).count()) >= 1)
-    assert.ok((await page.getByText('未到达目标', { exact: true }).count()) >= 1)
-    const firstSameGoalRow = requestTable.getByRole('row').filter({ hasText: '同一目标' }).first()
-    await firstSameGoalRow.getByRole('link', { name: '查看请求' }).click()
-    await page.getByText('查看请求内容').waitFor()
-    assert.ok(page.url().includes('request='))
-  })
 
   const record = await seedExploration({
     url: root, goal: '核对标题', stop_reason: 'GOAL_REACHED',
@@ -333,6 +59,7 @@ test('探索请求和复核草稿', async (t) => {
     await input.fill('标题')
     await expected.fill('见微')
     await page.getByRole('link', { name: '返回探索记录' }).click()
+    await page.getByText('历史记录', { exact: true }).click()
     await page.getByRole('link', { name: '查看草稿' }).click()
     assert.equal(await suiteId.inputValue(), 'saved-draft')
     await page.waitForFunction(() => {
@@ -377,6 +104,8 @@ test('探索请求和复核草稿', async (t) => {
     await page.getByText('3 项', { exact: true }).waitFor()
     await page.getByText('记录 2 项 · 步骤 1 项').waitFor()
     await page.goto(root + 'explorations')
+    await page.getByText('历史记录', { exact: true }).click()
+    await page.waitForURL((url) => url.searchParams.get('view') === 'history')
     await page.getByText('1 步 · 缺证 3').waitFor()
     await page.getByText('未关联请求').first().waitFor()
   })

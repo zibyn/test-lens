@@ -46,42 +46,68 @@ export const reviewDecisionMeta: Record<ReviewDecision, BadgeMeta> = {
 
 export const pendingReviewMeta: BadgeMeta = { label: '待复核', variant: 'secondary' }
 
-export const savedRequestMeta: BadgeMeta = { label: '已保存，未开始', variant: 'secondary' }
-export const queuedRequestMeta: BadgeMeta = { label: '等待执行', variant: 'secondary' }
-export const runningRequestMeta: BadgeMeta = { label: '执行中', variant: 'default' }
+export const savedRequestMeta: BadgeMeta = { label: '未开始', variant: 'secondary' }
+export const queuedRequestMeta: BadgeMeta = { label: '排队', variant: 'secondary' }
+export const runningRequestMeta: BadgeMeta = { label: '探索中', variant: 'default' }
 export const stoppingRequestMeta: BadgeMeta = { label: '正在停止', variant: 'warning' }
-export const stoppedRequestMeta: BadgeMeta = { label: '已停止', variant: 'warning' }
-export const receivedRequestMeta: BadgeMeta = { label: '已收到结果', variant: 'success' }
+export const finishedRequestMeta: BadgeMeta = { label: '已结束', variant: 'secondary' }
+export const unfinishedRequestMeta: BadgeMeta = { label: '未完成', variant: 'warning' }
+export const cancelledRequestMeta: BadgeMeta = { label: '已取消', variant: 'outline' }
 
 export const executionStateMeta: Record<ExplorationExecutionState, BadgeMeta> = {
-  QUEUED: { label: '等待执行', variant: 'secondary' },
-  RUNNING: { label: '执行中', variant: 'default' },
+  QUEUED: { label: '排队', variant: 'secondary' },
+  RUNNING: { label: '探索中', variant: 'default' },
   CANCELLING: { label: '正在停止', variant: 'warning' },
   FINISHED: { label: '已结束', variant: 'secondary' },
-  CANCELLED: { label: '已停止', variant: 'warning' },
+  CANCELLED: { label: '已取消', variant: 'outline' },
+}
+
+export function isTerminalRequest(
+  request: Pick<ExplorationRequest, 'result' | 'status' | 'execution'>,
+): boolean {
+  if (request.result) return true
+  const state = request.execution?.state
+  return state === 'FINISHED' || state === 'CANCELLED'
 }
 
 export function requestStatusMeta(
   request: Pick<ExplorationRequest, 'result' | 'status' | 'execution'>,
 ): BadgeMeta {
-  if (request.result) return receivedRequestMeta
-  if (request.execution?.state === 'CANCELLING') return stoppingRequestMeta
+  const execution = request.execution
+  if (!execution) {
+    if (request.result) return finishedRequestMeta
+    return savedRequestMeta
+  }
+  switch (execution.state) {
+    case 'QUEUED':
+      return queuedRequestMeta
+    case 'RUNNING':
+      return runningRequestMeta
+    case 'CANCELLING':
+      return stoppingRequestMeta
+    case 'CANCELLED':
+      return cancelledRequestMeta
+    case 'FINISHED':
+      return request.result ? finishedRequestMeta : unfinishedRequestMeta
+  }
   switch (request.status) {
     case 'QUEUED':
       return queuedRequestMeta
     case 'RUNNING':
       return runningRequestMeta
     case 'STOPPED':
-      return stoppedRequestMeta
+      return unfinishedRequestMeta
     case 'RESULT':
-      return receivedRequestMeta
+      return finishedRequestMeta
     default:
       return savedRequestMeta
   }
 }
 
-export function canStartRequest(request: Pick<ExplorationRequest, 'status'>): boolean {
-  return request.status === 'SAVED'
+export function canStartRequest(
+  request: Pick<ExplorationRequest, 'status' | 'execution' | 'result'>,
+): boolean {
+  return request.status === 'SAVED' && request.execution === null && request.result === null
 }
 
 export function canCancelRequest(
@@ -101,7 +127,7 @@ const STOP_REASON_LABELS: Record<string, BadgeMeta> = {
   MODEL_UNAVAILABLE: { label: '模型不可用', variant: 'warning' },
   MODEL_ERROR: { label: '模型错误', variant: 'destructive' },
   EVIDENCE_SOURCE_UNAVAILABLE: { label: '证据来源不可用', variant: 'warning' },
-  CANCELLED: { label: '已中止', variant: 'secondary' },
+  CANCELLED: { label: '已取消', variant: 'secondary' },
   LOGIN_REQUIRED: { label: '需要登录', variant: 'warning' },
   EXECUTION_ERROR: { label: '执行异常', variant: 'destructive' },
 }
@@ -255,4 +281,12 @@ export function evidenceNote(step: Evidence): string {
     return `${facts.stop_reason}${code}`
   }
   return ''
+}
+
+export function requestStopDetail(request: Pick<ExplorationRequest, 'execution' | 'result'>): string {
+  const detail = request.execution?.stop_detail
+  if (!detail) return ''
+  return (
+    stopDetailText(detail, request.execution?.stop_reason ?? request.result?.stop_reason) || detail
+  )
 }

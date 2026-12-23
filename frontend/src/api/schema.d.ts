@@ -3546,6 +3546,7 @@ export interface operations {
             query?: {
                 offset?: number;
                 limit?: number;
+                unlinked?: boolean;
             };
             header?: never;
             path?: never;

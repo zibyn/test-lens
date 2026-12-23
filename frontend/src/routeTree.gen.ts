@@ -24,6 +24,7 @@ import { Route as SuitesIndexRouteImport } from './routes/suites.index'
 import { Route as SuitesSuiteIdRouteImport } from './routes/suites.$suiteId'
 import { Route as SystemsIndexRouteImport } from './routes/systems.index'
 import { Route as SystemsSystemIdRouteImport } from './routes/systems.$systemId'
+import { Route as ExplorationsTasksRequestIdRouteImport } from './routes/explorations.tasks.$requestId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -101,6 +102,12 @@ const SystemsSystemIdRoute = SystemsSystemIdRouteImport.update({
   path: '/systems/$systemId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ExplorationsTasksRequestIdRoute =
+  ExplorationsTasksRequestIdRouteImport.update({
+    id: '/explorations/tasks/$requestId',
+    path: '/explorations/tasks/$requestId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -118,6 +125,7 @@ export interface FileRoutesByFullPath {
   '/runs/': typeof RunsIndexRoute
   '/suites/': typeof SuitesIndexRoute
   '/systems/': typeof SystemsIndexRoute
+  '/explorations/tasks/$requestId': typeof ExplorationsTasksRequestIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -135,6 +143,7 @@ export interface FileRoutesByTo {
   '/runs': typeof RunsIndexRoute
   '/suites': typeof SuitesIndexRoute
   '/systems': typeof SystemsIndexRoute
+  '/explorations/tasks/$requestId': typeof ExplorationsTasksRequestIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -153,6 +162,7 @@ export interface FileRoutesById {
   '/runs/': typeof RunsIndexRoute
   '/suites/': typeof SuitesIndexRoute
   '/systems/': typeof SystemsIndexRoute
+  '/explorations/tasks/$requestId': typeof ExplorationsTasksRequestIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -172,6 +182,7 @@ export interface FileRouteTypes {
     | '/runs/'
     | '/suites/'
     | '/systems/'
+    | '/explorations/tasks/$requestId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -189,6 +200,7 @@ export interface FileRouteTypes {
     | '/runs'
     | '/suites'
     | '/systems'
+    | '/explorations/tasks/$requestId'
   id:
     | '__root__'
     | '/'
@@ -206,6 +218,7 @@ export interface FileRouteTypes {
     | '/runs/'
     | '/suites/'
     | '/systems/'
+    | '/explorations/tasks/$requestId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -224,6 +237,7 @@ export interface RootRouteChildren {
   RunsIndexRoute: typeof RunsIndexRoute
   SuitesIndexRoute: typeof SuitesIndexRoute
   SystemsIndexRoute: typeof SystemsIndexRoute
+  ExplorationsTasksRequestIdRoute: typeof ExplorationsTasksRequestIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -333,6 +347,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SystemsSystemIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/explorations/tasks/$requestId': {
+      id: '/explorations/tasks/$requestId'
+      path: '/explorations/tasks/$requestId'
+      fullPath: '/explorations/tasks/$requestId'
+      preLoaderRoute: typeof ExplorationsTasksRequestIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -352,6 +373,7 @@ const rootRouteChildren: RootRouteChildren = {
   RunsIndexRoute: RunsIndexRoute,
   SuitesIndexRoute: SuitesIndexRoute,
   SystemsIndexRoute: SystemsIndexRoute,
+  ExplorationsTasksRequestIdRoute: ExplorationsTasksRequestIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

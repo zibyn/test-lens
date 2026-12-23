@@ -8,7 +8,7 @@ import { HealthCheckList, useHealthQuery } from '@/components/health-checks'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { RunTable } from '@/components/run-table'
-import { StatusBadge } from '@/components/status-badge'
+import { ExplorationTaskStatus } from '@/components/exploration-task-summary'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,7 +28,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { reviewStatusMeta, stopReasonMeta, type ExplorationListItem } from '@/lib/exploration'
+import { type ExplorationRequest } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
 import { activePollInterval, isActive } from '@/lib/run-status'
 
@@ -40,10 +40,10 @@ function OverviewPage() {
   const health = useHealthQuery(showHealth)
 
   const explorations = useQuery({
-    queryKey: ['explorations', 'recent'],
+    queryKey: ['exploration-requests', 'recent'],
     queryFn: async () =>
       unwrap(
-        await api.GET('/api/v1/explorations', { params: { query: { limit: 5 } } }),
+        await api.GET('/api/v1/exploration-requests', { params: { query: { limit: 5 } } }),
       ),
     refetchInterval: 5_000,
     refetchIntervalInBackground: true,
@@ -57,7 +57,7 @@ function OverviewPage() {
     refetchIntervalInBackground: true,
   })
 
-  const explorationItems = explorations.data?.items ?? []
+  const taskItems = explorations.data?.items ?? []
   const runItems = runs.data?.items ?? []
   const selfTest = `node selftest/run.mjs --url ${window.location.origin} --build local`
   const body = health.data
@@ -109,11 +109,13 @@ function OverviewPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>最近发现与复核</CardTitle>
-          <CardDescription>最近 5 条探索记录；待复核与已确认的发现会显示最新复核状态。</CardDescription>
+          <CardTitle>最近探索任务</CardTitle>
+          <CardDescription>
+            最近 5 条探索任务，与任务列表采用同一状态摘要；已关联结果只出现一次。
+          </CardDescription>
           <CardAction>
             <Button variant="outline" size="sm" asChild>
-              <Link to="/explorations">查看全部探索</Link>
+              <Link to="/explorations">查看全部任务</Link>
             </Button>
           </CardAction>
         </CardHeader>
@@ -135,38 +137,37 @@ function OverviewPage() {
               加载失败：{formatApiError(explorations.error)}
             </ErrorAlert>
           )}
-          {explorations.data && explorationItems.length === 0 && (
+          {explorations.data && taskItems.length === 0 && (
             <EmptyState
-              title="还没有探索发现"
-              description="点击“开始探索”，填写网址和目标。"
+              title="还没有探索任务"
+              description="点击“开始探索”，选择站点并填写目标。"
             />
           )}
-          {explorations.data && explorationItems.length > 0 && (
+          {explorations.data && taskItems.length > 0 && (
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>探索</TableHead>
+                    <TableHead>任务</TableHead>
                     <TableHead>网址 / 目标</TableHead>
-                    <TableHead>停止原因</TableHead>
-                    <TableHead>步骤 / 缺证</TableHead>
-                    <TableHead>复核状态</TableHead>
+                    <TableHead>状态 / 结果</TableHead>
                     <TableHead>创建时间</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {explorationItems.map((item: ExplorationListItem) => (
+                  {taskItems.map((item: ExplorationRequest) => (
                     <TableRow key={item.id}>
                       <TableCell>
                         <div className="flex items-center gap-1">
                           <Link
-                            to="/explorations/$explorationId"
-                            params={{ explorationId: item.id }}
+                            to="/explorations/tasks/$requestId"
+                            params={{ requestId: item.id }}
                             className="rounded-sm font-mono text-xs underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                            title={item.id}
                           >
                             {item.id.slice(0, 12)}…
                           </Link>
-                          <CopyButton value={item.id} label="复制探索 ID" />
+                          <CopyButton value={item.id} label="复制请求编号" />
                         </div>
                       </TableCell>
                       <TableCell className="max-w-72 whitespace-normal">
@@ -176,18 +177,7 @@ function OverviewPage() {
                         <div className="mt-0.5 text-sm">{item.goal}</div>
                       </TableCell>
                       <TableCell>
-                        <StatusBadge
-                          meta={{ [item.stop_reason]: stopReasonMeta(item.stop_reason) }}
-                          code={item.stop_reason}
-                        />
-                      </TableCell>
-                      <TableCell className="text-xs tabular-nums text-muted-foreground">
-                        {item.steps_count} 步 / 缺证 {item.missing_evidence_count}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={reviewStatusMeta(item.latest_review ?? null).variant}>
-                          {reviewStatusMeta(item.latest_review ?? null).label}
-                        </Badge>
+                        <ExplorationTaskStatus request={item} />
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                         {formatMs(item.created_ms)}

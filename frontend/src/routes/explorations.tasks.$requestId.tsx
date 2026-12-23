@@ -1,0 +1,331 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, createFileRoute } from '@tanstack/react-router'
+import { api, formatApiError, unwrap } from '@/api/client'
+import { CopyButton } from '@/components/copy-button'
+import { ErrorAlert, LoadingState } from '@/components/feedback'
+import { BrowserLivePanel } from '@/components/live-view'
+import { PageHeader } from '@/components/page-header'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Spinner } from '@/components/ui/spinner'
+import {
+  canCancelRequest,
+  canStartRequest,
+  isTerminalRequest,
+  requestExecutionSummary,
+  requestStatusMeta,
+  requestStopDetail,
+  stopReasonMeta,
+} from '@/lib/exploration'
+import { formatMs, shortId } from '@/lib/format'
+
+export const Route = createFileRoute('/explorations/tasks/$requestId')({
+  component: ExplorationTaskRoute,
+})
+
+function ExplorationTaskRoute() {
+  const { requestId } = Route.useParams()
+  return <ExplorationTaskPage key={requestId} requestId={requestId} />
+}
+
+function ExplorationTaskPage({ requestId }: { requestId: string }) {
+  const queryClient = useQueryClient()
+  const requestQuery = useQuery({
+    queryKey: ['exploration-request', requestId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/exploration-requests/{request_id}', {
+          params: { path: { request_id: requestId } },
+        }),
+      ),
+    refetchInterval: (query) => {
+      const data = query.state.data
+      if (data && isTerminalRequest(data)) return false
+      return 3_000
+    },
+    refetchIntervalInBackground: true,
+  })
+  const startMutation = useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await api.POST('/api/v1/exploration-requests/{request_id}/start', {
+          params: { path: { request_id: requestId } },
+        }),
+      ),
+    onSuccess: async (request) => {
+      queryClient.setQueryData(['exploration-request', request.id], request)
+      await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
+    },
+  })
+  const cancelMutation = useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await api.POST('/api/v1/exploration-requests/{request_id}/cancel', {
+          params: { path: { request_id: requestId } },
+        }),
+      ),
+    onSuccess: async (request) => {
+      queryClient.setQueryData(['exploration-request', request.id], request)
+      await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
+    },
+  })
+
+  const request = requestQuery.data
+  const execution = request?.execution ?? null
+  const result = request?.result ?? null
+  const active = execution !== null && (execution.state === 'QUEUED' || execution.state === 'RUNNING')
+  const terminal = request ? isTerminalRequest(request) : false
+  const stopReason = result?.stop_reason ?? execution?.stop_reason ?? null
+  const stopDetail = request ? requestStopDetail(request) : ''
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="探索任务"
+        description={
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs">{requestId}</span>
+            <CopyButton value={requestId} label="复制请求编号" />
+            {request?.created_ms !== undefined && (
+              <span className="text-xs text-muted-foreground">
+                创建时间：{formatMs(request.created_ms)}
+              </span>
+            )}
+          </span>
+        }
+        actions={
+          <>
+            <Button variant="outline" asChild>
+              <Link to="/explorations">返回探索任务</Link>
+            </Button>
+            <Button variant="outline" asChild>
+              <Link to="/explorations/new">新建探索</Link>
+            </Button>
+          </>
+        }
+      />
+
+      {requestQuery.isPending && (
+        <Card>
+          <CardContent>
+            <LoadingState label="加载探索任务…" />
+          </CardContent>
+        </Card>
+      )}
+      {requestQuery.isError && !request && (
+        <ErrorAlert
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void requestQuery.refetch()}
+            >
+              重试
+            </Button>
+          }
+        >
+          加载探索任务失败：{formatApiError(requestQuery.error)}
+        </ErrorAlert>
+      )}
+      {requestQuery.isError && request && (
+        <ErrorAlert
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void requestQuery.refetch()}
+            >
+              重试
+            </Button>
+          }
+        >
+          刷新探索任务失败：{formatApiError(requestQuery.error)}
+        </ErrorAlert>
+      )}
+
+      {request && (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex flex-wrap items-center gap-2">
+                {request.goal}
+                <Badge variant={requestStatusMeta(request).variant}>
+                  {requestStatusMeta(request).label}
+                </Badge>
+              </CardTitle>
+              <CardDescription className="break-all font-mono text-xs">
+                {request.url}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              {result && (
+                <div className="flex flex-col gap-2 rounded-lg border p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">探索结果</span>
+                    <Badge
+                      variant={stopReasonMeta(result.stop_reason).variant}
+                      title={result.stop_reason}
+                    >
+                      {stopReasonMeta(result.stop_reason).label}
+                    </Badge>
+                  </div>
+                  {result.stop_reason !== 'GOAL_REACHED' && (
+                    <p className="text-sm text-muted-foreground">
+                      收到结果不代表目标达成，请打开报告核对发现与未核实项。
+                    </p>
+                  )}
+                  {stopDetail && <div className="text-xs text-muted-foreground">{stopDetail}</div>}
+                  <div>
+                    <Button asChild>
+                      <Link
+                        to="/explorations/$explorationId"
+                        params={{ explorationId: result.id }}
+                      >
+                        打开探索记录并复核
+                      </Link>
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {!result && execution && (
+                <div className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">执行进度</span>
+                    <Badge variant={requestStatusMeta(request).variant}>
+                      {requestStatusMeta(request).label}
+                    </Badge>
+                    {stopReason && (
+                      <Badge variant={stopReasonMeta(stopReason).variant} title={stopReason}>
+                        {stopReasonMeta(stopReason).label}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {requestExecutionSummary(request)}
+                  </div>
+                  {execution.state === 'QUEUED' && (
+                    <p className="text-sm text-muted-foreground">已进入排队，等待执行器领取。</p>
+                  )}
+                  {execution.state === 'RUNNING' && (
+                    <p className="text-sm text-muted-foreground">
+                      正在探索目标站点；可在下方观看实时画面或取消探索。
+                    </p>
+                  )}
+                  {execution.state === 'CANCELLING' && (
+                    <p className="text-sm text-muted-foreground">
+                      正在停止探索并保留已观察到的证据。
+                    </p>
+                  )}
+                  {execution.state === 'FINISHED' && (
+                    <p className="text-sm text-muted-foreground">
+                      执行已结束但未收到结果。{stopDetail || '请查看停止原因或重做。'}
+                    </p>
+                  )}
+                  {execution.state === 'CANCELLED' && (
+                    <p className="text-sm text-muted-foreground">
+                      探索已取消。{stopDetail || stopReasonMeta(stopReason ?? 'CANCELLED').label}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {!result && !execution && (
+                <div className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">尚未开始</span>
+                    <Badge variant={requestStatusMeta(request).variant}>
+                      {requestStatusMeta(request).label}
+                    </Badge>
+                  </div>
+                  <p className="text-muted-foreground">
+                    任务已保存但未启动，不会自动执行。点击“开始探索”才会建立唯一执行。
+                  </p>
+                </div>
+              )}
+
+              {(startMutation.isError || cancelMutation.isError) && (
+                <ErrorAlert
+                  action={
+                    request ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={startMutation.isPending || cancelMutation.isPending}
+                        onClick={() => {
+                          if (startMutation.isError) startMutation.mutate()
+                          else cancelMutation.mutate()
+                        }}
+                      >
+                        重试
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {startMutation.isError
+                    ? `启动探索失败：${formatApiError(startMutation.error)}。目标与任务已保留，可重试。`
+                    : `取消探索失败：${formatApiError(cancelMutation.error)}`}
+                </ErrorAlert>
+              )}
+
+              {request.retry_of_request_id && (
+                <div className="text-xs text-muted-foreground">
+                  重做自{' '}
+                  <Link
+                    to="/explorations/tasks/$requestId"
+                    params={{ requestId: request.retry_of_request_id }}
+                    className="font-mono underline-offset-4 hover:underline"
+                  >
+                    {shortId(request.retry_of_request_id)}
+                  </Link>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {canStartRequest(request) && (
+                  <Button
+                    type="button"
+                    disabled={startMutation.isPending || cancelMutation.isPending}
+                    onClick={() => startMutation.mutate()}
+                  >
+                    {startMutation.isPending && <Spinner />}
+                    开始探索
+                  </Button>
+                )}
+                {canCancelRequest(request) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={cancelMutation.isPending}
+                    onClick={() => cancelMutation.mutate()}
+                  >
+                    {cancelMutation.isPending && <Spinner />}
+                    取消探索
+                  </Button>
+                )}
+                {terminal && (
+                  <Button variant="outline" asChild>
+                    <Link to="/explorations/new" search={{ retry: requestId }}>
+                      重做
+                    </Link>
+                  </Button>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {execution && (
+            <BrowserLivePanel
+              target={{ kind: 'explorationRequest', requestId }}
+              active={active}
+            />
+          )}
+        </>
+      )}
+    </div>
+  )
+}

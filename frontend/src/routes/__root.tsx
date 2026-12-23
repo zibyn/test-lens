@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate, Outlet, createRootRoute, useNavigate, useRouterState } from '@tanstack/react-router'
+import { Link, Outlet, createRootRoute, useNavigate, useRouterState } from '@tanstack/react-router'
 import { LogOutIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, clearClientSession, formatApiError, setCsrfToken, unwrap } from '@/api/client'
@@ -45,6 +45,14 @@ function RootLayout() {
     window.addEventListener('test-lens:session-ended', handleSessionEnded)
     return () => window.removeEventListener('test-lens:session-ended', handleSessionEnded)
   }, [queryClient])
+
+  const signedOut =
+    !sessionQuery.isPending && !sessionQuery.isError && !sessionQuery.data && pathname !== '/login'
+
+  useEffect(() => {
+    if (!signedOut) return
+    void navigate({ to: '/login', search: {}, replace: true })
+  }, [navigate, signedOut])
 
   async function handleLogout() {
     setLoggingOut(true)
@@ -107,7 +115,7 @@ function RootLayout() {
         </main>
       )
     }
-    return <Navigate to="/login" replace />
+    return null
   }
 
   return (

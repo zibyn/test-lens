@@ -1707,6 +1707,16 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "unlinked",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Unlinked"
+            }
           }
         ],
         "responses": {
