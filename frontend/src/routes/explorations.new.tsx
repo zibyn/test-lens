@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
@@ -22,6 +22,45 @@ interface ExplorationNewSearch {
   request?: string
   target?: string
   retry?: string
+}
+
+interface StartOutcome {
+  kind: 'failed' | 'unknown'
+  message: string
+  queryError?: string
+}
+
+async function reconcileStartFailure(
+  queryClient: QueryClient,
+  requestId: string,
+  failure: unknown,
+) {
+  const message = formatApiError(failure)
+  try {
+    const latest = await unwrap(
+      await api.GET('/api/v1/exploration-requests/{request_id}', {
+        params: { path: { request_id: requestId } },
+      }),
+    )
+    queryClient.setQueryData(['exploration-request', requestId], latest)
+    if (latest.execution !== null || latest.result !== null) {
+      queryClient.setQueryData<StartOutcome | null>(
+        ['exploration-start-outcome', requestId],
+        null,
+      )
+    } else {
+      queryClient.setQueryData<StartOutcome | null>(
+        ['exploration-start-outcome', requestId],
+        { kind: 'failed', message },
+      )
+    }
+  } catch (queryError) {
+    queryClient.setQueryData<StartOutcome | null>(
+      ['exploration-start-outcome', requestId],
+      { kind: 'unknown', message, queryError: formatApiError(queryError) },
+    )
+  }
+  await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
 }
 
 function urlWithinEntry(parsed: URL, entryUrl: string): boolean {
@@ -79,7 +118,6 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
   const [goalError, setGoalError] = useState<string | null>(null)
   const [targetError, setTargetError] = useState<string | null>(null)
   const [createError, setCreateError] = useState<string | null>(null)
-  const [startError, setStartError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const seqRef = useRef(0)
   const busyRef = useRef(false)
@@ -135,7 +173,6 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
       setPending(false)
     }
     setCreateError(null)
-    setStartError(null)
   }
 
   function buildBody(): SaveExplorationRequest | null {
@@ -185,8 +222,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
     busyRef.current = true
     setPending(true)
     setCreateError(null)
-    setStartError(null)
-    let requestId: string | null = null
+    let requestId: string
     try {
       if (savedRef.current && savedRef.current.body === bodyJson) {
         requestId = savedRef.current.id
@@ -207,31 +243,37 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
         queryClient.setQueryData(['exploration-request', created.id], created)
         void queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
       }
+      // Replace the form address with this round's stable task address immediately.
+      await navigate({
+        to: '/explorations/tasks/$requestId',
+        params: { requestId },
+        replace: true,
+      })
+      savedRef.current = null
+      busyRef.current = false
+      setPending(false)
+    } catch (error) {
+      if (seq !== seqRef.current) return
+      setCreateError(formatApiError(error))
+      busyRef.current = false
+      setPending(false)
+      return
+    }
+    // This explicit submit action drives the only start attempt for the round.
+    try {
       const started = await unwrap(
         await api.POST('/api/v1/exploration-requests/{request_id}/start', {
           params: { path: { request_id: requestId } },
         }),
       )
-      if (seq !== seqRef.current) return
       queryClient.setQueryData(['exploration-request', started.id], started)
-      savedRef.current = null
-      void queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
-      busyRef.current = false
-      setPending(false)
-      await navigate({
-        to: '/explorations/tasks/$requestId',
-        params: { requestId: started.id },
-        replace: true,
-      })
+      queryClient.setQueryData<StartOutcome | null>(
+        ['exploration-start-outcome', requestId],
+        null,
+      )
+      await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
     } catch (error) {
-      if (seq !== seqRef.current) return
-      if (requestId === null) setCreateError(formatApiError(error))
-      else setStartError(formatApiError(error))
-    } finally {
-      if (seq === seqRef.current) {
-        busyRef.current = false
-        setPending(false)
-      }
+      await reconcileStartFailure(queryClient, requestId, error)
     }
   }
 
@@ -243,8 +285,8 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="探索网址"
-        description="选择已登记的隔离测试站点，填写目标后单击开始探索，进入任务工作台查看进度、实时画面与结果。"
+        title="开始探索"
+        description="先选择授权站点、填写目标，网址会按所选站点入口自动填入。单击开始探索会立即进入本轮任务编号，并由这次操作启动一次；刷新或重新打开不会重复创建或启动。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/explorations">返回探索任务</Link>
@@ -307,9 +349,9 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
       {targetsQuery.isSuccess && hasTargets && (
         <Card>
           <CardHeader>
-            <CardTitle>描述要探索的目标</CardTitle>
+            <CardTitle>选择授权站点并填写目标</CardTitle>
             <CardDescription>
-              从站点进入会自动填入入口网址；可在入口范围内修改路径，不能扩大授权来源。
+              先选择授权站点、填写目标，入口网址会自动填入；可在入口范围内修改路径，不能扩大授权来源。
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -421,7 +463,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                   开始探索
                 </Button>
                 <span className="text-xs text-muted-foreground">
-                  单击后会创建任务并启动一次执行；刷新或重复点击不会重复调度。
+                  单击后会立即进入本轮任务地址，并仅由这次操作启动一次；刷新、后退或重复点击不会重复创建或调度。
                 </span>
               </div>
             </form>
@@ -440,26 +482,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                     </Button>
                   }
                 >
-                  创建探索任务失败：{createError}
-                </ErrorAlert>
-              </div>
-            )}
-            {startError && (
-              <div className="mt-3">
-                <ErrorAlert
-                  action={
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={pending}
-                      onClick={() => void submit()}
-                    >
-                      重试
-                    </Button>
-                  }
-                >
-                  启动探索失败：{startError}。原任务已保留，重试只会启动原编号，不会重复创建。
+                  创建探索任务失败：{createError}。保持当前内容在本页重试会沿用同一幂等键，只创建一条任务；修改内容后会按新提交创建。
                 </ErrorAlert>
               </div>
             )}

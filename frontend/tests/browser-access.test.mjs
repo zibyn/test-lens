@@ -122,8 +122,12 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   await page.getByLabel('网址').fill('https://site-a.example/app/visible')
   await page.getByLabel('目标').fill('确认站点甲入口')
   let createCalls = 0
+  const startCalls = []
   page.on('request', (req) => {
-    if (req.method() === 'POST' && req.url().endsWith('/api/v1/exploration-requests')) createCalls += 1
+    if (req.method() !== 'POST') return
+    const pathname = new URL(req.url()).pathname
+    if (pathname === '/api/v1/exploration-requests') createCalls += 1
+    if (pathname.endsWith('/start')) startCalls.push(pathname)
   })
   const savedResponse = page.waitForResponse(
     (res) =>
@@ -134,12 +138,44 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   await page.getByRole('button', { name: '开始探索', exact: true }).click()
   const saved = await (await savedResponse).json()
   assert.equal(saved.target_id, 'site-a')
-  // Worker 未启动时启动失败，保留目标与原任务；重试只重试原编号的启动。
+  // Worker 未启动时启动失败，但页面立即指向本轮任务，状态为已保存、未启动。
+  await page.waitForURL((url) => url.pathname === `/explorations/tasks/${saved.id}`)
+  await page.getByText('已保存、未启动', { exact: true }).waitFor()
   await page.getByText(/启动探索失败/).waitFor()
-  assert.equal(await page.getByLabel('目标').inputValue(), '确认站点甲入口')
-  await page.getByRole('button', { name: '重试', exact: true }).click()
-  await page.getByText(/启动探索失败/).waitFor()
+  await page.getByText('确认站点甲入口', { exact: false }).first().waitFor()
+  await page.getByText('https://site-a.example/app/visible', { exact: true }).first().waitFor()
+  await page.getByText(saved.id, { exact: true }).waitFor()
+  assert.equal(new URL(page.url()).search, '')
+  const stored = await page.evaluate(() =>
+    JSON.stringify({
+      session: Object.entries(window.sessionStorage),
+      local: Object.entries(window.localStorage),
+    }),
+  )
+  assert.equal(stored.includes('确认站点甲入口'), false)
+  assert.equal(stored.includes('site-a.example'), false)
   assert.equal(createCalls, 1)
+  assert.equal(startCalls.length, 1)
+  assert.equal(startCalls[0], `/api/v1/exploration-requests/${saved.id}/start`)
+  // 重试只重试本轮编号的启动，不重复创建。
+  const retryResponse = page.waitForResponse(
+    (res) =>
+      res.request().method() === 'POST' && new URL(res.url()).pathname.endsWith('/start'),
+  )
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  assert.equal((await retryResponse).status(), 503)
+  await page.waitForTimeout(300)
+  assert.equal(createCalls, 1)
+  assert.equal(startCalls.length, 2)
+  assert.equal(startCalls[1], `/api/v1/exploration-requests/${saved.id}/start`)
+  assert.equal(new URL(page.url()).pathname, `/explorations/tasks/${saved.id}`)
+  // 刷新后仍只显示已保存、未启动，不自动启动也不重复创建。
+  await page.reload()
+  await page.getByText('已保存、未启动', { exact: true }).waitFor()
+  assert.equal(await page.getByText(/启动探索失败/).count(), 0)
+  await page.waitForTimeout(300)
+  assert.equal(createCalls, 1)
+  assert.equal(startCalls.length, 2)
 
   const sessionCookie = (await page.context().cookies(root)).find(
     (cookie) => cookie.name === 'test_lens_session',
@@ -162,10 +198,35 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   await page.goto(`${root}explorations/new?request=${saved.id}`)
   await page.waitForURL((url) => url.pathname === '/login')
   await login('bob', 'bob-password-1')
+  await page.goto(`${root}explorations`)
+  const savedRow = page.getByRole('row').filter({ hasText: '确认站点甲入口' }).first()
+  await savedRow.getByRole('link', { name: '工作台', exact: true }).click()
+  await page.waitForURL((url) => url.pathname === `/explorations/tasks/${saved.id}`)
+  await page.getByText('已保存、未启动', { exact: true }).waitFor()
+  await page.waitForTimeout(300)
+  assert.equal(createCalls, 1)
+  assert.equal(startCalls.length, 2)
+  const bobDetail = await page.evaluate(
+    async (id) => (await fetch(`/api/v1/exploration-requests/${id}`)).json(),
+    saved.id,
+  )
+  assert.equal(bobDetail.execution, null)
+  assert.equal(bobDetail.status, 'SAVED')
   await page.goto(`${root}explorations/new?request=${saved.id}`)
   await page.waitForURL((url) => url.pathname === `/explorations/tasks/${saved.id}`)
   await page.getByText('确认站点甲入口', { exact: false }).first().waitFor()
   assert.equal(await page.getByText(/加载探索任务失败/).count(), 0)
+  await page.waitForTimeout(300)
+  assert.equal(createCalls, 1)
+  assert.equal(startCalls.length, 2)
+  const bobList = await page.evaluate(
+    async () => (await fetch('/api/v1/exploration-requests?limit=100')).json(),
+  )
+  assert.equal(
+    bobList.items.filter((item) => item.goal === '确认站点甲入口').length,
+    1,
+  )
+  assert.equal(bobList.items.find((item) => item.id === saved.id).execution, null)
   await page.goto(`${root}targets`)
   await page.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
   await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()

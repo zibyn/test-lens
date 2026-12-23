@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
+import { useRef, useState } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import { CopyButton } from '@/components/copy-button'
 import {
@@ -32,6 +33,12 @@ export const Route = createFileRoute('/explorations/tasks/$requestId')({
   component: ExplorationTaskRoute,
 })
 
+interface StartOutcome {
+  kind: 'failed' | 'unknown'
+  message: string
+  queryError?: string
+}
+
 function ExplorationTaskRoute() {
   const { requestId } = Route.useParams()
   return <ExplorationTaskPage key={requestId} requestId={requestId} />
@@ -39,6 +46,8 @@ function ExplorationTaskRoute() {
 
 function ExplorationTaskPage({ requestId }: { requestId: string }) {
   const queryClient = useQueryClient()
+  const [startPending, setStartPending] = useState(false)
+  const startPendingRef = useRef(false)
   const requestQuery = useQuery({
     queryKey: ['exploration-request', requestId],
     queryFn: async () =>
@@ -54,18 +63,99 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
     },
     refetchIntervalInBackground: true,
   })
-  const startMutation = useMutation({
-    mutationFn: async () =>
-      unwrap(
+  const startOutcomeQuery = useQuery<StartOutcome | null>({
+    queryKey: ['exploration-start-outcome', requestId],
+    queryFn: () => null,
+    staleTime: Infinity,
+    initialData: null,
+  })
+  const fetchRequest = async () =>
+    unwrap(
+      await api.GET('/api/v1/exploration-requests/{request_id}', {
+        params: { path: { request_id: requestId } },
+      }),
+    )
+  const clearStartOutcome = () => {
+    queryClient.setQueryData<StartOutcome | null>(
+      ['exploration-start-outcome', requestId],
+      null,
+    )
+  }
+  async function reconcileStart(failure: unknown) {
+    const message = formatApiError(failure)
+    try {
+      const latest = await fetchRequest()
+      queryClient.setQueryData(['exploration-request', requestId], latest)
+      if (latest.execution !== null || latest.result !== null) {
+        clearStartOutcome()
+      } else {
+        queryClient.setQueryData<StartOutcome | null>(
+          ['exploration-start-outcome', requestId],
+          { kind: 'failed', message },
+        )
+      }
+    } catch (queryError) {
+      queryClient.setQueryData<StartOutcome | null>(
+        ['exploration-start-outcome', requestId],
+        { kind: 'unknown', message, queryError: formatApiError(queryError) },
+      )
+    }
+    await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
+  }
+  async function startThisRequest() {
+    if (startPendingRef.current) return
+    startPendingRef.current = true
+    setStartPending(true)
+    try {
+      const started = await unwrap(
         await api.POST('/api/v1/exploration-requests/{request_id}/start', {
           params: { path: { request_id: requestId } },
         }),
-      ),
-    onSuccess: async (request) => {
-      queryClient.setQueryData(['exploration-request', request.id], request)
+      )
+      queryClient.setQueryData(['exploration-request', started.id], started)
+      clearStartOutcome()
       await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
-    },
-  })
+    } catch (error) {
+      await reconcileStart(error)
+    } finally {
+      startPendingRef.current = false
+      setStartPending(false)
+    }
+  }
+  async function requeryStart() {
+    if (startPendingRef.current) return
+    startPendingRef.current = true
+    setStartPending(true)
+    const current = queryClient.getQueryData<StartOutcome | null>([
+      'exploration-start-outcome',
+      requestId,
+    ])
+    try {
+      const latest = await fetchRequest()
+      queryClient.setQueryData(['exploration-request', requestId], latest)
+      if (latest.execution !== null || latest.result !== null) {
+        clearStartOutcome()
+      } else {
+        queryClient.setQueryData<StartOutcome | null>(
+          ['exploration-start-outcome', requestId],
+          { kind: 'failed', message: current?.message ?? '启动失败' },
+        )
+      }
+    } catch (queryError) {
+      queryClient.setQueryData<StartOutcome | null>(
+        ['exploration-start-outcome', requestId],
+        {
+          kind: 'unknown',
+          message: current?.message ?? '启动失败',
+          queryError: formatApiError(queryError),
+        },
+      )
+    } finally {
+      startPendingRef.current = false
+      setStartPending(false)
+    }
+    await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
+  }
   const pauseMutation = useMutation({
     mutationFn: async () =>
       unwrap(
@@ -94,6 +184,8 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
   const request = requestQuery.data
   const execution = request?.execution ?? null
   const result = request?.result ?? null
+  const startOutcome =
+    request && (execution !== null || result !== null) ? null : startOutcomeQuery.data
   const explorationQuery = useQuery({
     queryKey: ['exploration', result?.id],
     queryFn: async () =>
@@ -313,18 +405,58 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
               {!result && !execution && (
                 <div className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">尚未开始</span>
+                    <span className="font-medium">已保存、未启动</span>
                     <Badge variant={requestStatusMeta(request).variant}>
                       {requestStatusMeta(request).label}
                     </Badge>
                   </div>
                   <p className="text-muted-foreground">
-                    任务已保存但未启动，不会自动执行。点击“开始探索”才会建立唯一执行。
+                    任务已保存但尚未启动，不会自动执行。刷新、后退或从列表打开都不会创建或启动任务；点击“开始探索”只会为本轮编号建立一次执行。
                   </p>
                 </div>
               )}
 
-              {(startMutation.isError || pauseMutation.isError || cancelMutation.isError) && (
+              {startOutcome && (
+                <ErrorAlert
+                  action={
+                    startOutcome.kind === 'failed' ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          startPending || pauseMutation.isPending || cancelMutation.isPending
+                        }
+                        onClick={() => void startThisRequest()}
+                      >
+                        {startPending && <Spinner />}
+                        重试
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={startPending}
+                        onClick={() => void requeryStart()}
+                      >
+                        {startPending && <Spinner />}
+                        重新查询
+                      </Button>
+                    )
+                  }
+                >
+                  {startOutcome.kind === 'failed'
+                    ? `启动探索失败：${startOutcome.message}。本轮任务已保存但未启动，重试只启动本编号，不会重复创建。`
+                    : `启动结果未确认：${startOutcome.message}${
+                        startOutcome.queryError
+                          ? `；查询任务状态失败：${startOutcome.queryError}`
+                          : ''
+                      }。请先重新查询本编号，确认未启动后再重试，不会重复创建。`}
+                </ErrorAlert>
+              )}
+
+              {(pauseMutation.isError || cancelMutation.isError) && (
                 <ErrorAlert
                   action={
                     request ? (
@@ -332,14 +464,9 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={
-                          startMutation.isPending ||
-                          pauseMutation.isPending ||
-                          cancelMutation.isPending
-                        }
+                        disabled={pauseMutation.isPending || cancelMutation.isPending}
                         onClick={() => {
-                          if (startMutation.isError) startMutation.mutate()
-                          else if (pauseMutation.isError) pauseMutation.mutate()
+                          if (pauseMutation.isError) pauseMutation.mutate()
                           else cancelMutation.mutate()
                         }}
                       >
@@ -348,11 +475,9 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                     ) : undefined
                   }
                 >
-                  {startMutation.isError
-                    ? `启动探索失败：${formatApiError(startMutation.error)}。目标与任务已保留，可重试。`
-                    : pauseMutation.isError
-                      ? `暂停探索失败：${formatApiError(pauseMutation.error)}`
-                      : `取消探索失败：${formatApiError(cancelMutation.error)}`}
+                  {pauseMutation.isError
+                    ? `暂停探索失败：${formatApiError(pauseMutation.error)}`
+                    : `取消探索失败：${formatApiError(cancelMutation.error)}`}
                 </ErrorAlert>
               )}
 
@@ -373,10 +498,14 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                 {canStartRequest(request) && (
                   <Button
                     type="button"
-                    disabled={startMutation.isPending || cancelMutation.isPending}
-                    onClick={() => startMutation.mutate()}
+                    disabled={
+                      startPending ||
+                      cancelMutation.isPending ||
+                      startOutcome?.kind === 'unknown'
+                    }
+                    onClick={() => void startThisRequest()}
                   >
-                    {startMutation.isPending && <Spinner />}
+                    {startPending && <Spinner />}
                     开始探索
                   </Button>
                 )}
