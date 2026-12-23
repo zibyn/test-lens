@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
-import { newIdempotencyKey, parseHttpUrl } from '@/lib/exploration'
+import { newIdempotencyKey, parseHttpUrl, supplementReasonOf } from '@/lib/exploration'
 import { shortId } from '@/lib/format'
 
 type SaveExplorationRequest = components['schemas']['SaveExplorationRequest']
@@ -142,10 +142,18 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
         }),
       ),
     enabled: retryId !== null,
+    refetchOnMount: 'always',
   })
+  const retryRequest =
+    retryQuery.data && retryQuery.data.id === retryId ? retryQuery.data : null
+  const retryTarget = retryRequest?.target_id
+    ? (targets.find((item) => item.id === retryRequest.target_id) ?? null)
+    : null
+  const retrySupplementReason = supplementReasonOf(retryRequest?.result?.latest_review)
 
   useEffect(() => {
-    const original = retryQuery.data
+    const original =
+      retryQuery.data && retryQuery.data.id === retryId ? retryQuery.data : null
     if (!retryId || !original || retryAppliedRef.current === retryId) return
     retryAppliedRef.current = retryId
     urlInitializedRef.current = true
@@ -423,21 +431,57 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                       setGoalError(null)
                     }}
                   />
-                  <FieldDescription>用一句话说明希望完成什么或看到哪种结果。</FieldDescription>
+                  <FieldDescription>
+                    {retryId
+                      ? '已载入原目标，可在授权范围内直接修改；仅提交你确认后的目标。'
+                      : '用一句话说明希望完成什么或看到哪种结果。'}
+                  </FieldDescription>
                   <FieldError>{goalError}</FieldError>
                 </Field>
               </FieldGroup>
               {retryId && (
-                <div className="text-xs text-muted-foreground">
-                  正在重做请求{' '}
-                  <Link
-                    to="/explorations/tasks/$requestId"
-                    params={{ requestId: retryId }}
-                    className="font-mono underline-offset-4 hover:underline"
-                  >
-                    {shortId(retryId)}
-                  </Link>
-                  ；开始后会创建关联原记录的新任务。
+                <div
+                  className="flex flex-col gap-2 rounded-lg border p-3 text-sm"
+                  data-retry-source={retryId}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">本轮来源</span>
+                    <Link
+                      to="/explorations/tasks/$requestId"
+                      params={{ requestId: retryId }}
+                      className="font-mono underline-offset-4 hover:underline"
+                      title={retryId}
+                    >
+                      {shortId(retryId)}
+                    </Link>
+                    <span className="text-xs text-muted-foreground">
+                      开始后会创建关联原记录的新任务。
+                    </span>
+                  </div>
+                  {retryRequest && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-muted-foreground">原站点</span>
+                      <span>
+                        {retryTarget?.name ??
+                          retryRequest.target_id ??
+                          '未指定授权站点'}
+                      </span>
+                      <span className="text-muted-foreground">网址</span>
+                      <span className="break-all font-mono">{retryRequest.url}</span>
+                    </div>
+                  )}
+                  {retrySupplementReason && (
+                    <div
+                      className="flex flex-col gap-1 rounded-md border border-warning/30 p-3"
+                      data-supplement-reason
+                    >
+                      <span className="text-xs text-muted-foreground">最近补证理由</span>
+                      <p className="whitespace-pre-wrap">{retrySupplementReason}</p>
+                      <span className="text-xs text-muted-foreground">
+                        理由只在此处供确认补充目标，不会写入网址、目标或新请求。
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
               {retryLoading && <LoadingState label="加载原请求内容…" />}
@@ -462,6 +506,16 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                   {pending && <Spinner />}
                   开始探索
                 </Button>
+                {retryId && (
+                  <Button type="button" variant="outline" asChild>
+                    <Link
+                      to="/explorations/tasks/$requestId"
+                      params={{ requestId: retryId }}
+                    >
+                      取消重做
+                    </Link>
+                  </Button>
+                )}
                 <span className="text-xs text-muted-foreground">
                   单击后会立即进入本轮任务地址，并仅由这次操作启动一次；刷新、后退或重复点击不会重复创建或调度。
                 </span>

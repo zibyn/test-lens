@@ -1051,8 +1051,11 @@ test('探索复核与草稿', async (t) => {
     await page.goto(root + 'explorations/' + record)
     await page.getByText('探索报告', { exact: true }).waitFor()
     await page.getByText('健康检查正常', { exact: true }).waitFor()
-    await page.getByText('证据可追溯（待人工复核）', { exact: true }).waitFor()
-    await page.getByText('待复核', { exact: true }).first().waitFor()
+    await page.getByText('证据可追溯', { exact: true }).waitFor()
+    assert.equal(await page.getByText('待人工复核', { exact: false }).count(), 0)
+    const reportReview = page.locator('dd[data-review-status]')
+    assert.equal(await reportReview.getAttribute('data-review-status'), 'PENDING')
+    await reportReview.getByText('待复核', { exact: true }).waitFor()
     await page.getByText('Redis 状态正常', { exact: true }).waitFor()
     await page.getByText('附件缺失', { exact: true }).first().waitFor()
     await page.locator('[data-read-value="正常"]').waitFor()
@@ -1063,10 +1066,115 @@ test('探索复核与草稿', async (t) => {
     await page.getByText('智能体结论', { exact: true }).waitFor()
     await page.getByText('复核状态', { exact: true }).waitFor()
 
+    const beforeConfirm = await api.getExploration(record)
     await page.locator('#review-reason').fill('确认转为回归用例')
     await button('确认并生成草稿').click()
+    await page.locator('dd[data-review-status="CONFIRMED"]').waitFor()
+    await page
+      .locator('span[data-review-status="CONFIRMED"]')
+      .filter({ hasText: '当前：' })
+      .waitFor()
+    await page.getByText('证据可追溯', { exact: true }).waitFor()
+    const afterConfirm = await api.getExploration(record)
+    assert.deepEqual(afterConfirm.report.conclusion, beforeConfirm.report.conclusion)
+    assert.deepEqual(afterConfirm.report.evidence_gaps, beforeConfirm.report.evidence_gaps)
+    assert.deepEqual(afterConfirm.report.execution, beforeConfirm.report.execution)
     await page.locator('#task-draft').getByText('人工介入造成复现缺口').waitFor()
     await page.locator('#task-draft').getByText('补充人工操作对应的步骤').waitFor()
+  })
+
+  await t.test('历史结果可复核，当前决定与旧记录分开且无请求时不出现重做链接', async () => {
+    const history = await loadHistorySamples({
+      databaseUrl: platform.databaseUrl,
+      url: root,
+      goal: '历史结果复核',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: Date.now(),
+          facts: { action: 'read', target: 'Redis', text: '正常' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 2,
+          object: '/selftest',
+          observed_at_ms: Date.now() + 1,
+          facts: { action: 'finding', text: 'Redis 状态正常', step_refs: [1] },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 3,
+          object: '/selftest',
+          observed_at_ms: Date.now() + 2,
+          facts: {
+            action: 'finish',
+            goal_reached: true,
+            conclusion: '历史结论',
+            goal_basis: '读取到 Redis 正常',
+          },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    const historyId = history.exploration_id
+    await page.goto(root + 'explorations/' + historyId)
+    await page.locator('dd[data-review-status="PENDING"]').waitFor()
+    await page.getByText('证据可追溯', { exact: true }).waitFor()
+    assert.equal(
+      await page.getByRole('link', { name: '查看理由并重做', exact: true }).count(),
+      0,
+    )
+
+    await page.locator('#review-reason').fill('确认历史结论')
+    await button('确认并生成草稿').click()
+    await page.getByLabel('测试集 ID').waitFor()
+    await page.locator('dd[data-review-status="CONFIRMED"]').waitFor()
+    await page
+      .locator('span[data-review-status="CONFIRMED"]')
+      .filter({ hasText: '当前：已确认' })
+      .waitFor()
+
+    await page.locator('#review-reason').fill('请补充 Redis 截图')
+    await button('要求补证').click()
+    await page.getByRole('listitem').filter({ hasText: '请补充 Redis 截图' }).waitFor()
+    await page.locator('dd[data-review-status="NEEDS_EVIDENCE"]').waitFor()
+    await page
+      .locator('span[data-review-status="NEEDS_EVIDENCE"]')
+      .filter({ hasText: '当前：需补证' })
+      .waitFor()
+    assert.equal(await page.getByLabel('测试集 ID').count(), 0)
+    assert.equal(await page.getByText('任务草稿已折叠', { exact: true }).count(), 0)
+    assert.equal(
+      await page.getByRole('link', { name: '查看理由并重做', exact: true }).count(),
+      0,
+    )
+
+    await page.locator('#review-reason').fill('仍缺少可核对依据')
+    await button('驳回').click()
+    await page.getByRole('listitem').filter({ hasText: '仍缺少可核对依据' }).waitFor()
+    await page.locator('dd[data-review-status="REJECTED"]').waitFor()
+    await page
+      .locator('span[data-review-status="REJECTED"]')
+      .filter({ hasText: '当前：已驳回' })
+      .waitFor()
+    assert.equal(
+      await page
+        .locator('span[data-review-status]')
+        .filter({ hasText: '当前：已确认' })
+        .count(),
+      0,
+    )
+    await page.getByRole('listitem').filter({ hasText: '确认历史结论' }).waitFor()
+    await page.getByRole('listitem').filter({ hasText: '请补充 Redis 截图' }).waitFor()
   })
 
   await t.test('未核实零项但有缺口时仍显示警示计数，工作台与复核页一致', async () => {

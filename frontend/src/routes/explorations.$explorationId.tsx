@@ -21,6 +21,7 @@ import {
   newIdempotencyKey,
   reviewDecisionMeta,
   reviewStatusMeta,
+  type Exploration,
   type ExplorationReview,
   type ReviewDecision,
 } from '@/lib/exploration'
@@ -96,8 +97,20 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
       pendingReviewRef.current = null
       setReason((current) => (current.trim() === body.reason ? '' : current))
       setDraftVisible(body.decision === 'CONFIRMED')
-      await queryClient.invalidateQueries({ queryKey: ['explorations', explorationId] })
-      await queryClient.invalidateQueries({ queryKey: ['explorations'], exact: false })
+      const parentRequestId =
+        queryClient.getQueryData<Exploration>(['explorations', explorationId])
+          ?.exploration_request_id ??
+        exploration?.exploration_request_id ??
+        null
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['explorations', explorationId] }),
+        queryClient.invalidateQueries({ queryKey: ['explorations'] }),
+        queryClient.invalidateQueries({ queryKey: ['exploration', explorationId] }),
+        queryClient.invalidateQueries({ queryKey: ['exploration-requests'] }),
+        ...(parentRequestId
+          ? [queryClient.invalidateQueries({ queryKey: ['exploration-request', parentRequestId] })]
+          : []),
+      ])
     },
     onError: (error) => {
       setReviewError(formatApiError(error))
@@ -252,10 +265,34 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
                 })}
               </div>
 
+              {latest?.decision === 'NEEDS_EVIDENCE' &&
+                exploration.exploration_request_id && (
+                  <div
+                    className="flex flex-col gap-2 rounded-lg border border-warning/30 p-3 text-sm"
+                    data-supplement-redo
+                  >
+                    <div className="text-xs text-muted-foreground">最近补证理由</div>
+                    <p className="whitespace-pre-wrap">{latest.reason}</p>
+                    <div>
+                      <Button variant="outline" asChild>
+                        <Link
+                          to="/explorations/new"
+                          search={{ retry: exploration.exploration_request_id }}
+                        >
+                          查看理由并重做
+                        </Link>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-medium">复核历史</h3>
-                  <Badge variant={reviewStatusMeta(latest).variant}>
+                  <Badge
+                    variant={reviewStatusMeta(latest).variant}
+                    data-review-status={latest?.decision ?? 'PENDING'}
+                  >
                     当前：{reviewStatusMeta(latest).label}
                   </Badge>
                 </div>

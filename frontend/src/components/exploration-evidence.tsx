@@ -244,7 +244,10 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">复核状态</dt>
-              <dd className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+              <dd
+                className="mt-1 flex flex-wrap items-center gap-2 text-sm"
+                data-review-status={report.review_status}
+              >
                 <Badge variant={reviewMeta.variant}>{reviewMeta.label}</Badge>
                 {report.latest_review_id && (
                   <span className="font-mono text-xs text-muted-foreground">

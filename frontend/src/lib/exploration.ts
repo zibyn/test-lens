@@ -59,7 +59,7 @@ export const reviewDecisionMeta: Record<ReviewDecision, BadgeMeta> = {
 export const pendingReviewMeta: BadgeMeta = { label: '待复核', variant: 'secondary' }
 
 export const conclusionStatusMeta: Record<ExplorationConclusionStatus, BadgeMeta> = {
-  VERIFIED: { label: '证据可追溯（待人工复核）', variant: 'secondary' },
+  VERIFIED: { label: '证据可追溯', variant: 'secondary' },
   UNVERIFIED: { label: '待核实', variant: 'warning' },
   NOT_REACHED: { label: '未达成目标', variant: 'warning' },
   NOT_RECORDED: { label: '无智能体结论', variant: 'secondary' },
@@ -298,6 +298,13 @@ export function latestReview(reviews: ExplorationReview[] | undefined): Explorat
 
 export function reviewStatusMeta(review: ExplorationReview | null): BadgeMeta {
   return review ? reviewDecisionMeta[review.decision] : pendingReviewMeta
+}
+
+export function supplementReasonOf(
+  review: Pick<ExplorationReview, 'decision' | 'reason'> | null | undefined,
+): string | null {
+  if (!review || review.decision !== 'NEEDS_EVIDENCE') return null
+  return review.reason
 }
 
 export type FactType = 'int' | 'str' | 'bool' | 'number' | 'scalar' | 'json'

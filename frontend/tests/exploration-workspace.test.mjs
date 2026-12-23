@@ -50,6 +50,49 @@ async def main():
 asyncio.run(main())
 `
 
+const SEED_EXPLORATION_ARTIFACT_SCRIPT = `import asyncio, base64, hashlib, json, os
+from test_lens.exploration.models import ExplorationArtifactModel
+from test_lens.identity.models import UserModel  # noqa: F401
+from test_lens.shared import storage
+from test_lens.shared.db import async_session_factory, engine
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+payload = json.loads(os.environ["SEED_PAYLOAD"])
+
+async def main():
+    async with async_session_factory() as session:
+        async with session.begin():
+            for item in payload["artifacts"]:
+                object_key = f"exploration-artifacts/{payload['request_id']}/1/{item['id']}"
+                await storage.put_bytes(object_key, PNG, "image/png")
+                session.add(
+                    ExplorationArtifactModel(
+                        id=item["id"],
+                        request_id=payload["request_id"],
+                        owner_user_id=None,
+                        epoch=1,
+                        step_id=item["step_id"],
+                        media_type="image/png",
+                        object_key=object_key,
+                        sha256=hashlib.sha256(PNG).hexdigest(),
+                        bytes=len(PNG),
+                        created_ms=item["created_ms"],
+                    )
+                )
+    await engine.dispose()
+
+asyncio.run(main())
+`
+
+async function seedExplorationArtifacts(databaseUrl, payload) {
+  await execFileAsync(PYTHON, ['-c', SEED_EXPLORATION_ARTIFACT_SCRIPT], {
+    cwd: BACKEND_DIR,
+    env: { ...process.env, DATABASE_URL: databaseUrl, SEED_PAYLOAD: JSON.stringify(payload) },
+  })
+}
+
 function requestBody(goal, url = 'https://site.example/app/', targetId = 'site') {
   return {
     url,
@@ -871,5 +914,463 @@ test('一个入口、一条任务与一个工作台', async (t) => {
     const historyRow = page.getByRole('row').filter({ hasText: '旧记录未关联' }).first()
     const historyLink = await historyRow.getByRole('link').first().getAttribute('href')
     assert.equal(historyLink, `/explorations/${unlinked.exploration_id}`)
+  })
+
+  await t.test('复核决定在复核页、工作台、首页和列表一致，确认不改写报告', async () => {
+    const now = Date.now()
+    const goal = '核对健康检查状态'
+    const url = 'https://site.example/app/health-review'
+    const request = await createRequest(goal, { url })
+    const seeded = await seed({
+      request_id: request.id,
+      url: request.url,
+      goal: request.goal,
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/app/health',
+          observed_at_ms: now,
+          facts: { action: 'open', path: '/app/health' },
+          attachment_ref: 'art_review_state_001',
+          missing_reason: null,
+        },
+        {
+          source: 'ui',
+          step: 2,
+          object: '/app/health',
+          observed_at_ms: now + 1,
+          facts: { action: 'read', target: 'Redis', text: '正常' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 3,
+          object: '/app/health',
+          observed_at_ms: now + 2,
+          facts: { action: 'finding', text: 'Redis 状态正常', step_refs: [1, 2] },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 4,
+          object: '/app/health',
+          observed_at_ms: now + 3,
+          facts: {
+            action: 'finish',
+            goal_reached: true,
+            conclusion: '健康检查正常',
+            goal_basis: '截图与读取值一致',
+          },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    await seedExplorationArtifacts(platform.databaseUrl, {
+      request_id: request.id,
+      artifacts: [{ id: 'art_review_state_001', step_id: 'step-1', created_ms: now }],
+    })
+    const expId = seeded.exploration_id
+    const reportReviewStatus = async (expected) => {
+      const locator = page.locator(`dd[data-review-status="${expected}"]`)
+      await locator.waitFor()
+      return {
+        code: expected,
+        text: (await locator.innerText()).replace(/\s+/g, ' ').trim(),
+      }
+    }
+    const rowReviewBadge = async (row, expected) => {
+      const badge = row.locator(`span[data-review-status="${expected}"]`)
+      await badge.waitFor()
+      return {
+        code: expected,
+        text: (await badge.innerText()).trim(),
+      }
+    }
+    const currentReviewBadge = async (expected) => {
+      const badge = page.locator(`span[data-review-status="${expected}"]`).filter({
+        hasText: '当前：',
+      })
+      await badge.waitFor()
+      return {
+        code: expected,
+        text: (await badge.innerText()).trim(),
+      }
+    }
+    const creates = []
+    const starts = []
+    const onWrite = (req) => {
+      if (req.method() !== 'POST') return
+      const pathname = new URL(req.url()).pathname
+      if (pathname === '/api/v1/exploration-requests') creates.push(req.url())
+      if (pathname.endsWith('/start')) starts.push(pathname)
+    }
+    page.on('request', onWrite)
+    try {
+      await page.goto(root + 'explorations/tasks/' + request.id)
+      await workbenchGoal().waitFor()
+      let status = await reportReviewStatus('PENDING')
+      assert.match(status.text, /待复核/)
+      await page.getByText('证据可追溯', { exact: true }).waitFor()
+      assert.equal(await page.getByText('待人工复核', { exact: false }).count(), 0)
+
+      await page.getByRole('link', { name: '概览', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/')
+      const homeRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await homeRow.waitFor()
+      let badge = await rowReviewBadge(homeRow, 'PENDING')
+      assert.equal(badge.text, '待复核')
+
+      await page.getByRole('link', { name: '探索', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/explorations')
+      const listRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await listRow.waitFor()
+      badge = await rowReviewBadge(listRow, 'PENDING')
+      assert.equal(badge.text, '待复核')
+
+      await listRow
+        .getByRole('link', { name: new RegExp(expId.slice(0, 12)) })
+        .click()
+      await page.waitForURL((u) => u.pathname === `/explorations/${expId}`)
+      status = await reportReviewStatus('PENDING')
+      assert.equal((await currentReviewBadge('PENDING')).text, '当前：待复核')
+
+      const beforeConfirm = await api.getExploration(expId)
+      await page.locator('#review-reason').fill('已核对截图与读取值')
+      await page.getByRole('button', { name: '确认并生成草稿', exact: true }).click()
+      await page.getByLabel('测试集 ID').waitFor()
+      await page.locator('dd[data-review-status="CONFIRMED"]').waitFor()
+      assert.equal((await currentReviewBadge('CONFIRMED')).text, '当前：已确认')
+      await page.getByText('证据可追溯', { exact: true }).waitFor()
+      assert.equal(await page.getByText('待人工复核', { exact: false }).count(), 0)
+      const afterConfirm = await api.getExploration(expId)
+      assert.deepEqual(afterConfirm.report.conclusion, beforeConfirm.report.conclusion)
+      assert.deepEqual(afterConfirm.report.evidence_gaps, beforeConfirm.report.evidence_gaps)
+      assert.deepEqual(afterConfirm.report.unverified, beforeConfirm.report.unverified)
+      assert.deepEqual(afterConfirm.report.execution, beforeConfirm.report.execution)
+      assert.deepEqual(afterConfirm.report.cleanup, beforeConfirm.report.cleanup)
+      assert.equal(afterConfirm.report.review_status, 'CONFIRMED')
+      assert.deepEqual(
+        afterConfirm.reviews.map((item) => item.decision),
+        ['CONFIRMED'],
+      )
+      assert.equal((await api.request('GET', '/api/v1/suites')).data.total, 0)
+      assert.equal(
+        await page.getByRole('link', { name: '查看理由并重做', exact: true }).count(),
+        0,
+      )
+
+      await page
+        .getByRole('link', { name: new RegExp(`请求 ${request.id.slice(0, 12)}`) })
+        .click()
+      await page.waitForURL((u) => u.pathname === `/explorations/tasks/${request.id}`)
+      status = await reportReviewStatus('CONFIRMED')
+      assert.match(status.text, /已确认/)
+
+      await page.getByRole('link', { name: '概览', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/')
+      const confirmedHomeRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await confirmedHomeRow.waitFor()
+      badge = await rowReviewBadge(confirmedHomeRow, 'CONFIRMED')
+      assert.equal(badge.text, '已确认')
+
+      await page.getByRole('link', { name: '探索', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/explorations')
+      const confirmedListRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await confirmedListRow.waitFor()
+      badge = await rowReviewBadge(confirmedListRow, 'CONFIRMED')
+      assert.equal(badge.text, '已确认')
+      await confirmedListRow.getByRole('link', { name: '查看草稿', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === `/explorations/${expId}`)
+      await page.getByLabel('测试集 ID').waitFor()
+
+      await page.locator('#review-reason').fill('请补充 Redis 截图')
+      await page.getByRole('button', { name: '要求补证', exact: true }).click()
+      await page.getByRole('listitem').filter({ hasText: '请补充 Redis 截图' }).waitFor()
+      await page.locator('dd[data-review-status="NEEDS_EVIDENCE"]').waitFor()
+      assert.equal((await currentReviewBadge('NEEDS_EVIDENCE')).text, '当前：需补证')
+      assert.equal(await page.getByLabel('测试集 ID').count(), 0)
+      assert.equal(await page.getByText('任务草稿已折叠', { exact: true }).count(), 0)
+      const redoLink = page.getByRole('link', { name: '查看理由并重做', exact: true })
+      assert.equal(await redoLink.getAttribute('href'), `/explorations/new?retry=${request.id}`)
+      assert.equal(creates.length, 0)
+      assert.equal(starts.length, 0)
+
+      await page
+        .getByRole('link', { name: new RegExp(`请求 ${request.id.slice(0, 12)}`) })
+        .click()
+      await page.waitForURL((u) => u.pathname === `/explorations/tasks/${request.id}`)
+      status = await reportReviewStatus('NEEDS_EVIDENCE')
+      assert.match(status.text, /需补证/)
+
+      await page.getByRole('link', { name: '概览', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/')
+      const needsHomeRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await needsHomeRow.waitFor()
+      badge = await rowReviewBadge(needsHomeRow, 'NEEDS_EVIDENCE')
+      assert.equal(badge.text, '需补证')
+
+      await page.getByRole('link', { name: '探索', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/explorations')
+      const needsListRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await needsListRow.waitFor()
+      badge = await rowReviewBadge(needsListRow, 'NEEDS_EVIDENCE')
+      assert.equal(badge.text, '需补证')
+      assert.equal(await needsListRow.getByRole('link', { name: '查看草稿', exact: true }).count(), 0)
+      await needsListRow.getByRole('link', { name: '查看报告', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === `/explorations/${expId}`)
+
+      await page.locator('#review-reason').fill('证据仍不足')
+      await page.getByRole('button', { name: '驳回', exact: true }).click()
+      await page.getByRole('listitem').filter({ hasText: '证据仍不足' }).waitFor()
+      await page.locator('dd[data-review-status="REJECTED"]').waitFor()
+      assert.equal((await currentReviewBadge('REJECTED')).text, '当前：已驳回')
+      assert.equal(
+        await page.getByRole('link', { name: '查看理由并重做', exact: true }).count(),
+        0,
+      )
+      assert.equal(await page.getByLabel('测试集 ID').count(), 0)
+
+      await page
+        .getByRole('link', { name: new RegExp(`请求 ${request.id.slice(0, 12)}`) })
+        .click()
+      await page.waitForURL((u) => u.pathname === `/explorations/tasks/${request.id}`)
+      status = await reportReviewStatus('REJECTED')
+      assert.match(status.text, /已驳回/)
+
+      await page.getByRole('link', { name: '概览', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/')
+      const rejectedHomeRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await rejectedHomeRow.waitFor()
+      badge = await rowReviewBadge(rejectedHomeRow, 'REJECTED')
+      assert.equal(badge.text, '已驳回')
+
+      await page.getByRole('link', { name: '探索', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/explorations')
+      const rejectedListRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await rejectedListRow.waitFor()
+      badge = await rowReviewBadge(rejectedListRow, 'REJECTED')
+      assert.equal(badge.text, '已驳回')
+
+      await page.reload()
+      await page.getByRole('row').filter({ hasText: goal }).first().waitFor()
+      badge = await rowReviewBadge(page.getByRole('row').filter({ hasText: goal }).first(), 'REJECTED')
+      assert.equal(badge.text, '已驳回')
+
+      await page.getByRole('button', { name: '退出登录', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/login')
+      await page.getByLabel('用户名').fill(USERNAME)
+      await page.getByLabel('密码').fill(PASSWORD)
+      await page.getByRole('button', { name: '登录', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/')
+      const reloginHomeRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await reloginHomeRow.waitFor()
+      badge = await rowReviewBadge(reloginHomeRow, 'REJECTED')
+      assert.equal(badge.text, '已驳回')
+      await page.getByRole('link', { name: '探索', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === '/explorations')
+      const reloginListRow = page.getByRole('row').filter({ hasText: goal }).first()
+      await reloginListRow.waitFor()
+      badge = await rowReviewBadge(reloginListRow, 'REJECTED')
+      assert.equal(badge.text, '已驳回')
+      assert.equal(creates.length, 0)
+      assert.equal(starts.length, 0)
+    } finally {
+      page.off('request', onWrite)
+    }
+  })
+
+  await t.test('需补证后查看理由并重做，修改目标只创建一条关联新记录且不转发理由', async () => {
+    const goal = '核对订单详情并截图'
+    const url = 'https://site.example/app/orders-review'
+    const parent = await createRequest(goal, { url })
+    const decoy = await createRequest(goal, { url })
+    const parentSeeded = await seed({
+      request_id: parent.id,
+      url: parent.url,
+      goal: parent.goal,
+      stop_reason: 'GOAL_NOT_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/app/orders',
+          observed_at_ms: Date.now(),
+          facts: { action: 'read', target: '订单', text: '待确认' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'agent',
+          step: 2,
+          object: '/app/orders',
+          observed_at_ms: Date.now() + 1,
+          facts: { action: 'finish', goal_reached: false, goal_basis: '未看到状态截图' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    const parentExpId = parentSeeded.exploration_id
+    const reason = '请补充订单号与状态截图'
+    const createCalls = []
+    const startCalls = []
+    const onRequest = (req) => {
+      if (req.method() !== 'POST') return
+      const pathname = new URL(req.url()).pathname
+      if (pathname === '/api/v1/exploration-requests') {
+        createCalls.push({ url: req.url(), body: req.postDataJSON() })
+      }
+      if (pathname.endsWith('/start')) startCalls.push(pathname)
+    }
+    page.on('request', onRequest)
+    try {
+      await page.goto(root + 'explorations/' + parentExpId)
+      await page.locator('#review-reason').fill(reason)
+      await page.getByRole('button', { name: '要求补证', exact: true }).click()
+      await page.getByRole('listitem').filter({ hasText: reason }).waitFor()
+      await page.locator('dd[data-review-status="NEEDS_EVIDENCE"]').waitFor()
+      assert.equal(createCalls.length, 0)
+      assert.equal(startCalls.length, 0)
+      const redoLink = page.getByRole('link', { name: '查看理由并重做', exact: true })
+      assert.equal(await redoLink.getAttribute('href'), `/explorations/new?retry=${parent.id}`)
+      await redoLink.click()
+      await page.waitForURL(
+        (u) => u.pathname === '/explorations/new' && u.searchParams.get('retry') === parent.id,
+      )
+      assert.deepEqual([...new URL(page.url()).searchParams.keys()], ['retry'])
+      assert.equal(new URL(page.url()).search.includes(encodeURIComponent(reason)), false)
+      await page.waitForFunction(() => {
+        const input = document.getElementById('exploration-goal')
+        return input && input.value === '核对订单详情并截图'
+      })
+      assert.equal(await page.getByLabel('网址').inputValue(), url)
+      assert.equal(await page.getByLabel('授权站点').inputValue(), 'site')
+      assert.equal(await page.getByLabel('目标').inputValue(), goal)
+      const sourceBlock = page.locator(`[data-retry-source="${parent.id}"]`)
+      await sourceBlock.waitFor()
+      const sourceText = await sourceBlock.innerText()
+      assert.match(sourceText, /本轮来源/)
+      assert.match(sourceText, /原站点/)
+      assert.match(sourceText, /测试站点/)
+      assert.match(sourceText, /网址/)
+      assert.ok(sourceText.includes(url))
+      const sourceLink = sourceBlock.getByRole('link', {
+        name: new RegExp(parent.id.slice(0, 12)),
+      })
+      assert.equal(
+        await sourceLink.getAttribute('href'),
+        `/explorations/tasks/${parent.id}`,
+      )
+      const reasonBlock = page.locator('[data-supplement-reason]')
+      await reasonBlock.waitFor()
+      assert.ok((await reasonBlock.innerText()).includes(reason))
+      const stored = await page.evaluate(() =>
+        JSON.stringify({
+          session: Object.entries(window.sessionStorage),
+          local: Object.entries(window.localStorage),
+        }),
+      )
+      assert.equal(stored.includes(reason), false)
+      assert.equal(createCalls.length, 0)
+      assert.equal(startCalls.length, 0)
+
+      await page.goto(root + 'explorations/new?retry=' + decoy.id)
+      await page.waitForFunction(() => {
+        const input = document.getElementById('exploration-goal')
+        return input && input.value === '核对订单详情并截图'
+      })
+      await page.locator(`[data-retry-source="${decoy.id}"]`).waitFor()
+      assert.equal(await page.locator('[data-supplement-reason]').count(), 0)
+      assert.equal(createCalls.length, 0)
+
+      await page.goto(root + 'explorations/new?retry=' + parent.id)
+      await page.locator('[data-supplement-reason]').waitFor()
+      await page.getByRole('link', { name: '取消重做', exact: true }).click()
+      await page.waitForURL((u) => u.pathname === `/explorations/tasks/${parent.id}`)
+      await workbenchGoal().waitFor()
+      assert.equal(createCalls.length, 0)
+      assert.equal(startCalls.length, 0)
+
+      await page.goto(root + 'explorations/new?retry=' + parent.id)
+      await page.waitForFunction(() => {
+        const input = document.getElementById('exploration-goal')
+        return input && input.value === '核对订单详情并截图'
+      })
+      await page.locator('[data-supplement-reason]').waitFor()
+      const editedGoal = '核对订单详情并补充状态截图'
+      await page.getByLabel('目标').fill(editedGoal)
+      assert.equal(await page.getByLabel('目标').inputValue(), editedGoal)
+      const createdResponse = page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === '/api/v1/exploration-requests' &&
+          res.status() === 201,
+      )
+      await page.getByRole('button', { name: '开始探索', exact: true }).click()
+      const child = await (await createdResponse).json()
+      await page.waitForURL((u) => u.pathname === `/explorations/tasks/${child.id}`)
+      await workbenchGoal().waitFor()
+      await page.getByText(editedGoal, { exact: false }).first().waitFor()
+      assert.equal(child.id === decoy.id, false)
+      assert.equal(child.retry_of_request_id, parent.id)
+      assert.equal(child.goal, editedGoal)
+      assert.equal(child.url, url)
+      assert.equal(child.target_id, 'site')
+      assert.equal(createCalls.length, 1)
+      assert.equal(startCalls.length, 1)
+      assert.equal(startCalls[0], `/api/v1/exploration-requests/${child.id}/start`)
+      const payload = createCalls[0].body
+      assert.equal(payload.goal, editedGoal)
+      assert.equal(payload.url, url)
+      assert.equal(payload.retry_of_request_id, parent.id)
+      assert.equal(JSON.stringify(payload).includes(reason), false)
+
+      const list = await api
+        .request('GET', '/api/v1/exploration-requests?limit=100')
+        .then((res) => res.data)
+      const children = list.items.filter((item) => item.retry_of_request_id === parent.id)
+      assert.equal(children.length, 1)
+      assert.equal(children[0].id, child.id)
+      assert.equal(children[0].goal, editedGoal)
+      const parentDetail = await getRequest(parent.id)
+      assert.equal(parentDetail.result.latest_review.decision, 'NEEDS_EVIDENCE')
+      assert.equal(parentDetail.result.latest_review.reason, reason)
+      const parentRecord = await api.getExploration(parentExpId)
+      assert.deepEqual(
+        parentRecord.reviews.map((item) => item.decision),
+        ['NEEDS_EVIDENCE'],
+      )
+      assert.equal(parentRecord.reviews[0].reason, reason)
+
+      await page.goto(root + 'explorations/' + parentExpId)
+      await page.locator('#review-reason').fill('已补充截图核对')
+      await page
+        .getByRole('button', { name: '确认并生成草稿', exact: true })
+        .click()
+      await page.locator('dd[data-review-status="CONFIRMED"]').waitFor()
+      assert.equal(
+        await page.getByRole('link', { name: '查看理由并重做', exact: true }).count(),
+        0,
+      )
+      await page.goto(root + 'explorations/new?retry=' + parent.id)
+      await page.waitForFunction(() => {
+        const input = document.getElementById('exploration-goal')
+        return input && input.value === '核对订单详情并截图'
+      })
+      await page.locator(`[data-retry-source="${parent.id}"]`).waitFor()
+      assert.equal(await page.locator('[data-supplement-reason]').count(), 0)
+      assert.equal((await page.locator('body').innerText()).includes(reason), false)
+      assert.equal(createCalls.length, 1)
+      assert.equal(startCalls.length, 1)
+    } finally {
+      page.off('request', onRequest)
+    }
   })
 })

@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { launchChromium } from '../../runner/lib/browser.js'
+import { loadHistorySamples } from '../../runner/lib/history-samples.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { serveFrontend } from './serve.mjs'
 
@@ -177,6 +178,67 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   assert.equal(createCalls, 1)
   assert.equal(startCalls.length, 2)
 
+  const reason = '仅授权用户可见的补证说明'
+  const reviewRequestId = 'req_access_review_1'
+  const seeded = await loadHistorySamples({
+    databaseUrl: platform.databaseUrl,
+    request_id: reviewRequestId,
+    create_request: true,
+    url: 'https://site-a.example/app/review',
+    goal: '复核补证权限',
+    target_id: 'site-a',
+    stop_reason: 'GOAL_REACHED',
+    missing_evidence: [],
+    steps: [
+      {
+        source: 'ui',
+        step: 1,
+        object: '/app/review',
+        observed_at_ms: Date.now(),
+        facts: { action: 'read', target: '标题', text: '可见' },
+        attachment_ref: null,
+        missing_reason: null,
+      },
+    ],
+  })
+  await page.goto(`${root}explorations/${seeded.exploration_id}`)
+  await page.locator('#review-reason').fill(reason)
+  await page.getByRole('button', { name: '要求补证', exact: true }).click()
+  await page.getByRole('listitem').filter({ hasText: reason }).waitFor()
+  const redoLink = page.getByRole('link', { name: '查看理由并重做', exact: true })
+  assert.equal(await redoLink.getAttribute('href'), `/explorations/new?retry=${reviewRequestId}`)
+  assert.equal(new URL(page.url()).search.includes(encodeURIComponent(reason)), false)
+  const reviewStored = await page.evaluate(() =>
+    JSON.stringify({
+      session: Object.entries(window.sessionStorage),
+      local: Object.entries(window.localStorage),
+    }),
+  )
+  assert.equal(reviewStored.includes(reason), false)
+  await redoLink.click()
+  await page.waitForURL(
+    (url) =>
+      url.pathname === '/explorations/new' &&
+      url.searchParams.get('retry') === reviewRequestId,
+  )
+  assert.deepEqual([...new URL(page.url()).searchParams.keys()], ['retry'])
+  assert.equal(new URL(page.url()).search.includes(encodeURIComponent(reason)), false)
+  await page.locator('[data-supplement-reason]').waitFor()
+  assert.ok((await page.locator('[data-supplement-reason]').innerText()).includes(reason))
+  const retryStored = await page.evaluate(() =>
+    JSON.stringify({
+      session: Object.entries(window.sessionStorage),
+      local: Object.entries(window.localStorage),
+    }),
+  )
+  assert.equal(retryStored.includes(reason), false)
+  assert.equal(createCalls, 1)
+  assert.equal(startCalls.length, 2)
+  await page.getByRole('link', { name: '取消重做', exact: true }).click()
+  await page.waitForURL((url) => url.pathname === `/explorations/tasks/${reviewRequestId}`)
+  assert.equal(createCalls, 1)
+  assert.equal(startCalls.length, 2)
+
   const sessionCookie = (await page.context().cookies(root)).find(
     (cookie) => cookie.name === 'test_lens_session',
   )
@@ -193,6 +255,14 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
     headers: { Cookie: `${sessionCookie.name}=${sessionCookie.value}` },
   })
   assert.equal(revoked.status, 401, '退出登录后旧会话应失效')
+  const anonymousExploration = await fetch(
+    `${platform.baseUrl}/api/v1/explorations/${seeded.exploration_id}`,
+  )
+  assert.equal(anonymousExploration.status, 401)
+  assert.equal((await anonymousExploration.text()).includes(reason), false)
+  await page.goto(`${root}explorations/new?retry=${reviewRequestId}`)
+  await page.waitForURL((url) => url.pathname === '/login')
+  assert.equal((await page.locator('body').innerText()).includes(reason), false)
 
   // 重新打开旧链接时需要重新登录；共享站点和请求对另一账号仍可读。
   await page.goto(`${root}explorations/new?request=${saved.id}`)

@@ -43,7 +43,10 @@ export function ExplorationTaskStatus({ request }: { request: ExplorationRequest
           </Badge>
         )}
         {request.result && (
-          <Badge variant={reviewStatusMeta(review).variant}>
+          <Badge
+            variant={reviewStatusMeta(review).variant}
+            data-review-status={review?.decision ?? 'PENDING'}
+          >
             {reviewStatusMeta(review).label}
           </Badge>
         )}
