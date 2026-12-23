@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
+import type { components } from '@/api/schema'
 import { AttentionCountdown } from '@/components/exploration-task-summary'
 import { ErrorAlert } from '@/components/feedback'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -11,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import type { ExplorationAttention, ExplorationRequest } from '@/lib/exploration'
 
 type ReplyIntent = 'answer' | 'end'
+type BrowserSessionRef = components['schemas']['BrowserSessionRef']
 
 export function ExplorationQuestionPanel({
   requestId,
@@ -40,6 +42,13 @@ export function ExplorationQuestionPanel({
     },
     onSuccess: async (request: ExplorationRequest) => {
       queryClient.setQueryData(['exploration-request', request.id], request)
+      if (manual) {
+        // 人力交互一答复即结束，不等浏览器会话轮询撤销，避免残留页面控制。
+        queryClient.setQueryData<BrowserSessionRef | undefined>(
+          ['browser-session', 'explorationRequest', requestId],
+          (current) => (current ? { ...current, manual: null } : current),
+        )
+      }
       await queryClient.invalidateQueries({ queryKey: ['exploration-requests'] })
     },
   })
