@@ -69,12 +69,19 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
   await page.goto(url)
   const name = await page.getByRole('heading', { name: 'Test Lens', exact: true }).innerText()
   const step = { source: 'system', step: 1, object: 'test-lens', observed_at_ms: Date.now() }
+  const observation = {
+    source: 'ui',
+    step: 2,
+    object: '/systems/test-lens',
+    observed_at_ms: Date.now(),
+    facts: { ok: true, action: 'read', text: 'Test Lens' },
+  }
   const exploration = await loadHistorySamples({
     databaseUrl: platform.databaseUrl,
     url,
     goal: '确认被测系统名称为 Test Lens',
     stop_reason: 'GOAL_REACHED',
-    steps: [{ ...step, facts: { name } }],
+    steps: [{ ...step, facts: { name } }, observation],
     missing_evidence: [],
   })
 
