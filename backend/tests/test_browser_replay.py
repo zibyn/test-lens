@@ -2581,11 +2581,16 @@ async def test_replay_rejects_unexecutable_steps(client: AsyncClient) -> None:
             }
         ],
         missing_evidence=[],
+        reviews=[
+            {
+                "id": "rev_replay_empty_history",
+                "decision": "CONFIRMED",
+                "reason": "历史确认样本",
+            }
+        ],
     )
     empty_exploration = {"id": empty_seeded["exploration_id"]}
-    empty_review = await _review(
-        client, empty_exploration["id"], "CONFIRMED", "replay-empty-confirm-01"
-    )
+    empty_review = {"id": empty_seeded["review_ids"][0]}
     unverifiable = await client.post(
         "/api/v1/suite-drafts",
         json={
@@ -2601,3 +2606,35 @@ async def test_replay_rejects_unexecutable_steps(client: AsyncClient) -> None:
     )
     assert unverifiable.status_code == 409, unverifiable.text
     assert unverifiable.json()["code"] == "REPLAY_SOURCE_UNVERIFIABLE"
+
+    # 纯模型说明的新确认被拒绝；历史确认仍可读取原决定。
+    model_only = await seed_history_sample(
+        url="http://127.0.0.1:9/selftest",
+        goal="只有模型说明",
+        stop_reason="GOAL_NOT_REACHED",
+        steps=[
+            {
+                "source": "agent",
+                "step": 1,
+                "object": "/selftest",
+                "observed_at_ms": 1760000000000,
+                "facts": {
+                    "action": "finish",
+                    "goal_reached": False,
+                    "goal_basis": "模型自述",
+                },
+            }
+        ],
+        missing_evidence=[],
+    )
+    rejected = await client.post(
+        f"/api/v1/explorations/{model_only['exploration_id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "纯模型确认"},
+        headers={"Idempotency-Key": "replay-model-only-confirm-01"},
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["code"] == "REVIEW_EVIDENCE_REQUIRED"
+    model_detail = (await client.get(f"/api/v1/explorations/{model_only['exploration_id']}")).json()
+    assert model_detail["reviews"] == []
+    historical = (await client.get(f"/api/v1/explorations/{empty_exploration['id']}")).json()
+    assert [item["decision"] for item in historical["reviews"]] == ["CONFIRMED"]

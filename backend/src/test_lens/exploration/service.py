@@ -211,6 +211,7 @@ def _safe_actions(
 _REPORT_TEXT_LIMIT = 500
 _MAX_REPORT_FINDINGS = 20
 _REPORT_PAGE_SOURCES = frozenset({"ui", "browser"})
+_CONFIRMATION_BLOCK_REASON = "本次记录没有可核对的页面观测，不能确认为发现；仍可驳回或要求补证。"
 
 
 def _report_attachment_status(
@@ -230,6 +231,39 @@ def _report_attachment_status(
     if retention_ms and now - artifact.created_ms > retention_ms:
         return "EXPIRED"
     return "AVAILABLE"
+
+
+_SHELL_FACT_KEYS = frozenset(
+    {"uses", "status", "media_note", "redacted", "capture_code", "ok", "code", "failure"}
+)
+
+
+def _step_has_page_observation(
+    step: dict[str, Any],
+    artifact_by_id: dict[str, ExplorationArtifactModel],
+    now: int,
+) -> bool:
+    if step.get("source") not in _REPORT_PAGE_SOURCES:
+        return False
+    raw_facts = step.get("facts")
+    facts: dict[str, Any] = raw_facts if isinstance(raw_facts, dict) else {}
+    if facts.get("ok") is False or facts.get("status") == "MISSING":
+        return False
+    if _report_attachment_status(step, artifact_by_id, now) == "AVAILABLE":
+        return True
+    return any(key not in _SHELL_FACT_KEYS for key in facts)
+
+
+def _confirmation_block_reason(
+    row: ExplorationModel,
+    artifacts: list[ExplorationArtifactModel] | None,
+    now: int,
+) -> str | None:
+    artifact_by_id = {item.id: item for item in artifacts or []}
+    for step in row.steps:
+        if isinstance(step, dict) and _step_has_page_observation(step, artifact_by_id, now):
+            return None
+    return _CONFIRMATION_BLOCK_REASON
 
 
 def _report_step_ref(
@@ -536,6 +570,7 @@ def _build_report(
         },
         "conclusion": conclusion,
         "review_status": latest_review.decision if latest_review is not None else "PENDING",
+        "confirmation_block_reason": _confirmation_block_reason(row, artifacts, now),
         "latest_review_id": latest_review.id if latest_review is not None else None,
         "findings": findings,
         "unverified": unverified,
@@ -1523,6 +1558,11 @@ async def save_review(
                     text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                     {"key": f"exploration:{exploration_id}"},
                 )
+                artifacts = await _artifacts_for(session, exploration.exploration_request_id)
+                if payload.decision.value == "CONFIRMED":
+                    block_reason = _confirmation_block_reason(exploration, artifacts, now_ms())
+                    if block_reason is not None:
+                        raise ApiError(409, "REVIEW_EVIDENCE_REQUIRED", block_reason)
                 latest_ms = await session.scalar(
                     select(func.max(ExplorationReviewModel.created_ms)).where(
                         ExplorationReviewModel.exploration_id == exploration_id

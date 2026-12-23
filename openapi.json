@@ -5506,6 +5506,17 @@
             "$ref": "#/components/schemas/ExplorationReviewStatus",
             "default": "PENDING"
           },
+          "confirmation_block_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmation Block Reason"
+          },
           "latest_review_id": {
             "anyOf": [
               {

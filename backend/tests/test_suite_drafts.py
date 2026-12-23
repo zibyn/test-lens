@@ -452,7 +452,17 @@ def _discovery_spec() -> dict[str, Any]:
 
 async def test_stale_source_rejected(client: AsyncClient) -> None:
     exploration_goal = "核对测试集版本历史"
-    exploration_steps: list[dict[str, Any]] = []
+    exploration_steps: list[dict[str, Any]] = [
+        {
+            "source": "ui",
+            "step": 1,
+            "object": "/suites",
+            "observed_at_ms": 1760000001000,
+            "facts": {"action": "open", "path": "/suites"},
+            "attachment_ref": None,
+            "missing_reason": None,
+        }
+    ]
     seeded = await seed_history_sample(
         url="http://127.0.0.1:9/suites",
         goal=exploration_goal,
