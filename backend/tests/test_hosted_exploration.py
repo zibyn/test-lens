@@ -3241,6 +3241,117 @@ async def test_login_page_stops_hosted_capture(
     assert any(step["source"] == "policy" for step in exploration["steps"])
 
 
+async def test_hosted_exploration_auto_login(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(
+        settings,
+        "browser_login_credentials",
+        json.dumps(
+            {"alice": {"username": "alice", "password": "alice-password-1"}},
+            ensure_ascii=False,
+        ),
+    )
+    origin = health_site.origin
+    target = {
+        "id": "auto-login-site",
+        "name": "自动登录测试站",
+        "entry_url": f"{origin}/",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "auto",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+            "auto": {
+                "credential_ref": "alice",
+                "username_selector": "#username",
+                "password_selector": "#password",
+                "submit_selector": "#submit",
+                "success_path": "/app",
+                "timeout_ms": 5000,
+            },
+        },
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    def responder(body: dict[str, Any]) -> str:
+        prompt = body["messages"][-1]["content"]
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        text = state.get("page", {}).get("text", "")
+        if "应用标记" in text:
+            return json.dumps(
+                {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "basis": "自动登录后看到应用标记",
+                },
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"action": "finish", "goal_reached": False, "basis": "未看到应用标记"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "auto-login-exploration-001",
+        {
+            "url": f"{origin}/login",
+            "goal": "登录后查看应用首页",
+            "authorized_origins": [origin],
+            "target_id": "auto-login-site",
+            "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+    assert detail["execution"]["progress"]["model_calls"] == 1
+    timeline = detail["execution"]["progress"]["timeline"]
+    assert any(
+        item.get("kind") == "notice" and item.get("action") == "auto_login" for item in timeline
+    ), timeline
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    notes = " ".join(exploration["missing_evidence"])
+    assert "自动登录" in notes
+    serialized = json.dumps({"detail": detail, "exploration": exploration}, ensure_ascii=False)
+    assert "alice-password-1" not in serialized
+    assert "alice-password-1" not in json.dumps(model_server.requests, ensure_ascii=False)
+    assert health_site.stats()["writes"].count("POST /login") == 1
+    assert len(model_server.requests) == 1
+
+
 async def test_sensitive_page_stop_copy_with_login_policy(
     client: AsyncClient,
     browser_executor: dict[str, Any],

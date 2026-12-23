@@ -56,7 +56,11 @@ function TargetsPage() {
                 <CardTitle className="flex flex-wrap items-center gap-2">
                   {target.name}
                   <Badge variant={target.login_mode === 'none' ? 'success' : 'warning'}>
-                    {target.login_mode === 'none' ? '免登录' : '手动登录'}
+                    {target.login_mode === 'none'
+                      ? '免登录'
+                      : target.login_mode === 'auto'
+                        ? '自动登录'
+                        : '手动登录'}
                   </Badge>
                 </CardTitle>
                 <CardDescription className="break-all font-mono text-xs">

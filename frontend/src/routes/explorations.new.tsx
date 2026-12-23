@@ -387,7 +387,13 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                     <NativeSelectOption value="">请选择授权站点</NativeSelectOption>
                     {targets.map((target) => (
                       <NativeSelectOption key={target.id} value={target.id}>
-                        {target.name}（{target.login_mode === 'none' ? '免登录' : '手动登录'}）
+                        {target.name}（
+                        {target.login_mode === 'none'
+                          ? '免登录'
+                          : target.login_mode === 'auto'
+                            ? '自动登录'
+                            : '手动登录'}
+                        ）
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>

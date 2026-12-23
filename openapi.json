@@ -3153,7 +3153,8 @@
             "type": "string",
             "enum": [
               "none",
-              "manual"
+              "manual",
+              "auto"
             ],
             "title": "Login Mode"
           }

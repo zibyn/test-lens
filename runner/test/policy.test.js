@@ -486,6 +486,51 @@ test("托管登录身份核验接受省略或为空的独立工作空间字段",
   );
 });
 
+test("托管自动登录策略校验凭据引用与表单选择器", () => {
+  const base = {
+    entry_url: `${origin}/`,
+    allowed_origins: [origin],
+    login: {
+      page_paths: ["/login"],
+      allowed_requests: [{ method: "POST", path: "/login" }],
+      identity: { account_selector: "#account", account: "alice" },
+      auto: {
+        credential_ref: "alice",
+        username_selector: "#username",
+        password_selector: "#password",
+        submit_selector: "#submit",
+        success_path: "/app",
+        timeout_ms: 5000,
+      },
+    },
+  };
+  const hosted = normalizeHostedPolicy(base);
+  assert.deepEqual(hosted.login.auto, {
+    credential_ref: "alice",
+    username_selector: "#username",
+    password_selector: "#password",
+    submit_selector: "#submit",
+    success_path: "/app",
+    timeout_ms: 5000,
+  });
+  for (const auto of [
+    { ...base.login.auto, credential_ref: "../bad" },
+    { ...base.login.auto, username_selector: "" },
+    { ...base.login.auto, submit_selector: "   " },
+    { ...base.login.auto, success_path: "//evil.test" },
+    { ...base.login.auto, timeout_ms: 500 },
+    { ...base.login.auto, unknown: true },
+  ]) {
+    assert.throws(
+      () =>
+        normalizeHostedPolicy({
+          ...base,
+          login: { ...base.login, auto },
+        }),
+    );
+  }
+});
+
 test("托管动作接受选择、勾选、悬停与等待，并拒绝不合规参数", () => {
   assert.deepEqual(
     validateHostedAction({ type: "select", target: { testid: "city" }, value: "sh" }),

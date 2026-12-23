@@ -18,6 +18,7 @@
 | `CORS_ORIGINS` | 列出工作台对浏览器公开的来源，例如 `https://testlens.example.com`。 |
 | `BROWSER_EXECUTOR_TOKEN` | 设置为非空随机密钥；为空时执行器拒绝启动。该密钥只给后端、Worker 与执行器，不写入页面或执行器日志。 |
 | `BROWSER_TARGETS` | 授权站点 JSON 数组；启用服务端浏览器时不能为空，否则后端拒绝启动。 |
+| `BROWSER_LOGIN_CREDENTIALS` | 自动登录凭据映射（仅 backend/worker 读取）；键为站点 `login.auto.credential_ref`，值为 `{username, password}`。不写入目标策略、探索证据、日志或模型输入。 |
 | `BROWSER_EXECUTOR_URL` | Compose 内由编排注入为私有控制网络地址 `http://browser-executor:8090`，不要向宿主机映射控制端口或调试端口。 |
 | `BROWSER_MAX_SESSIONS` | 单个 `browser-executor` 容器可同时维持的浏览器会话上限，正整数，默认 `1`；Worker/后端与执行器共用同一值。需要同时操作 N 个授权站点时设为 N，并同步配置 `WORKER_SLOTS` 与执行器资源。 |
 | `WORKER_SLOTS` | Worker 总领取槽位上限，默认 `4`；浏览器并发同时受 `BROWSER_MAX_SESSIONS` 与 `WORKER_SLOTS` 限制，请设为不小于 `BROWSER_MAX_SESSIONS`，小于时启动日志会告警且实际并发受 `WORKER_SLOTS` 限制。 |
@@ -109,7 +110,7 @@ uv run python -m test_lens.identity.cli reset-password --username alice --passwo
 
 ### 站点登录探针与登录策略
 
-`login_mode: "manual"` 的站点必须配置 `login`：
+`login_mode: "manual"` 或 `"auto"` 的站点必须配置 `login`。`"manual"` 进入登录页时等待本人在工作台接管；`"auto"` 由执行器按配置的表单选择器自动填写账号密码并提交，不调用模型：
 
 ```json
 {
@@ -122,12 +123,22 @@ uv run python -m test_lens.identity.cli reset-password --username alice --passwo
     "account": "alice",
     "workspace_selector": "[data-testid=identity-workspace]",
     "workspace": "测试空间"
+  },
+  "auto": {
+    "credential_ref": "alice",
+    "username_selector": "input[type=\"email\"]",
+    "password_selector": "input[type=\"password\"]",
+    "submit_selector": "button[type=\"submit\"]",
+    "success_path": "/app",
+    "timeout_ms": 15000
   }
 }
 ```
 
-- 登录页由 `page_paths` 或 `page_selectors` 识别；配置了登录策略的站点进入登录页时暂停自动化、模型调用、取证与普通直播，等待本人接管。
-- 登录期间只允许 `allowed_requests` 声明的请求（例如 `POST /login`），其余写入、外部来源与越界导航被拒绝。首版不保存被测站点密码，也不保存跨任务的登录态。
+- `login_mode: "auto"` 必须配置 `login.auto`，并在 `login.allowed_requests` 中声明登录请求。凭据从 `BROWSER_LOGIN_CREDENTIALS` 按 `credential_ref` 读取，只由 backend/worker 通过私有控制协议按次传给执行器，不进入 `BROWSER_TARGETS`、目标策略快照、模型输入、证据、日志或截图。
+- 自动登录成功后仍必须通过 `identity` 核验账号（及可选项目空间）；页面需到达 `success_path`（配置时）且身份一致才继续。失败返回 `LOGIN_REQUIRED`，并附带 `LOGIN_CREDENTIALS_MISSING`、`LOGIN_FORM_FAILED`、`LOGIN_TIMEOUT`、`IDENTITY_MISMATCH` 或 `WORKSPACE_MISMATCH` 等具体原因，不自动回退人工等待。
+- 登录页由 `page_paths` 或 `page_selectors` 识别；进入登录页时暂停自动化、模型调用、取证与普通直播，登录页不保存截图或页面快照。
+- 登录期间只允许 `allowed_requests` 声明的请求（例如 `POST /login`），其余写入、外部来源与越界导航被拒绝。不保存跨任务的登录态。
 - **登录探针**即 `identity`：交还控制前必须在页面上读取 `account_selector` 的账号文字与预期 `account` 一致，配置了 `workspace_selector` 时还要与预期 `workspace` 一致。无法读取、不匹配或仍停留在登录页时保持暂停或停止，并显示对应原因（`IDENTITY_MISMATCH`、`WORKSPACE_MISMATCH`、`IDENTITY_UNVERIFIABLE`、`LOGIN_INCOMPLETE`）。
 - 首次配置前请用获授权测试账号人工确认上述选择器与账号、项目空间文本在登录后页面稳定可见；选择器应指向不含密码、验证码或令牌的只读身份标识。不要在登录页或敏感区域配置截图采集。
 
@@ -175,6 +186,7 @@ make verify-online-browser
 ## 7. 敏感信息处理与保留期限
 
 - 账号密码只从交互式输入或 `600` 权限文件读取；CLI 令牌写入 `600` 权限文件，不进入命令行、URL、日志或导出文件。
+- 自动登录凭据仅在部署配置 `BROWSER_LOGIN_CREDENTIALS` 中维护，由 backend/worker 按次经私有控制协议传给执行器；不进入站点 JSON、探索目标、模型提示词、证据、操作记录或日志。不要把登录密码写进探索目标描述。
 - `BROWSER_EXECUTOR_TOKEN`、模型密钥与对象存储密钥只在部署配置中维护；执行器没有数据库、Redis、对象存储或模型凭据。
 - 托管浏览器只采集 `capture` 配置允许的非登录区域，并按 `mask_selectors` 遮挡；敏感页或登录页不生成持久截图，缺证时只记录原因。截图经同源受控 API 按发起人鉴权读取。
 - 脱敏截图对象按 `EVIDENCE_RETENTION_DAYS` 在部署侧清理；过期后页面与 API 明确提示截图已过期无法回读，事实与记录仍保留。
@@ -190,6 +202,7 @@ make verify-online-browser
 | 模型相关提示 | `MODEL_NOT_CONFIGURED`：配置 `EXPLORATION_MODEL_*`；`MODEL_AUTH_FAILED`：检查密钥；`MODEL_UNREACHABLE` / `MODEL_TIMEOUT`：检查服务器到端点的网络与超时；`MODEL_HTTP_ERROR`：核对端点兼容 Chat Completions。模型不可用仍可运行已发布的无模型回归。 |
 | `TARGET_NOT_CONFIGURED` / 站点列表为空 | 检查 `BROWSER_TARGETS` 配置后重建 backend/worker；禁用账号后旧会话会失效。 |
 | 登录接管保持暂停 | 核对 `login.page_paths` / `page_selectors`、`allowed_requests` 与 `identity` 选择器和预期账号/空间文本；错误身份或无法核验时不会恢复自动化。登录等待超时后会话与名额回收，业务记为未知。 |
+| 自动登录失败 | 检查目标是否 `login_mode: "auto"` 且配置 `login.auto` 与 `login.allowed_requests`；核对 `BROWSER_LOGIN_CREDENTIALS` 中是否存在对应 `credential_ref`，以及 `username_selector`、`password_selector`、`submit_selector`、`success_path` 和 `identity` 是否匹配当前页面；失败原因会记录在探索停止详情或回归步骤错误码中。 |
 | `LOGIN_TIMEOUT` / 取消 / 执行器中断 | 登录等待过期后名额自动释放；从运行列表取消只中止当前会话并保留已观察事实；执行器失联时已派发任务记未知且不自动重放，下一任务应恢复可用。 |
 | `SLOT_BUSY` / 浏览器任务持续排队 | 核对 `BROWSER_MAX_SESSIONS`、`WORKER_SLOTS` 与 `BROWSER_EXECUTOR_*` 资源是否匹配；容量已满时新任务保持在 `READY`/`QUEUED`，完成、取消、到期或停止一个会话释放名额后自动继续。正常排队不应出现 `SLOT_BUSY` 失败；若出现，确认 Worker 与执行器的 `BROWSER_MAX_SESSIONS` 一致且只有一个 Worker 进程。 |
 | 存储缺失 / `EXECUTOR_LOST` | `/api/health` 检查 RustFS 与桶；缺证页面会显示原因；截图过期后只保留记录。确认没有把 `SESSION_COOKIE_SECURE=true` 用于本机明文 HTTP，或反之在 HTTPS 下关闭安全 Cookie。 |

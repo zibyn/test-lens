@@ -821,7 +821,7 @@ export interface components {
              * Login Mode
              * @enum {string}
              */
-            login_mode: "none" | "manual";
+            login_mode: "none" | "manual" | "auto";
         };
         /** BrowserTargetList */
         BrowserTargetList: {

@@ -1065,19 +1065,6 @@ async function describeHostedElement(locator) {
 
 // Executes structured hosted actions. The server resolves the target control,
 // reclassifies it from the live DOM and enforces policy.
-const HOSTED_MASK_SELECTOR = [
-  '[data-policy="sensitive"]',
-  "[data-sensitive]",
-  'input[type="password"]',
-  'input[type="text"]',
-  'input[type="email"]',
-  'input[type="number"]',
-  'input[type="search"]',
-  'input[type="tel"]',
-  'input[type="url"]',
-  "textarea",
-  '[contenteditable="true"]',
-].join(", ");
 const LOGIN_PATH_PATTERN = /(^|\/)(login|signin|sign-in|auth)(\/|$)/i;
 
 export async function hostedPageSensitivity(page, policy) {
@@ -1189,16 +1176,38 @@ export async function snapshotHostedPage(page, policy) {
         el.removeAttribute("data-testlens-snap-id");
       });
       const selector =
-        'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="textbox"], [contenteditable]:not([contenteditable="false"]), [data-testid]';
+        'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="textbox"], [role="searchbox"], [role="combobox"], [contenteditable]:not([contenteditable="false"]), [data-testid]';
       const nodes = Array.from(document.querySelectorAll(selector));
-      const elements = [];
-      for (const el of nodes) {
-        if (elements.length >= 80) break;
-        const rect = el.getBoundingClientRect();
-        const style = window.getComputedStyle(el);
+      const positioned = [];
+      for (let index = 0; index < nodes.length && positioned.length < 400; index += 1) {
+        const node = nodes[index];
+        const rect = node.getBoundingClientRect();
+        const style = window.getComputedStyle(node);
         if (rect.width <= 0 || rect.height <= 0) continue;
         if (style.display === "none" || style.visibility === "hidden") continue;
-        if (el.closest("[hidden]")) continue;
+        if (node.closest("[hidden]")) continue;
+        // Radix/ARIA 模态层会把背景内容标记为 aria-hidden；快照不能把这些
+        // 不可交互的控件交给模型，否则定位会 TARGET_NOT_FOUND。
+        if (node.closest('[aria-hidden="true"], [inert]')) continue;
+        positioned.push({
+          el: node,
+          index,
+          inViewport:
+            rect.bottom > 0 &&
+            rect.top < window.innerHeight &&
+            rect.right > 0 &&
+            rect.left < window.innerWidth,
+        });
+      }
+      // 优先保留当前可见视口内的控件，避免长侧栏挤掉主体区域的操作控件。
+      const chosen = [
+        ...positioned.filter((item) => item.inViewport),
+        ...positioned.filter((item) => !item.inViewport),
+      ]
+        .slice(0, 80)
+        .sort((left, right) => left.index - right.index);
+      const elements = [];
+      for (const { el } of chosen) {
         const snapId = `s${elements.length}`;
         el.setAttribute("data-testlens-snap-id", snapId);
         const tag = el.tagName.toLowerCase();
@@ -1304,9 +1313,11 @@ export async function snapshotHostedPage(page, policy) {
       else if (
         element.tag === "textarea" ||
         (element.tag === "input" &&
-          ["text", "email", "search", "tel", "url"].includes(element.input_type))
+          ["text", "email", "tel", "url"].includes(element.input_type))
       ) {
         role = "textbox";
+      } else if (element.tag === "input" && element.input_type === "search") {
+        role = "searchbox";
       }
     }
     let target = null;
@@ -1537,13 +1548,18 @@ async function disposeLiveMaskInPage() {
   return true;
 }
 
+function configuredMaskSelector(policy) {
+  return ((policy?.capture && policy.capture.mask_selectors) || []).join(", ");
+}
+
 // Installs (or refreshes) a fixed, pointer-transparent shadow overlay that
-// draws the same solid mask as the screenshot path over sensitive elements.
+// draws the same solid mask as the screenshot path over configured elements.
 export async function showLiveMask(page, policy) {
-  const selector = [
-    HOSTED_MASK_SELECTOR,
-    ...((policy?.capture && policy.capture.mask_selectors) || []),
-  ].join(", ");
+  const selector = configuredMaskSelector(policy);
+  if (!selector) {
+    await disposeLiveMask(page);
+    return true;
+  }
   try {
     return await page.evaluate(installLiveMaskInPage, {
       selector,
@@ -1704,22 +1720,22 @@ export async function startLiveFrameSource(page) {
 }
 
 async function captureScreenshotViewFrame(page, policy) {
-  const maskSelectors = [
-    HOSTED_MASK_SELECTOR,
-    ...((policy?.capture && policy.capture.mask_selectors) || []),
-  ].join(", ");
+  const maskSelectors = configuredMaskSelector(policy);
+  const options = {
+    type: "jpeg",
+    quality: VIEW_JPEG_QUALITY,
+    fullPage: false,
+    animations: "disabled",
+    caret: "hide",
+    timeout: 1500,
+  };
+  if (maskSelectors) {
+    options.mask = [page.locator(maskSelectors)];
+    options.maskColor = LIVE_MASK_COLOR;
+  }
   let buffer;
   try {
-    buffer = await page.screenshot({
-      type: "jpeg",
-      quality: VIEW_JPEG_QUALITY,
-      fullPage: false,
-      animations: "disabled",
-      caret: "hide",
-      mask: [page.locator(maskSelectors)],
-      maskColor: LIVE_MASK_COLOR,
-      timeout: 1500,
-    });
+    buffer = await page.screenshot(options);
   } catch {
     return null;
   }
@@ -1914,21 +1930,24 @@ export async function captureHostedScreenshot(page, policy) {
   if (width < 1 || height < 1) {
     return missingScreenshot("CAPTURE_REGION_UNAVAILABLE", "可采集区域不在可见范围内，未保存截图");
   }
-  const maskSelector = [HOSTED_MASK_SELECTOR, ...(capture.mask_selectors || [])].join(", ");
+  const maskSelector = configuredMaskSelector(policy);
+  const options = {
+    type: "png",
+    fullPage: false,
+    animations: "disabled",
+    caret: "hide",
+    timeout: 8000,
+    clip: { x, y, width, height },
+  };
+  if (maskSelector) {
+    options.mask = [page.locator(maskSelector)];
+    options.maskColor = "#9ca3af";
+  }
   let buffer;
   try {
-    buffer = await page.screenshot({
-      type: "png",
-      fullPage: false,
-      animations: "disabled",
-      caret: "hide",
-      mask: [page.locator(maskSelector)],
-      maskColor: "#9ca3af",
-      timeout: 8000,
-      clip: { x, y, width, height },
-    });
+    buffer = await page.screenshot(options);
   } catch {
-    return missingScreenshot("CAPTURE_FAILED", "无法完成脱敏截图，未保存截图");
+    return missingScreenshot("CAPTURE_FAILED", "无法完成截图，未保存截图");
   }
   try {
     return packageScreenshot(buffer, { region: { x, y, width, height } });
@@ -2168,15 +2187,144 @@ export async function verifyLoginIdentity(session, policy) {
     return { ok: false, code: "LOGIN_INCOMPLETE" };
   }
   if (identity.account !== login.identity.account) {
-    return { ok: false, code: "IDENTITY_MISMATCH" };
+    return {
+      ok: false,
+      code: "IDENTITY_MISMATCH",
+      missing: !identity.account,
+    };
   }
   if (
     login.identity.workspace_selector &&
     identity.workspace !== login.identity.workspace
   ) {
-    return { ok: false, code: "WORKSPACE_MISMATCH" };
+    return {
+      ok: false,
+      code: "WORKSPACE_MISMATCH",
+      missing: !identity.workspace,
+    };
   }
   return { ok: true, verified: true };
+}
+
+function loginSuccessPathMatches(successPath, pathname) {
+  if (!successPath) return true;
+  if (successPath.endsWith("/")) return pathname.startsWith(successPath);
+  return pathname === successPath || pathname.startsWith(`${successPath}/`);
+}
+
+export async function autoLogin(session, policy, credentials) {
+  const started = performance.now();
+  const login = policy?.login;
+  const auto = login?.auto;
+  if (!login || !auto) {
+    return { ok: false, code: "LOGIN_POLICY_MISSING", detail: "站点未配置自动登录策略" };
+  }
+  const page = session.page;
+  const current = page.url();
+  if (!current || current === "about:blank") {
+    return { ok: false, code: "SITE_NOT_ALLOWED", detail: "页面尚未打开" };
+  }
+  if (!pageAllowed(policy, current)) {
+    return {
+      ok: false,
+      code: pageOriginAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      detail: "当前页面不在授权范围",
+    };
+  }
+  const existingViolation = takeSessionViolation(session);
+  if (existingViolation) {
+    return { ok: false, code: existingViolation.code, detail: existingViolation.detail };
+  }
+  const before = await hostedPageSensitivity(page, policy).catch(() => null);
+  if (!before || !before.allowed || before.uncertain) {
+    return { ok: false, code: "PAGE_NOT_ALLOWED", detail: "当前页面不在授权采集范围" };
+  }
+  if (before.login !== true) {
+    const verified = await verifyLoginIdentity(session, policy);
+    if (verified.ok) return { ok: true, verified: true, durationMs: performance.now() - started };
+    return {
+      ok: false,
+      code: verified.code || "LOGIN_NOT_REQUIRED",
+      detail: "当前页面不在登录页",
+    };
+  }
+  const username = typeof credentials?.username === "string" ? credentials.username : "";
+  const password = typeof credentials?.password === "string" ? credentials.password : "";
+  if (!username || !password) {
+    return {
+      ok: false,
+      code: "LOGIN_CREDENTIALS_MISSING",
+      detail: "缺少自动登录凭据",
+    };
+  }
+  if (session.networkState) session.networkState.loginActive = true;
+  const timeoutMs = Number.isSafeInteger(auto.timeout_ms) ? auto.timeout_ms : 15_000;
+  const formTimeout = Math.min(timeoutMs, 8_000);
+  try {
+    const usernameLocator = page.locator(auto.username_selector).first();
+    const passwordLocator = page.locator(auto.password_selector).first();
+    const submitLocator = page.locator(auto.submit_selector).first();
+    await usernameLocator.waitFor({ state: "visible", timeout: formTimeout });
+    await passwordLocator.waitFor({ state: "visible", timeout: formTimeout });
+    await usernameLocator.fill(username, { timeout: formTimeout });
+    await passwordLocator.fill(password, { timeout: formTimeout });
+    await submitLocator.click({ timeout: formTimeout });
+  } catch {
+    return { ok: false, code: "LOGIN_FORM_FAILED", detail: "自动登录表单操作失败" };
+  }
+  await page.waitForLoadState("domcontentloaded", { timeout: timeoutMs }).catch(() => {});
+  const deadline = Date.now() + timeoutMs;
+  let lastCode = "LOGIN_INCOMPLETE";
+  while (Date.now() < deadline) {
+    const violation = takeSessionViolation(session);
+    if (violation) {
+      return { ok: false, code: violation.code, detail: violation.detail };
+    }
+    const url = page.url();
+    if (!url || url === "about:blank" || !pageAllowed(policy, url)) {
+      return {
+        ok: false,
+        code: "OUT_OF_SCOPE_ORIGIN",
+        detail: "登录后页面不在授权来源内",
+      };
+    }
+    const sensitivity = await hostedPageSensitivity(page, policy).catch(() => null);
+    if (!sensitivity || !sensitivity.allowed || sensitivity.uncertain) {
+      return { ok: false, code: "PAGE_NOT_ALLOWED", detail: "登录后页面不在授权采集范围" };
+    }
+    if (sensitivity.login === true) {
+      lastCode = "LOGIN_INCOMPLETE";
+      await page.waitForTimeout(120);
+      continue;
+    }
+    if (sensitivity.sensitive === true) {
+      return { ok: false, code: "SENSITIVE_PAGE", detail: "登录后进入敏感页面" };
+    }
+    const pathname = new URL(url).pathname || "/";
+    if (!loginSuccessPathMatches(auto.success_path, pathname)) {
+      lastCode = "LOGIN_INCOMPLETE";
+      await page.waitForTimeout(120);
+      continue;
+    }
+    const verified = await verifyLoginIdentity(session, policy);
+    if (verified.ok) {
+      if (session.networkState) session.networkState.loginActive = false;
+      return { ok: true, verified: true, durationMs: performance.now() - started };
+    }
+    lastCode = verified.code || "IDENTITY_UNVERIFIABLE";
+    if (
+      (lastCode === "IDENTITY_MISMATCH" || lastCode === "WORKSPACE_MISMATCH") &&
+      verified.missing !== true
+    ) {
+      return { ok: false, code: lastCode, detail: "登录后身份与站点配置不匹配" };
+    }
+    await page.waitForTimeout(120);
+  }
+  return {
+    ok: false,
+    code: lastCode === "IDENTITY_UNVERIFIABLE" ? "IDENTITY_UNVERIFIABLE" : "LOGIN_TIMEOUT",
+    detail: "自动登录未在时限内完成身份核验",
+  };
 }
 
 function hostedSensitivityStop(sensitivity, started) {
@@ -2691,16 +2839,11 @@ export async function executeHostedAction(session, policy, usage, action) {
 }
 
 export async function captureScreenshot(page) {
-  const mask = page.locator(
-    '[data-policy="sensitive"], [data-sensitive], input[type="password"], input[type="text"], input[type="email"], input[type="number"], input[type="search"], input[type="tel"], input[type="url"], textarea, [contenteditable="true"]',
-  );
   return page.screenshot({
     type: "png",
     fullPage: false,
     animations: "disabled",
     caret: "hide",
-    mask: [mask],
-    maskColor: "#9ca3af",
     timeout: 8_000,
   });
 }

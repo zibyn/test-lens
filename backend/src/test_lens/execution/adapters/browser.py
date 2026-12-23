@@ -403,6 +403,17 @@ class HostedExecutorClient:
             raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
         return data
 
+    def login_auto(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        _status, data = self.request(
+            "POST",
+            f"/internal/browser/v1/sessions/{session_id}/login/auto",
+            payload,
+            timeout_ms=max(self.timeout_ms, 65_000),
+        )
+        if not isinstance(data, dict):
+            raise ExecutorClientError("EXECUTOR_ERROR", "浏览器执行器响应无效")
+        return data
+
     def manual_grant(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         _status, data = self.request(
             "POST", f"/internal/browser/v1/sessions/{session_id}/manual/grant", payload

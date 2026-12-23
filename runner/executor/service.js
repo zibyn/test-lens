@@ -64,6 +64,7 @@ import path from "node:path";
 import {
   applyLoginInput,
   applyManualInput,
+  autoLogin,
   captureLoginFrame,
   captureViewFrame,
   createIsolatedSession,
@@ -1276,7 +1277,7 @@ export async function startHostedExecutor({
       });
       return;
     }
-    const loginActionMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/login\/(status|grant|freeze|revoke|input|verify)$/);
+    const loginActionMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/login\/(status|grant|freeze|revoke|input|verify|auto)$/);
     if (req.method === "POST" && loginActionMatch) {
       const body = await readJsonBody(req);
       const session = sessions.get(loginActionMatch[1]);
@@ -1312,6 +1313,115 @@ export async function startHostedExecutor({
           seq: session.seq,
           deadline_ms: session.deadlineMs,
           lease_until_ms: session.leaseUntilMs,
+          login: loginPublic(session),
+        });
+        return;
+      }
+      if (loginAction === "auto") {
+        const auto = session.policy?.login?.auto;
+        if (!auto) {
+          sendJson(res, 409, {
+            code: "LOGIN_AUTO_NOT_CONFIGURED",
+            message: "站点未配置自动登录策略",
+          });
+          return;
+        }
+        if (session.manual) {
+          sendJson(res, 409, {
+            code: "MANUAL_CONTROL_ACTIVE",
+            message: "页面由人工控制，自动操作已暂停",
+          });
+          return;
+        }
+        const credentials =
+          body.credentials && typeof body.credentials === "object" && !Array.isArray(body.credentials)
+            ? body.credentials
+            : null;
+        const username = credentials?.username;
+        const password = credentials?.password;
+        if (
+          typeof username !== "string" ||
+          username.trim().length === 0 ||
+          username.length > 200 ||
+          typeof password !== "string" ||
+          password.length === 0 ||
+          password.length > 1024
+        ) {
+          sendJson(res, 400, {
+            code: "INVALID_CREDENTIALS",
+            message: "自动登录凭据无效",
+          });
+          return;
+        }
+        if (!session.login) enterLoginWait(session, now);
+        if (session.login) {
+          if (session.login.phase === "controlling") {
+            sendJson(res, 409, {
+              code: "CONTROLLER_BUSY",
+              message: "已有连接持有登录控制",
+            });
+            return;
+          }
+          session.login.phase = "verifying";
+          session.login.controllerViewerId = null;
+          session.login.controlExpiresMs = null;
+        }
+        let outcome;
+        try {
+          outcome = await autoLogin(session.session, session.policy, {
+            username,
+            password,
+          });
+        } catch {
+          outcome = { ok: false, code: "LOGIN_FAILED", detail: "自动登录执行失败" };
+        }
+        if (session.stopping || session.stopped) {
+          sendJson(res, 410, { code: "SESSION_STOPPING", message: "会话正在结束" });
+          return;
+        }
+        if (outcome.ok === true && outcome.verified === true) {
+          clearLogin(session);
+          recordSessionOperation(session.session, {
+            kind: "login_auto",
+            ok: true,
+            duration_ms: Math.round(Number(outcome.durationMs) || 0),
+          });
+          sendJson(res, 200, {
+            session_id: session.id,
+            task_id: session.taskId,
+            epoch: session.epoch,
+            seq: session.seq,
+            deadline_ms: session.deadlineMs,
+            lease_until_ms: session.leaseUntilMs,
+            ok: true,
+            verified: true,
+            operations: operationsSnapshot(session),
+            login: null,
+          });
+          return;
+        }
+        const code = typeof outcome.code === "string" && outcome.code ? outcome.code : "LOGIN_FAILED";
+        if (session.login) {
+          session.login.phase = "waiting";
+          session.login.reason = code;
+        }
+        recordSessionOperation(session.session, {
+          kind: "login_auto",
+          ok: false,
+          code,
+        });
+        sendJson(res, 200, {
+          session_id: session.id,
+          task_id: session.taskId,
+          epoch: session.epoch,
+          seq: session.seq,
+          deadline_ms: session.deadlineMs,
+          lease_until_ms: session.leaseUntilMs,
+          ok: false,
+          verified: false,
+          code,
+          detail: typeof outcome.detail === "string" ? outcome.detail : "自动登录失败",
+          operations: operationsSnapshot(session),
           login: loginPublic(session),
         });
         return;

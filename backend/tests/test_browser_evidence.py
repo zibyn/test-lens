@@ -76,6 +76,7 @@ def _evidence_suite(path: str, testid: str, expected: str) -> dict[str, Any]:
 
 EVIDENCE_SUITE = _evidence_suite("/evidence", "evidence-marker", "证据页标记")
 LOGIN_SUITE = _evidence_suite("/evidence-login", "login-marker", "请登录")
+AUTO_LOGIN_SUITE = _evidence_suite("/login", "app-marker", "应用标记")
 
 
 def _free_port() -> int:
@@ -583,3 +584,77 @@ async def test_missing_or_corrupt_screenshot(
     assert expired.json()["code"] == "EVIDENCE_EXPIRED"
     assert "过期" in expired.json()["message"] or "清理" in expired.json()["message"]
     assert corrupt.json()["message"] != expired.json()["message"]
+
+
+async def test_browser_auto_login_runs_regression_steps(
+    client: AsyncClient,
+    browser_runtime: dict[str, Any],
+    target_sites: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = target_sites("normal")
+    build = await _seed(client, monkeypatch, site_origin=site.origin)
+    _configure_targets(
+        monkeypatch,
+        [
+            {
+                "id": "auto-login",
+                "name": "自动登录站点",
+                "entry_url": f"{site.origin}/",
+                "allowed_origins": [site.origin],
+                "dependency_origins": [],
+                "login_mode": "auto",
+                "system_id": "test-lens",
+                "build_id": build["id"],
+                "login": {
+                    "page_paths": ["/login"],
+                    "page_selectors": ["[data-testid=login-form]"],
+                    "allowed_origins": [site.origin],
+                    "allowed_requests": [{"method": "POST", "path": "/login"}],
+                    "identity": {
+                        "account_selector": "[data-testid=identity-account]",
+                        "account": "alice",
+                        "workspace_selector": "[data-testid=identity-workspace]",
+                        "workspace": "测试空间",
+                    },
+                    "auto": {
+                        "credential_ref": "alice",
+                        "username_selector": "#username",
+                        "password_selector": "#password",
+                        "submit_selector": "#submit",
+                        "success_path": "/app",
+                        "timeout_ms": 5000,
+                    },
+                },
+                "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        settings,
+        "browser_login_credentials",
+        json.dumps({"alice": {"username": "alice", "password": "alice-password-1"}}),
+    )
+    await create_environment(
+        client, "browser-auto", "自动登录浏览器", "browser", {"target_id": "auto-login"}
+    )
+    await save_suite(client, "auto-login-check", AUTO_LOGIN_SUITE)
+    created = await client.post(
+        "/api/v1/runs",
+        json={
+            **_run_payload(build["id"]),
+            "environment_id": "browser-auto",
+            "suite": {"id": "auto-login-check", "version": 1},
+        },
+        headers={"Idempotency-Key": "evidence-auto-login"},
+    )
+    assert created.status_code == 202, created.text
+    run_id = created.json()["id"]
+    await drain_run(run_id)
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert len(trials) == 1
+    assert trials[0]["verdict"] == "PASS", trials[0]
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    assert detail["result"]["facts"]["read"]["text"] == "应用标记"
+    serialized = json.dumps(detail, ensure_ascii=False)
+    assert "alice-password-1" not in serialized

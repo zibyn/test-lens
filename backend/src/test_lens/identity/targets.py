@@ -143,12 +143,67 @@ class LoginIdentityConfig(StrictModel):
         return policy
 
 
+class LoginAutoConfig(StrictModel):
+    credential_ref: str = Field(min_length=1, max_length=64)
+    username_selector: str = Field(min_length=1, max_length=300)
+    password_selector: str = Field(min_length=1, max_length=300)
+    submit_selector: str = Field(min_length=1, max_length=300)
+    success_path: str | None = Field(default=None, max_length=2048)
+    timeout_ms: int = Field(default=15_000, ge=1_000, le=60_000)
+
+    @field_validator("credential_ref")
+    @classmethod
+    def _credential_ref(cls, value: str) -> str:
+        trimmed = value.strip()
+        if (
+            not trimmed
+            or len(trimmed) > 64
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in trimmed)
+            or not all(ch.isalnum() or ch in "_-" for ch in trimmed)
+            or not trimmed[0].isalpha()
+        ):
+            raise ValueError("自动登录凭据引用无效")
+        return trimmed
+
+    @field_validator("username_selector", "password_selector", "submit_selector")
+    @classmethod
+    def _selectors(cls, value: str) -> str:
+        return _valid_selector(value, "自动登录选择器")
+
+    @field_validator("success_path")
+    @classmethod
+    def _success_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if (
+            not trimmed.startswith("/")
+            or trimmed.startswith("//")
+            or len(trimmed) > 2048
+            or "\\" in trimmed
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in trimmed)
+        ):
+            raise ValueError("自动登录成功路径无效")
+        return trimmed
+
+    def hosted_policy(self) -> dict[str, object]:
+        return {
+            "credential_ref": self.credential_ref,
+            "username_selector": self.username_selector,
+            "password_selector": self.password_selector,
+            "submit_selector": self.submit_selector,
+            "success_path": self.success_path,
+            "timeout_ms": self.timeout_ms,
+        }
+
+
 class LoginConfig(StrictModel):
     page_paths: list[str] = Field(default_factory=list, max_length=20)
     page_selectors: list[str] = Field(default_factory=list, max_length=20)
     allowed_origins: list[str] = Field(default_factory=list, max_length=100)
     allowed_requests: list[LoginRequestRule] = Field(default_factory=list, max_length=20)
     identity: LoginIdentityConfig
+    auto: LoginAutoConfig | None = None
 
     @field_validator("page_paths")
     @classmethod
@@ -176,7 +231,7 @@ class LoginConfig(StrictModel):
         for origin in origins:
             if origin not in target_origins:
                 raise ValueError("登录策略来源必须在站点授权来源内")
-        return {
+        policy: dict[str, object] = {
             "page_paths": list(self.page_paths),
             "page_selectors": list(self.page_selectors),
             "allowed_origins": origins,
@@ -185,6 +240,9 @@ class LoginConfig(StrictModel):
             ],
             "identity": self.identity.hosted_policy(),
         }
+        if self.auto is not None:
+            policy["auto"] = self.auto.hosted_policy()
+        return policy
 
 
 class TargetConfig(StrictModel):
@@ -193,7 +251,7 @@ class TargetConfig(StrictModel):
     entry_url: str = Field(min_length=1, max_length=2048)
     allowed_origins: list[str] = Field(default_factory=list, max_length=100)
     dependency_origins: list[str] = Field(default_factory=list, max_length=100)
-    login_mode: Literal["none", "manual"] = "none"
+    login_mode: Literal["none", "manual", "auto"] = "none"
     login: LoginConfig | None = None
     system_id: IdStr | None = None
     build_id: IdStr | None = None
@@ -231,6 +289,13 @@ class TargetConfig(StrictModel):
         self.allowed_origins = list(dict.fromkeys(self.allowed_origins))
         if self.login_mode == "none" and self.login is not None:
             raise ValueError("免登录站点不能配置登录策略")
+        if self.login_mode == "auto":
+            if self.login is None or self.login.auto is None:
+                raise ValueError("自动登录站点必须配置 login.auto")
+            if not self.login.allowed_requests:
+                raise ValueError("自动登录站点必须在 login.allowed_requests 中声明登录请求")
+        elif self.login is not None and self.login.auto is not None:
+            raise ValueError("仅 login_mode=auto 的站点可配置 login.auto")
         if self.login is not None:
             allowed = self.allowed_origins + self.dependency_origins
             self.login.hosted_policy(allowed)

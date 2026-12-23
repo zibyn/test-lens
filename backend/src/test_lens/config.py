@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     login_max_failures: int = 5
     login_failure_window_ms: int = 15 * 60 * 1000
     browser_targets: str = ""
+    # 自动登录凭据映射，JSON 对象：credential_ref -> {username, password}
+    browser_login_credentials: str = ""
     hosted_browser_enabled: bool = False
     test_lens_isolated_test_mode: bool = False
 

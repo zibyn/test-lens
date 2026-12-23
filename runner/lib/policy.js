@@ -386,6 +386,8 @@ export const HOSTED_ROLES = new Set([
   "tab",
   "menuitem",
   "textbox",
+  "searchbox",
+  "combobox",
 ]);
 export const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 export const MAX_FILL_VALUE_LENGTH = 1000;
@@ -467,6 +469,7 @@ const LOGIN_POLICY_KEYS = new Set([
   "allowed_requests",
   "allowedRequests",
   "identity",
+  "auto",
 ]);
 
 function normalizeLoginPathList(raw, label, fallback = []) {
@@ -570,6 +573,81 @@ function normalizeLoginIdentity(raw) {
   };
 }
 
+function normalizeLoginAuto(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("自动登录策略必须是对象");
+  }
+  const keys = new Set([
+    "credential_ref",
+    "credentialRef",
+    "username_selector",
+    "usernameSelector",
+    "password_selector",
+    "passwordSelector",
+    "submit_selector",
+    "submitSelector",
+    "success_path",
+    "successPath",
+    "timeout_ms",
+    "timeoutMs",
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!keys.has(key)) throw new Error(`自动登录策略包含未知字段: ${key}`);
+  }
+  const selector = (value, label) => {
+    if (
+      typeof value !== "string" ||
+      value.trim().length === 0 ||
+      value.length > 300 ||
+      hasControlChars(value)
+    ) {
+      throw new Error(`${label} 必须是有效的 CSS 选择器`);
+    }
+    return value.trim();
+  };
+  const credentialRef = raw.credential_ref ?? raw.credentialRef;
+  if (
+    typeof credentialRef !== "string" ||
+    !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(credentialRef.trim())
+  ) {
+    throw new Error("自动登录凭据引用无效");
+  }
+  const successRaw = raw.success_path ?? raw.successPath ?? null;
+  let successPath = null;
+  if (successRaw !== null) {
+    if (
+      typeof successRaw !== "string" ||
+      !successRaw.trim().startsWith("/") ||
+      successRaw.trim().startsWith("//") ||
+      successRaw.trim().length > 2048 ||
+      successRaw.includes("\\") ||
+      hasControlChars(successRaw)
+    ) {
+      throw new Error("自动登录成功路径无效");
+    }
+    successPath = successRaw.trim();
+  }
+  const timeoutRaw = raw.timeout_ms ?? raw.timeoutMs ?? 15_000;
+  if (!Number.isSafeInteger(timeoutRaw) || timeoutRaw < 1_000 || timeoutRaw > 60_000) {
+    throw new Error("自动登录超时时间无效");
+  }
+  return {
+    credential_ref: credentialRef.trim(),
+    username_selector: selector(
+      raw.username_selector ?? raw.usernameSelector,
+      "username_selector",
+    ),
+    password_selector: selector(
+      raw.password_selector ?? raw.passwordSelector,
+      "password_selector",
+    ),
+    submit_selector: selector(raw.submit_selector ?? raw.submitSelector, "submit_selector"),
+    success_path: successPath,
+    timeout_ms: timeoutRaw,
+  };
+}
+
 function normalizeLoginPolicy(raw, allowedOrigins) {
   if (raw === undefined || raw === null) return null;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -602,6 +680,7 @@ function normalizeLoginPolicy(raw, allowedOrigins) {
     allowed_origins: loginOrigins,
     allowed_requests: normalizeLoginRequests(raw.allowed_requests ?? raw.allowedRequests),
     identity: normalizeLoginIdentity(raw.identity),
+    auto: normalizeLoginAuto(raw.auto),
   };
 }
 

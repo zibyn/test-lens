@@ -162,7 +162,7 @@ html,body{margin:0;padding:0;background:#0000ff}
 <div id="outside">区域外色块</div>
 </body></html>`;
 
-test("live_mask_overlay_masks_sensitive_elements", async (t) => {
+test("live_mask_overlay_masks_configured_elements", async (t) => {
   const origin = await listen(t, ALLOWED_PAGE);
   const launched = await launchChromium({ hosted: true });
   const browser = launched.browser;
@@ -182,7 +182,7 @@ test("live_mask_overlay_masks_sensitive_elements", async (t) => {
   assert.equal(await showLiveMask(page, policy), true);
   const png = decodePng(await page.screenshot({ type: "png" }));
   assert.deepEqual(png.pixel(80, 80), [156, 163, 175], "配置的敏感区域应被实时遮罩遮挡");
-  assert.deepEqual(png.pixel(80, 125), [156, 163, 175], "输入框应被实时遮罩遮挡");
+  assert.notDeepEqual(png.pixel(80, 125), [156, 163, 175], "未配置遮挡的输入框不应被遮罩");
   assert.deepEqual(png.pixel(5, 5), [0, 0, 255], "未命中遮罩的背景不应受影响");
 });
 
@@ -219,8 +219,8 @@ test("capture_allowed_region", async (t) => {
   assert.ok(visible[0] > 240 && visible[1] < 20 && visible[2] < 20, `应保留允许区域红色色块: ${visible}`);
   const maskedSecret = png.pixel(60, 60);
   assert.deepEqual(maskedSecret, [156, 163, 175], "配置的敏感区域应被遮挡");
-  const maskedInput = png.pixel(60, 105);
-  assert.deepEqual(maskedInput, [156, 163, 175], "输入框应被遮挡");
+  const visibleInput = png.pixel(60, 105);
+  assert.notDeepEqual(visibleInput, [156, 163, 175], "未配置遮挡的输入框不应被遮挡");
 
   const stopped = await stop();
   assert.equal(stopped.status, 200, JSON.stringify(stopped.json));

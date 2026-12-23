@@ -650,6 +650,87 @@ def test_hosted_login_policy_omits_optional_workspace() -> None:
     assert login.get("identity") == {"account_selector": "#account", "account": "alice"}
 
 
+def test_hosted_auto_login_config_and_credentials() -> None:
+    import pytest
+
+    from test_lens.identity.credentials import (
+        LoginCredentialError,
+        parse_login_credentials,
+        resolve_login_credential,
+    )
+    from test_lens.identity.targets import parse_targets
+
+    target = {
+        "id": "site-auto",
+        "name": "自动登录站点",
+        "entry_url": "https://example.org/",
+        "allowed_origins": ["https://example.org"],
+        "login_mode": "auto",
+        "login": {
+            "page_paths": ["/login"],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {"account_selector": "#account", "account": "alice"},
+            "auto": {
+                "credential_ref": "alice",
+                "username_selector": "#username",
+                "password_selector": "#password",
+                "submit_selector": "#submit",
+                "success_path": "/app",
+                "timeout_ms": 5000,
+            },
+        },
+    }
+    parsed = parse_targets(json.dumps([target]))[0]
+    assert parsed.login_mode == "auto"
+    policy = parsed.hosted_policy()
+    login = policy["login"]
+    assert isinstance(login, dict)
+    assert login["auto"] == {
+        "credential_ref": "alice",
+        "username_selector": "#username",
+        "password_selector": "#password",
+        "submit_selector": "#submit",
+        "success_path": "/app",
+        "timeout_ms": 5000,
+    }
+    assert "alice-password-1" not in json.dumps(parsed.hosted_policy())
+
+    missing_auto = {**target, "login": {**target["login"], "auto": None}}
+    with pytest.raises(ValueError, match="login.auto"):
+        parse_targets(json.dumps([missing_auto]))
+    missing_requests = {
+        **target,
+        "login": {**target["login"], "allowed_requests": []},
+    }
+    with pytest.raises(ValueError, match="allowed_requests"):
+        parse_targets(json.dumps([missing_requests]))
+    manual_with_auto = {**target, "login_mode": "manual"}
+    with pytest.raises(ValueError, match="login_mode=auto"):
+        parse_targets(json.dumps([manual_with_auto]))
+
+    credentials = parse_login_credentials(
+        json.dumps({"alice": {"username": "alice", "password": "alice-password-1"}})
+    )
+    assert credentials["alice"].username == "alice"
+    assert credentials["alice"].password == "alice-password-1"
+    assert parse_login_credentials("") == {}
+    for bad in ["{", "[]", '{"alice":{"username":"","password":"x"}}', '{"../x":{}}']:
+        with pytest.raises(LoginCredentialError) as exc:
+            parse_login_credentials(bad)
+        assert exc.value.code == "LOGIN_CREDENTIALS_INVALID"
+
+    from test_lens.config import settings
+
+    original = settings.browser_login_credentials
+    try:
+        settings.browser_login_credentials = ""
+        with pytest.raises(LoginCredentialError) as exc:
+            resolve_login_credential("alice")
+        assert exc.value.code == "LOGIN_CREDENTIALS_MISSING"
+    finally:
+        settings.browser_login_credentials = original
+
+
 def test_hosted_site_reset_cleanup_config() -> None:
     import pytest
 

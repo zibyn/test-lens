@@ -53,6 +53,7 @@ from test_lens.exploration.execution import (
     reap_expired_explorations,
 )
 from test_lens.exploration.runner import process_exploration_lease
+from test_lens.identity.credentials import LoginCredentialError, resolve_login_credential
 from test_lens.reporting import service as reporting_service
 from test_lens.shared import storage
 from test_lens.shared.canonical import canonical_json
@@ -473,6 +474,70 @@ class _LiveRunner:
             return False
         policy = target.get("policy")
         return isinstance(policy, dict) and isinstance(policy.get("login"), dict)
+
+    def _login_auto_policy(self) -> dict[str, Any] | None:
+        target = self.run_record.manifest.get("target")
+        if not isinstance(target, dict):
+            return None
+        policy = target.get("policy")
+        if not isinstance(policy, dict):
+            return None
+        login = policy.get("login")
+        if not isinstance(login, dict):
+            return None
+        auto = login.get("auto")
+        return auto if isinstance(auto, dict) else None
+
+    async def _handle_auto_login(self) -> tuple[str, str | None]:
+        session = self.browser_session
+        auto = self._login_auto_policy()
+        if session is None or self.session_deadline_ms is None or auto is None:
+            return ("login_error", "LOGIN_REQUIRED")
+        if self.cancel_event.is_set():
+            await self._stop_browser_session("cancelled")
+            return ("cancelled", None)
+        if self.lost_event.is_set():
+            return ("executor_lost" if self.executor_lost else "lease_lost", None)
+        ref = auto.get("credential_ref")
+        try:
+            credential = resolve_login_credential(ref if isinstance(ref, str) else "")
+        except LoginCredentialError as exc:
+            return ("login_error", exc.code)
+
+        def _do_login() -> dict[str, Any]:
+            return self._browser_client(65_000).login_auto(
+                session["session_id"],
+                {
+                    "task_id": session["task_id"],
+                    "epoch": session["epoch"],
+                    "credentials": {
+                        "username": credential.username,
+                        "password": credential.password,
+                    },
+                },
+            )
+
+        try:
+            data = await asyncio.to_thread(_do_login)
+        except ExecutorClientError as exc:
+            return ("login_error", exc.code if exc.code else "LOGIN_FAILED")
+        if (
+            not isinstance(data, dict)
+            or data.get("session_id") != session["session_id"]
+            or data.get("task_id") != session["task_id"]
+            or data.get("epoch") != session["epoch"]
+        ):
+            return ("login_error", "PROTOCOL_ERROR")
+        if self.cancel_event.is_set():
+            await self._stop_browser_session("cancelled")
+            return ("cancelled", None)
+        if data.get("ok") is True and data.get("verified") is True:
+            return ("verified", None)
+        code = data.get("code")
+        return (
+            "login_error",
+            code if isinstance(code, str) and code else "LOGIN_FAILED",
+        )
 
     async def _handle_login_wait(self) -> tuple[str, str | None]:
         session = self.browser_session
@@ -1271,7 +1336,10 @@ class _LiveRunner:
                         )
                     )
                 ):
-                    wait_kind, wait_code = await self._handle_login_wait()
+                    if self._login_auto_policy() is not None:
+                        wait_kind, wait_code = await self._handle_auto_login()
+                    else:
+                        wait_kind, wait_code = await self._handle_login_wait()
                     if wait_kind == "cancelled":
                         cancelled_mid = True
                         killed_in_write = not op.read_only

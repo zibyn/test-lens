@@ -52,6 +52,7 @@ from test_lens.exploration.model import (
     validate_ask_user_action,
 )
 from test_lens.exploration.models import ExplorationRequestModel
+from test_lens.identity.credentials import LoginCredentialError, resolve_login_credential
 from test_lens.identity.targets import TargetConfig
 from test_lens.shared import storage
 from test_lens.shared.clock import now_ms
@@ -67,7 +68,18 @@ from test_lens.suites.registry import (
 logger = logging.getLogger(__name__)
 
 HOSTED_ROLES = frozenset(
-    {"button", "link", "summary", "checkbox", "radio", "tab", "menuitem", "textbox"}
+    {
+        "button",
+        "link",
+        "summary",
+        "checkbox",
+        "radio",
+        "tab",
+        "menuitem",
+        "textbox",
+        "searchbox",
+        "combobox",
+    }
 )
 TESTID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 MAX_RECENT_ACTIONS = 6
@@ -462,6 +474,79 @@ class HostedExplorationRunner:
 
     def _login_supported(self) -> bool:
         return self.target is not None and self.target.login is not None
+
+    def _auto_login_enabled(self) -> bool:
+        return (
+            self.target is not None
+            and self.target.login_mode == "auto"
+            and self.target.login is not None
+            and self.target.login.auto is not None
+        )
+
+    async def _auto_login(self, action_name: str | None) -> ExplorationOutcome | None:
+        if self.session_id is None or self.deadline_ms is None:
+            raise _ExecutorFailure("EXECUTOR_UNAVAILABLE", "浏览器会话尚未准备")
+        if self.target is None or self.target.login is None or self.target.login.auto is None:
+            raise _ExecutorFailure("LOGIN_NOT_CONFIGURED", "站点未配置自动登录策略")
+        assert self.session_id is not None
+        try:
+            credential = resolve_login_credential(self.target.login.auto.credential_ref)
+        except LoginCredentialError as exc:
+            message = f"自动登录凭据不可用：{exc.message}"
+            self._add_missing(message)
+            self._record_policy(action_name, "LOGIN_REQUIRED", exc.code, message)
+            return self._outcome("LOGIN_REQUIRED", exc.code)
+        try:
+            data = await self._wait(
+                asyncio.to_thread(
+                    self.client.login_auto,
+                    self.session_id,
+                    {
+                        "task_id": self.task_id,
+                        "epoch": self.lease.epoch,
+                        "credentials": {
+                            "username": credential.username,
+                            "password": credential.password,
+                        },
+                    },
+                ),
+                honor_pause=True,
+            )
+        except ExecutorClientError as exc:
+            code = exc.code or "LOGIN_FAILED"
+            message = f"自动登录执行失败：{exc.message}"
+            self._add_missing(message)
+            self._record_policy(action_name, "LOGIN_REQUIRED", code, message)
+            return self._outcome("LOGIN_REQUIRED", code)
+        if (
+            not isinstance(data, dict)
+            or data.get("session_id") != self.session_id
+            or data.get("task_id") != self.task_id
+            or data.get("epoch") != self.lease.epoch
+        ):
+            raise _ExecutorFailure("PROTOCOL_ERROR", "浏览器执行器自动登录响应不匹配")
+        if data.get("ok") is True and data.get("verified") is True:
+            self._append_timeline("notice", "auto_login", "", "自动登录并身份核验完成")
+            self._add_missing("自动登录期间未保存登录页面内容或截图")
+            return None
+        raw_code = data.get("code")
+        code = raw_code if isinstance(raw_code, str) and raw_code else "LOGIN_FAILED"
+        detail = _bounded_reason(data.get("detail"), "自动登录失败")
+        message = f"自动登录失败（{code}）：{detail}"
+        self._add_missing(message)
+        self._record_policy(action_name, "LOGIN_REQUIRED", code, message)
+        return self._outcome("LOGIN_REQUIRED", code)
+
+    async def _resolve_login(
+        self, action_name: str
+    ) -> tuple[ExplorationOutcome | None, dict[str, Any] | None]:
+        if self._auto_login_enabled():
+            outcome = await self._auto_login(action_name)
+            if outcome is not None:
+                return outcome, None
+        else:
+            await self._enter_login_wait()
+        return await self._after_login_resume(action_name)
 
     async def _enter_login_wait(self) -> None:
         if self.session_id is None or self.deadline_ms is None:
@@ -1938,8 +2023,7 @@ class HostedExplorationRunner:
                     and not login_retry_used
                 ):
                     login_retry_used = True
-                    await self._enter_login_wait()
-                    resumed, resumed_page = await self._after_login_resume(action_name)
+                    resumed, resumed_page = await self._resolve_login(action_name)
                     if resumed is not None:
                         return resumed
                     if not self._observed_target_matches(resumed_page, locator):
@@ -1976,8 +2060,7 @@ class HostedExplorationRunner:
                     and not login_retry_used
                 ):
                     login_retry_used = True
-                    await self._enter_login_wait()
-                    resumed, resumed_page = await self._after_login_resume(action_name)
+                    resumed, resumed_page = await self._resolve_login(action_name)
                     if resumed is not None:
                         return resumed
                     if not self._observed_target_matches(resumed_page, locator):
@@ -2022,7 +2105,11 @@ class HostedExplorationRunner:
             shot = {
                 "status": "MISSING",
                 "code": "LOGIN_REQUIRED",
-                "reason": "登录等待，未保存登录页面截图",
+                "reason": (
+                    "自动登录，未保存登录页面截图"
+                    if self._auto_login_enabled()
+                    else "登录等待，未保存登录页面截图"
+                ),
             }
         if (
             isinstance(shot, dict)
@@ -2159,8 +2246,7 @@ class HostedExplorationRunner:
             # Give SPA state updates a brief settle before the next observation.
             await asyncio.sleep(0.15)
         if login_after_success:
-            await self._enter_login_wait()
-            resumed_outcome, _resumed_page = await self._after_login_resume(action_name)
+            resumed_outcome, _resumed_page = await self._resolve_login(action_name)
             if resumed_outcome is not None:
                 return resumed_outcome
         return None
@@ -2493,7 +2579,11 @@ class HostedExplorationRunner:
                 await self._require_permission()
                 if page.get("sensitive") is True:
                     if page.get("login_required") is True and self._login_supported():
-                        await self._enter_login_wait()
+                        resumed_outcome, _resumed_page = await self._resolve_login(
+                            self.last_action or "open"
+                        )
+                        if resumed_outcome is not None:
+                            return resumed_outcome
                         await self._require_permission()
                         continue
                     return self._sensitive_stop(

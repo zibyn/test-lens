@@ -56,11 +56,16 @@ function loginPolicy(origin) {
   };
 }
 
-async function openSession(service, origin) {
+async function openSession(service, origin, loginExtra = {}) {
+  const base = loginPolicy(origin);
+  const policy = {
+    ...base,
+    login: { ...base.login, ...loginExtra },
+  };
   const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
     task_id: `task-${randomBytes(4).toString("hex")}`,
     epoch: 1,
-    policy: loginPolicy(origin),
+    policy,
     deadline_ms: Date.now() + 30_000,
     login_wait_timeout_ms: 20_000,
   });
@@ -83,6 +88,7 @@ async function openSession(service, origin) {
     input: (body) => call("login/input", body),
     verify: () => call("login/verify"),
     status: () => call("login/status"),
+    loginAuto: (credentials) => call("login/auto", { credentials }),
   };
 }
 
@@ -521,4 +527,67 @@ test("manual_control_enters_protected_login_flow", async (t) => {
   assert.equal(response.json.verified, false, JSON.stringify(response.json));
   assert.equal(response.json.code, "LOGIN_INCOMPLETE");
   assert.equal(await call("stop").then((r) => r.json.cleanup.temp_removed), true);
+});
+
+test("auto_login_fills_form_verifies_identity_and_hides_credentials", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const { service } = await startExecutor(t);
+  const ctx = await openSession(service, site.origin, {
+    auto: {
+      credential_ref: "alice",
+      username_selector: "#username",
+      password_selector: "#password",
+      submit_selector: "#submit",
+      success_path: "/app",
+      timeout_ms: 5000,
+    },
+  });
+  let response = await ctx.act({ type: "open", path: "/login" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.login_required, true);
+
+  response = await ctx.loginAuto({ username: "alice", password: "alice-password-1" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, true, JSON.stringify(response.json));
+  assert.equal(response.json.verified, true, JSON.stringify(response.json));
+  assert.equal(response.json.login, null);
+  assert.doesNotMatch(JSON.stringify(response.json), /alice-password-1/);
+  assert.equal((await ctx.status()).json.login, null);
+
+  response = await ctx.act({ type: "read", target: { testid: "app-marker" } });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.ok, true, JSON.stringify(response.json.result));
+  assert.equal(response.json.result.text, "应用标记");
+  const operations = JSON.stringify(response.json.operations);
+  assert.match(operations, /login_auto/);
+  assert.doesNotMatch(operations, /alice-password-1/);
+  assert.deepEqual(site.writes, ["POST /login"]);
+  assert.equal(await ctx.stop().then((r) => r.json.cleanup.temp_removed), true);
+});
+
+test("auto_login_reports_identity_mismatch", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const { service } = await startExecutor(t);
+  const ctx = await openSession(service, site.origin, {
+    auto: {
+      credential_ref: "bob",
+      username_selector: "#username",
+      password_selector: "#password",
+      submit_selector: "#submit",
+      success_path: "/app",
+      timeout_ms: 5000,
+    },
+  });
+  let response = await ctx.act({ type: "open", path: "/login" });
+  assert.equal(response.json.result.login_required, true);
+  response = await ctx.loginAuto({ username: "bob", password: "bob-password-1" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.ok, false, JSON.stringify(response.json));
+  assert.equal(response.json.verified, false);
+  assert.equal(response.json.code, "IDENTITY_MISMATCH");
+  assert.doesNotMatch(JSON.stringify(response.json), /bob-password-1/);
+  assert.equal((await ctx.status()).json.login.state, "waiting");
+  assert.equal(await ctx.stop().then((r) => r.json.cleanup.temp_removed), true);
 });
