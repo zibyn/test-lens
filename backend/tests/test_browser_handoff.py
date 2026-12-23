@@ -62,6 +62,27 @@ def _fetch_json(url: str, *, token: str | None = None, timeout: float = 2.0) -> 
         return exc.code, payload
 
 
+def _post_json(
+    url: str, payload: dict[str, Any], *, token: str | None = None, timeout: float = 10.0
+) -> tuple[int, Any]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, data=data, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8")
+            return response.status, json.loads(body) if body else None
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8")
+        try:
+            parsed = json.loads(body) if body else None
+        except json.JSONDecodeError:
+            parsed = body
+        return exc.code, parsed
+
+
 @pytest.fixture(scope="session")
 def browser_executor() -> Any:
     build = subprocess.run(
@@ -2873,6 +2894,322 @@ async def test_manual_to_login_requires_verification(
         )
         for marker in ("alice-password-1", "LOGIN-REDIRECT-SECRET", "sid-"):
             assert marker not in leaked, f"敏感标记不得泄露: {marker}"
+    finally:
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_manual_login_switch_failure_stops_without_login_wait(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        **_open_target(site.origin),
+        "id": "login-switch-failure-site",
+        "name": "登录切换失败站",
+        "login_mode": "manual",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [site.origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+        },
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        time.sleep(1.2)
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/checkout",
+            "goal": "人工进入登录页时切换登录等待失败",
+            "authorized_origins": [site.origin],
+            "target_id": "login-switch-failure-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 45_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-login-switch-failure-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    started = await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    trigger_installed = False
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(model_server.requests) < 1:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 1
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            if (
+                isinstance(fetched.get("attention"), dict)
+                and fetched["attention"]["kind"] == "manual"
+            ):
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("未进入人工暂停")
+
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(ws)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await ws.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        assert granted[-1]["mode"] == "manual"
+
+        # 在数据库边界注入真实的写入失败：人工控制切入登录等待时更新被拒绝。
+        async with async_session_factory() as session:
+            await session.execute(
+                text(
+                    "CREATE OR REPLACE FUNCTION test_fail_manual_login_switch() "
+                    "RETURNS trigger AS $$ BEGIN "
+                    "IF OLD.mode = 'manual' AND NEW.mode = 'login' THEN "
+                    "RAISE EXCEPTION 'injected manual login switch failure'; "
+                    "END IF; RETURN NEW; END; $$ LANGUAGE plpgsql"
+                )
+            )
+            await session.execute(
+                text(
+                    "DROP TRIGGER IF EXISTS test_fail_manual_login_switch ON browser_login_sessions"
+                )
+            )
+            await session.execute(
+                text(
+                    "CREATE TRIGGER test_fail_manual_login_switch "
+                    "BEFORE UPDATE ON browser_login_sessions "
+                    "FOR EACH ROW EXECUTE FUNCTION test_fail_manual_login_switch()"
+                )
+            )
+            await session.commit()
+        trigger_installed = True
+
+        await _send_input(ws, _input_message("key", 1, key="Tab"))
+        await _send_input(ws, _input_message("key", 2, key="Tab"))
+        await ws.send(json.dumps(_input_message("key", 3, key="Enter")))
+        failed = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("input_ack", "error"), 8
+        )
+        assert failed[-1]["type"] == "error", failed[-1]
+        assert failed[-1]["code"] == "LOGIN_SWITCH_FAILED", failed[-1]
+        assert failed[-1]["code"] != "LOGIN_REQUIRED", failed[-1]
+
+        async with async_session_factory() as session:
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT mode, state, reason, ended_ms FROM browser_login_sessions "
+                        "WHERE session_id = :session_id"
+                    ),
+                    {"session_id": ref["session_id"]},
+                )
+            ).first()
+        assert row is not None
+        assert row.mode == "manual" and row.state == "cancelled", row
+        assert row.reason == "LOGIN_SWITCH_FAILED" and row.ended_ms is not None, row
+
+        await asyncio.wait_for(task, timeout=20)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["stage"] == "FINISHED", final
+        assert final["attention"] is None, final
+        assert final["execution"]["stop_detail"] == "LOGIN_SWITCH_FAILED", final["execution"]
+        session_ref = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        assert session_ref.status_code == 404, session_ref.text
+    finally:
+        if trigger_installed:
+            async with async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "DROP TRIGGER IF EXISTS test_fail_manual_login_switch "
+                        "ON browser_login_sessions"
+                    )
+                )
+                await session.execute(
+                    text("DROP FUNCTION IF EXISTS test_fail_manual_login_switch()")
+                )
+                await session.commit()
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def test_login_revoke_during_manual_control_revokes_executor(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+
+    def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
+        time.sleep(1.2)
+        return json.dumps(
+            {"action": "finish", "goal_reached": True, "basis": "暂停前旧建议"},
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/",
+            "goal": "人工控制期间撤销登录接口",
+            "authorized_origins": [site.origin],
+            "target_id": "open-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 6,
+                "max_duration_ms": 45_000,
+                "max_auto_duration_ms": 25_000,
+            },
+        },
+        headers={"Idempotency-Key": "manual-login-revoke-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    started = await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    sockets: list[Any] = []
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(model_server.requests) < 1:
+            await asyncio.sleep(0.05)
+        assert len(model_server.requests) == 1
+        paused = await client.post(f"/api/v1/exploration-requests/{request_id}/pause")
+        assert paused.status_code == 200, paused.text
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            if (
+                isinstance(fetched.get("attention"), dict)
+                and fetched["attention"]["kind"] == "manual"
+            ):
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("未进入人工暂停")
+
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        ref = (
+            await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
+        ).json()
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
+        sockets.append(ws)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await ws.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        assert granted[-1]["mode"] == "manual"
+
+        observe_url = (
+            f"{browser_runtime['url']}/internal/browser/v1/sessions/{ref['session_id']}/observe"
+        )
+        observe_payload = {"task_id": ref["task_id"], "epoch": ref["epoch"]}
+        baseline, baseline_body = _post_json(
+            observe_url, observe_payload, token=browser_runtime["token"]
+        )
+        assert baseline == 409, baseline_body
+        assert baseline_body["code"] == "MANUAL_CONTROL_ACTIVE", baseline_body
+
+        revoked = await client.post(f"/api/v1/browser-sessions/{ref['session_id']}/login/revoke")
+        assert revoked.status_code == 200, revoked.text
+        body = revoked.json()
+        assert body["login"] is not None, body
+        assert body["login"]["mode"] == "manual", body
+        assert body["login"]["state"] == "waiting", body
+        assert body["login"]["reason"] == "REVOKED", body
+        assert body["login"]["can_take_over"] is True, body
+
+        after, after_body = _post_json(observe_url, observe_payload, token=browser_runtime["token"])
+        assert after == 200, after_body
+
+        async with async_session_factory() as session:
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT mode, state, reason, controller_connection "
+                        "FROM browser_login_sessions WHERE session_id = :session_id"
+                    ),
+                    {"session_id": ref["session_id"]},
+                )
+            ).first()
+        assert row is not None
+        assert row.mode == "manual" and row.state == "waiting", row
+        assert row.reason == "REVOKED" and row.controller_connection is None, row
     finally:
         for ws in sockets:
             with contextlib.suppress(Exception):

@@ -518,6 +518,7 @@ _EXECUTOR_ERROR_MESSAGES = {
     "MANUAL_CONTROL_ACTIVE": "页面由人工控制，自动操作已暂停",
     "CONTROL_EXPIRED": "控制有效期已过",
     "CONTROL_REVOKE_FAILED": "无法撤销人工输入，已保持暂停",
+    "LOGIN_SWITCH_FAILED": "无法转入登录等待，已停止人工接管",
     "LOGIN_EXPIRED": "登录等待已超时",
     "INPUT_SEQ_MISMATCH": "输入序号不匹配",
     "INVALID_INPUT": "输入内容不符合限制",
@@ -566,7 +567,7 @@ def _executor_error(code: str) -> dict[str, Any]:
 
 async def _switch_manual_to_login_wait(
     session_id: str, target: StreamTarget, snapshot: LoginSnapshot | None, now: int
-) -> None:
+) -> bool:
     deadline = (
         snapshot.total_deadline_ms
         if snapshot is not None
@@ -586,7 +587,7 @@ async def _switch_manual_to_login_wait(
         else ("exploration" if target.task_id.endswith(":explore") else "run")
     )
     owner = snapshot.owner_user_id if snapshot is not None else target.owner_user_id
-    with contextlib.suppress(Exception):
+    try:
         await open_login_wait(
             session_id=session_id,
             task_id=target.task_id,
@@ -598,6 +599,10 @@ async def _switch_manual_to_login_wait(
             mode="login",
             now=now,
         )
+    except Exception:  # noqa: BLE001 - failed switch must not leave a stuck manual row
+        await end_login(session_id, "cancelled", "LOGIN_SWITCH_FAILED", now)
+        return False
+    return True
 
 
 def _reset_control(control_state: dict[str, Any]) -> None:
@@ -829,9 +834,11 @@ async def _handle_client_message(
             if not isinstance(code, str) or not code:
                 code = "IDENTITY_UNVERIFIABLE"
             if code == "LOGIN_REQUIRED" and target.login_supported:
-                await _switch_manual_to_login_wait(session_id, target, snapshot, now_ms())
+                switched = await _switch_manual_to_login_wait(
+                    session_id, target, snapshot, now_ms()
+                )
                 _reset_control(control_state)
-                await send(_executor_error("LOGIN_REQUIRED"))
+                await send(_executor_error("LOGIN_REQUIRED" if switched else "LOGIN_SWITCH_FAILED"))
                 return
             if code in _SAFETY_CODES:
                 await end_login(session_id, "cancelled", code, now_ms())
@@ -995,9 +1002,9 @@ async def _handle_client_message(
             code = raw_code if isinstance(raw_code, str) and raw_code else "INPUT_FAILED"
             if code == "LOGIN_REQUIRED" and target.login_supported:
                 row = await fetch_login(session_id)
-                await _switch_manual_to_login_wait(session_id, target, row, now_ms())
+                switched = await _switch_manual_to_login_wait(session_id, target, row, now_ms())
                 _reset_control(control_state)
-                await send(_executor_error("LOGIN_REQUIRED"))
+                await send(_executor_error("LOGIN_REQUIRED" if switched else "LOGIN_SWITCH_FAILED"))
                 return
             if code in _SAFETY_CODES:
                 await end_login(session_id, "cancelled", code, now_ms())
@@ -1171,17 +1178,24 @@ async def revoke_browser_login_control(
         settings.browser_executor_token,
         timeout_ms=10_000,
     )
+    executor_method = client.manual_revoke if snapshot.mode == "manual" else client.login_revoke
     with contextlib.suppress(Exception):
         await asyncio.to_thread(
-            client.login_revoke,
+            executor_method,
             session_id,
             {"task_id": target.task_id, "epoch": target.epoch},
         )
-    login = await _login_ref(session_id, principal.user_id, target.login_supported, now_ms())
+    login, manual = await _control_refs(
+        session_id,
+        principal.user_id,
+        target.login_supported,
+        now_ms(),
+        allow_manual=True,
+    )
     return BrowserLoginStatus(
         session_id=session_id,
         login_supported=target.login_supported,
-        login=login,
+        login=manual if snapshot.mode == "manual" else login,
     )
 
 
