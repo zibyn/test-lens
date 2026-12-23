@@ -14,8 +14,9 @@ from typing import Any
 import pytest
 from conftest import create_build, create_environment, create_system, fixture, save_suite
 from httpx import AsyncClient
+from pydantic import ValidationError
 
-from test_lens.config import settings
+from test_lens.config import Settings, settings
 from test_lens.execution.worker import Supervisor
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -634,3 +635,12 @@ async def test_start_warns_and_worker_slots_limit_browser_concurrency(
 
 async def _prepare_count(executor: _FakeBrowserExecutor, expected: int) -> bool:
     return len(executor.prepare_task_ids()) >= expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_settings_rejects_non_positive_browser_max_sessions(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BROWSER_MAX_SESSIONS", value)
+    with pytest.raises(ValidationError, match="browser_max_sessions"):
+        Settings(_env_file=None)
