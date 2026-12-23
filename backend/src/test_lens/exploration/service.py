@@ -601,6 +601,8 @@ async def _replay_request(
                 select(ExplorationRequestModel).where(ExplorationRequestModel.request_key == key)
             )
         ).scalar_one_or_none()
+        result = await _exploration_for_request(session, row.id) if row is not None else None
+        latest = await _latest_review(session, result.id) if result is not None else None
         execution = (
             await session.get(ExplorationExecutionModel, row.id) if row is not None else None
         )
@@ -613,7 +615,7 @@ async def _replay_request(
         return None
     if row.request_sha != request_sha:
         raise _replay_conflict()
-    return _request_response(row, execution=execution, attention=attention)
+    return _request_response(row, result, latest, execution, attention)
 
 
 def _execution_progress(
@@ -1042,15 +1044,6 @@ async def get_exploration(exploration_id: str, principal: Principal) -> Explorat
             else None
         )
     return _response(row, reviews, artifacts, execution)
-
-
-async def reviewed_safe_actions(exploration_id: str, principal: Principal) -> list[SafeAction]:
-    """Reusable safe-action summary for ticket 09; only latest CONFIRMED reviews expose it."""
-    exploration = await get_exploration(exploration_id, principal)
-    latest = exploration.reviews[-1] if exploration.reviews else None
-    if latest is None or latest.decision != "CONFIRMED":
-        raise ApiError(409, "EXPLORATION_NOT_CONFIRMED", "探索记录尚未经人工确认")
-    return exploration.safe_actions
 
 
 async def _latest_review(session, exploration_id: str) -> ExplorationReviewModel | None:

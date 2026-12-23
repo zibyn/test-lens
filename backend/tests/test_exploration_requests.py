@@ -1,10 +1,12 @@
 import json
 from typing import Any
 
+import pytest
 from history_samples import seed_history_sample
 from httpx import AsyncClient
 from sqlalchemy import text
 
+from test_lens.config import settings
 from test_lens.shared.db import engine
 
 REQUEST_BODY: dict[str, Any] = {
@@ -90,6 +92,78 @@ async def _save_request(
     )
     assert res.status_code == 201, res.text
     return res.json()
+
+
+async def test_request_replay_reflects_finished_result_and_review(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens import tasks
+
+    target = {
+        "id": "example",
+        "name": "示例站点",
+        "entry_url": "https://example.org/",
+        "allowed_origins": ["https://example.org"],
+        "dependency_origins": [],
+        "login_mode": "none",
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    async def fake_kiq(request_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(tasks.execute_exploration, "kiq", fake_kiq)
+
+    key = "request-replay-finished-001"
+    created = await client.post(
+        "/api/v1/exploration-requests",
+        json=REQUEST_BODY,
+        headers={"Idempotency-Key": key},
+    )
+    assert created.status_code == 201, created.text
+    request = created.json()
+    started = await client.post(f"/api/v1/exploration-requests/{request['id']}/start")
+    assert started.status_code == 202, started.text
+
+    payload = _result_payload(request, "GOAL_REACHED", "完成")
+    seeded = await seed_history_sample(
+        request_id=request["id"],
+        url=request["url"],
+        goal=request["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=payload["steps"],
+        missing_evidence=[],
+    )
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE exploration_executions SET state = 'FINISHED', ended_ms = 1760000002000 "
+                "WHERE request_id = :request_id"
+            ),
+            {"request_id": request["id"]},
+        )
+    review = await client.post(
+        f"/api/v1/explorations/{seeded['exploration_id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对"},
+    )
+    assert review.status_code == 201, review.text
+
+    detail = await client.get(f"/api/v1/exploration-requests/{request['id']}")
+    assert detail.status_code == 200, detail.text
+    detail_body = detail.json()
+    assert detail_body["status"] == "RESULT"
+    assert detail_body["stage"] == "FINISHED"
+    assert detail_body["result"]["id"] == seeded["exploration_id"]
+    assert detail_body["result"]["latest_review"]["decision"] == "CONFIRMED"
+
+    replay = await client.post(
+        "/api/v1/exploration-requests",
+        json=REQUEST_BODY,
+        headers={"Idempotency-Key": key},
+    )
+    assert replay.status_code == 201, replay.text
+    assert replay.json() == detail_body
 
 
 async def test_same_goal_distinct_requests(client: AsyncClient) -> None:
