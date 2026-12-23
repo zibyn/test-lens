@@ -266,7 +266,6 @@ def _configure_target(
     monkeypatch: pytest.MonkeyPatch,
     *,
     site_origin: str,
-    allowed_users: list[str] | None = None,
     system_id: str = "test-lens",
     build_id: str | None = None,
     name: str = "见微健康检查",
@@ -274,7 +273,6 @@ def _configure_target(
     target: dict[str, Any] = {
         "id": "health",
         "name": name,
-        "allowed_users": allowed_users or ["usr_tester"],
         "entry_url": f"{site_origin}/selftest",
         "allowed_origins": [site_origin],
         "dependency_origins": [],
@@ -291,7 +289,6 @@ async def _seed_browser(
     monkeypatch: pytest.MonkeyPatch,
     *,
     site_origin: str,
-    allowed_users: list[str] | None = None,
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
@@ -306,7 +303,6 @@ async def _seed_browser(
     _configure_target(
         monkeypatch,
         site_origin=site_origin,
-        allowed_users=allowed_users,
         build_id=build["id"],
     )
     return build
@@ -357,11 +353,8 @@ async def _start_active_trial(
     *,
     site: _TargetSite,
     key: str,
-    allowed_users: list[str] | None = None,
 ) -> dict[str, Any]:
-    build = await _seed_browser(
-        client, monkeypatch, site_origin=site.origin, allowed_users=allowed_users
-    )
+    build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
     created = await client.post(
         "/api/v1/runs",
         json=_run_payload(build["id"]),
@@ -459,10 +452,16 @@ async def test_stream_owner_and_origin(
 
         await identity_service.create_user("other", "other-password-1", "usr_other")
         _, other_cookie = await _login_web(client_factory, "other", "other-password-1")
-        await _expect_rejected(
+        async with websockets.connect(
             url,
-            {"Cookie": other_cookie, "Origin": stream_server["origin"]},
-        )
+            additional_headers={"Cookie": other_cookie, "Origin": stream_server["origin"]},
+            open_timeout=5,
+        ) as other_ws:
+            other_messages = await _receive_until(
+                other_ws, lambda m, _all: m.get("type") == "frame", 6
+            )
+            other_hello = next(item for item in other_messages if item.get("type") == "hello")
+            assert other_hello["role"] == "viewer"
     finally:
         await _cancel_trial(client, started["run_id"], started["task"])
 
@@ -477,7 +476,7 @@ async def _expect_closed(ws: Any, timeout: float = 4.0) -> Any:
     raise AssertionError("连接未在限定时间内关闭")
 
 
-async def test_revoked_run_browser_session_reference_rejected(
+async def test_reconfigured_run_browser_session_reference_stays_valid(
     client: AsyncClient,
     browser_runtime: dict[str, Any],
     target_sites: Any,
@@ -491,11 +490,10 @@ async def test_revoked_run_browser_session_reference_rejected(
         _configure_target(
             monkeypatch,
             site_origin=site.origin,
-            allowed_users=["usr_other"],
             build_id=started["build_id"],
         )
-        revoked = await client.get(f"/api/v1/runs/{started['run_id']}/browser-session")
-        assert revoked.status_code == 404, revoked.text
+        still = await client.get(f"/api/v1/runs/{started['run_id']}/browser-session")
+        assert still.status_code == 200, still.text
     finally:
         await _cancel_trial(client, started["run_id"], started["task"])
 
@@ -520,7 +518,6 @@ async def test_unrelated_target_change_keeps_stream(
             _configure_target(
                 monkeypatch,
                 site_origin=site.origin,
-                allowed_users=["usr_tester", "usr_other"],
                 build_id=started["build_id"],
                 name="见微健康检查（更名）",
             )
@@ -536,16 +533,13 @@ async def test_unrelated_target_change_keeps_stream(
                 message = json.loads(raw)
                 assert message.get("type") != "error", message
             assert not started["task"].done(), "站点无关配置变化不应终止任务"
-            # 撤销发起人授权仍须关闭画面。
             _configure_target(
                 monkeypatch,
                 site_origin=site.origin,
-                allowed_users=["usr_other"],
                 build_id=started["build_id"],
             )
-            closed = await _expect_closed(ws, timeout=4)
-            assert closed.rcvd is not None
-            assert closed.rcvd.code in (4404, 1008)
+            await asyncio.sleep(0.8)
+            assert not started["task"].done(), "相同站点配置不应终止任务"
     finally:
         await _cancel_trial(client, started["run_id"], started["task"])
 

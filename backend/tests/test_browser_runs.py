@@ -225,7 +225,7 @@ def _configure_target(
     *,
     site_origin: str,
     target_id: str = "health",
-    allowed_users: list[str] | None = None,
+    name: str = "见微健康检查",
     system_id: str = "test-lens",
     build_id: str | None = None,
     reset_url: str | None = None,
@@ -233,8 +233,7 @@ def _configure_target(
 ) -> None:
     target: dict[str, Any] = {
         "id": target_id,
-        "name": "见微健康检查",
-        "allowed_users": allowed_users or ["usr_tester"],
+        "name": name,
         "entry_url": f"{site_origin}/selftest",
         "allowed_origins": [site_origin],
         "dependency_origins": [],
@@ -255,7 +254,6 @@ async def _seed_browser(
     monkeypatch: pytest.MonkeyPatch,
     *,
     site_origin: str,
-    allowed_users: list[str] | None = None,
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
@@ -270,7 +268,6 @@ async def _seed_browser(
     _configure_target(
         monkeypatch,
         site_origin=site_origin,
-        allowed_users=allowed_users,
         build_id=build["id"],
     )
     return build
@@ -403,7 +400,6 @@ async def test_live_browser_owner_and_scope(
         alice,
         monkeypatch,
         site_origin=site.origin,
-        allowed_users=["usr_alice", "usr_bob"],
     )
     created = await alice.post(
         "/api/v1/runs",
@@ -432,21 +428,17 @@ async def test_live_browser_owner_and_scope(
     assert finding_res.status_code == 201, finding_res.text
     finding_id = finding_res.json()["id"]
 
-    # Bob cannot list or read Alice's run, trial, report, comparison or artifact.
-    assert (await bob.get("/api/v1/runs")).json()["total"] == 0
-    assert (await bob.get(f"/api/v1/runs/{run_id}")).status_code == 404
-    assert (await bob.get(f"/api/v1/runs/{run_id}/trials")).status_code == 404
-    assert (await bob.get(f"/api/v1/trials/{failed_trial['id']}")).status_code == 404
-    assert (await bob.get(f"/api/v1/runs/{run_id}/summary")).status_code == 404
-    assert (await bob.get(f"/api/v1/runs/{run_id}/gate-decision")).status_code == 404
-    assert (await bob.get(f"/api/v1/runs/{run_id}/reports/test")).status_code == 404
-    assert (await bob.get(f"/api/v1/runs/{run_id}/reports/analysis")).status_code == 404
-    assert (await bob.get(f"/api/v1/artifacts/{trace_artifact['id']}")).status_code == 404
-    assert (
-        await bob.post(f"/api/v1/runs/{run_id}/comparisons", json={"basis_run_id": run_id})
-    ).status_code == 404
+    # 任登录账号都可以读取、比较和写入共享记录。
+    assert (await bob.get("/api/v1/runs")).json()["total"] == 1
+    assert (await bob.get(f"/api/v1/runs/{run_id}")).status_code == 200
+    assert (await bob.get(f"/api/v1/runs/{run_id}/trials")).status_code == 200
+    assert (await bob.get(f"/api/v1/trials/{failed_trial['id']}")).status_code == 200
+    assert (await bob.get(f"/api/v1/runs/{run_id}/summary")).status_code == 200
+    assert (await bob.get(f"/api/v1/runs/{run_id}/gate-decision")).status_code == 200
+    assert (await bob.get(f"/api/v1/runs/{run_id}/reports/test")).status_code == 200
+    assert (await bob.get(f"/api/v1/runs/{run_id}/reports/analysis")).status_code == 200
+    assert (await bob.get(f"/api/v1/artifacts/{trace_artifact['id']}")).status_code == 200
 
-    # Bob's own run is visible to him, but he cannot use Alice's run as a baseline.
     bob_run = await bob.post(
         "/api/v1/runs",
         json=_run_payload(build["id"]),
@@ -455,32 +447,32 @@ async def test_live_browser_owner_and_scope(
     assert bob_run.status_code == 202, bob_run.text
     bob_run_id = bob_run.json()["id"]
     await drain_run(bob_run_id)
-    assert (await bob.get("/api/v1/runs")).json()["total"] == 1
+    assert (await bob.get("/api/v1/runs")).json()["total"] == 2
     assert (await bob.get(f"/api/v1/runs/{bob_run_id}")).status_code == 200
     cross_basis = await bob.post(
         f"/api/v1/runs/{bob_run_id}/comparisons", json={"basis_run_id": run_id}
     )
-    assert cross_basis.status_code == 404, cross_basis.text
+    assert cross_basis.status_code == 200, cross_basis.text
 
-    # Findings and retest associations are owner-only as well.
-    assert (await bob.get("/api/v1/findings")).json()["total"] == 0
-    assert (await bob.get(f"/api/v1/findings/{finding_id}")).status_code == 404
-    hijack_finding = await bob.post(
+    assert (await bob.get("/api/v1/findings")).json()["total"] == 1
+    assert (await bob.get(f"/api/v1/findings/{finding_id}")).status_code == 200
+    duplicate_finding = await bob.post(
         "/api/v1/findings",
         json={
             "run_id": run_id,
             "trial_id": failed_trial["id"],
             "check_id": "status_text",
-            "title": "越权建立问题",
+            "title": "跨账号建立问题",
             "review_note": "",
         },
     )
-    assert hijack_finding.status_code == 404, hijack_finding.text
-    hijack_retest = await bob.post(
+    assert duplicate_finding.status_code == 201, duplicate_finding.text
+    assert duplicate_finding.json()["id"] == finding_id
+    retest = await bob.post(
         f"/api/v1/findings/{finding_id}/retests",
         json={"run_id": bob_run_id},
     )
-    assert hijack_retest.status_code == 404, hijack_retest.text
+    assert retest.status_code == 201, retest.text
 
     assert (await alice.get(f"/api/v1/findings/{finding_id}")).status_code == 200
     assert (await alice.get("/api/v1/findings")).json()["total"] == 1
@@ -506,20 +498,6 @@ async def test_browser_target_guards(
         body = _run_payload(build["id"], environment_id)
         body["system_id"] = "test-lens"
         return body
-
-    _configure_target(
-        monkeypatch,
-        site_origin="http://127.0.0.1:9",
-        allowed_users=["usr_other"],
-        build_id=build["id"],
-    )
-    unauthorized = await client.post(
-        "/api/v1/runs",
-        json=payload(),
-        headers={"Idempotency-Key": "browser-guard-unauthorized"},
-    )
-    assert unauthorized.status_code == 403, unauthorized.text
-    assert unauthorized.json()["code"] == "TARGET_NOT_AUTHORIZED"
 
     _configure_target(
         monkeypatch,
@@ -642,8 +620,8 @@ async def test_live_browser_policy_freeze_blocks_comparison(
     _configure_target(
         monkeypatch,
         site_origin=site.origin,
-        allowed_users=["usr_tester", "usr_other"],
         build_id=build["id"],
+        name="见微健康检查（更名）",
     )
     second = await client.post(
         "/api/v1/runs",

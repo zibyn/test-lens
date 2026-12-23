@@ -11,7 +11,6 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from test_lens.exploration.models import ExplorationModel, ExplorationReviewModel
 from test_lens.exploration.service import replay_safe_actions as safe_actions_for_source
-from test_lens.identity.ownership import visible_clause, visible_to
 from test_lens.identity.principal import Principal
 from test_lens.shared.canonical import canonical_json, canonical_sha
 from test_lens.shared.clock import now_ms
@@ -78,24 +77,12 @@ def _source_of(row: SuiteVersionModel) -> VersionSource | None:
     )
 
 
-def _source_owner_ok(owner_user_id: str | None, principal: Principal, allow_legacy: bool) -> bool:
-    return owner_user_id == principal.user_id or (allow_legacy and owner_user_id is None)
-
-
-async def _load_source_records(
-    session, source: VersionSource, principal: Principal, *, allow_legacy: bool = False
-) -> ExplorationReviewModel:
+async def _load_source_records(session, source: VersionSource) -> ExplorationReviewModel:
     exploration = await session.get(ExplorationModel, source.exploration_id)
-    if exploration is None or not _source_owner_ok(
-        exploration.owner_user_id, principal, allow_legacy
-    ):
+    if exploration is None:
         raise ApiError(422, "INVALID_REFERENCE", "探索记录不存在", "source.exploration_id")
     review = await session.get(ExplorationReviewModel, source.review_id)
-    if (
-        review is None
-        or review.exploration_id != source.exploration_id
-        or not _source_owner_ok(review.owner_user_id, principal, allow_legacy)
-    ):
+    if review is None or review.exploration_id != source.exploration_id:
         raise ApiError(422, "INVALID_REFERENCE", "复核记录不存在", "source.review_id")
     return review
 
@@ -103,24 +90,18 @@ async def _load_source_records(
 async def _validate_source_records(
     session,
     source: VersionSource | None,
-    principal: Principal,
-    *,
-    allow_legacy: bool = False,
 ) -> None:
     if source is None:
         return
-    await _load_source_records(session, source, principal, allow_legacy=allow_legacy)
+    await _load_source_records(session, source)
 
 
 async def _validate_replay_source(
     session,
     source: VersionSource,
-    principal: Principal,
-    *,
-    allow_legacy: bool = False,
 ) -> ExplorationReviewModel:
     exploration = await session.get(ExplorationModel, source.exploration_id)
-    review = await _load_source_records(session, source, principal, allow_legacy=allow_legacy)
+    review = await _load_source_records(session, source)
     latest_id = await session.scalar(
         select(ExplorationReviewModel.id)
         .where(ExplorationReviewModel.exploration_id == source.exploration_id)
@@ -148,16 +129,13 @@ async def _validate_discovery_source(
     session,
     source: VersionSource | None,
     spec: SuiteDefinition,
-    principal: Principal,
-    *,
-    allow_legacy: bool = False,
 ) -> None:
     if source is None:
         return
     if spec.execution_binding is ExecutionBinding.STEPS:
-        await _validate_replay_source(session, source, principal, allow_legacy=allow_legacy)
+        await _validate_replay_source(session, source)
     else:
-        review = await _load_source_records(session, source, principal, allow_legacy=allow_legacy)
+        review = await _load_source_records(session, source)
         latest_id = await session.scalar(
             select(ExplorationReviewModel.id)
             .where(ExplorationReviewModel.exploration_id == source.exploration_id)
@@ -224,18 +202,13 @@ async def _validate_publish(
     spec_model: SuiteDefinition,
     spec: dict[str, Any],
     source: VersionSource | None,
-    principal: Principal,
-    *,
-    allow_legacy: bool = False,
 ) -> None:
     try:
         validate_suite(spec)
     except CompileError as exc:
         raise _translate_compile_error(exc) from exc
     _validate_execution_binding(spec_model)
-    await _validate_discovery_source(
-        session, source, spec_model, principal, allow_legacy=allow_legacy
-    )
+    await _validate_discovery_source(session, source, spec_model)
 
 
 async def _insert_version_locked(
@@ -307,7 +280,7 @@ async def save_suite_version(
                     replayed = await _replay_version(session, idempotency_key, request_sha)
                     if replayed is not None:
                         return replayed
-                await _validate_publish(session, spec_model, spec, payload.source, principal)
+                await _validate_publish(session, spec_model, spec, payload.source)
                 return await _insert_version_locked(
                     session,
                     suite_id=suite_id,
@@ -1165,14 +1138,14 @@ async def create_draft(payload: CreateSuiteDraft, principal: Principal) -> Suite
         async with async_session_factory() as session:
             async with session.begin():
                 await set_lock_timeout(session)
-                await _validate_source_records(session, payload.source, principal)
+                await _validate_source_records(session, payload.source)
                 if (
                     payload.kind == DraftKind.DISCOVERY
                     and payload.source is not None
                     and isinstance(payload.content, DiscoveryDraftContent)
                     and payload.content.binding == "steps"
                 ):
-                    await _validate_replay_source(session, payload.source, principal)
+                    await _validate_replay_source(session, payload.source)
                 session.add(row)
     except DBAPIError as exc:
         if is_lock_error(exc):
@@ -1190,9 +1163,7 @@ async def list_drafts(
     source_exploration_id: str | None = None,
     target_suite_id: str | None = None,
 ) -> SuiteDraftList:
-    statement = select(SuiteDraftModel).where(
-        visible_clause(SuiteDraftModel.owner_user_id, principal.user_id)
-    )
+    statement = select(SuiteDraftModel)
     if kind is not None:
         statement = statement.where(SuiteDraftModel.kind == kind.value)
     if source_exploration_id is not None:
@@ -1219,7 +1190,7 @@ async def list_drafts(
 async def get_draft(draft_id: str, principal: Principal) -> SuiteDraft:
     async with async_session_factory() as session:
         row = await session.get(SuiteDraftModel, draft_id)
-    if row is None or not visible_to(row.owner_user_id, principal.user_id):
+    if row is None:
         raise ApiError(404, "NOT_FOUND", "草稿不存在")
     return _draft_response(row)
 
@@ -1235,7 +1206,7 @@ async def update_draft(
                 await set_lock_timeout(session)
                 await _lock_draft(session, draft_id)
                 row = await session.get(SuiteDraftModel, draft_id)
-                if row is None or not visible_to(row.owner_user_id, principal.user_id):
+                if row is None:
                     raise ApiError(404, "NOT_FOUND", "草稿不存在")
                 if row.published_version is not None:
                     raise ApiError(409, "DRAFT_PUBLISHED", "已发布的草稿不可修改")
@@ -1250,19 +1221,14 @@ async def update_draft(
                 ):
                     raise _invalid("content", "草稿类型不匹配")
                 _check_draft_source(payload.source, row.kind)
-                allow_legacy = row.owner_user_id is None
-                await _validate_source_records(
-                    session, payload.source, principal, allow_legacy=allow_legacy
-                )
+                await _validate_source_records(session, payload.source)
                 if (
                     row.kind == DraftKind.DISCOVERY
                     and payload.source is not None
                     and isinstance(payload.content, DiscoveryDraftContent)
                     and payload.content.binding == "steps"
                 ):
-                    await _validate_replay_source(
-                        session, payload.source, principal, allow_legacy=allow_legacy
-                    )
+                    await _validate_replay_source(session, payload.source)
                 row.content = content_wire
                 row.target_suite_id = payload.target_suite_id
                 row.base_version = payload.base_version
@@ -1287,7 +1253,7 @@ async def abandon_draft(draft_id: str, principal: Principal) -> None:
                 await set_lock_timeout(session)
                 await _lock_draft(session, draft_id)
                 row = await session.get(SuiteDraftModel, draft_id)
-                if row is None or not visible_to(row.owner_user_id, principal.user_id):
+                if row is None:
                     raise ApiError(404, "NOT_FOUND", "草稿不存在")
                 if row.published_version is not None:
                     raise ApiError(409, "DRAFT_PUBLISHED", "已发布的草稿不可删除")
@@ -1327,7 +1293,7 @@ async def publish_draft(
                 await set_lock_timeout(session)
                 await _lock_draft(session, draft_id)
                 row = await session.get(SuiteDraftModel, draft_id)
-                if row is None or not visible_to(row.owner_user_id, principal.user_id):
+                if row is None:
                     raise ApiError(404, "NOT_FOUND", "草稿不存在")
                 if idempotency_key is not None:
                     replayed = await _replay_version(session, idempotency_key, request_sha)
@@ -1357,14 +1323,7 @@ async def publish_draft(
                     if source is None:
                         raise _invalid("source", "发现草稿必须关联确认来源")
                     spec_model, spec = _compile_discovery_draft(row.content)
-                await _validate_publish(
-                    session,
-                    spec_model,
-                    spec,
-                    source,
-                    principal,
-                    allow_legacy=row.owner_user_id is None,
-                )
+                await _validate_publish(session, spec_model, spec, source)
                 ref = await _insert_version_locked(
                     session,
                     suite_id=target_suite_id,

@@ -287,7 +287,6 @@ async def _seed(
     target_id: str = "evidence",
     suite: dict[str, Any] | None = None,
     capture: dict[str, Any] | None = None,
-    allowed_users: list[str] | None = None,
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
@@ -296,7 +295,6 @@ async def _seed(
     target: dict[str, Any] = {
         "id": target_id,
         "name": "脱敏证据站点",
-        "allowed_users": allowed_users or ["usr_tester"],
         "entry_url": f"{site_origin}/evidence",
         "allowed_origins": [site_origin],
         "dependency_origins": [],
@@ -391,15 +389,13 @@ async def test_browser_artifact_owner(
 
     await identity_service.create_user("other", "other-password-1", "usr_other")
     other = await _login(client_factory, "other", "other-password-1")
-    denied = await other.get(f"/api/v1/artifacts/{shot['id']}")
-    assert denied.status_code == 404, denied.text
-    assert denied.json()["code"] == "NOT_FOUND"
-    assert not denied.content.startswith(b"\x89PNG")
-    assert len(denied.content) < 200
-    assert (await other.get(f"/api/v1/trials/{trials[0]['id']}")).status_code == 404
-    assert (await other.get(f"/api/v1/runs/{run_id}")).status_code == 404
-    assert (await other.get(f"/api/v1/runs/{run_id}/reports/test")).status_code == 404
-    assert (await other.get(f"/api/v1/runs/{run_id}/trials")).status_code == 404
+    shared = await other.get(f"/api/v1/artifacts/{shot['id']}")
+    assert shared.status_code == 200, shared.text
+    assert shared.content == response.content
+    assert (await other.get(f"/api/v1/trials/{trials[0]['id']}")).status_code == 200
+    assert (await other.get(f"/api/v1/runs/{run_id}")).status_code == 200
+    assert (await other.get(f"/api/v1/runs/{run_id}/reports/test")).status_code == 200
+    assert (await other.get(f"/api/v1/runs/{run_id}/trials")).status_code == 200
 
 
 async def test_committed_artifact_survives_finalize_error(
@@ -488,7 +484,6 @@ async def test_missing_or_corrupt_screenshot(
             {
                 "id": "evidence-login",
                 "name": "登录页站点",
-                "allowed_users": ["usr_tester"],
                 "entry_url": f"{site.origin}/evidence-login",
                 "allowed_origins": [site.origin],
                 "dependency_origins": [],
@@ -542,7 +537,6 @@ async def test_missing_or_corrupt_screenshot(
             {
                 "id": "evidence-capture",
                 "name": "截图站点",
-                "allowed_users": ["usr_tester"],
                 "entry_url": f"{site.origin}/evidence",
                 "allowed_origins": [site.origin],
                 "dependency_origins": [],

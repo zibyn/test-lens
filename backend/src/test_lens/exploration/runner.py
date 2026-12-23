@@ -1008,7 +1008,7 @@ class HostedExplorationRunner:
         raw = raw.strip()
         target = self.target
         if target is None:
-            raise _AccessDenied("TARGET_NOT_AUTHORIZED", "站点未授权")
+            raise _AccessDenied("TARGET_NOT_CONFIGURED", "站点未配置")
         entry_origin = urlsplit(target.entry_url)
         origin = f"{entry_origin.scheme}://{entry_origin.netloc}"
         if raw.startswith("http://") or raw.startswith("https://"):

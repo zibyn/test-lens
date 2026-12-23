@@ -40,7 +40,6 @@ from test_lens.exploration.schemas import (
     http_url_origin,
 )
 from test_lens.identity import service as identity_service
-from test_lens.identity.ownership import require_personal, visible_clause, visible_to
 from test_lens.identity.principal import Principal
 from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.clock import now_ms
@@ -241,10 +240,6 @@ def _replay_conflict() -> ApiError:
     )
 
 
-def _replay_owner_ok(owner_user_id: str | None, principal: Principal) -> bool:
-    return owner_user_id is None or owner_user_id == principal.user_id
-
-
 async def _replay(key: str, request_sha: str, principal: Principal) -> Exploration | None:
     async with async_session_factory() as session:
         row = (
@@ -254,7 +249,7 @@ async def _replay(key: str, request_sha: str, principal: Principal) -> Explorati
         ).scalar_one_or_none()
     if row is None:
         return None
-    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+    if row.request_sha != request_sha:
         raise _replay_conflict()
     return _response(row)
 
@@ -273,7 +268,7 @@ async def _replay_request(
         )
     if row is None:
         return None
-    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+    if row.request_sha != request_sha:
         raise _replay_conflict()
     return _request_response(row, execution=execution)
 
@@ -370,7 +365,6 @@ async def create_request(
             "authorized_origins",
         )
     target_id = identity_service.resolve_target(
-        principal,
         url=payload.url,
         authorized_origins=payload.authorized_origins,
         target_id=payload.target_id,
@@ -384,7 +378,7 @@ async def create_request(
     if payload.retry_of_request_id is not None:
         async with async_session_factory() as session:
             original = await session.get(ExplorationRequestModel, payload.retry_of_request_id)
-        if original is None or original.owner_user_id != principal.user_id:
+        if original is None:
             raise ApiError(
                 404,
                 "EXPLORATION_REQUEST_NOT_FOUND",
@@ -471,7 +465,7 @@ async def create_exploration(
                             .with_for_update()
                         )
                     ).scalar_one_or_none()
-                    if target is None or target.owner_user_id != principal.user_id:
+                    if target is None:
                         raise ApiError(
                             404,
                             "EXPLORATION_REQUEST_NOT_FOUND",
@@ -559,7 +553,7 @@ async def _artifacts_for(session, request_id: str | None) -> list[ExplorationArt
 async def get_exploration(exploration_id: str, principal: Principal) -> Exploration:
     async with async_session_factory() as session:
         row = await session.get(ExplorationModel, exploration_id)
-        if row is None or not visible_to(row.owner_user_id, principal.user_id):
+        if row is None:
             raise ApiError(404, "NOT_FOUND", "探索记录不存在")
         reviews = await _reviews_for(session, exploration_id)
         artifacts = await _artifacts_for(session, row.exploration_request_id)
@@ -587,27 +581,21 @@ async def _latest_review(session, exploration_id: str) -> ExplorationReviewModel
 async def get_request(request_id: str, principal: Principal) -> ExplorationRequest:
     async with async_session_factory() as session:
         row = await session.get(ExplorationRequestModel, request_id)
-        if row is None or not visible_to(row.owner_user_id, principal.user_id):
+        if row is None:
             raise ApiError(404, "NOT_FOUND", "探索请求不存在")
         result = await _exploration_for_request(session, request_id)
-        if result is not None and not visible_to(result.owner_user_id, principal.user_id):
-            result = None
         latest = await _latest_review(session, result.id) if result is not None else None
         execution = await session.get(ExplorationExecutionModel, request_id)
     return _request_response(row, result, latest, execution)
 
 
 async def list_requests(offset: int, limit: int, principal: Principal) -> ExplorationRequestList:
-    owner_filter = visible_clause(ExplorationRequestModel.owner_user_id, principal.user_id)
     async with async_session_factory() as session:
-        total = await session.scalar(
-            select(func.count()).select_from(ExplorationRequestModel).where(owner_filter)
-        )
+        total = await session.scalar(select(func.count()).select_from(ExplorationRequestModel))
         rows = list(
             (
                 await session.scalars(
                     select(ExplorationRequestModel)
-                    .where(owner_filter)
                     .order_by(
                         ExplorationRequestModel.created_ms.desc(),
                         ExplorationRequestModel.id.desc(),
@@ -638,7 +626,6 @@ async def list_requests(offset: int, limit: int, principal: Principal) -> Explor
                     await session.scalars(
                         select(ExplorationModel).where(
                             ExplorationModel.exploration_request_id.in_(ids),
-                            visible_clause(ExplorationModel.owner_user_id, principal.user_id),
                         )
                     )
                 ).all()
@@ -709,7 +696,6 @@ async def start_request(request_id: str, principal: Principal) -> ExplorationReq
                 ).scalar_one_or_none()
                 if row is None:
                     raise ApiError(404, "NOT_FOUND", "探索请求不存在")
-                require_personal(row.owner_user_id, principal.user_id, "探索请求不存在")
                 existing = await session.get(ExplorationExecutionModel, request_id)
                 if existing is not None:
                     result = await _exploration_for_request(session, request_id)
@@ -773,7 +759,6 @@ async def cancel_request(request_id: str, principal: Principal) -> ExplorationRe
                 ).scalar_one_or_none()
                 if request is None:
                     raise ApiError(404, "NOT_FOUND", "探索请求不存在")
-                require_personal(request.owner_user_id, principal.user_id, "探索请求不存在")
                 execution = (
                     await session.execute(
                         select(ExplorationExecutionModel)
@@ -820,7 +805,7 @@ async def _replay_review(
         ).scalar_one_or_none()
     if row is None:
         return None
-    if not _replay_owner_ok(row.owner_user_id, principal) or row.request_sha != request_sha:
+    if row.request_sha != request_sha:
         raise _replay_conflict()
     return _review_response(row)
 
@@ -843,7 +828,6 @@ async def save_review(
                 exploration = await session.get(ExplorationModel, exploration_id)
                 if exploration is None:
                     raise ApiError(404, "NOT_FOUND", "探索记录不存在")
-                require_personal(exploration.owner_user_id, principal.user_id, "探索记录不存在")
                 await session.execute(
                     text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                     {"key": f"exploration:{exploration_id}"},
@@ -876,16 +860,12 @@ async def save_review(
 
 
 async def list_explorations(offset: int, limit: int, principal: Principal) -> ExplorationList:
-    owner_filter = visible_clause(ExplorationModel.owner_user_id, principal.user_id)
     async with async_session_factory() as session:
-        total = await session.scalar(
-            select(func.count()).select_from(ExplorationModel).where(owner_filter)
-        )
+        total = await session.scalar(select(func.count()).select_from(ExplorationModel))
         rows = list(
             (
                 await session.scalars(
                     select(ExplorationModel)
-                    .where(owner_filter)
                     .order_by(ExplorationModel.created_ms.desc(), ExplorationModel.id.desc())
                     .offset(offset)
                     .limit(limit)

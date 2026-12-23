@@ -137,7 +137,6 @@ const STOP_DETAIL_LABELS: Record<string, string> = {
   EXECUTOR_LOST: '浏览器执行器失联，结果未完全核实',
   TARGET_UNREACHABLE: '目标站点不可达',
   TARGET_NOT_CONFIGURED: '未配置授权站点',
-  TARGET_NOT_AUTHORIZED: '无权访问该站点',
   TARGET_URL_INVALID: '探索网址不在站点入口来源内',
   USER_DISABLED: '探索账号不存在或已禁用',
   SENSITIVE_PAGE: '遇到登录或敏感页面，站点未配置授权登录策略，已阻止自动处理',

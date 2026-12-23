@@ -338,7 +338,6 @@ def _login_target(
     return {
         "id": "login-site",
         "name": "隔离登录站",
-        "allowed_users": ["usr_tester"],
         "entry_url": f"{site_origin}/login",
         "allowed_origins": [site_origin],
         "dependency_origins": [],
@@ -949,16 +948,30 @@ async def test_single_controller(
             )
             assert busy[-1]["type"] == "error" and busy[-1]["code"] == "CONTROLLER_BUSY"
 
-            # 其他用户无法观看或输入。
+            # 其他登录用户也可以只读观看，但当前控制权仍归第一连接。
             await identity_service.create_user("other", "other-password-1", "usr_other")
             other_http, other_cookie = await _login_web(client_factory, "other", "other-password-1")
-            await _expect_closed_or_rejected(
+            other_ws = await websockets.connect(
                 url,
-                {"Cookie": other_cookie, "Origin": stream_server["origin"]},
+                additional_headers={
+                    "Cookie": other_cookie,
+                    "Origin": stream_server["origin"],
+                },
+                open_timeout=5,
             )
+            try:
+                await _receive_until(other_ws, lambda m, _all: m.get("type") == "hello", 5)
+                await other_ws.send(json.dumps({"type": "control_request"}))
+                blocked = await _receive_until(
+                    other_ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+                )
+                assert blocked[-1]["type"] == "error"
+                assert blocked[-1]["code"] == "CONTROLLER_BUSY"
+            finally:
+                await other_ws.close()
             assert (
                 await other_http.get(f"/api/v1/runs/{started['run_id']}/browser-session")
-            ).status_code == 404
+            ).status_code == 200
 
             # 非法序号与越界坐标被拒绝。
             await ws.send(json.dumps(_input_message("click", 5, x=10, y=10)))

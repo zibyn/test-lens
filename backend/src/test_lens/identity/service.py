@@ -18,10 +18,9 @@ from test_lens.identity.models import SessionModel, UserModel
 from test_lens.identity.principal import ISOLATED_USER_ID, Principal
 from test_lens.identity.schemas import BrowserTarget, BrowserTargetList
 from test_lens.identity.targets import (
-    TargetConfig,
     TargetConfigError,
+    TargetSelectionError,
     parse_targets,
-    require_target_access,
     select_target,
 )
 from test_lens.shared.clock import now_ms
@@ -269,12 +268,12 @@ async def revoke_session(raw_token: str) -> None:
             )
 
 
-def browser_targets_for(principal: Principal) -> BrowserTargetList:
+def browser_targets_for() -> BrowserTargetList:
     try:
         targets = parse_targets(settings.browser_targets)
     except TargetConfigError as exc:
         raise ApiError(503, "CONFIGURATION_ERROR", "站点配置无效") from exc
-    visible = [
+    items = [
         BrowserTarget(
             id=target.id,
             name=target.name,
@@ -282,25 +281,11 @@ def browser_targets_for(principal: Principal) -> BrowserTargetList:
             login_mode=target.login_mode,
         )
         for target in targets
-        if principal.user_id in target.allowed_users
     ]
-    return BrowserTargetList(items=visible, total=len(visible))
-
-
-def require_target(principal: Principal, target_id: str) -> TargetConfig:
-    """Reusable gate for later entry points: active user must still hold the target."""
-    try:
-        targets = parse_targets(settings.browser_targets)
-    except TargetConfigError as exc:
-        raise ApiError(503, "CONFIGURATION_ERROR", "站点配置无效") from exc
-    try:
-        return require_target_access(principal, targets, target_id)
-    except PermissionError as exc:
-        raise ApiError(403, "TARGET_NOT_AUTHORIZED", "无权访问该站点") from exc
+    return BrowserTargetList(items=items, total=len(items))
 
 
 def resolve_target(
-    principal: Principal,
     *,
     url: str,
     authorized_origins: list[str],
@@ -312,12 +297,11 @@ def resolve_target(
         raise ApiError(503, "CONFIGURATION_ERROR", "站点配置无效") from exc
     try:
         target = select_target(
-            principal,
             targets,
             url=url,
             authorized_origins=authorized_origins,
             target_id=target_id,
         )
-    except PermissionError as exc:
-        raise ApiError(403, "TARGET_NOT_AUTHORIZED", "无权访问该站点") from exc
+    except TargetSelectionError as exc:
+        raise ApiError(422, exc.code, exc.message, "target_id") from exc
     return target.id if target is not None else None

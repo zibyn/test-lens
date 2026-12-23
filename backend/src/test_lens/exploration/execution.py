@@ -581,8 +581,7 @@ async def _active_exploration_session(
         raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
     record, execution = row
     if (
-        record.owner_user_id != principal.user_id
-        or execution.state != "RUNNING"
+        execution.state != "RUNNING"
         or execution.epoch != record.epoch
         or record.task_id != f"{record.request_id}:explore"
     ):

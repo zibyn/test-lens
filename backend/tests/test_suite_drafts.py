@@ -701,29 +701,26 @@ async def test_legacy_ownerless_draft_can_be_edited_published_and_deleted(
     assert deleted.status_code == 204, deleted.text
     assert (await bob.get(f"/api/v1/suite-drafts/{deletable_id}")).status_code == 404
 
-    # 有主的个人草稿仍然只允许本人修改、发布和删除。
+    # 其他账号也可以读取、修改和发布已有草稿。
     personal = await _create_checklist_draft(
         client, target_suite_id="personal-draft", content=_checklist_content(name="个人草稿")
     )
-    assert (await bob.get(f"/api/v1/suite-drafts/{personal['id']}")).status_code == 404
+    assert (await bob.get(f"/api/v1/suite-drafts/{personal['id']}")).status_code == 200
     personal_update = await bob.put(
         f"/api/v1/suite-drafts/{personal['id']}",
         json={
             "expected_revision": 1,
             "target_suite_id": "personal-draft",
             "base_version": 0,
-            "content": _checklist_content(name="越权修改"),
+            "content": _checklist_content(name="跨账号修改"),
         },
     )
-    assert personal_update.status_code == 404, personal_update.text
-    assert personal_update.json()["code"] == "NOT_FOUND"
-    personal_delete = await bob.delete(f"/api/v1/suite-drafts/{personal['id']}")
-    assert personal_delete.status_code == 404, personal_delete.text
+    assert personal_update.status_code == 200, personal_update.text
+    assert personal_update.json()["revision"] == 2
     personal_publish = await bob.post(
         f"/api/v1/suite-drafts/{personal['id']}/publish",
-        json={"expected_revision": 1, "expected_version": 0},
+        json={"expected_revision": 2, "expected_version": 0},
         headers={"Idempotency-Key": "personal-draft-publish-01"},
     )
-    assert personal_publish.status_code == 404, personal_publish.text
-    assert personal_publish.json()["code"] == "NOT_FOUND"
-    assert (await client.get(f"/api/v1/suite-drafts/{personal['id']}")).json()["revision"] == 1
+    assert personal_publish.status_code == 201, personal_publish.text
+    assert personal_publish.json() == {"id": "personal-draft", "version": 1}

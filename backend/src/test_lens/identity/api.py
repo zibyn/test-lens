@@ -76,6 +76,6 @@ async def delete_session(request: Request) -> Response:
 
 @router.get("/browser-targets", response_model=BrowserTargetList)
 async def list_browser_targets(
-    principal: Annotated[Principal, Depends(auth.require_principal)],
+    _principal: Annotated[Principal, Depends(auth.require_principal)],
 ) -> BrowserTargetList:
-    return service.browser_targets_for(principal)
+    return service.browser_targets_for()

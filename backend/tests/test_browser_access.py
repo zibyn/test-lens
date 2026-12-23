@@ -175,16 +175,15 @@ async def _login(factory, username: str, password: str) -> AsyncClient:
     return http
 
 
-async def test_target_membership(
+async def test_target_selection(
     anonymous_client: AsyncClient, client_factory, tmp_path: Path, monkeypatch
 ) -> None:
-    alice_id = create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
-    bob_id = create_user(tmp_path, "bob", "bob-password-1", "usr_bob")
+    create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
+    create_user(tmp_path, "bob", "bob-password-1", "usr_bob")
     targets = [
         {
             "id": "site-a",
             "name": "站点甲",
-            "allowed_users": [alice_id],
             "entry_url": "http://127.0.0.1:4999/app/",
             "allowed_origins": ["http://127.0.0.1:4999"],
             "dependency_origins": ["http://127.0.0.1:4998"],
@@ -193,7 +192,6 @@ async def test_target_membership(
         {
             "id": "site-b",
             "name": "站点乙",
-            "allowed_users": [bob_id],
             "entry_url": "https://bob.example/",
             "login_mode": "manual",
         },
@@ -212,15 +210,19 @@ async def test_target_membership(
                 "name": "站点甲",
                 "entry_url": "http://127.0.0.1:4999/app/",
                 "login_mode": "none",
-            }
+            },
+            {
+                "id": "site-b",
+                "name": "站点乙",
+                "entry_url": "https://bob.example/",
+                "login_mode": "manual",
+            },
         ],
-        "total": 1,
+        "total": 2,
     }
     assert "4998" not in listed.text
-    assert alice_id not in listed.text
     bob_listed = await bob.get("/api/v1/browser-targets")
-    assert [item["id"] for item in bob_listed.json()["items"]] == ["site-b"]
-    assert bob_listed.json()["items"][0]["login_mode"] == "manual"
+    assert bob_listed.json() == listed.json()
 
     body = {
         "url": "https://bob.example/private",
@@ -228,21 +230,21 @@ async def test_target_membership(
         "authorized_origins": ["https://bob.example"],
         "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 30_000},
     }
-    wrong_target = await alice.post(
+    explicit = await alice.post(
         "/api/v1/exploration-requests",
         json={**body, "target_id": "site-b"},
-        headers={"Idempotency-Key": "target-membership-001"},
+        headers={"Idempotency-Key": "target-selection-001"},
     )
-    assert wrong_target.status_code == 403, wrong_target.text
-    assert wrong_target.json()["code"] == "TARGET_NOT_AUTHORIZED"
+    assert explicit.status_code == 201, explicit.text
+    assert explicit.json()["target_id"] == "site-b"
 
-    wrong_url = await alice.post(
+    unknown_target = await bob.post(
         "/api/v1/exploration-requests",
-        json=body,
-        headers={"Idempotency-Key": "target-membership-002"},
+        json={**body, "target_id": "missing"},
+        headers={"Idempotency-Key": "target-selection-002"},
     )
-    assert wrong_url.status_code == 403, wrong_url.text
-    assert wrong_url.json()["code"] == "TARGET_NOT_AUTHORIZED"
+    assert unknown_target.status_code == 422, unknown_target.text
+    assert unknown_target.json()["code"] == "TARGET_NOT_CONFIGURED"
 
     outside_entry = await alice.post(
         "/api/v1/exploration-requests",
@@ -252,9 +254,10 @@ async def test_target_membership(
             "authorized_origins": ["http://127.0.0.1:4999"],
             "target_id": "site-a",
         },
-        headers={"Idempotency-Key": "target-membership-003"},
+        headers={"Idempotency-Key": "target-selection-003"},
     )
-    assert outside_entry.status_code == 403, outside_entry.text
+    assert outside_entry.status_code == 422, outside_entry.text
+    assert outside_entry.json()["code"] == "TARGET_URL_INVALID"
 
     broadened = await alice.post(
         "/api/v1/exploration-requests",
@@ -264,9 +267,10 @@ async def test_target_membership(
             "authorized_origins": ["http://127.0.0.1:4999", "https://evil.example"],
             "target_id": "site-a",
         },
-        headers={"Idempotency-Key": "target-membership-004"},
+        headers={"Idempotency-Key": "target-selection-004"},
     )
-    assert broadened.status_code == 403, broadened.text
+    assert broadened.status_code == 422, broadened.text
+    assert broadened.json()["code"] == "TARGET_URL_INVALID"
 
     valid = await alice.post(
         "/api/v1/exploration-requests",
@@ -276,40 +280,21 @@ async def test_target_membership(
             "authorized_origins": ["http://127.0.0.1:4999"],
             "target_id": "site-a",
         },
-        headers={"Idempotency-Key": "target-membership-005"},
+        headers={"Idempotency-Key": "target-selection-005"},
     )
     assert valid.status_code == 201, valid.text
     assert valid.json()["target_id"] == "site-a"
-    inferred = await alice.post(
+    inferred = await bob.post(
         "/api/v1/exploration-requests",
         json={
             **body,
             "url": "http://127.0.0.1:4999/app/visible",
             "authorized_origins": ["http://127.0.0.1:4999"],
         },
-        headers={"Idempotency-Key": "target-membership-006"},
+        headers={"Idempotency-Key": "target-selection-006"},
     )
     assert inferred.status_code == 201, inferred.text
     assert inferred.json()["target_id"] == "site-a"
-
-    # 撤销站点授权后，后续请求和站点列表都不再放行。
-    revoked_targets = [
-        {**targets[0], "allowed_users": [bob_id]},
-        targets[1],
-    ]
-    monkeypatch.setattr(settings, "browser_targets", json.dumps(revoked_targets))
-    assert (await alice.get("/api/v1/browser-targets")).json()["total"] == 0
-    revoked = await alice.post(
-        "/api/v1/exploration-requests",
-        json={
-            **body,
-            "url": "http://127.0.0.1:4999/app/visible",
-            "authorized_origins": ["http://127.0.0.1:4999"],
-            "target_id": "site-a",
-        },
-        headers={"Idempotency-Key": "target-membership-007"},
-    )
-    assert revoked.status_code == 403, revoked.text
 
 
 REQUEST_BODY = {
@@ -340,7 +325,7 @@ def _exploration_body(request: dict, note: str = "步骤") -> dict:
     }
 
 
-async def test_request_owner_isolation(
+async def test_shared_records_without_owner_isolation(
     anonymous_client: AsyncClient, client_factory, tmp_path: Path
 ) -> None:
     create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
@@ -351,7 +336,7 @@ async def test_request_owner_isolation(
     created = await alice.post(
         "/api/v1/exploration-requests",
         json=REQUEST_BODY,
-        headers={"Idempotency-Key": "owner-request-key-1"},
+        headers={"Idempotency-Key": "shared-request-key-1"},
     )
     assert created.status_code == 201, created.text
     request = created.json()
@@ -360,14 +345,14 @@ async def test_request_owner_isolation(
     exploration_res = await alice.post(
         "/api/v1/explorations",
         json=linked_body,
-        headers={"Idempotency-Key": "owner-exploration-key-1"},
+        headers={"Idempotency-Key": "shared-exploration-key-1"},
     )
     assert exploration_res.status_code == 201, exploration_res.text
     exploration = exploration_res.json()
     review = await alice.post(
         f"/api/v1/explorations/{exploration['id']}/reviews",
         json={"decision": "CONFIRMED", "reason": "已核对页面标题"},
-        headers={"Idempotency-Key": "owner-review-key-1"},
+        headers={"Idempotency-Key": "shared-review-key-1"},
     )
     assert review.status_code == 201, review.text
     review_data = review.json()
@@ -400,71 +385,76 @@ async def test_request_owner_isolation(
     unlinked = await alice.post(
         "/api/v1/explorations",
         json=unlinked_body,
-        headers={"Idempotency-Key": "owner-unlinked-key-1"},
+        headers={"Idempotency-Key": "shared-unlinked-key-1"},
     )
     assert unlinked.status_code == 201, unlinked.text
     unlinked_id = unlinked.json()["id"]
 
-    # 本人可以读取与复核自己的资源。
+    # 任何登录账号都可以读取与复核已有资源。
     assert (await alice.get(f"/api/v1/exploration-requests/{request['id']}")).status_code == 200
     assert (await alice.get(f"/api/v1/explorations/{exploration['id']}")).status_code == 200
     assert (await alice.get(f"/api/v1/suite-drafts/{draft_id}")).status_code == 200
-    alice_requests = (await alice.get("/api/v1/exploration-requests")).json()
-    assert alice_requests["total"] == 1
-    alice_explorations = (await alice.get("/api/v1/explorations")).json()
-    assert alice_explorations["total"] == 2
+    assert (await alice.get("/api/v1/exploration-requests")).json()["total"] == 1
+    assert (await alice.get("/api/v1/explorations")).json()["total"] == 2
     assert (await alice.get("/api/v1/suite-drafts")).json()["total"] == 1
 
-    # 跨账号使用相同幂等键不会读到他人结果。
+    assert (await bob.get(f"/api/v1/exploration-requests/{request['id']}")).status_code == 200
+    assert (await bob.get("/api/v1/exploration-requests")).json()["total"] == 1
+    assert (await bob.get(f"/api/v1/explorations/{exploration['id']}")).status_code == 200
+    assert (await bob.get("/api/v1/explorations")).json()["total"] == 2
+    assert (await bob.get(f"/api/v1/suite-drafts/{draft_id}")).status_code == 200
+    assert (await bob.get("/api/v1/suite-drafts")).json()["total"] == 1
+
+    # 相同幂等键与相同载荷返回已有记录；不同载荷仍冲突。
     same_key_request = await bob.post(
         "/api/v1/exploration-requests",
         json=REQUEST_BODY,
-        headers={"Idempotency-Key": "owner-request-key-1"},
+        headers={"Idempotency-Key": "shared-request-key-1"},
     )
-    assert same_key_request.status_code == 409, same_key_request.text
-    assert same_key_request.json()["code"] == "IDEMPOTENCY_CONFLICT"
-    assert request["id"] not in same_key_request.text
+    assert same_key_request.status_code == 201, same_key_request.text
+    assert same_key_request.json()["id"] == request["id"]
+    conflict_request = await bob.post(
+        "/api/v1/exploration-requests",
+        json={**REQUEST_BODY, "goal": "不同的目标"},
+        headers={"Idempotency-Key": "shared-request-key-1"},
+    )
+    assert conflict_request.status_code == 409, conflict_request.text
+    assert conflict_request.json()["code"] == "IDEMPOTENCY_CONFLICT"
     same_key_exploration = await bob.post(
         "/api/v1/explorations",
         json=unlinked_body,
-        headers={"Idempotency-Key": "owner-unlinked-key-1"},
+        headers={"Idempotency-Key": "shared-unlinked-key-1"},
     )
-    assert same_key_exploration.status_code == 409, same_key_exploration.text
-    assert unlinked_id not in same_key_exploration.text
+    assert same_key_exploration.status_code == 201, same_key_exploration.text
+    assert same_key_exploration.json()["id"] == unlinked_id
 
-    # 详情、列表、结果关联、复核和草稿来源都拒绝跨账号访问。
-    assert (await bob.get(f"/api/v1/exploration-requests/{request['id']}")).status_code == 404
-    assert (await bob.get("/api/v1/exploration-requests")).json()["total"] == 0
-    assert (await bob.get(f"/api/v1/explorations/{exploration['id']}")).status_code == 404
-    assert (await bob.get("/api/v1/explorations")).json()["total"] == 0
-    hijack_exploration = await bob.post(
+    # 其他账号可以继续写入同一资源与来源。
+    bob_exploration = await bob.post(
         "/api/v1/explorations",
         json={**_exploration_body(request), "exploration_request_id": request["id"]},
-        headers={"Idempotency-Key": "owner-exploration-key-2"},
+        headers={"Idempotency-Key": "shared-exploration-key-2"},
     )
-    assert hijack_exploration.status_code == 404, hijack_exploration.text
-    hijack_review = await bob.post(
+    assert bob_exploration.status_code == 201, bob_exploration.text
+    bob_review = await bob.post(
         f"/api/v1/explorations/{exploration['id']}/reviews",
-        json={"decision": "REJECTED", "reason": "越权复核"},
-        headers={"Idempotency-Key": "owner-review-key-2"},
+        json={"decision": "CONFIRMED", "reason": "跨账号复核"},
+        headers={"Idempotency-Key": "shared-review-key-2"},
     )
-    assert hijack_review.status_code == 404, hijack_review.text
-    hijack_draft = await bob.post(
+    assert bob_review.status_code == 201, bob_review.text
+    bob_draft = await bob.post(
         "/api/v1/suite-drafts",
         json={
             "kind": "discovery",
             "target_suite_id": "owner-draft",
             "base_version": 0,
             "source": source,
-            "content": draft_content,
+            "content": {**draft_content, "suiteId": "bob-draft"},
         },
     )
-    assert hijack_draft.status_code == 422, hijack_draft.text
-    assert hijack_draft.json()["code"] == "INVALID_REFERENCE"
-    assert (await bob.get(f"/api/v1/suite-drafts/{draft_id}")).status_code == 404
-    assert (await bob.get("/api/v1/suite-drafts")).json()["total"] == 0
+    assert bob_draft.status_code == 201, bob_draft.text
+    assert (await bob.get("/api/v1/suite-drafts")).json()["total"] == 2
 
-    # 旧的无主历史在团队范围内可读，但不能借复核接管。
+    # 无主历史记录同样可读写。
     await anonymous_client.get("/api/health")
     from sqlalchemy import text
 
@@ -489,13 +479,13 @@ async def test_request_owner_isolation(
         )
     assert (await alice.get("/api/v1/explorations/exp_legacy001")).status_code == 200
     assert (await bob.get("/api/v1/explorations/exp_legacy001")).status_code == 200
-    assert (await bob.get("/api/v1/explorations")).json()["total"] == 1
+    assert (await bob.get("/api/v1/explorations")).json()["total"] == 3
     legacy_review = await bob.post(
         "/api/v1/explorations/exp_legacy001/reviews",
         json={"decision": "NEEDS_EVIDENCE", "reason": "补充证据"},
         headers={"Idempotency-Key": "legacy-review-key-1"},
     )
-    assert legacy_review.status_code == 404, legacy_review.text
+    assert legacy_review.status_code == 201, legacy_review.text
 
     # 旧团队目录对已登录团队成员可读。
     created_system = await alice.post(
@@ -619,7 +609,6 @@ async def test_identity_boundaries(
                 {
                     "id": "site-a",
                     "name": "站点甲",
-                    "allowed_users": ["usr_alice"],
                     "entry_url": "https://example.org/",
                 }
             ]
@@ -663,7 +652,6 @@ def test_hosted_login_policy_omits_optional_workspace() -> None:
                 {
                     "id": "site-a",
                     "name": "站点甲",
-                    "allowed_users": ["usr_alice"],
                     "entry_url": "https://example.org/",
                     "login_mode": "manual",
                     "login": {
@@ -688,7 +676,6 @@ def test_hosted_site_reset_cleanup_config() -> None:
     base = {
         "id": "site-a",
         "name": "站点甲",
-        "allowed_users": ["usr_alice"],
         "entry_url": "https://example.org/",
         "allowed_origins": ["https://example.org"],
         "login_mode": "none",
