@@ -208,6 +208,48 @@ test("observer_cannot_write", async (t) => {
   assert.equal(stopped.json.cleanup.temp_removed, true);
 });
 
+test("static_page_frames_follow_paint_instead_of_polling", async (t) => {
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const service = await startExecutor(t);
+  const { session, act, stop } = await openSession(service, site.origin);
+  let response = await act({ type: "open", path: "/" });
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.result.ok, true, JSON.stringify(response.json.result));
+
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const stream = await frameRequest(service, session, {}, controller.signal);
+  assert.equal(stream.status, 200, stream.statusText);
+  const reader = messageReader(stream);
+  try {
+    const first = await reader.take((message) => message.type === "frame", 4000);
+    assert.equal(first.found, true, JSON.stringify(first.messages));
+    await reader.collectFor(500);
+    const quiet = await reader.collectFor(1200);
+    assert.ok(
+      quiet.every((message) => message.type !== "frame"),
+      `静态页面没有绘制变化时不应按轮询间隔重复发送画面帧: ${JSON.stringify(
+        quiet.map((message) => ({ type: message.type, seq: message.seq, state: message.state })),
+      )}`,
+    );
+
+    response = await act({ type: "click", target: { role: "button", name: "展开" } });
+    assert.equal(response.status, 200, JSON.stringify(response.json));
+    assert.equal(response.json.result.ok, true, JSON.stringify(response.json.result));
+    const changed = await reader.take((message) => message.type === "frame", 4000);
+    assert.equal(changed.found, true, `页面变化后应收到新帧: ${JSON.stringify(changed.messages)}`);
+    const changedFrame = changed.messages.find((message) => message.type === "frame");
+    const bytes = Buffer.from(changedFrame.data_base64, "base64");
+    assert.equal(bytes.subarray(0, 2).toString("hex"), "ffd8");
+  } finally {
+    await reader.close();
+  }
+  const stopped = await stop();
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
+  assert.equal(stopped.json.cleanup.temp_removed, true);
+});
+
 test("no_login_frames_for_observer", async (t) => {
   const site = await startTestSite({ host: "127.0.0.1", port: 0 });
   t.after(() => site.close());

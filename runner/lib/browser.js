@@ -1413,11 +1413,332 @@ export async function snapshotHostedPage(page, policy) {
 
 const MAX_VIEW_FRAME_BYTES = 512 * 1024;
 const VIEW_JPEG_QUALITY = 45;
+const LIVE_MASK_COLOR = "#9ca3af";
+const VIEW_FRAME_WAIT_MS = 180;
+const STATIC_VIEW_WAIT_MS = 80;
+
+async function installLiveMaskInPage({ selector, color }) {
+  const KEY = "__testLensLiveMask";
+  const prior = window[KEY];
+  if (prior && prior.selector === selector) {
+    prior.show();
+    return true;
+  }
+  if (prior) prior.dispose();
+  try {
+    document.querySelectorAll(selector);
+  } catch {
+    return false;
+  }
+  const host = document.createElement("test-lens-live-mask");
+  host.setAttribute("aria-hidden", "true");
+  host.style.cssText =
+    "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;";
+  document.documentElement.appendChild(host);
+  const root = host.attachShadow({ mode: "closed" });
+  const layer = document.createElement("div");
+  layer.style.cssText = "position:fixed;inset:0;overflow:hidden;pointer-events:none;";
+  root.appendChild(layer);
+  const pool = [];
+  let visible = true;
+  let raf = 0;
+  const setStyle = (element, property, value) => {
+    if (element.style[property] !== value) element.style[property] = value;
+  };
+  const render = () => {
+    raf = 0;
+    if (!visible) return;
+    if (!host.isConnected) document.documentElement.appendChild(host);
+    let elements;
+    try {
+      elements = document.querySelectorAll(selector);
+    } catch {
+      elements = [];
+    }
+    let used = 0;
+    for (const element of elements) {
+      if (element === host) continue;
+      let rect;
+      try {
+        rect = element.getBoundingClientRect();
+      } catch {
+        continue;
+      }
+      if (
+        rect.width <= 0 ||
+        rect.height <= 0 ||
+        rect.right <= 0 ||
+        rect.bottom <= 0 ||
+        rect.left >= window.innerWidth ||
+        rect.top >= window.innerHeight
+      ) {
+        continue;
+      }
+      let mask = pool[used];
+      if (!mask) {
+        mask = document.createElement("div");
+        mask.style.cssText = `position:fixed;pointer-events:none;background:${color};`;
+        layer.appendChild(mask);
+        pool.push(mask);
+      }
+      setStyle(mask, "display", "block");
+      setStyle(mask, "left", `${rect.left}px`);
+      setStyle(mask, "top", `${rect.top}px`);
+      setStyle(mask, "width", `${rect.width}px`);
+      setStyle(mask, "height", `${rect.height}px`);
+      used += 1;
+    }
+    for (let index = used; index < pool.length; index += 1) {
+      setStyle(pool[index], "display", "none");
+    }
+    raf = requestAnimationFrame(render);
+  };
+  const state = {
+    selector,
+    show() {
+      visible = true;
+      setStyle(host, "display", "block");
+      if (!host.isConnected) document.documentElement.appendChild(host);
+      if (!raf) raf = requestAnimationFrame(render);
+    },
+    hide() {
+      visible = false;
+      setStyle(host, "display", "none");
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    },
+    dispose() {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      host.remove();
+      delete window[KEY];
+    },
+  };
+  window[KEY] = state;
+  state.show();
+  await new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+  return true;
+}
+
+async function disposeLiveMaskInPage() {
+  const state = window.__testLensLiveMask;
+  if (!state) return true;
+  state.dispose();
+  await new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+  return true;
+}
+
+// Installs (or refreshes) a fixed, pointer-transparent shadow overlay that
+// draws the same solid mask as the screenshot path over sensitive elements.
+export async function showLiveMask(page, policy) {
+  const selector = [
+    HOSTED_MASK_SELECTOR,
+    ...((policy?.capture && policy.capture.mask_selectors) || []),
+  ].join(", ");
+  try {
+    return await page.evaluate(installLiveMaskInPage, {
+      selector,
+      color: LIVE_MASK_COLOR,
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function disposeLiveMask(page) {
+  try {
+    await page.evaluate(disposeLiveMaskInPage);
+  } catch {
+    // page navigated or closed; the overlay went away with its document
+  }
+}
+
+// Streams page frames through CDP Page.startScreencast instead of polling
+// page.screenshot. Frames are coalesced to the latest unacknowledged image and
+// only produced when the page paints.
+export async function startLiveFrameSource(page) {
+  const cdp = await page.context().newCDPSession(page);
+  let latest = null;
+  let version = 0;
+  let closed = false;
+  const waiters = new Set();
+  const wakeWaiters = (frame) => {
+    for (const waiter of Array.from(waiters)) {
+      if (frame && frame.at > waiter.afterMs) {
+        waiters.delete(waiter);
+        clearTimeout(waiter.timer);
+        waiter.resolve(frame);
+      }
+    }
+  };
+  const onNavigated = (frame) => {
+    if (frame !== page.mainFrame()) return;
+    version += 1;
+    latest = null;
+    wakeWaiters(null);
+  };
+  page.on("framenavigated", onNavigated);
+  const onFrame = (event) => {
+    if (closed) return;
+    if (typeof event?.sessionId === "number") {
+      cdp.send("Page.screencastFrameAck", { sessionId: event.sessionId }).catch(() => {});
+    }
+    const data = event?.data;
+    if (typeof data !== "string" || !data.startsWith("/9j/")) return;
+    if (data.length > 1_100_000) return;
+    const bytes = Buffer.byteLength(data, "base64");
+    if (bytes <= 0 || bytes > MAX_VIEW_FRAME_BYTES) return;
+    let viewport = { width: 1280, height: 720 };
+    try {
+      viewport = page.viewportSize() || viewport;
+    } catch {
+      // keep default viewport when the page is closing
+    }
+    latest = {
+      data_base64: data,
+      bytes,
+      viewport,
+      at: Date.now(),
+      version: ++version,
+    };
+    wakeWaiters(latest);
+  };
+  cdp.on("Page.screencastFrame", onFrame);
+  let viewport = { width: 1280, height: 720 };
+  try {
+    viewport = page.viewportSize() || viewport;
+  } catch {
+    // keep default viewport
+  }
+  try {
+    await cdp.send("Page.startScreencast", {
+      format: "jpeg",
+      quality: VIEW_JPEG_QUALITY,
+      maxWidth: viewport.width,
+      maxHeight: viewport.height,
+      everyNthFrame: 1,
+    });
+  } catch (error) {
+    page.off("framenavigated", onNavigated);
+    cdp.off("Page.screencastFrame", onFrame);
+    await cdp.detach().catch(() => {});
+    throw error;
+  }
+  return {
+    latest: () => latest,
+    currentVersion: () => version,
+    waitNextAfter(afterMs, timeoutMs) {
+      if (closed) return Promise.resolve(null);
+      if (latest && latest.at > afterMs) return Promise.resolve(latest);
+      if (!(timeoutMs > 0)) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const waiter = {
+          afterMs,
+          resolve,
+          timer: setTimeout(() => {
+            waiters.delete(waiter);
+            resolve(null);
+          }, timeoutMs),
+        };
+        waiters.add(waiter);
+      });
+    },
+    async captureJpeg() {
+      if (closed) return null;
+      const shotAt = Date.now();
+      try {
+        const result = await cdp.send("Page.captureScreenshot", {
+          format: "jpeg",
+          quality: VIEW_JPEG_QUALITY,
+          fromSurface: true,
+        });
+        const data = result?.data;
+        if (typeof data !== "string" || !data.startsWith("/9j/")) return null;
+        const bytes = Buffer.byteLength(data, "base64");
+        if (bytes <= 0 || bytes > MAX_VIEW_FRAME_BYTES) return null;
+        // Page.captureScreenshot makes Chromium emit a screencast frame for
+        // the same pixels; wait for it so the stream and this fallback frame
+        // share one version and a static page settles instead of re-capturing.
+        const echo = await this.waitNextAfter(shotAt, 200);
+        if (echo) {
+          return {
+            media_type: "image/jpeg",
+            data_base64: echo.data_base64,
+            bytes: echo.bytes,
+            frame_version: echo.version,
+          };
+        }
+        return {
+          media_type: "image/jpeg",
+          data_base64: data,
+          bytes,
+          frame_version: version,
+        };
+      } catch {
+        return null;
+      }
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      page.off("framenavigated", onNavigated);
+      cdp.off("Page.screencastFrame", onFrame);
+      for (const waiter of Array.from(waiters)) {
+        clearTimeout(waiter.timer);
+        waiters.delete(waiter);
+        waiter.resolve(null);
+      }
+      await cdp.send("Page.stopScreencast").catch(() => {});
+      await cdp.detach().catch(() => {});
+    },
+  };
+}
+
+async function captureScreenshotViewFrame(page, policy) {
+  const maskSelectors = [
+    HOSTED_MASK_SELECTOR,
+    ...((policy?.capture && policy.capture.mask_selectors) || []),
+  ].join(", ");
+  let buffer;
+  try {
+    buffer = await page.screenshot({
+      type: "jpeg",
+      quality: VIEW_JPEG_QUALITY,
+      fullPage: false,
+      animations: "disabled",
+      caret: "hide",
+      mask: [page.locator(maskSelectors)],
+      maskColor: LIVE_MASK_COLOR,
+      timeout: 1500,
+    });
+  } catch {
+    return null;
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_VIEW_FRAME_BYTES) {
+    return null;
+  }
+  return {
+    media_type: "image/jpeg",
+    data_base64: buffer.toString("base64"),
+    bytes: buffer.length,
+  };
+}
 
 // Captures one transient, masked page frame in memory for read-only live view.
 // It evaluates page scope and sensitivity before capturing and again afterwards,
 // discarding the frame if the page navigated to or became a sensitive page.
-export async function captureViewFrame(page, policy) {
+// With a live screencast source, the frame is the next frame painted after the
+// first sensitivity check; a single screenshot seeds static pages and covers
+// visual changes that happened during the check.
+export async function captureViewFrame(page, policy, live = null, previous = null) {
   let viewport;
   try {
     viewport = page.viewportSize() || { width: 1280, height: 720 };
@@ -1436,6 +1757,12 @@ export async function captureViewFrame(page, policy) {
   if (!networkAllowed(policy, current, "GET")) {
     return { state: "unavailable", viewport };
   }
+  if (live) {
+    const masked = await showLiveMask(page, policy);
+    if (!masked) {
+      return { state: "unavailable", viewport };
+    }
+  }
   let sensitivity;
   try {
     sensitivity = await hostedPageSensitivity(page, policy);
@@ -1448,24 +1775,56 @@ export async function captureViewFrame(page, policy) {
   if (sensitivity.sensitive) {
     return { state: "waiting_login", viewport, login_required: sensitivity.login === true };
   }
-  const maskSelectors = [
-    HOSTED_MASK_SELECTOR,
-    ...((policy?.capture && policy.capture.mask_selectors) || []),
-  ].join(", ");
-  let buffer;
-  try {
-    buffer = await page.screenshot({
-      type: "jpeg",
-      quality: VIEW_JPEG_QUALITY,
-      fullPage: false,
-      animations: "disabled",
-      caret: "hide",
-      mask: [page.locator(maskSelectors)],
-      maskColor: "#9ca3af",
-      timeout: 1500,
-    });
-  } catch {
-    return { state: "unavailable", viewport };
+  let frame;
+  if (live) {
+    const previousVersion =
+      previous && Number.isSafeInteger(previous.version) ? previous.version : null;
+    const unchangedBeforeCheck =
+      previousVersion !== null && live.currentVersion() === previousVersion;
+    const checkDoneAt = Date.now();
+    const candidate = await live.waitNextAfter(
+      checkDoneAt,
+      unchangedBeforeCheck ? STATIC_VIEW_WAIT_MS : VIEW_FRAME_WAIT_MS,
+    );
+    if (candidate) {
+      const identical =
+        previous !== null &&
+        candidate.bytes === previous.bytes &&
+        candidate.data_base64 === previous.data_base64;
+      frame = {
+        media_type: "image/jpeg",
+        data_base64: identical ? previous.data_base64 : candidate.data_base64,
+        bytes: identical ? previous.bytes : candidate.bytes,
+        frame_version: candidate.version,
+        reused: identical,
+      };
+    } else if (previousVersion !== null && live.currentVersion() === previousVersion) {
+      frame = {
+        media_type: "image/jpeg",
+        data_base64: previous.data_base64,
+        bytes: previous.bytes,
+        frame_version: previous.version,
+        reused: true,
+      };
+    } else {
+      const shot = await live.captureJpeg();
+      if (!shot) {
+        return { state: "unavailable", viewport };
+      }
+      frame = {
+        ...shot,
+        frame_version: Number.isSafeInteger(shot.frame_version)
+          ? shot.frame_version
+          : live.currentVersion(),
+        reused: false,
+      };
+    }
+  } else {
+    const shot = await captureScreenshotViewFrame(page, policy);
+    if (!shot) {
+      return { state: "unavailable", viewport };
+    }
+    frame = { ...shot, frame_version: null, reused: false };
   }
   let after = "";
   try {
@@ -1488,15 +1847,24 @@ export async function captureViewFrame(page, policy) {
   if (verified.sensitive) {
     return { state: "waiting_login", viewport, login_required: verified.login === true };
   }
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_VIEW_FRAME_BYTES) {
-    return { state: "unavailable", viewport };
+  if (!frame.reused) {
+    if (
+      !Number.isSafeInteger(frame.bytes) ||
+      frame.bytes <= 0 ||
+      frame.bytes > MAX_VIEW_FRAME_BYTES ||
+      !frame.data_base64.startsWith("/9j/")
+    ) {
+      return { state: "unavailable", viewport };
+    }
   }
   return {
     state: "live",
     viewport,
-    media_type: "image/jpeg",
-    data_base64: buffer.toString("base64"),
-    bytes: buffer.length,
+    media_type: frame.media_type,
+    data_base64: frame.data_base64,
+    bytes: frame.bytes,
+    frame_version: frame.frame_version,
+    reused: frame.reused,
   };
 }
 

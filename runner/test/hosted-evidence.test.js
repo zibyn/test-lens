@@ -8,6 +8,14 @@ import path from "node:path";
 import test from "node:test";
 import { inflateSync } from "node:zlib";
 
+import {
+  createIsolatedSession,
+  disposeLiveMask,
+  launchChromium,
+  showLiveMask,
+  stopSession,
+} from "../lib/browser.js";
+import { normalizeHostedPolicy } from "../lib/policy.js";
 import { startHostedExecutor } from "../executor/service.js";
 
 async function listen(t, html) {
@@ -153,6 +161,30 @@ html,body{margin:0;padding:0;background:#0000ff}
 </div>
 <div id="outside">区域外色块</div>
 </body></html>`;
+
+test("live_mask_overlay_masks_sensitive_elements", async (t) => {
+  const origin = await listen(t, ALLOWED_PAGE);
+  const launched = await launchChromium({ hosted: true });
+  const browser = launched.browser;
+  t.after(() => browser.close().catch(() => {}));
+  const policy = normalizeHostedPolicy({
+    entry_url: `${origin}/`,
+    allowed_origins: [origin],
+    capture: { region: "#allowed", mask_selectors: ["#secret"] },
+  });
+  const session = await createIsolatedSession(browser, policy, { hosted: true });
+  t.after(async () => {
+    await disposeLiveMask(session.page);
+    await stopSession(session).catch(() => {});
+  });
+  const page = session.page;
+  await page.goto(`${origin}/`);
+  assert.equal(await showLiveMask(page, policy), true);
+  const png = decodePng(await page.screenshot({ type: "png" }));
+  assert.deepEqual(png.pixel(80, 80), [156, 163, 175], "配置的敏感区域应被实时遮罩遮挡");
+  assert.deepEqual(png.pixel(80, 125), [156, 163, 175], "输入框应被实时遮罩遮挡");
+  assert.deepEqual(png.pixel(5, 5), [0, 0, 255], "未命中遮罩的背景不应受影响");
+});
 
 test("capture_allowed_region", async (t) => {
   const origin = await listen(t, ALLOWED_PAGE);
