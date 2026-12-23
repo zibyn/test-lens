@@ -180,15 +180,15 @@ function ExplorationsPage() {
             )}
             {requests.data && requestItems.length > 0 && (
               <div className="overflow-x-auto">
-                <Table>
+                <Table className="table-fixed">
                   <TableHeader>
                     <TableRow>
-                      <TableHead>任务编号</TableHead>
+                      <TableHead className="w-36">任务编号</TableHead>
                       <TableHead>网址 / 目标</TableHead>
-                      <TableHead>状态</TableHead>
-                      <TableHead>结果 / 复核</TableHead>
-                      <TableHead>创建时间</TableHead>
-                      <TableHead className="text-right">操作</TableHead>
+                      <TableHead className="w-52">状态</TableHead>
+                      <TableHead className="w-28">结果 / 复核</TableHead>
+                      <TableHead className="w-28">创建时间</TableHead>
+                      <TableHead className="w-44 text-right">操作</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -198,7 +198,7 @@ function ExplorationsPage() {
                       const terminal = isTerminalRequest(item)
                       return (
                         <TableRow key={item.id}>
-                          <TableCell>
+                          <TableCell className="whitespace-normal align-top">
                             <div className="flex items-center gap-1">
                               <Link
                                 to="/explorations/tasks/$requestId"
@@ -223,22 +223,37 @@ function ExplorationsPage() {
                               </div>
                             )}
                           </TableCell>
-                          <TableCell className="max-w-72 whitespace-normal">
-                            <div className="break-all font-mono text-xs text-muted-foreground">
+                          <TableCell className="whitespace-normal align-top">
+                            <div
+                              className="truncate font-mono text-xs text-muted-foreground"
+                              title={item.url}
+                            >
                               {item.url}
                             </div>
-                            <div className="mt-0.5 text-sm">{item.goal}</div>
+                            <div
+                              className="mt-0.5 line-clamp-3 break-words text-sm"
+                              title={item.goal}
+                            >
+                              {item.goal}
+                            </div>
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="whitespace-normal align-top">
                             <ExplorationTaskStatus request={item} />
                             {item.execution && (
-                              <div className="mt-1 flex flex-col gap-0.5 text-xs text-muted-foreground">
-                                <span>{requestExecutionSummary(item)}</span>
-                                {stopDetail && <span>停止说明：{stopDetail}</span>}
+                              <div className="mt-1 flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
+                                <span
+                                  className="line-clamp-3 break-words"
+                                  title={requestExecutionSummary(item)}
+                                >
+                                  {requestExecutionSummary(item)}
+                                </span>
+                                {stopDetail && (
+                                  <span className="break-words">停止说明：{stopDetail}</span>
+                                )}
                               </div>
                             )}
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="whitespace-normal align-top">
                             {result === null ? (
                               <span className="text-xs text-muted-foreground">
                                 {terminal
@@ -263,10 +278,10 @@ function ExplorationsPage() {
                               </div>
                             )}
                           </TableCell>
-                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                          <TableCell className="whitespace-normal align-top text-xs text-muted-foreground">
                             {formatMs(item.created_ms)}
                           </TableCell>
-                          <TableCell className="text-right">
+                          <TableCell className="text-right align-top">
                             <div className="flex flex-wrap justify-end gap-1">
                               {canStartRequest(item) && (
                                 <Button
@@ -375,22 +390,22 @@ function ExplorationsPage() {
             )}
             {explorations.data && historyItems.length > 0 && (
               <div className="overflow-x-auto">
-                <Table>
+                <Table className="table-fixed">
                   <TableHeader>
                     <TableRow>
-                      <TableHead>探索</TableHead>
+                      <TableHead className="w-36">探索</TableHead>
                       <TableHead>网址 / 目标</TableHead>
-                      <TableHead>停止原因</TableHead>
-                      <TableHead>来源与步骤</TableHead>
-                      <TableHead>复核状态</TableHead>
-                      <TableHead>创建时间</TableHead>
-                      <TableHead className="text-right">操作</TableHead>
+                      <TableHead className="w-32">停止原因</TableHead>
+                      <TableHead className="w-28">来源与步骤</TableHead>
+                      <TableHead className="w-24">复核状态</TableHead>
+                      <TableHead className="w-28">创建时间</TableHead>
+                      <TableHead className="w-24 text-right">操作</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {historyItems.map((item: ExplorationListItem) => (
                       <TableRow key={item.id}>
-                        <TableCell>
+                        <TableCell className="whitespace-normal align-top">
                           <div className="flex items-center gap-1">
                             <Link
                               to="/explorations/$explorationId"
@@ -404,13 +419,21 @@ function ExplorationsPage() {
                           </div>
                           <div className="mt-1 text-xs text-muted-foreground">未关联请求</div>
                         </TableCell>
-                        <TableCell className="max-w-72 whitespace-normal">
-                          <div className="break-all font-mono text-xs text-muted-foreground">
+                        <TableCell className="whitespace-normal align-top">
+                          <div
+                            className="truncate font-mono text-xs text-muted-foreground"
+                            title={item.url}
+                          >
                             {item.url}
                           </div>
-                          <div className="mt-0.5 text-sm">{item.goal}</div>
+                          <div
+                            className="mt-0.5 line-clamp-3 break-words text-sm"
+                            title={item.goal}
+                          >
+                            {item.goal}
+                          </div>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="whitespace-normal align-top">
                           <Badge
                             variant={stopReasonMeta(item.stop_reason).variant}
                             title={item.stop_reason}
@@ -418,7 +441,7 @@ function ExplorationsPage() {
                             {stopReasonMeta(item.stop_reason).label}
                           </Badge>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="whitespace-normal align-top">
                           <div className="flex flex-wrap gap-1">
                             {item.sources.map((source) => (
                               <Badge key={source} variant="secondary">
@@ -430,15 +453,15 @@ function ExplorationsPage() {
                             {item.steps_count} 步 · 缺证 {item.missing_evidence_count}
                           </div>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="whitespace-normal align-top">
                           <Badge variant={reviewStatusMeta(item.latest_review ?? null).variant}>
                             {reviewStatusMeta(item.latest_review ?? null).label}
                           </Badge>
                         </TableCell>
-                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                        <TableCell className="whitespace-normal align-top text-xs text-muted-foreground">
                           {formatMs(item.created_ms)}
                         </TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="text-right align-top">
                           <Button variant="outline" size="sm" asChild>
                             <Link
                               to="/explorations/$explorationId"
