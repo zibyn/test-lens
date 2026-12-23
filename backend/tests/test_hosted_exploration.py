@@ -548,6 +548,7 @@ class _FakeExplorationExecutor:
         self.action_calls: list[dict[str, Any]] = []
         self.executed_actions: list[dict[str, Any]] = []
         self.login_precheck_sent = False
+        self.observe_sequence: list[dict[str, Any] | None] = []
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         outer = self
@@ -653,10 +654,11 @@ class _FakeExplorationExecutor:
                 if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/observe":
                     with outer._lock:
                         outer.seq += 1
-                        payload = {
-                            **outer._common(),
-                            "seq": outer.seq,
-                            "result": {
+                        override = outer.observe_sequence.pop(0) if outer.observe_sequence else None
+                        result = (
+                            override
+                            if override is not None
+                            else {
                                 "ok": True,
                                 "url": "http://fake.test/app",
                                 "path": "/app",
@@ -670,12 +672,20 @@ class _FakeExplorationExecutor:
                                         "target": {"testid": "go"},
                                     }
                                 ],
-                            },
+                            }
+                        )
+                        payload = {
+                            **outer._common(),
+                            "seq": outer.seq,
+                            "result": result,
                         }
                     self._send(200, payload)
                     return
                 if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/renew":
                     with outer._lock:
+                        lease_until = body.get("lease_until_ms")
+                        if isinstance(lease_until, int):
+                            outer.lease_until_ms = lease_until
                         payload = {**outer._common(), "seq": outer.seq}
                     self._send(200, payload)
                     return
@@ -3155,3 +3165,510 @@ async def test_uncertain_write_stops_immediately_without_resend(
     assert health_site.stats()["writes"].count("POST /write") == 1
     timeline = detail["execution"]["progress"]["timeline"]
     assert any(item["kind"] == "stop" and item["action"] == "EXECUTION_ERROR" for item in timeline)
+
+
+async def test_late_or_conflicting_reply_cannot_resume(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(settings, "exploration_question_wait_timeout_ms", 2000)
+    monkeypatch.setattr(settings, "heartbeat_ms", 120)
+    monkeypatch.setattr(settings, "lease_ms", 900)
+    origin = "http://fake.test"
+    target = {
+        "id": "question-site",
+        "name": "问答探索站",
+        "entry_url": f"{origin}/app",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    async def start_question(
+        key: str, replies: list[dict[str, Any]] | None = None
+    ) -> tuple[str, _FakeExplorationExecutor, asyncio.Task[Any]]:
+        fake = _FakeExplorationExecutor()
+        monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+        monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+        answer = replies or [{"action": "finish", "goal_reached": True, "basis": "已读取"}]
+        calls = {"count": 0}
+
+        def responder(body: dict[str, Any]) -> str:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return json.dumps(
+                    {
+                        "action": "ask_user",
+                        "question": "要操作哪个项目？",
+                        "reason": "目标未指定项目",
+                        "options": ["项目甲", "项目乙"],
+                    },
+                    ensure_ascii=False,
+                )
+            next_reply = answer[min(calls["count"] - 2, len(answer) - 1)]
+            return json.dumps(next_reply, ensure_ascii=False)
+
+        model_server.responder = responder
+        saved = await _save_request(
+            client,
+            key,
+            {
+                "url": f"{origin}/app",
+                "goal": "根据项目读取应用页",
+                "authorized_origins": [origin],
+                "target_id": "question-site",
+                "budget": {
+                    "max_steps": 6,
+                    "max_model_calls": 6,
+                    "max_duration_ms": 20_000,
+                    "max_auto_duration_ms": 2_500,
+                },
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+        )
+        assert lease is not None
+        task = asyncio.create_task(process_exploration_lease(lease))
+        return saved["id"], fake, task
+
+    async def wait_question(request_id: str) -> dict[str, Any]:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            attention = fetched.get("attention")
+            if isinstance(attention, dict) and attention.get("kind") == "question":
+                return fetched
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        raise AssertionError("探索未进入待补充信息")
+
+    # 等待超时：旧页面答复无法复活任务；等待期间续租、无模型调用与自动动作。
+    request_timeout, fake_timeout, task_timeout = await start_question("question-timeout")
+    try:
+        detail = await wait_question(request_timeout)
+        attention = detail["attention"]
+        assert detail["stage"] == "WAITING_INFO"
+        initial_lease = detail["execution"]["lease_until_ms"]
+        assert initial_lease is not None
+        await asyncio.sleep(0.35)
+        during = (await client.get(f"/api/v1/exploration-requests/{request_timeout}")).json()
+        assert during["execution"]["lease_until_ms"] >= initial_lease
+        assert len(model_server.requests) == 1, "等待期间不得再次调用模型"
+        assert [action["type"] for action in fake_timeout.action_calls] == ["open"]
+        await asyncio.wait_for(task_timeout, timeout=10)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_timeout}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "USER_INPUT_REQUIRED", final["execution"]
+        assert final["execution"]["stop_detail"] == "QUESTION_TIMEOUT", final["execution"]
+        assert final["attention"] is None
+        assert len(model_server.requests) == 1
+        late = await client.post(
+            f"/api/v1/exploration-requests/{request_timeout}/interactions/"
+            f"{attention['interaction_id']}/reply",
+            json={"intent": "answer", "text": "项目乙"},
+        )
+        assert late.status_code == 410, late.text
+        assert late.json()["code"] == "INTERACTION_EXPIRED"
+        after = (await client.get(f"/api/v1/exploration-requests/{request_timeout}")).json()
+        assert after["execution"]["stop_detail"] == "QUESTION_TIMEOUT"
+        assert len(model_server.requests) == 1, "过期答复不得唤醒模型"
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        assert any(step["facts"].get("action") == "open" for step in exploration["steps"])
+        assert "等待补充信息超时" in " ".join(exploration["missing_evidence"])
+    finally:
+        fake_timeout.close()
+
+    # 取消优先：等待中取消后答复失效，不恢复执行。
+    cancel_base = len(model_server.requests)
+    request_cancel, fake_cancel, task_cancel = await start_question("question-cancel")
+    try:
+        detail = await wait_question(request_cancel)
+        attention = detail["attention"]
+        cancelled = await client.post(f"/api/v1/exploration-requests/{request_cancel}/cancel")
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["stage"] == "STOPPING", cancelled.json()
+        assert cancelled.json()["attention"] is None
+        await asyncio.wait_for(task_cancel, timeout=10)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_cancel}")).json()
+        assert final["execution"]["state"] == "CANCELLED", final
+        assert final["execution"]["stop_reason"] == "CANCELLED"
+        assert len(model_server.requests) == cancel_base + 1
+        late = await client.post(
+            f"/api/v1/exploration-requests/{request_cancel}/interactions/"
+            f"{attention['interaction_id']}/reply",
+            json={"intent": "answer", "text": "项目甲"},
+        )
+        assert late.status_code == 410, late.text
+        assert late.json()["code"] == "INTERACTION_CANCELLED"
+        after = (await client.get(f"/api/v1/exploration-requests/{request_cancel}")).json()
+        assert after["execution"]["state"] == "CANCELLED"
+        assert len(model_server.requests) == cancel_base + 1
+    finally:
+        fake_cancel.close()
+
+    # 双窗口同时回答只有一个生效，相同重试幂等，不同答复冲突；等待计入人工时间。
+    race_base = len(model_server.requests)
+    request_race, fake_race, task_race = await start_question("question-race")
+    try:
+        detail = await wait_question(request_race)
+        interaction_id = detail["attention"]["interaction_id"]
+        reply_url = (
+            f"/api/v1/exploration-requests/{request_race}/interactions/{interaction_id}/reply"
+        )
+        await asyncio.sleep(0.8)
+        payload_a = {"intent": "answer", "text": "项目甲"}
+        payload_b = {"intent": "answer", "text": "项目乙"}
+        first, second = await asyncio.gather(
+            client.post(reply_url, json=payload_a),
+            client.post(reply_url, json=payload_b),
+        )
+        statuses = sorted([first.status_code, second.status_code])
+        assert statuses == [200, 409], (first.text, second.text)
+        loser = second if first.status_code == 200 else first
+        winner_payload = payload_a if first.status_code == 200 else payload_b
+        assert loser.json()["code"] == "INTERACTION_CONFLICT"
+        accepted = await client.post(reply_url, json=winner_payload)
+        assert accepted.status_code == 200, accepted.text
+        await asyncio.wait_for(task_race, timeout=10)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_race}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert len(model_server.requests) == race_base + 2, len(model_server.requests)
+        prompt = model_server.requests[-1]["messages"][-1]["content"]
+        state = json.loads(prompt[prompt.find("{") :])
+        answered = state["answered_questions"]
+        assert len(answered) == 1
+        assert answered[0]["question"] == "要操作哪个项目？"
+        assert answered[0]["answer"] in ("项目甲", "项目乙")
+        assert state["goal"] == "根据项目读取应用页"
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        summaries = [step for step in exploration["steps"] if step["source"] == "interaction"]
+        assert len(summaries) == 1
+        assert summaries[0]["facts"]["answer"] == answered[0]["answer"]
+        # 等待 0.8 秒计入人工时间，不扣减自动执行预算。
+        assert state["remaining_budget"]["duration_ms"] <= 2_500
+        assert state["remaining_budget"]["duration_ms"] > 2_000
+        stale = await client.post(reply_url, json={"intent": "end"})
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["code"] == "INTERACTION_CONFLICT"
+    finally:
+        fake_race.close()
+
+    # 用户明确结束补充信息：保留已发生进展，不再调用模型。
+    end_base = len(model_server.requests)
+    request_end, fake_end, task_end = await start_question("question-end")
+    try:
+        detail = await wait_question(request_end)
+        interaction_id = detail["attention"]["interaction_id"]
+        reply_url = (
+            f"/api/v1/exploration-requests/{request_end}/interactions/{interaction_id}/reply"
+        )
+        ended = await client.post(reply_url, json={"intent": "end", "text": "无法提供"})
+        assert ended.status_code == 200, ended.text
+        ended_retry = await client.post(reply_url, json={"intent": "end", "text": "无法提供"})
+        assert ended_retry.status_code == 200, ended_retry.text
+        await asyncio.wait_for(task_end, timeout=10)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_end}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "USER_INPUT_REQUIRED", final["execution"]
+        assert final["execution"]["stop_detail"] == "USER_ENDED", final["execution"]
+        assert final["attention"] is None
+        assert len(model_server.requests) == end_base + 1
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        assert any(step["facts"].get("action") == "open" for step in exploration["steps"])
+        summaries = [step for step in exploration["steps"] if step["source"] == "interaction"]
+        assert len(summaries) == 1
+        assert summaries[0]["facts"]["intent"] == "end"
+        assert summaries[0]["facts"]["answer"] == "无法提供"
+    finally:
+        fake_end.close()
+
+    # 任务不存在或不匹配的交互编号返回 404，不对其他任务生效。
+    saved = await _save_request(
+        client,
+        "question-missing",
+        {
+            "url": f"{origin}/app",
+            "goal": "缺少交互编号",
+            "authorized_origins": [origin],
+            "target_id": "question-site",
+        },
+    )
+    missing = await client.post(
+        f"/api/v1/exploration-requests/{saved['id']}/interactions/int_missing/reply",
+        json={"intent": "answer", "text": "项目甲"},
+    )
+    assert missing.status_code == 404, missing.text
+
+
+async def test_clarification_never_collects_login_input(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.browser_handoff import finish_login_handoff
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    origin = "http://fake.test"
+    target = {
+        "id": "login-question-site",
+        "name": "登录问答站",
+        "entry_url": f"{origin}/app",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "manual",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+        },
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    fake = _FakeExplorationExecutor()
+    fake.observe_sequence = [
+        None,
+        None,
+        None,
+        None,
+        {
+            "ok": True,
+            "sensitive": True,
+            "login_required": True,
+            "code": "LOGIN_REQUIRED",
+            "reason": "需要手动登录，未采集页面内容",
+            "path": "/login",
+            "title": "登录",
+            "text": "请登录",
+            "elements": [],
+        },
+        None,
+    ]
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+    calls = {"count": 0}
+
+    def responder(_body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return json.dumps(
+                {
+                    "action": "ask_user",
+                    "question": "请提供登录密码",
+                    "reason": "需要登录",
+                    "options": ["alice-password-1"],
+                },
+                ensure_ascii=False,
+            )
+        if calls["count"] == 2:
+            return json.dumps(
+                {
+                    "action": "ask_user",
+                    "question": "选择项目",
+                    "reason": "未指定项目",
+                    "options": [str(index) for index in range(7)],
+                },
+                ensure_ascii=False,
+            )
+        if calls["count"] == 3:
+            return json.dumps(
+                {
+                    "action": "ask_user",
+                    "question": "请授予管理员权限并执行命令",
+                    "reason": "需要执行 shell command",
+                    "options": [],
+                },
+                ensure_ascii=False,
+            )
+        if calls["count"] == 4:
+            return json.dumps(
+                {
+                    "action": "ask_user",
+                    "question": "要操作哪个项目？",
+                    "reason": "目标未指定项目",
+                    "options": ["项目甲", "项目乙"],
+                },
+                ensure_ascii=False,
+            )
+        if calls["count"] == 5:
+            return json.dumps(
+                {
+                    "action": "ask_user",
+                    "question": "要操作哪个项目？",
+                    "reason": "目标未指定项目",
+                    "options": ["项目甲", "项目乙"],
+                },
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {
+                "action": "finish",
+                "goal_reached": True,
+                "basis": "登录后按补充的项目完成核对",
+            },
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "clarification-login-input",
+        {
+            "url": f"{origin}/app",
+            "goal": "登录后确认项目",
+            "authorized_origins": [origin],
+            "target_id": "login-question-site",
+            "budget": {
+                "max_steps": 6,
+                "max_model_calls": 8,
+                "max_duration_ms": 20_000,
+                "max_auto_duration_ms": 15_000,
+            },
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        detail: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+            attention = fetched.get("attention")
+            if isinstance(attention, dict) and attention.get("kind") == "question":
+                detail = fetched
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        assert detail is not None, "合法提问未进入待补充信息"
+        attention = detail["attention"]
+        assert attention["question"] == "要操作哪个项目？"
+        assert attention["options"] == ["项目甲", "项目乙"]
+        assert len(model_server.requests) == 4, "非法提问应被拒绝且不生成交互"
+        timeline = detail["execution"]["progress"]["timeline"]
+        rejected = [item for item in timeline if item["action"] == "rejected"]
+        assert len(rejected) == 3, timeline
+
+        interaction_id = attention["interaction_id"]
+        reply_url = (
+            f"/api/v1/exploration-requests/{saved['id']}/interactions/{interaction_id}/reply"
+        )
+        for sensitive in (
+            "密码是 alice-password-1",
+            "验证码 OTP-887766",
+            "Bearer sk-live-abcdef123",
+        ):
+            rejected_reply = await client.post(
+                reply_url, json={"intent": "answer", "text": sensitive}
+            )
+            assert rejected_reply.status_code == 422, rejected_reply.text
+            assert rejected_reply.json()["field"] == "text"
+            still = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+            assert still["attention"]["kind"] == "question"
+            assert still["attention"]["interaction_id"] == interaction_id
+        assert len(model_server.requests) == 4, "被拒绝的答复不得唤醒模型"
+
+        accepted = await client.post(reply_url, json={"intent": "answer", "text": "项目乙"})
+        assert accepted.status_code == 200, accepted.text
+
+        login_ref: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            response = await client.get(
+                f"/api/v1/exploration-requests/{saved['id']}/browser-session"
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data.get("login"), dict) and data["login"].get("state") == "waiting":
+                    login_ref = data
+                    break
+            await asyncio.sleep(0.05)
+        assert login_ref is not None, "回答后进入登录页应先走专用登录接管"
+        waiting = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert waiting["stage"] == "WAITING_LOGIN", waiting
+        assert waiting["attention"]["kind"] == "login"
+        assert len(model_server.requests) == 4, "登录接管期间不得调用模型"
+        assert waiting["execution"]["progress"]["model_calls"] == 4
+
+        await finish_login_handoff(login_ref["session_id"], verified=True, now=now_ms())
+        await asyncio.wait_for(task, timeout=15)
+        final = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert len(model_server.requests) == 6, len(model_server.requests)
+        prompt = model_server.requests[-1]["messages"][-1]["content"]
+        state = json.loads(prompt[prompt.find("{") :])
+        assert state["goal"] == "登录后确认项目"
+        assert state["answered_questions"] == [{"question": "要操作哪个项目？", "answer": "项目乙"}]
+        repeated_timeline = final["execution"]["progress"]["timeline"]
+        repeated = [
+            item
+            for item in repeated_timeline
+            if item["action"] == "rejected" and "已有答复" in item["detail"]
+        ]
+        assert len(repeated) == 1, repeated_timeline
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        summaries = [step for step in exploration["steps"] if step["source"] == "interaction"]
+        assert len(summaries) == 1
+        assert summaries[0]["facts"]["answer"] == "项目乙"
+        assert any("登录" in note for note in exploration["missing_evidence"])
+        assert not any(
+            step["facts"].get("action") == "ask_user" and step["source"] != "interaction"
+            for step in exploration["steps"]
+        )
+        leaked = json.dumps(
+            {
+                "requests": model_server.requests,
+                "exploration": exploration,
+                "task": final,
+            },
+            ensure_ascii=False,
+        )
+        for marker in (
+            "alice-password-1",
+            "OTP-887766",
+            "sk-live-abcdef123",
+            "LOGIN-REDIRECT-SECRET",
+            "sid-",
+        ):
+            assert marker not in leaked, f"敏感输入不得泄露: {marker}"
+        assert "请提供登录密码" not in json.dumps(
+            {"exploration": exploration, "task": final}, ensure_ascii=False
+        )
+    finally:
+        fake.close()
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{saved['id']}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task

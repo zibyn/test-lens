@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -219,6 +220,89 @@ class ExplorationBrowserSessionModel(Base):
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
     ended_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ExplorationInteractionModel(Base):
+    """Pending or resolved human interaction bound to one execution epoch."""
+
+    __tablename__ = "exploration_interactions"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('question')",
+            name="exploration_interactions_kind_check",
+        ),
+        CheckConstraint(
+            "state IN ('PENDING','ANSWERED','ENDED','EXPIRED','CANCELLED')",
+            name="exploration_interactions_state_check",
+        ),
+        CheckConstraint(
+            "epoch BETWEEN 1 AND 2",
+            name="exploration_interactions_epoch_check",
+        ),
+        CheckConstraint(
+            "length(question) > 0",
+            name="exploration_interactions_question_check",
+        ),
+        CheckConstraint(
+            "length(reason) > 0",
+            name="exploration_interactions_reason_check",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(options) = 'array'",
+            name="exploration_interactions_options_check",
+        ),
+        CheckConstraint(
+            "intent IS NULL OR intent IN ('answer','end')",
+            name="exploration_interactions_intent_check",
+        ),
+        CheckConstraint(
+            "reply_sha IS NULL OR length(reply_sha) = 64",
+            name="exploration_interactions_reply_sha_check",
+        ),
+        CheckConstraint(
+            "(state = 'PENDING') = (resolved_ms IS NULL)",
+            name="exploration_interactions_resolved_check",
+        ),
+        CheckConstraint(
+            "expires_ms > created_ms",
+            name="exploration_interactions_expiry_check",
+        ),
+        Index("exploration_interactions_request_created", "request_id", "created_ms", "id"),
+        Index(
+            "exploration_interactions_pending_key",
+            "request_id",
+            unique=True,
+            postgresql_where=text("state = 'PENDING'"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    request_id: Mapped[str] = mapped_column(
+        ForeignKey(
+            "exploration_requests.id",
+            name="exploration_interactions_request_id_fkey",
+        ),
+        nullable=False,
+    )
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "users.id",
+            name="exploration_interactions_owner_user_id_fkey",
+        ),
+        nullable=True,
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    options: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    intent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reply_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reply_sha: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    expires_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    resolved_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class ExplorationReviewModel(Base):

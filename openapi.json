@@ -1563,6 +1563,69 @@
         }
       }
     },
+    "/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply": {
+      "post": {
+        "tags": [
+          "exploration"
+        ],
+        "summary": "Reply Exploration Interaction",
+        "operationId": "reply_exploration_interaction_api_v1_exploration_requests__request_id__interactions__interaction_id__reply_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "interaction_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Interaction Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplorationInteractionReply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorationRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/explorations/{exploration_id}": {
       "get": {
         "tags": [
@@ -4587,6 +4650,54 @@
               }
             ],
             "title": "State"
+          },
+          "interaction_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interaction Id"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
           }
         },
         "additionalProperties": false,
@@ -4603,14 +4714,16 @@
         "type": "string",
         "enum": [
           "takeover_login",
-          "reconnect_login"
+          "reconnect_login",
+          "answer_question"
         ],
         "title": "ExplorationAttentionAction"
       },
       "ExplorationAttentionKind": {
         "type": "string",
         "enum": [
-          "login"
+          "login",
+          "question"
         ],
         "title": "ExplorationAttentionKind"
       },
@@ -4795,6 +4908,37 @@
           "CANCELLED"
         ],
         "title": "ExplorationExecutionState"
+      },
+      "ExplorationInteractionIntent": {
+        "type": "string",
+        "enum": [
+          "answer",
+          "end"
+        ],
+        "title": "ExplorationInteractionIntent"
+      },
+      "ExplorationInteractionReply": {
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/ExplorationInteractionIntent",
+            "default": "answer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ExplorationInteractionReply"
       },
       "ExplorationList": {
         "properties": {
@@ -5157,6 +5301,7 @@
           "QUEUED",
           "RUNNING",
           "WAITING_LOGIN",
+          "WAITING_INFO",
           "STOPPING",
           "STOPPED",
           "FINISHED"

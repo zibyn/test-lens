@@ -71,6 +71,88 @@ async function seedExecution(databaseUrl, payload) {
   })
 }
 
+const SEED_QUESTION_SCRIPT = `import asyncio, json, os
+from test_lens.exploration.models import (
+    ExplorationExecutionModel,
+    ExplorationInteractionModel,
+    ExplorationRequestModel,
+)
+from test_lens.identity.models import UserModel  # noqa: F401
+from test_lens.shared.db import async_session_factory, engine
+
+payload = json.loads(os.environ["SEED_PAYLOAD"])
+
+async def main():
+    now = payload["now"]
+    async with async_session_factory() as session:
+        async with session.begin():
+            session.add(
+                ExplorationRequestModel(
+                    id=payload["request_id"],
+                    url=payload["url"],
+                    goal=payload["goal"],
+                    authorized_origins=[payload["origin"]],
+                    budget={"max_steps": 20, "max_model_calls": 24, "max_duration_ms": 270000},
+                    target_id=None,
+                    owner_user_id=None,
+                    request_key=None,
+                    request_sha=None,
+                    created_ms=now,
+                )
+            )
+            await session.flush()
+            session.add(
+                ExplorationExecutionModel(
+                    request_id=payload["request_id"],
+                    owner_user_id=None,
+                    target_id=None,
+                    state="RUNNING",
+                    epoch=1,
+                    worker_id="seed-worker",
+                    lease_until_ms=now + 60000,
+                    dispatched_ms=now + 1,
+                    progress={"steps": 1, "model_calls": 1, "last_action": "model"},
+                    model_version="compat-model",
+                    executor_version="seed-executor",
+                    model_calls=1,
+                    stop_reason=None,
+                    stop_detail=None,
+                    created_ms=now,
+                    started_ms=now + 1,
+                    ended_ms=None,
+                )
+            )
+            session.add(
+                ExplorationInteractionModel(
+                    id=payload["interaction_id"],
+                    request_id=payload["request_id"],
+                    owner_user_id=None,
+                    epoch=1,
+                    kind="question",
+                    state="PENDING",
+                    question=payload["question"],
+                    reason=payload["reason"],
+                    options=payload["options"],
+                    intent=None,
+                    reply_text=None,
+                    reply_sha=None,
+                    created_ms=now + 2,
+                    expires_ms=now + 60000,
+                    resolved_ms=None,
+                )
+            )
+    await engine.dispose()
+
+asyncio.run(main())
+`
+
+async function seedQuestion(databaseUrl, payload) {
+  await execFileAsync(PYTHON, ['-c', SEED_QUESTION_SCRIPT], {
+    cwd: BACKEND_DIR,
+    env: { ...process.env, DATABASE_URL: databaseUrl, SEED_PAYLOAD: JSON.stringify(payload) },
+  })
+}
+
 test('探索复核与草稿', async (t) => {
   const platform = await startIsolatedPlatform({
     label: 'exploration_ux',
@@ -726,5 +808,65 @@ test('探索复核与草稿', async (t) => {
     assert.ok(item)
     assert.equal(item.execution.progress.timeline, undefined)
     assert.equal(item.execution.progress.steps, 3)
+  })
+
+  await t.test('工作台与列表显示待补充信息，刷新可恢复，失败后可重试答复', async () => {
+    const requestId = 'req_question_ux_1'
+    const interactionId = 'int_question_ux_1'
+    const now = Date.now()
+    await seedQuestion(platform.databaseUrl, {
+      request_id: requestId,
+      interaction_id: interactionId,
+      url: 'https://question.example/projects',
+      origin: 'https://question.example',
+      goal: '为项目创建测试订单',
+      now,
+      question: '要操作哪个项目？',
+      reason: '目标未指定项目',
+      options: ['项目甲', '项目乙'],
+    })
+    await page.goto(root + 'explorations')
+    const row = page.locator('tr', { hasText: '为项目创建测试订单' })
+    await row.getByText('待补充信息', { exact: true }).waitFor()
+    await row.getByRole('link', { name: '补充信息', exact: true }).waitFor()
+
+    const taskUrl = root + 'explorations/tasks/' + requestId
+    await page.goto(taskUrl)
+    await page.getByText('待补充信息', { exact: true }).first().waitFor()
+    await page.getByText('要操作哪个项目？', { exact: true }).waitFor()
+    await page.getByText(/答复会发送给模型/).waitFor()
+    const reply = page.getByLabel('答复内容')
+    const submit = button('提交答复')
+    assert.ok(await submit.isDisabled())
+    await button('项目乙').click()
+    assert.equal(await reply.inputValue(), '项目乙')
+
+    await page.reload()
+    await page.getByText('要操作哪个项目？', { exact: true }).waitFor()
+    assert.equal(await page.getByLabel('答复内容').inputValue(), '')
+    await button('项目乙').click()
+
+    const failReply = async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.abort('failed')
+        return
+      }
+      await route.continue()
+    }
+    await page.route('**/interactions/**/reply', failReply)
+    await button('提交答复').click()
+    await page.getByText(/提交失败/).waitFor()
+    assert.equal(await reply.inputValue(), '项目乙')
+    await page.getByText('要操作哪个项目？', { exact: true }).waitFor()
+    await page.unroute('**/interactions/**/reply', failReply)
+    await button('重试').click()
+    await page.getByText('要操作哪个项目？', { exact: true }).waitFor({ state: 'detached' })
+    assert.equal(await page.getByLabel('答复内容').count(), 0)
+    const detail = await api.request('GET', '/api/v1/exploration-requests/' + requestId)
+    assert.equal(detail.data.attention, null)
+    await page.goto(root + 'explorations')
+    const afterRow = page.locator('tr', { hasText: '为项目创建测试订单' })
+    await afterRow.getByText('探索中', { exact: true }).waitFor()
+    assert.equal(await afterRow.getByText('待补充信息', { exact: true }).count(), 0)
   })
 })

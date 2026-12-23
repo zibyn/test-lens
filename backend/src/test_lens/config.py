@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     exploration_model_api_key: str = ""
     exploration_model_timeout_ms: int = 30_000
     exploration_model_max_response_bytes: int = 131_072
+    exploration_question_wait_timeout_ms: int = 120_000
 
     @property
     def cors_origin_list(self) -> list[str]:

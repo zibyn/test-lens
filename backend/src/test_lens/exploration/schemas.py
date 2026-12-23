@@ -259,6 +259,7 @@ class ExplorationStage(StrEnum):
     QUEUED = "QUEUED"
     RUNNING = "RUNNING"
     WAITING_LOGIN = "WAITING_LOGIN"
+    WAITING_INFO = "WAITING_INFO"
     STOPPING = "STOPPING"
     STOPPED = "STOPPED"
     FINISHED = "FINISHED"
@@ -266,11 +267,13 @@ class ExplorationStage(StrEnum):
 
 class ExplorationAttentionKind(StrEnum):
     LOGIN = "login"
+    QUESTION = "question"
 
 
 class ExplorationAttentionAction(StrEnum):
     TAKEOVER_LOGIN = "takeover_login"
     RECONNECT_LOGIN = "reconnect_login"
+    ANSWER_QUESTION = "answer_question"
 
 
 class ExplorationAttention(StrictModel):
@@ -279,6 +282,20 @@ class ExplorationAttention(StrictModel):
     remaining_ms: int = Field(ge=0)
     action: ExplorationAttentionAction
     state: Literal["waiting", "controlling", "frozen", "verifying"] | None = None
+    interaction_id: IdStr | None = Field(default=None, exclude_if=lambda value: value is None)
+    question: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    options: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ExplorationInteractionIntent(StrEnum):
+    ANSWER = "answer"
+    END = "end"
+
+
+class ExplorationInteractionReply(StrictModel):
+    intent: ExplorationInteractionIntent = ExplorationInteractionIntent.ANSWER
+    text: str | None = Field(default=None, max_length=1000)
 
 
 class ExplorationExecution(StrictModel):

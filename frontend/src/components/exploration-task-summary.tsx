@@ -32,7 +32,7 @@ export function ExplorationTaskStatus({ request }: { request: ExplorationRequest
   const status = requestStatusMeta(request)
   const stopReason = request.result?.stop_reason ?? request.execution?.stop_reason ?? null
   const review = request.result?.latest_review ?? null
-  const attention = request.attention?.kind === 'login' ? request.attention : null
+  const attention = request.attention ?? null
   return (
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-1">
@@ -56,7 +56,11 @@ export function ExplorationTaskStatus({ request }: { request: ExplorationRequest
             params={{ requestId: request.id }}
             className="font-medium text-warning underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            {attention.action === 'reconnect_login' ? '重连登录' : '接管登录'}
+            {attention.kind === 'question'
+              ? '补充信息'
+              : attention.action === 'reconnect_login'
+                ? '重连登录'
+                : '接管登录'}
           </Link>
         </div>
       )}

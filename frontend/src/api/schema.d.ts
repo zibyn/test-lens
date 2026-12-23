@@ -371,6 +371,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reply Exploration Interaction */
+        post: operations["reply_exploration_interaction_api_v1_exploration_requests__request_id__interactions__interaction_id__reply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/explorations/{exploration_id}": {
         parameters: {
             query?: never;
@@ -1409,17 +1426,25 @@ export interface components {
             action: components["schemas"]["ExplorationAttentionAction"];
             /** State */
             state?: ("waiting" | "controlling" | "frozen" | "verifying") | null;
+            /** Interaction Id */
+            interaction_id?: string | null;
+            /** Question */
+            question?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Options */
+            options?: string[] | null;
         };
         /**
          * ExplorationAttentionAction
          * @enum {string}
          */
-        ExplorationAttentionAction: "takeover_login" | "reconnect_login";
+        ExplorationAttentionAction: "takeover_login" | "reconnect_login" | "answer_question";
         /**
          * ExplorationAttentionKind
          * @enum {string}
          */
-        ExplorationAttentionKind: "login";
+        ExplorationAttentionKind: "login" | "question";
         /** ExplorationBudget */
         ExplorationBudget: {
             /** Max Steps */
@@ -1463,6 +1488,18 @@ export interface components {
          * @enum {string}
          */
         ExplorationExecutionState: "QUEUED" | "RUNNING" | "CANCELLING" | "FINISHED" | "CANCELLED";
+        /**
+         * ExplorationInteractionIntent
+         * @enum {string}
+         */
+        ExplorationInteractionIntent: "answer" | "end";
+        /** ExplorationInteractionReply */
+        ExplorationInteractionReply: {
+            /** @default answer */
+            intent: components["schemas"]["ExplorationInteractionIntent"];
+            /** Text */
+            text?: string | null;
+        };
         /** ExplorationList */
         ExplorationList: {
             /** Items */
@@ -1564,7 +1601,7 @@ export interface components {
          * ExplorationStage
          * @enum {string}
          */
-        ExplorationStage: "SAVED" | "QUEUED" | "RUNNING" | "WAITING_LOGIN" | "STOPPING" | "STOPPED" | "FINISHED";
+        ExplorationStage: "SAVED" | "QUEUED" | "RUNNING" | "WAITING_LOGIN" | "WAITING_INFO" | "STOPPING" | "STOPPED" | "FINISHED";
         /** ExplorationTimelineEntry */
         ExplorationTimelineEntry: {
             /** Seq */
@@ -3508,6 +3545,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorationRequest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    reply_exploration_interaction_api_v1_exploration_requests__request_id__interactions__interaction_id__reply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+                interaction_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExplorationInteractionReply"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

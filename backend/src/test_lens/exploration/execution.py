@@ -16,6 +16,7 @@ from test_lens.exploration.models import (
     ExplorationArtifactModel,
     ExplorationBrowserSessionModel,
     ExplorationExecutionModel,
+    ExplorationInteractionModel,
     ExplorationModel,
     ExplorationRequestModel,
 )
@@ -238,6 +239,164 @@ async def update_exploration_progress(
         return False
 
 
+@dataclass(frozen=True)
+class ExplorationInteractionSnapshot:
+    id: str
+    request_id: str
+    epoch: int
+    kind: str
+    state: str
+    question: str
+    reason: str
+    options: tuple[str, ...]
+    intent: str | None
+    reply_text: str | None
+    created_ms: int
+    expires_ms: int
+    resolved_ms: int | None
+
+
+def _interaction_snapshot(row: ExplorationInteractionModel) -> ExplorationInteractionSnapshot:
+    raw_options = row.options if isinstance(row.options, list) else []
+    return ExplorationInteractionSnapshot(
+        id=row.id,
+        request_id=row.request_id,
+        epoch=row.epoch,
+        kind=row.kind,
+        state=row.state,
+        question=row.question,
+        reason=row.reason,
+        options=tuple(str(item) for item in raw_options),
+        intent=row.intent,
+        reply_text=row.reply_text,
+        created_ms=row.created_ms,
+        expires_ms=row.expires_ms,
+        resolved_ms=row.resolved_ms,
+    )
+
+
+async def create_exploration_interaction(
+    lease: ExplorationLease,
+    *,
+    interaction_id: str,
+    kind: str,
+    question: str,
+    reason: str,
+    options: list[str],
+    expires_ms: int,
+    now_ms_value: int,
+) -> bool:
+    """Persist one pending interaction, bound to the live execution epoch and lease."""
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                execution = (
+                    await session.execute(
+                        select(ExplorationExecutionModel)
+                        .where(ExplorationExecutionModel.request_id == lease.request_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if (
+                    execution is None
+                    or execution.state != "RUNNING"
+                    or execution.epoch != lease.epoch
+                    or execution.worker_id != lease.worker_id
+                    or execution.lease_until_ms is None
+                    or execution.lease_until_ms <= now_ms_value
+                    or expires_ms <= now_ms_value
+                ):
+                    return False
+                existing = await session.scalar(
+                    select(ExplorationInteractionModel.id).where(
+                        ExplorationInteractionModel.request_id == lease.request_id,
+                        ExplorationInteractionModel.state == "PENDING",
+                    )
+                )
+                if existing is not None:
+                    return False
+                session.add(
+                    ExplorationInteractionModel(
+                        id=interaction_id,
+                        request_id=lease.request_id,
+                        owner_user_id=lease.owner_user_id,
+                        epoch=lease.epoch,
+                        kind=kind,
+                        state="PENDING",
+                        question=question,
+                        reason=reason,
+                        options=options,
+                        intent=None,
+                        reply_text=None,
+                        reply_sha=None,
+                        created_ms=now_ms_value,
+                        expires_ms=expires_ms,
+                        resolved_ms=None,
+                    )
+                )
+                await session.flush()
+                return True
+    except (IntegrityError, DBAPIError) as exc:
+        if is_lock_error(exc):
+            logger.info("exploration interaction create lock busy for %s", lease.request_id)
+        else:
+            logger.warning(
+                "exploration interaction create failed for %s: %s", lease.request_id, exc
+            )
+        return False
+
+
+async def fetch_exploration_interaction(
+    interaction_id: str,
+) -> ExplorationInteractionSnapshot | None:
+    async with async_session_factory() as session:
+        row = await session.get(ExplorationInteractionModel, interaction_id)
+        return _interaction_snapshot(row) if row is not None else None
+
+
+async def resolve_exploration_interaction(
+    interaction_id: str,
+    lease: ExplorationLease,
+    *,
+    state: str,
+    now_ms_value: int,
+) -> bool:
+    """Atomically expire or cancel a still-pending interaction for this epoch."""
+    if state not in ("EXPIRED", "CANCELLED"):
+        return False
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE exploration_interactions
+                        SET state = :state, resolved_ms = :now
+                        WHERE id = :interaction_id AND request_id = :request_id
+                          AND epoch = :epoch AND state = 'PENDING'
+                        """
+                    ),
+                    {
+                        "state": state,
+                        "now": now_ms_value,
+                        "interaction_id": interaction_id,
+                        "request_id": lease.request_id,
+                        "epoch": lease.epoch,
+                    },
+                )
+                return getattr(result, "rowcount", 0) == 1
+    except DBAPIError as exc:
+        logger.warning(
+            "exploration interaction %s resolve failed for %s: %s",
+            interaction_id,
+            lease.request_id,
+            exc,
+        )
+        return False
+
+
 async def commit_exploration_result(
     lease: ExplorationLease, outcome: ExplorationOutcome, now_ms_value: int
 ) -> bool:
@@ -335,6 +494,16 @@ async def commit_exploration_result(
                 execution.executor_version = outcome.executor_version or execution.executor_version
                 execution.model_calls = model_calls
                 execution.progress = progress
+                await session.execute(
+                    text(
+                        """
+                        UPDATE exploration_interactions
+                        SET state = 'CANCELLED', resolved_ms = :now
+                        WHERE request_id = :request_id AND state = 'PENDING'
+                        """
+                    ),
+                    {"now": created, "request_id": lease.request_id},
+                )
                 await session.flush()
                 return True
     except (IntegrityError, DBAPIError) as exc:
@@ -411,6 +580,16 @@ async def reap_expired_explorations(now_ms_value: int) -> int:
                             "request_id": request_id,
                             "epoch": execution.epoch,
                         },
+                    )
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE exploration_interactions
+                            SET state = 'CANCELLED', resolved_ms = :now
+                            WHERE request_id = :request_id AND state = 'PENDING'
+                            """
+                        ),
+                        {"now": now_ms_value, "request_id": request_id},
                     )
                     await session.flush()
                     reaped += 1

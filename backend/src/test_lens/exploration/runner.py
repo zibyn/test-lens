@@ -25,20 +25,31 @@ from test_lens.execution.adapters.browser import (
 from test_lens.exploration import model as model_client
 from test_lens.exploration.access import ExplorationAccessError, authorize_execution_target
 from test_lens.exploration.execution import (
+    ExplorationInteractionSnapshot,
     ExplorationLease,
     ExplorationOutcome,
     PendingExplorationArtifact,
     claim_next_exploration,
     close_exploration_browser_session,
     commit_exploration_result,
+    create_exploration_interaction,
     fetch_execution_state,
+    fetch_exploration_interaction,
     mark_exploration_dispatched,
     open_exploration_browser_session,
     renew_exploration_lease,
+    resolve_exploration_interaction,
     touch_exploration_browser_session,
     update_exploration_progress,
 )
-from test_lens.exploration.model import ModelFailure, ModelReply
+from test_lens.exploration.model import (
+    AskUserValidationError,
+    ClarificationQuestion,
+    ModelFailure,
+    ModelReply,
+    normalize_question,
+    validate_ask_user_action,
+)
 from test_lens.exploration.models import ExplorationRequestModel
 from test_lens.identity.targets import TargetConfig
 from test_lens.shared import storage
@@ -437,6 +448,9 @@ class HostedExplorationRunner:
         self._no_progress_observations: list[dict[str, Any]] = []
         self._last_reads: dict[str, str] = {}
         self._action_feedback_override: str | None = None
+        self._clarifications: list[dict[str, str]] = []
+        self._answered_questions: set[str] = set()
+        self._pending_interaction_id: str | None = None
 
     def _login_supported(self) -> bool:
         return self.target is not None and self.target.login is not None
@@ -521,6 +535,143 @@ class HostedExplorationRunner:
                     self.manual_used_ms += max(0, ended - self.wait_started_ms)
                 self.wait_started_ms = None
                 await self._persist_progress()
+
+    def _record_interaction(
+        self,
+        question: ClarificationQuestion,
+        intent: str,
+        answer: str | None = None,
+    ) -> None:
+        step_no = len(self.evidence) + 1
+        facts: dict[str, Any] = {
+            "action": "ask_user",
+            "intent": intent,
+            "question": _sanitize_text(question.question, 300),
+        }
+        if answer:
+            facts["answer"] = _sanitize_text(answer, 300, multiline=True)
+        try:
+            entry = Evidence.model_validate(
+                {
+                    "source": "interaction",
+                    "step": step_no,
+                    "object": (self.current_path or "/")[:256],
+                    "observed_at_ms": now_ms(),
+                    "facts": facts,
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                }
+            ).model_dump(mode="json")
+        except ValidationError:
+            return
+        self.evidence.append(entry)
+
+    async def _wait_for_clarification(
+        self, question: ClarificationQuestion
+    ) -> ExplorationInteractionSnapshot:
+        if self.session_id is None or self.deadline_ms is None:
+            raise _ExecutorFailure("EXECUTOR_UNAVAILABLE", "浏览器会话尚未准备")
+        now_wall = now_ms()
+        _, _, manual_remaining = self._remaining_time(now_wall)
+        wait_limit = settings.exploration_question_wait_timeout_ms
+        if manual_remaining is not None:
+            wait_limit = min(wait_limit, manual_remaining)
+        if wait_limit <= 0:
+            raise _ResultStopped("BUDGET_EXHAUSTED", "DURATION_EXCEEDED", "超过人工等待预算")
+        wait_expires = min(now_wall + wait_limit, max(now_wall + 1, self.deadline_ms - 1))
+        interaction_id = new_id("int")
+        created = await create_exploration_interaction(
+            self.lease,
+            interaction_id=interaction_id,
+            kind="question",
+            question=question.question,
+            reason=question.reason,
+            options=list(question.options),
+            expires_ms=wait_expires,
+            now_ms_value=now_wall,
+        )
+        if not created:
+            if self.cancel_event.is_set():
+                raise _Cancelled()
+            if self.lost_event.is_set():
+                if self.db_lease_lost:
+                    raise _LeaseLost()
+                if self.executor_lost:
+                    raise _ExecutorLost()
+                raise _LeaseLost()
+            raise _ExecutorFailure("INTERACTION_STATE_LOST", "补充信息交互状态丢失")
+        self._pending_interaction_id = interaction_id
+        self._append_timeline("notice", "ask_user", "", "等待补充信息")
+        self.wait_started_ms = now_wall
+        await self._persist_progress()
+        last_permission = 0.0
+        try:
+            while True:
+                if self.cancel_event.is_set():
+                    await resolve_exploration_interaction(
+                        interaction_id, self.lease, state="CANCELLED", now_ms_value=now_ms()
+                    )
+                    raise _Cancelled()
+                if self.deadline_reached:
+                    await resolve_exploration_interaction(
+                        interaction_id, self.lease, state="EXPIRED", now_ms_value=now_ms()
+                    )
+                    raise _DeadlineReached()
+                if self.lost_event.is_set():
+                    await resolve_exploration_interaction(
+                        interaction_id, self.lease, state="CANCELLED", now_ms_value=now_ms()
+                    )
+                    reason = "EXECUTOR_LOST" if self.executor_lost else "LEASE_LOST"
+                    logger.info("exploration clarification interrupted: %s", reason)
+                    if self.db_lease_lost:
+                        raise _LeaseLost()
+                    if self.executor_lost:
+                        raise _ExecutorLost()
+                    raise _LeaseLost()
+                row = await fetch_exploration_interaction(interaction_id)
+                if row is None:
+                    raise _ExecutorFailure("INTERACTION_STATE_LOST", "补充信息交互状态丢失")
+                if row.state in ("ANSWERED", "ENDED"):
+                    return row
+                if row.state == "EXPIRED":
+                    raise _ResultStopped(
+                        "USER_INPUT_REQUIRED", "QUESTION_TIMEOUT", "等待补充信息超时"
+                    )
+                if row.state == "CANCELLED":
+                    raise _Cancelled()
+                current = now_ms()
+                if current >= row.expires_ms:
+                    expired = await resolve_exploration_interaction(
+                        interaction_id, self.lease, state="EXPIRED", now_ms_value=current
+                    )
+                    if not expired:
+                        row = await fetch_exploration_interaction(interaction_id)
+                        if row is not None and row.state in ("ANSWERED", "ENDED"):
+                            return row
+                    raise _ResultStopped(
+                        "USER_INPUT_REQUIRED", "QUESTION_TIMEOUT", "等待补充信息超时"
+                    )
+                if time.monotonic() - last_permission >= 0.5:
+                    last_permission = time.monotonic()
+                    try:
+                        await self._require_permission()
+                    except _AccessDenied:
+                        await resolve_exploration_interaction(
+                            interaction_id, self.lease, state="CANCELLED", now_ms_value=current
+                        )
+                        raise
+                await asyncio.sleep(0.05)
+        finally:
+            ended = now_ms()
+            if self.wait_started_ms is not None:
+                if self.split_time_budget:
+                    self.manual_used_ms += max(0, ended - self.wait_started_ms)
+                self.wait_started_ms = None
+            self._pending_interaction_id = None
+            await resolve_exploration_interaction(
+                interaction_id, self.lease, state="CANCELLED", now_ms_value=ended
+            )
+            await self._persist_progress()
 
     async def _after_login_resume(self, action_name: str) -> ExplorationOutcome | None:
         await self._require_permission()
@@ -1524,6 +1675,7 @@ class HostedExplorationRunner:
             "remaining_budget": remaining,
             "previous_action_result": previous_feedback,
             "recent_actions": self._model_recent_actions(),
+            "answered_questions": list(self._clarifications),
             "page": {
                 "url_path": page.get("path"),
                 "title": page.get("title"),
@@ -1753,6 +1905,48 @@ class HostedExplorationRunner:
                         self._add_missing("模型未给出可复核的目标到达依据")
                     await self._persist_progress()
                     return self._outcome("GOAL_NOT_REACHED", None)
+                if action_name == "ask_user":
+                    try:
+                        question = validate_ask_user_action(parsed)
+                    except AskUserValidationError as exc:
+                        previous_feedback = self._reject_suggestion(
+                            "ask_user", f"提问无效：{exc}。请修正后重试。"
+                        )
+                        continue
+                    if normalize_question(question.question) in self._answered_questions:
+                        previous_feedback = self._reject_suggestion(
+                            "ask_user",
+                            "该问题已有答复，请不要重复提问，直接使用已回答的信息。",
+                        )
+                        continue
+                    self.last_action = "ask_user"
+                    interaction = await self._wait_for_clarification(question)
+                    if interaction.state == "ENDED":
+                        self._record_interaction(question, "end", interaction.reply_text)
+                        self._append_timeline(
+                            "notice", "clarification_ended", "", "用户结束补充信息"
+                        )
+                        raise _ResultStopped(
+                            "USER_INPUT_REQUIRED", "USER_ENDED", "用户选择结束补充信息"
+                        )
+                    answer = interaction.reply_text or ""
+                    sanitized_answer = _sanitize_text(answer, 300, multiline=True)
+                    self._record_interaction(question, "answer", answer)
+                    self._append_timeline("notice", "clarified", "", "已收到补充信息")
+                    self._clarifications.append(
+                        {
+                            "question": _sanitize_text(question.question, 300),
+                            "answer": sanitized_answer,
+                        }
+                    )
+                    if len(self._clarifications) > 6:
+                        del self._clarifications[:-6]
+                    self._answered_questions.add(normalize_question(question.question))
+                    previous_feedback = (
+                        "已收到用户补充信息，请保留原始目标并遵守已答复约束继续执行。"
+                    )
+                    await self._persist_progress()
+                    continue
                 if action_name == "navigate":
                     path = self._resolve_navigate_path(parsed)
                     if self.steps_executed >= self.max_steps:
@@ -1931,7 +2125,7 @@ class HostedExplorationRunner:
                 previous_feedback = self._reject_suggestion(
                     action_name,
                     f"未知动作 {str(action_name)}，只允许 navigate、click、read、fill、press、"
-                    "select、check、hover、wait、finish。",
+                    "select、check、hover、wait、ask_user、finish。",
                 )
             except _Cancelled:
                 return self._cancelled_outcome()

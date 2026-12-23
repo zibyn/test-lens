@@ -101,6 +101,9 @@ const TIMELINE_ACTION_LABELS: Record<string, string> = {
   blocked: '已阻止',
   reroute: '换路提示',
   wait_login: '等待登录',
+  ask_user: '待补充信息',
+  clarified: '已收到补充信息',
+  clarification_ended: '已结束补充信息',
 }
 
 export function ExplorationTimeline({

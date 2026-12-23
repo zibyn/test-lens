@@ -3,6 +3,7 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { api, formatApiError, unwrap } from '@/api/client'
 import { CopyButton } from '@/components/copy-button'
 import { ExplorationTimeline } from '@/components/exploration-evidence'
+import { ExplorationQuestionPanel } from '@/components/exploration-question'
 import { AttentionCountdown } from '@/components/exploration-task-summary'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { BrowserLivePanel } from '@/components/live-view'
@@ -239,6 +240,13 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                         </div>
                       </AlertDescription>
                     </Alert>
+                  )}
+                  {request.attention?.kind === 'question' && (
+                    <ExplorationQuestionPanel
+                      key={request.attention.interaction_id ?? request.attention.expires_ms}
+                      requestId={requestId}
+                      attention={request.attention}
+                    />
                   )}
                   {execution.state === 'QUEUED' && (
                     <p className="text-sm text-muted-foreground">已进入排队，等待执行器领取。</p>

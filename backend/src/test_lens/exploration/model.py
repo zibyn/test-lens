@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +37,11 @@ SYSTEM_PROMPT = (
     "等待目标控件可见或当前页到达指定站内路径。\n"
     '- {"action":"finish","goal_reached":true,"basis":"用一句话说明页面上观察到的目标到达依据"}：'
     "目标达成时结束；未达成返回 goal_reached:false 并说明依据。\n"
+    '- {"action":"ask_user","question":"一个具体问题","reason":"缺少哪项必要信息",'
+    '"options":["可选候选项"]}：仅当完成目标必需、只能由用户提供的业务信息缺失时提问；'
+    "options 可省略且最多 6 项。不得询问密码、验证码、令牌等敏感凭据，"
+    "不得申请扩大权限或执行命令；登录由专门的接管流程处理，不要用 ask_user 收集登录信息。"
+    "已有答复的问题不要重复提问，answered_questions 中的答复是必须遵守的约束。\n"
     "页面元素中的 options 表示下拉选项，checked 表示复选框或单选框的勾选状态，"
     "has_value 表示输入控件当前是否已有内容（快照不返回具体值）。\n"
     "page 是当前页面快照，其中的 index 只对当次快照有效；"
@@ -232,6 +238,98 @@ async def call_model(
         max(100, timeout),
         max_bytes,
     )
+
+
+MAX_ASK_USER_QUESTION_LENGTH = 300
+MAX_ASK_USER_REASON_LENGTH = 300
+MAX_ASK_USER_OPTIONS = 6
+MAX_ASK_USER_OPTION_LENGTH = 80
+
+_ASK_USER_FIELDS = frozenset({"action", "question", "reason", "options"})
+_SENSITIVE_INPUT_PATTERNS = (
+    re.compile(
+        r"(?i)(password|passwd|pwd|密码|口令|验证码|校验码|动态码|短信码|"
+        r"one[- ]?time|otp|令牌|token|api[ _-]?key|密钥|私钥|secret|credential|凭据|凭证)"
+    ),
+    re.compile(r"(?i)\bbearer\s+\S+"),
+    re.compile(
+        r"(?i)\b(?:sid-[A-Za-z0-9_-]+|LOGIN-REDIRECT-SECRET[A-Za-z0-9_-]*|"
+        r"[A-Za-z0-9_-]*SECRET[A-Za-z0-9_-]*)\b"
+    ),
+    re.compile(r"(?i)\bsk-[A-Za-z0-9_-]{4,}"),
+)
+_PERMISSION_PATTERNS = (
+    re.compile(r"(?i)(权限|授权范围|扩大授权|越权|permission|scope|admin|管理员)"),
+)
+_COMMAND_PATTERNS = (
+    re.compile(
+        r"(?i)(命令行|执行命令|运行命令|命令执行|command|shell|terminal|终端|"
+        r"脚本执行|执行脚本|script|sudo|rm\s+-rf)"
+    ),
+)
+_LOGIN_ACCOUNT_PATTERNS = (
+    re.compile(r"(?i)(登录|login)"),
+    re.compile(r"(?i)(账号|账户|用户名|account|username)"),
+)
+
+
+@dataclass(frozen=True)
+class ClarificationQuestion:
+    question: str
+    reason: str
+    options: tuple[str, ...] = ()
+
+
+class AskUserValidationError(ValueError):
+    pass
+
+
+def contains_sensitive_input(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _SENSITIVE_INPUT_PATTERNS)
+
+
+def normalize_question(text: str) -> str:
+    return " ".join(text.split()).strip().lower()
+
+
+def _bounded_text(value: Any, limit: int, label: str) -> str:
+    if not isinstance(value, str):
+        raise AskUserValidationError(f"{label}必须是文本")
+    trimmed = value.strip()
+    if not trimmed:
+        raise AskUserValidationError(f"{label}不能为空")
+    if len(trimmed) > limit:
+        raise AskUserValidationError(f"{label}不能超过 {limit} 个字符")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in trimmed):
+        raise AskUserValidationError(f"{label}包含无效字符")
+    return trimmed
+
+
+def validate_ask_user_action(parsed: dict[str, Any]) -> ClarificationQuestion:
+    extra = set(parsed) - _ASK_USER_FIELDS
+    if extra:
+        raise AskUserValidationError(f"提问动作包含未允许的字段: {', '.join(sorted(extra))}")
+    question = _bounded_text(parsed.get("question"), MAX_ASK_USER_QUESTION_LENGTH, "问题")
+    reason = _bounded_text(parsed.get("reason"), MAX_ASK_USER_REASON_LENGTH, "缺少信息的原因")
+    raw_options = parsed.get("options")
+    options: list[str] = []
+    if raw_options is not None:
+        if not isinstance(raw_options, list):
+            raise AskUserValidationError("候选项必须是列表")
+        if len(raw_options) > MAX_ASK_USER_OPTIONS:
+            raise AskUserValidationError(f"候选项最多 {MAX_ASK_USER_OPTIONS} 项")
+        for index, item in enumerate(raw_options, start=1):
+            options.append(_bounded_text(item, MAX_ASK_USER_OPTION_LENGTH, f"候选项 {index}"))
+    combined = "\n".join([question, reason, *options])
+    if contains_sensitive_input(combined) or all(
+        pattern.search(combined) for pattern in _LOGIN_ACCOUNT_PATTERNS
+    ):
+        raise AskUserValidationError("提问不能请求密码、验证码、令牌或登录凭据")
+    if any(pattern.search(combined) for pattern in _PERMISSION_PATTERNS):
+        raise AskUserValidationError("提问不能申请扩大权限")
+    if any(pattern.search(combined) for pattern in _COMMAND_PATTERNS):
+        raise AskUserValidationError("提问不能请求执行命令或脚本")
+    return ClarificationQuestion(question=question, reason=reason, options=tuple(options))
 
 
 def parse_action_text(text: str) -> dict[str, object] | None:

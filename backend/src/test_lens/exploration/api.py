@@ -12,6 +12,7 @@ from test_lens.browser_stream import (
 from test_lens.exploration import service
 from test_lens.exploration.schemas import (
     Exploration,
+    ExplorationInteractionReply,
     ExplorationList,
     ExplorationRequest,
     ExplorationRequestList,
@@ -91,6 +92,19 @@ async def cancel_exploration_request(
     principal: Annotated[Principal, Depends(require_principal)],
 ) -> ExplorationRequest:
     return await service.cancel_request(request_id, principal)
+
+
+@router.post(
+    "/exploration-requests/{request_id}/interactions/{interaction_id}/reply",
+    response_model=ExplorationRequest,
+)
+async def reply_exploration_interaction(
+    request_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    interaction_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    payload: ExplorationInteractionReply,
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> ExplorationRequest:
+    return await service.reply_interaction(request_id, interaction_id, payload, principal)
 
 
 @router.get("/explorations/{exploration_id}", response_model=Exploration)

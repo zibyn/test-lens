@@ -9,6 +9,8 @@ export type ExplorationRequestResult = components['schemas']['ExplorationRequest
 export type ExplorationRequestStatus = components['schemas']['ExplorationRequestStatus']
 export type ExplorationStage = components['schemas']['ExplorationStage']
 export type ExplorationAttention = components['schemas']['ExplorationAttention']
+export type ExplorationInteractionIntent =
+  components['schemas']['ExplorationInteractionIntent']
 export type ExplorationExecution = components['schemas']['ExplorationExecution']
 export type ExplorationExecutionState = components['schemas']['ExplorationExecutionState']
 export type ExplorationTimelineEntry = components['schemas']['ExplorationTimelineEntry']
@@ -53,6 +55,7 @@ export const savedRequestMeta: BadgeMeta = { label: '未开始', variant: 'secon
 export const queuedRequestMeta: BadgeMeta = { label: '排队', variant: 'secondary' }
 export const runningRequestMeta: BadgeMeta = { label: '探索中', variant: 'default' }
 export const waitingLoginRequestMeta: BadgeMeta = { label: '等待登录', variant: 'warning' }
+export const waitingInfoRequestMeta: BadgeMeta = { label: '待补充信息', variant: 'warning' }
 export const stoppingRequestMeta: BadgeMeta = { label: '正在停止', variant: 'warning' }
 export const finishedRequestMeta: BadgeMeta = { label: '已结束', variant: 'secondary' }
 export const unfinishedRequestMeta: BadgeMeta = { label: '未完成', variant: 'warning' }
@@ -81,6 +84,7 @@ export function requestStatusMeta(
 ): BadgeMeta {
   const execution = request.execution
   if (request.stage === 'WAITING_LOGIN') return waitingLoginRequestMeta
+  if (request.stage === 'WAITING_INFO') return waitingInfoRequestMeta
   if (!execution) {
     if (request.result) return finishedRequestMeta
     return savedRequestMeta
@@ -136,6 +140,7 @@ const STOP_REASON_LABELS: Record<string, BadgeMeta> = {
   EVIDENCE_SOURCE_UNAVAILABLE: { label: '证据来源不可用', variant: 'warning' },
   CANCELLED: { label: '已取消', variant: 'secondary' },
   LOGIN_REQUIRED: { label: '需要登录', variant: 'warning' },
+  USER_INPUT_REQUIRED: { label: '需要补充信息', variant: 'warning' },
   NO_PROGRESS: { label: '无进展停止', variant: 'warning' },
   EXECUTION_ERROR: { label: '执行异常', variant: 'destructive' },
 }
@@ -163,6 +168,8 @@ const STOP_DETAIL_LABELS: Record<string, string> = {
   LOGIN_REQUIRED: '遇到登录或敏感页面，未完成登录接管或身份核验，已停止',
   LOGIN_TIMEOUT: '登录等待超时，会话与浏览器名额已回收',
   LOGIN_INCOMPLETE: '交还时仍在登录页，未恢复自动化',
+  QUESTION_TIMEOUT: '等待补充信息超时，已保留进展',
+  USER_ENDED: '用户选择结束补充信息，已保留进展',
   IDENTITY_MISMATCH: '登录账号与站点预期身份不符，未恢复自动化',
   WORKSPACE_MISMATCH: '登录项目空间与站点预期不符，未恢复自动化',
   IDENTITY_UNVERIFIABLE: '无法核验登录身份，未恢复自动化',

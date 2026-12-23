@@ -1995,3 +1995,201 @@ async def test_exploration_wait_timeout_releases_slot(
         token=browser_runtime["token"],
     )
     assert status == 200 and ready.get("slot_available") is True, ready
+
+
+async def test_clarification_resumes_same_session_once(
+    client: AsyncClient,
+    client_factory: Any,
+    browser_runtime: dict[str, Any],
+    model_server: _ModelServer,
+    site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_server: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(
+        settings,
+        "browser_targets",
+        json.dumps([_login_target(site.origin)], ensure_ascii=False),
+    )
+    tag = f"tab-{secrets.token_hex(4)}"
+    calls = {"count": 0}
+
+    def responder(state: dict[str, Any], _body: dict[str, Any]) -> str:
+        calls["count"] += 1
+        page = state.get("page", {})
+        if calls["count"] == 1:
+            return json.dumps(
+                {
+                    "action": "ask_user",
+                    "question": "要操作哪个项目？",
+                    "reason": "目标未指定项目",
+                    "options": ["项目甲", "项目乙"],
+                },
+                ensure_ascii=False,
+            )
+        if calls["count"] == 2:
+            picked = next(
+                element
+                for element in page.get("elements", [])
+                if isinstance(element, dict)
+                and isinstance(element.get("label"), str)
+                and element["label"].startswith("tab-")
+            )
+            return json.dumps({"action": "read", "index": picked["index"]}, ensure_ascii=False)
+        return json.dumps(
+            {
+                "action": "finish",
+                "goal_reached": True,
+                "basis": "已按补充的项目读取同一标签页标记",
+            },
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    saved = await client.post(
+        "/api/v1/exploration-requests",
+        json={
+            "url": f"{site.origin}/login?tag={tag}",
+            "goal": "登录后确认项目并读取标签页标记",
+            "authorized_origins": [site.origin],
+            "target_id": "login-site",
+            "budget": {
+                "max_steps": 8,
+                "max_model_calls": 8,
+                "max_duration_ms": 40_000,
+                "max_auto_duration_ms": 20_000,
+            },
+        },
+        headers={"Idempotency-Key": "clarification-resume-01"},
+    )
+    assert saved.status_code == 201, saved.text
+    request_id = saved.json()["id"]
+    started = await client.post(f"/api/v1/exploration-requests/{request_id}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "explore-worker", now_ms(), accept=lambda item: item == request_id
+    )
+    assert lease is not None
+    task = asyncio.create_task(process_exploration_lease(lease))
+    try:
+        ref: dict[str, Any] | None = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = await client.get(
+                f"/api/v1/exploration-requests/{request_id}/browser-session"
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data.get("login"), dict) and data["login"].get("state") == "waiting":
+                    ref = data
+                    break
+            await asyncio.sleep(0.05)
+        assert ref is not None, "探索未进入等待登录"
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        session_id = ref["session_id"]
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{session_id}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await ws.send(json.dumps({"type": "control_request"}))
+            granted = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert granted[-1]["type"] == "control_granted", granted[-1]
+            await _type_login(ws, username="alice", password="alice-password-1")
+            await ws.send(json.dumps({"type": "control_handoff"}))
+            handed = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 10
+            )
+            assert handed[-1]["type"] == "control_handed_off", handed[-1]
+
+        detail: dict[str, Any] | None = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+            attention = fetched.get("attention")
+            if isinstance(attention, dict) and attention.get("kind") == "question":
+                detail = fetched
+                break
+            assert fetched["result"] is None, f"任务提前结束: {fetched}"
+            await asyncio.sleep(0.05)
+        assert detail is not None, "探索未进入待补充信息"
+        assert detail["stage"] == "WAITING_INFO", detail
+        attention = detail["attention"]
+        assert attention["interaction_id"].startswith("int_")
+        assert attention["expires_ms"] > now_ms()
+        assert attention["remaining_ms"] > 0
+        assert attention["question"] == "要操作哪个项目？"
+        assert attention["reason"] == "目标未指定项目"
+        assert attention["options"] == ["项目甲", "项目乙"]
+        listed = (await client.get("/api/v1/exploration-requests")).json()
+        item = next(entry for entry in listed["items"] if entry["id"] == request_id)
+        assert item["stage"] == "WAITING_INFO"
+        assert item["attention"]["kind"] == "question"
+        assert item["attention"]["interaction_id"] == attention["interaction_id"]
+
+        assert len(model_server.requests) == 1, "提问前只调用过一次模型"
+        writes_before = list(site.stats()["writes"])
+        await asyncio.sleep(0.8)
+        assert len(model_server.requests) == 1, "等待补充信息期间不得调用模型"
+        assert site.stats()["writes"] == writes_before, "等待补充信息期间不得自动操作页面"
+
+        interaction_id = attention["interaction_id"]
+        reply_url = f"/api/v1/exploration-requests/{request_id}/interactions/{interaction_id}/reply"
+        first = await client.post(reply_url, json={"intent": "answer", "text": "项目乙"})
+        assert first.status_code == 200, first.text
+        assert first.json()["id"] == request_id
+        assert first.json()["attention"] is None
+        retried = await client.post(reply_url, json={"intent": "answer", "text": "项目乙"})
+        assert retried.status_code == 200, retried.text
+        conflict = await client.post(reply_url, json={"intent": "answer", "text": "项目甲"})
+        assert conflict.status_code == 409, conflict.text
+        assert conflict.json()["code"] == "INTERACTION_CONFLICT"
+
+        await asyncio.wait_for(task, timeout=30)
+        final = (await client.get(f"/api/v1/exploration-requests/{request_id}")).json()
+        assert final["status"] == "RESULT", final
+        assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+        assert final["stage"] == "FINISHED"
+        assert final["attention"] is None
+        assert len(model_server.requests) == 3, len(model_server.requests)
+        for state in model_server.states[1:]:
+            assert state["goal"] == "登录后确认项目并读取标签页标记"
+            answered = state.get("answered_questions") or []
+            assert any(
+                entry.get("question") == "要操作哪个项目？" and entry.get("answer") == "项目乙"
+                for entry in answered
+            ), state
+
+        exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+        assert any(
+            step["facts"].get("action") == "read" and step["facts"].get("text") == tag
+            for step in exploration["steps"]
+        ), exploration["steps"]
+        summaries = [step for step in exploration["steps"] if step["source"] == "interaction"]
+        assert len(summaries) == 1, exploration["steps"]
+        assert summaries[0]["facts"]["intent"] == "answer"
+        assert summaries[0]["facts"]["question"] == "要操作哪个项目？"
+        assert summaries[0]["facts"]["answer"] == "项目乙"
+        assert site.stats()["writes"] == ["POST /login"]
+
+        leaked = json.dumps(
+            {
+                "requests": model_server.requests,
+                "exploration": exploration,
+                "task": final,
+            },
+            ensure_ascii=False,
+        )
+        for marker in ("alice-password-1", "LOGIN-REDIRECT-SECRET", "sid-"):
+            assert marker not in leaked, f"敏感标记不得泄露: {marker}"
+    finally:
+        if not task.done():
+            with contextlib.suppress(Exception):
+                await client.post(f"/api/v1/exploration-requests/{request_id}/cancel")
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
