@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import { CopyButton } from '@/components/copy-button'
 import {
@@ -69,6 +69,15 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
     staleTime: Infinity,
     initialData: null,
   })
+  useEffect(
+    () => () => {
+      queryClient.setQueryData<StartOutcome | null>(
+        ['exploration-start-outcome', requestId],
+        null,
+      )
+    },
+    [queryClient, requestId],
+  )
   const fetchRequest = async () =>
     unwrap(
       await api.GET('/api/v1/exploration-requests/{request_id}', {

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState, type ClipboardEvent, type CompositionEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type CompositionEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
@@ -155,6 +155,15 @@ function streamUrl(sessionId: string): string {
   return `${scheme}://${window.location.host}/api/v1/browser-sessions/${encodeURIComponent(sessionId)}/stream`
 }
 
+function serverClockOffset(ref: BrowserLoginState | null): number | null {
+  if (!ref) return null
+  const deadline = Math.min(ref.wait_expires_ms, ref.total_deadline_ms)
+  if (!Number.isFinite(deadline) || !Number.isFinite(ref.remaining_ms) || ref.remaining_ms <= 0) {
+    return null
+  }
+  return deadline - ref.remaining_ms - Date.now()
+}
+
 function remainingText(ms: number | null | undefined): string {
   if (typeof ms !== 'number') return ''
   return `${Math.max(0, Math.ceil(ms / 1000))} 秒`
@@ -184,11 +193,13 @@ function LiveBrowserStream({
   loginSupported,
   loginRef,
   manualRef,
+  clockOffset,
 }: {
   sessionId: string
   loginSupported: boolean
   loginRef: BrowserLoginState | null
   manualRef: BrowserLoginState | null
+  clockOffset: number
 }) {
   const [status, setStatus] = useState<LiveStatus>('connecting')
   const [viewport, setViewport] = useState<Viewport | null>(null)
@@ -212,6 +223,11 @@ function LiveBrowserStream({
   const flushTimerRef = useRef<number | null>(null)
   const composingRef = useRef(false)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
+  const clockOffsetRef = useRef(clockOffset)
+
+  useEffect(() => {
+    clockOffsetRef.current = clockOffset
+  }, [clockOffset])
 
   const controlling = controller !== null && roleRef.current === 'controller'
   const controlExpired =
@@ -418,7 +434,12 @@ function LiveBrowserStream({
           controlModeRef.current = grantedMode
           inputSeqRef.current = 0
           clearPendingText()
-          const nextController = { generation, expiresMs: expires, waitExpiresMs: waitExpires }
+          const offset = clockOffsetRef.current
+          const nextController = {
+            generation,
+            expiresMs: expires - offset,
+            waitExpiresMs: waitExpires - offset,
+          }
           controllerRef.current = nextController
           setController(nextController)
           setControlMode(grantedMode)
@@ -470,10 +491,13 @@ function LiveBrowserStream({
           setStreamError(null)
           const expires = message.control_expires_ms
           const current = controllerRef.current
-          if (typeof expires === 'number' && current && expires > current.expiresMs) {
-            const next = { ...current, expiresMs: expires }
-            controllerRef.current = next
-            setController(next)
+          if (typeof expires === 'number' && current) {
+            const localExpires = expires - clockOffsetRef.current
+            if (localExpires > current.expiresMs) {
+              const next = { ...current, expiresMs: localExpires }
+              controllerRef.current = next
+              setController(next)
+            }
           }
           return
         }
@@ -718,21 +742,28 @@ function LiveBrowserStream({
       ? expiredMeta
       : STATUS_META[status]
   const waitingDeadline =
-    controller?.waitExpiresMs ?? loginRef?.wait_expires_ms ?? null
-  const controlDeadline = controller?.expiresMs ?? loginRef?.control_expires_ms ?? null
+    controller?.waitExpiresMs ??
+    (loginRef ? loginRef.wait_expires_ms - clockOffset : null)
+  const controlDeadline =
+    controller?.expiresMs ??
+    (loginRef?.control_expires_ms != null
+      ? loginRef.control_expires_ms - clockOffset
+      : null)
   const waitingRemaining =
     status === 'waiting_login' && waitingDeadline !== null ? waitingDeadline - now : null
   const controlRemaining =
     controlling && controlDeadline !== null ? controlDeadline - now : null
   const totalRemaining =
-    loginRef?.total_deadline_ms != null ? loginRef.total_deadline_ms - now : null
+    loginRef?.total_deadline_ms != null
+      ? loginRef.total_deadline_ms - clockOffset - now
+      : null
   const frozen = loginRef?.state === 'frozen'
   const canTakeOver = loginSupported && status === 'waiting_login' && !controlling
   const takeoverLabel = frozen ? '重连登录' : controller === null && loginRef?.state === 'waiting' ? '接管登录' : '重新接管登录'
   const manualFrozen = manualRef?.state === 'frozen'
   const manualRemaining =
     manualRef && typeof manualRef.wait_expires_ms === 'number'
-      ? manualRef.wait_expires_ms - now
+      ? manualRef.wait_expires_ms - clockOffset - now
       : null
   const showManualControl =
     manualRef !== null &&
@@ -1053,6 +1084,13 @@ export function BrowserLivePanel({
     refetchInterval: () => (active ? 1_500 : false),
     refetchIntervalInBackground: true,
   })
+  const clockOffset = useMemo(
+    () =>
+      serverClockOffset(sessionQuery.data?.login ?? null) ??
+      serverClockOffset(sessionQuery.data?.manual ?? null) ??
+      0,
+    [sessionQuery.data?.login, sessionQuery.data?.manual],
+  )
   const endedDescription =
     target.kind === 'run'
       ? '浏览器会话已结束，不能恢复直播；历史截图请展开试验查看“步骤截图与媒体证据”。'
@@ -1152,6 +1190,7 @@ export function BrowserLivePanel({
       loginSupported={sessionQuery.data.login_supported}
       loginRef={sessionQuery.data.login ?? null}
       manualRef={sessionQuery.data.manual ?? null}
+      clockOffset={clockOffset}
     />
   )
 }

@@ -48,10 +48,11 @@ function controlState(harness, state, generation, controlExpiresMs, reason = nul
   }
 }
 
-function createHarness({ login = false } = {}) {
+function createHarness({ login = false, revokeOnReply = true } = {}) {
   const now = Date.now()
   const harness = {
     login,
+    revokeOnReply,
     waitExpiresMs: now + 90_000,
     totalDeadlineMs: now + 180_000,
     seq: 0,
@@ -60,6 +61,7 @@ function createHarness({ login = false } = {}) {
     received: [],
     replies: [],
     requestReads: 0,
+    sessionReads: 0,
     request: null,
     session: null,
   }
@@ -213,7 +215,17 @@ function createHarness({ login = false } = {}) {
         method === 'GET' &&
         path === `/api/v1/exploration-requests/${REQUEST_ID}/browser-session`
       ) {
-        return json(route, 200, harness.session)
+        harness.sessionReads += 1
+        const snapshot = structuredClone(harness.session)
+        for (const control of [snapshot.login, snapshot.manual]) {
+          if (control) {
+            control.remaining_ms = Math.max(
+              0,
+              Math.min(control.wait_expires_ms, control.total_deadline_ms) - Date.now(),
+            )
+          }
+        }
+        return json(route, 200, snapshot)
       }
       if (
         method === 'POST' &&
@@ -228,7 +240,9 @@ function createHarness({ login = false } = {}) {
           attention: null,
           execution: { ...harness.request.execution, state: 'RUNNING' },
         }
-        harness.setControl('cancelled', { reason: 'INTERACTION_ANSWERED' })
+        if (harness.revokeOnReply) {
+          harness.setControl('cancelled', { reason: 'INTERACTION_ANSWERED' })
+        }
         return json(route, 200, harness.request)
       }
       return json(route, 404, {
@@ -273,8 +287,14 @@ async function waitForClientMessage(harness, predicate, message, timeoutMs = 500
   return waitFor(() => harness.received.some(predicate), message, timeoutMs)
 }
 
-async function openTaskPage(browser, root, harness) {
+async function openTaskPage(browser, root, harness, { clockOffsetMs = 0 } = {}) {
   const context = await browser.newContext({ viewport: VIEWPORT })
+  if (clockOffsetMs !== 0) {
+    await context.addInitScript((offset) => {
+      const realNow = Date.now.bind(Date)
+      Date.now = () => realNow() + Number(offset)
+    }, clockOffsetMs)
+  }
   await harness.attach(context)
   const page = await context.newPage()
   page.setDefaultTimeout(6000)
@@ -419,24 +439,70 @@ test('接管后的静止心跳、交还与释放', async (t) => {
     await context.close()
   })
 
-  await t.test('上方继续探索完成后不残留页面控制', async () => {
-    const harness = createHarness()
+  await t.test('上方继续探索完成后立即且不残留页面控制', async () => {
+    const harness = createHarness({ revokeOnReply: false })
     const { context, page, before } = await openTaskPage(browser, root, harness)
     const socket = await waitForSocket(harness, before)
     await viewLive(harness, socket)
     await takePageControl(harness, page, socket)
+    const inputCount = harness.received.filter((message) => message.type === 'input').length
 
+    const clickedAt = Date.now()
     await page.getByRole('button', { name: '继续探索', exact: true }).click()
     await waitFor(() => harness.replies.length === 1, '未提交继续探索答复')
     assert.equal(harness.replies[0].intent, 'answer')
     await page.getByText('探索中', { exact: true }).first().waitFor()
-    await page.getByText('页面控制已结束', { exact: true }).waitFor()
+    // 服务端尚未在下一轮轮询中撤销控制时，本地也必须立即退出页面控制。
+    await page.getByText('页面控制已结束', { exact: true }).waitFor({ timeout: 900 })
+    const elapsed = Date.now() - clickedAt
+    assert.ok(elapsed < 1000, `页面控制清除耗时 ${elapsed}ms，超过本地立即释放要求`)
     await page.getByText('只读观看', { exact: true }).waitFor()
     assert.equal(await page.getByRole('application').count(), 0)
     assert.equal(await page.getByRole('button', { name: '交还并继续', exact: true }).count(), 0)
     assert.equal(await page.getByRole('button', { name: '释放输入', exact: true }).count(), 0)
     assert.equal(await page.getByText('页面控制', { exact: true }).count(), 0)
     assert.equal(await page.getByText('探索已暂停', { exact: true }).count(), 0)
+
+    await page.getByAltText('远程浏览器实时画面').click({ position: { x: 10, y: 10 } })
+    await page.keyboard.press('a')
+    await page.waitForTimeout(150)
+    assert.equal(
+      harness.received.filter((message) => message.type === 'input').length,
+      inputCount,
+      '继续探索答复后不得再接收页面输入',
+    )
+
+    harness.setControl('cancelled', { reason: 'INTERACTION_ANSWERED' })
+    const readsBefore = harness.sessionReads
+    await waitFor(() => harness.sessionReads > readsBefore, '等待浏览器会话轮询', 4000)
+    await page.getByText('只读观看', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('application').count(), 0)
+    await context.close()
+  })
+
+  await t.test('浏览器时钟偏快时仍按服务端剩余时间授予控制', async () => {
+    const harness = createHarness()
+    const { context, page, before } = await openTaskPage(browser, root, harness, {
+      clockOffsetMs: 120_000,
+    })
+    const socket = await waitForSocket(harness, before)
+    await viewLive(harness, socket)
+    await takePageControl(harness, page, socket)
+
+    assert.equal(await page.getByText('控制已过期', { exact: true }).count(), 0)
+    await page.getByText('正在控制页面', { exact: true }).first().waitFor()
+    await page.getByText('页面控制', { exact: true }).waitFor()
+    const countdown = page.getByText(/本次控制剩余 (\d+) 秒/).first()
+    const text = await countdown.innerText()
+    const seconds = Number(text.match(/(\d+)/)[1])
+    assert.ok(seconds > 45 && seconds <= 60, `控制剩余时间异常：${text}`)
+    const surface = page.getByRole('application', { name: '页面控制画面' })
+    await surface.click()
+    await waitForClientMessage(
+      harness,
+      (message) => message.type === 'input' && message.kind === 'click',
+      '时钟偏快时页面控制未发送输入',
+    )
     await context.close()
   })
 
