@@ -58,6 +58,18 @@ HOSTED_ROLES = frozenset(
     {"button", "link", "summary", "checkbox", "radio", "tab", "menuitem", "textbox"}
 )
 TESTID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+MAX_RECENT_ACTIONS = 6
+MAX_INTERNAL_ACTIONS = 24
+RECENT_ACTION_TARGET_LIMIT = 160
+RECENT_ACTION_TEXT_LIMIT = 300
+RECENT_ACTION_FAILURE_LIMIT = 200
+RECENT_ACTION_PATH_LIMIT = 200
+MAX_TIMELINE_ENTRIES = 100
+REROUTE_HINT = "连续两次动作没有带来页面进展，请换一种做法或重新观察，不要重复相同动作。"
+WRITE_ACTIONS = frozenset({"click", "fill", "press", "select", "check"})
+PURE_OBSERVATION_ACTIONS = frozenset({"read", "wait"})
+UNEXECUTED_OBSERVATION_CODES = frozenset({"TARGET_NOT_FOUND", "TARGET_AMBIGUOUS", "WAIT_TIMEOUT"})
+PRE_EXECUTION_WRITE_CODES = frozenset({"TARGET_NOT_FOUND", "TARGET_AMBIGUOUS"})
 DENIED_CODES = frozenset(
     {
         "DENIED_PATH",
@@ -95,6 +107,185 @@ def _clip(value: Any, max_len: int, *, multiline: bool = False) -> str:
 def _bounded_reason(value: Any, fallback: str, max_len: int = 500) -> str:
     text = _clip(value, max_len)
     return text or fallback
+
+
+def _display_path(value: Any, max_len: int = RECENT_ACTION_PATH_LIMIT) -> str:
+    text = _clip(value, 2048)
+    if "?" in text:
+        base = text.split("?", 1)[0]
+        text = f"{base}?[redacted]"
+    return text[:max_len]
+
+
+def _stable_locator_key(locator: Any) -> dict[str, Any] | None:
+    if not isinstance(locator, dict):
+        return None
+    key = {
+        name: locator.get(name)
+        for name in ("testid", "role", "name", "label", "placeholder")
+        if isinstance(locator.get(name), str) and locator.get(name)
+    }
+    return key or None
+
+
+def _stable_target_description(target_display: Any, locator: Any) -> str:
+    stable = _stable_locator_key(locator)
+    if stable is not None:
+        if stable.get("testid"):
+            text = f"testid={stable['testid']}"
+        elif stable.get("role"):
+            text = f"role={stable['role']} name={stable.get('name', '')}"
+        elif stable.get("label"):
+            text = f"label={stable['label']}"
+        else:
+            text = f"placeholder={stable.get('placeholder', '')}"
+    else:
+        text = _display_path(target_display)
+    return _clip(text, RECENT_ACTION_TARGET_LIMIT) or "page"
+
+
+def _page_state(page: Any) -> dict[str, Any]:
+    if not isinstance(page, dict):
+        return {"path": "/", "title": "", "text": "", "controls": []}
+    controls = []
+    raw_elements = page.get("elements")
+    if isinstance(raw_elements, list):
+        for element in raw_elements[:80]:
+            if not isinstance(element, dict):
+                continue
+            options = None
+            raw_options = element.get("options")
+            if isinstance(raw_options, list):
+                options = [
+                    [option.get("value"), option.get("label")]
+                    for option in raw_options[:20]
+                    if isinstance(option, dict)
+                ]
+            entry: dict[str, Any] = {
+                "target": _stable_locator_key(element.get("target")),
+                "tag": element.get("tag"),
+                "type": element.get("type"),
+                "label": element.get("label"),
+                "placeholder": element.get("placeholder"),
+                "href_path": element.get("href_path"),
+                "disabled": bool(element.get("disabled")),
+                "readonly": bool(element.get("readonly")),
+            }
+            if isinstance(element.get("checked"), bool):
+                entry["checked"] = element["checked"]
+            if isinstance(element.get("has_value"), bool):
+                entry["has_value"] = element["has_value"]
+            if options is not None:
+                entry["options"] = options
+            controls.append(entry)
+    controls.sort(key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True))
+    return {
+        "path": page.get("path") or "/",
+        "title": page.get("title") or "",
+        "text": page.get("text") or "",
+        "controls": controls,
+    }
+
+
+def _page_change_summary(before_page: Any, after_page: Any) -> dict[str, Any]:
+    after = _page_state(after_page)
+    if not isinstance(before_page, dict):
+        return {"changed": True, "path": _display_path(after["path"]), "parts": ["open"]}
+    before = _page_state(before_page)
+    parts = [
+        name
+        for name in ("path", "title", "text", "controls")
+        if before.get(name) != after.get(name)
+    ]
+    change: dict[str, Any] = {
+        "changed": bool(parts),
+        "path": _display_path(after["path"]),
+        "parts": parts,
+    }
+    return change
+
+
+_SENSITIVE_TEXT_PATTERNS = (
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"(?i)\b(?:sid-[A-Za-z0-9_-]+|LOGIN-REDIRECT-SECRET[A-Za-z0-9_-]*)\b"),
+    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    re.compile(r"(?i)\b[A-Za-z0-9_-]*SECRET[A-Za-z0-9_-]*\b"),
+)
+
+
+def _sanitize_text(value: Any, max_len: int, *, multiline: bool = False) -> str:
+    text = _clip(value, max_len * 2, multiline=multiline)
+    for pattern in _SENSITIVE_TEXT_PATTERNS:
+        if pattern.groups:
+            text = pattern.sub(r"\1[redacted]", text)
+        else:
+            text = pattern.sub("[redacted]", text)
+    return text[:max_len]
+
+
+def _state_signature(page: Any) -> str:
+    return json.dumps(_page_state(page), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _action_signature(
+    action_name: str,
+    action: dict[str, Any],
+    locator: dict[str, Any] | None,
+    target_display: Any,
+) -> str:
+    payload: dict[str, Any] = {"action": action_name}
+    path = action.get("path")
+    if isinstance(path, str) and path:
+        payload["path"] = _display_path(path)
+    elif locator is not None:
+        payload["target"] = _stable_locator_key(locator)
+    else:
+        payload["target"] = _display_path(target_display)
+    if action_name == "press" and isinstance(action.get("key"), str):
+        payload["key"] = action["key"]
+    if action_name in ("fill", "select") and isinstance(action.get("value"), str):
+        payload["value"] = action["value"]
+    if action_name == "select" and isinstance(action.get("label"), str):
+        payload["label"] = action["label"]
+    if action_name == "check":
+        payload["checked"] = action.get("checked") is True
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def normalize_timeline(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ordered = sorted(entries, key=lambda item: int(item.get("seq", 0)))
+    result: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for item in ordered:
+        key = (
+            item.get("kind"),
+            item.get("action"),
+            item.get("target"),
+            item.get("detail"),
+            item.get("evidence_step"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        kind = item.get("kind")
+        if kind not in ("action", "notice", "stop"):
+            kind = "notice"
+        entry: dict[str, Any] = {
+            "seq": len(result) + 1,
+            "kind": kind,
+            "action": _clip(item.get("action"), 60) or "event",
+            "target": _sanitize_text(item.get("target"), 240),
+            "detail": _sanitize_text(item.get("detail"), 600),
+        }
+        step = item.get("evidence_step")
+        if isinstance(step, int) and step > 0:
+            entry["evidence_step"] = step
+        result.append(entry)
+    if len(result) > MAX_TIMELINE_ENTRIES:
+        result = result[-MAX_TIMELINE_ENTRIES:]
+        for index, item in enumerate(result, start=1):
+            item["seq"] = index
+    return result
 
 
 def _valid_target(raw: Any) -> dict[str, Any] | None:
@@ -238,6 +429,14 @@ class HostedExplorationRunner:
         self.reset_ok = False
         self.cleanup_attempted = False
         self.session_established = False
+        self._current_page: dict[str, Any] | None = None
+        self._pending_action: dict[str, Any] | None = None
+        self._recent_actions: list[dict[str, Any]] = []
+        self._timeline: list[dict[str, Any]] = []
+        self._no_progress_streak = 0
+        self._no_progress_observations: list[dict[str, Any]] = []
+        self._last_reads: dict[str, str] = {}
+        self._action_feedback_override: str | None = None
 
     def _login_supported(self) -> bool:
         return self.target is not None and self.target.login is not None
@@ -268,6 +467,7 @@ class HostedExplorationRunner:
             now=now_wall,
         )
         self.wait_started_ms = snapshot.wait_started_ms
+        self._append_timeline("notice", "wait_login", "", "等待人工登录")
         await self._persist_progress()
         self._add_missing("人工登录等待，未保存登录页面内容或截图")
         last_permission = 0.0
@@ -380,6 +580,7 @@ class HostedExplorationRunner:
             "model_calls": self.model_calls,
             "last_action": self.last_action,
             "timing": self._timing_state(),
+            "timeline": normalize_timeline(self._timeline),
         }
 
     async def _persist_progress(self) -> None:
@@ -626,6 +827,8 @@ class HostedExplorationRunner:
         *,
         state: str = "FINISHED",
     ) -> ExplorationOutcome:
+        if stop_reason:
+            self._append_timeline("stop", stop_reason, stop_detail or "", "")
         return ExplorationOutcome(
             stop_reason=stop_reason,
             stop_detail=stop_detail,
@@ -637,6 +840,165 @@ class HostedExplorationRunner:
             model_calls=self.model_calls,
             progress=self._progress(),
             artifacts=list(self.artifacts),
+        )
+
+    def _append_timeline(
+        self,
+        kind: str,
+        action: str,
+        target: str = "",
+        detail: str = "",
+        evidence_step: int | None = None,
+    ) -> None:
+        entry: dict[str, Any] = {
+            "seq": len(self._timeline) + 1,
+            "kind": kind,
+            "action": action,
+            "target": target,
+            "detail": detail,
+        }
+        if evidence_step is not None:
+            entry["evidence_step"] = evidence_step
+        self._timeline.append(entry)
+        if len(self._timeline) > MAX_TIMELINE_ENTRIES * 2:
+            del self._timeline[: len(self._timeline) - MAX_TIMELINE_ENTRIES * 2]
+
+    def _match_repeat(self, action_key: str, state_sig: str | None) -> str | None:
+        for offset, item in enumerate(reversed(self._no_progress_observations[-4:]), start=1):
+            if item.get("action_key") == action_key and item.get("state_key") == state_sig:
+                return "REPEATED_ACTION" if offset == 1 else "REPEATED_CYCLE"
+        return None
+
+    def _record_no_progress_observation(self, action_key: str, state_sig: str | None) -> None:
+        self._no_progress_observations.append({"action_key": action_key, "state_key": state_sig})
+        if len(self._no_progress_observations) > 12:
+            del self._no_progress_observations[:-12]
+
+    def _stop_no_progress(self, code: str) -> ExplorationOutcome:
+        messages = {
+            "REPEATED_ACTION": "重复执行相同动作且页面没有变化，已停止自动探索以避免重复操作",
+            "REPEATED_CYCLE": "在相同页面状态之间反复循环，已停止自动探索以避免重复操作",
+            "NO_PROGRESS": "连续多次动作没有带来页面进展，已停止自动探索",
+        }
+        detail = messages.get(code, messages["NO_PROGRESS"])
+        self._add_missing(f"停止原因: {detail}")
+        self._record_policy(self.last_action, "NO_PROGRESS", code, detail)
+        return self._outcome("NO_PROGRESS", code)
+
+    def _reject_suggestion(self, action_name: Any, feedback: str) -> str:
+        text = _sanitize_text(feedback, RECENT_ACTION_FAILURE_LIMIT)
+        entry: dict[str, Any] = {
+            "evidence_step": None,
+            "action": action_name if isinstance(action_name, str) and action_name else "invalid",
+            "target": "当前页面快照",
+            "ok": False,
+            "read_value": None,
+            "failure": text,
+            "page_change": {
+                "changed": False,
+                "path": _display_path(self.current_path),
+                "parts": [],
+            },
+        }
+        self._recent_actions.append(entry)
+        if len(self._recent_actions) > MAX_INTERNAL_ACTIONS:
+            del self._recent_actions[: len(self._recent_actions) - MAX_INTERNAL_ACTIONS]
+        self._append_timeline("notice", "rejected", "", text)
+        return feedback
+
+    def _block_repeat_action(
+        self,
+        action_name: str,
+        action_key: str,
+        target_display: str,
+        locator: dict[str, Any] | None,
+        state_sig: str | None,
+    ) -> ExplorationOutcome | None:
+        repeat_kind = self._match_repeat(action_key, state_sig)
+        failure = "相同动作在当前页面状态下已经执行且没有带来进展，已阻止再次执行"
+        target_desc = _stable_target_description(target_display, locator)
+        entry: dict[str, Any] = {
+            "evidence_step": None,
+            "action": action_name,
+            "target": target_desc,
+            "ok": False,
+            "read_value": None,
+            "failure": failure,
+            "page_change": {
+                "changed": False,
+                "path": _display_path(self.current_path),
+                "parts": [],
+            },
+            "_action_key": action_key,
+            "_after_sig": state_sig,
+            "_progress": False,
+            "_repeat": repeat_kind,
+        }
+        self._recent_actions.append(entry)
+        if len(self._recent_actions) > MAX_INTERNAL_ACTIONS:
+            del self._recent_actions[: len(self._recent_actions) - MAX_INTERNAL_ACTIONS]
+        self._append_timeline("notice", "blocked", target_desc, failure)
+        self._no_progress_streak += 1
+        if self._no_progress_streak >= 3:
+            return self._stop_no_progress(repeat_kind or "NO_PROGRESS")
+        if self._no_progress_streak == 2:
+            self._append_timeline("notice", "reroute", "", REROUTE_HINT)
+            self._action_feedback_override = f"{failure}。{REROUTE_HINT}"
+        else:
+            self._action_feedback_override = f"{failure}。请换一种做法。"
+        return None
+
+    def _recover_observation_failure(
+        self,
+        action: dict[str, Any],
+        *,
+        action_name: str,
+        target_display: str,
+        locator: dict[str, Any] | None,
+        code: str,
+        detail: str,
+    ) -> None:
+        failure_text = _sanitize_text(f"{code}: {detail}", RECENT_ACTION_FAILURE_LIMIT)
+        evidence_step = self._record_action(
+            action_name=action_name,
+            target_display=target_display,
+            locator=locator,
+            attachment_ref=None,
+            missing_reason=None,
+            extra_facts={"ok": False, "code": code, "failure": failure_text},
+        )
+        target_desc = _stable_target_description(target_display, locator)
+        state_sig = (
+            _state_signature(self._current_page) if isinstance(self._current_page, dict) else None
+        )
+        entry: dict[str, Any] = {
+            "evidence_step": evidence_step,
+            "action": action_name,
+            "target": target_desc,
+            "ok": False,
+            "read_value": None,
+            "failure": failure_text,
+            "page_change": {
+                "changed": False,
+                "path": _display_path(self.current_path),
+                "parts": [],
+            },
+            "_action_key": _action_signature(action_name, action, locator, target_display),
+            "_after_sig": state_sig,
+            "_progress": False,
+        }
+        self._recent_actions.append(entry)
+        if len(self._recent_actions) > MAX_INTERNAL_ACTIONS:
+            del self._recent_actions[: len(self._recent_actions) - MAX_INTERNAL_ACTIONS]
+        self._append_timeline(
+            "action",
+            action_name,
+            target_desc,
+            f"未执行失败（{code}）：{_sanitize_text(detail, 200)}",
+            evidence_step,
+        )
+        self._action_feedback_override = (
+            f"未执行 {action_name} 失败（{code}）：{detail}。可在预算内调整后重试。"
         )
 
     def _record_policy(
@@ -728,7 +1090,7 @@ class HostedExplorationRunner:
         attachment_ref: str | None,
         missing_reason: str | None,
         extra_facts: dict[str, Any],
-    ) -> None:
+    ) -> int | None:
         step_no = len(self.evidence) + 1
         path = (self.current_path or "/")[:256]
         facts: dict[str, Any] = {"action": action_name, "path": self.current_path or "/"}
@@ -759,8 +1121,9 @@ class HostedExplorationRunner:
                 self.lease.request_id,
                 step_no,
             )
-            return
+            return None
         self.evidence.append(entry)
+        return step_no
 
     def _sensitive_stop(
         self,
@@ -802,7 +1165,23 @@ class HostedExplorationRunner:
         extra_facts: dict[str, Any] | None = None,
         fill_sensitive: bool = False,
     ) -> ExplorationOutcome | None:
+        self._action_feedback_override = None
+        if isinstance(self._current_page, dict):
+            action_key = _action_signature(action_name, action, locator, target_display)
+            state_sig = _state_signature(self._current_page)
+            if any(
+                item.get("action_key") == action_key and item.get("state_key") == state_sig
+                for item in self._no_progress_observations
+            ):
+                return self._block_repeat_action(
+                    action_name,
+                    action_key,
+                    target_display,
+                    locator,
+                    state_sig,
+                )
         login_retry_used = False
+        before_page = self._current_page
         while True:
             try:
                 result = await self._execute_hosted(action)
@@ -839,11 +1218,30 @@ class HostedExplorationRunner:
                 detail = _bounded_reason(result.get("detail"), code)
                 if code in DENIED_CODES or result.get("stop_reason") == "AUTHORIZATION_DENIED":
                     stop_reason = "AUTHORIZATION_DENIED"
-                else:
-                    stop_reason = "EXECUTION_ERROR"
+                    self._add_missing(f"停止原因: {detail}")
+                    self._record_policy(action_name, stop_reason, code, detail)
+                    return self._outcome(stop_reason, code)
+                if action_name in PURE_OBSERVATION_ACTIONS and code in UNEXECUTED_OBSERVATION_CODES:
+                    self._recover_observation_failure(
+                        action,
+                        action_name=action_name,
+                        target_display=target_display,
+                        locator=locator,
+                        code=code,
+                        detail=detail,
+                    )
+                    return None
+                if action_name in WRITE_ACTIONS:
+                    unknown = code not in PRE_EXECUTION_WRITE_CODES
+                    if unknown:
+                        code = "EFFECT_UNKNOWN"
+                        detail = f"写动作 {action_name} 结果未知，已立即停止且不会重发：{detail}"
+                    self._add_missing(f"停止原因: {detail}")
+                    self._record_policy(action_name, "EXECUTION_ERROR", code, detail)
+                    return self._outcome("EXECUTION_ERROR", code)
                 self._add_missing(f"停止原因: {detail}")
-                self._record_policy(action_name, stop_reason, code, detail)
-                return self._outcome(stop_reason, code)
+                self._record_policy(action_name, "EXECUTION_ERROR", code, detail)
+                return self._outcome("EXECUTION_ERROR", code)
             break
         shot = result.get("screenshot")
         if result.get("login_required") is True and self._login_supported():
@@ -937,7 +1335,7 @@ class HostedExplorationRunner:
         if action_name == "wait":
             if isinstance(action.get("path"), str):
                 action_facts["wait_path"] = _clip(action["path"], 1000)
-        self._record_action(
+        evidence_step = self._record_action(
             action_name=action_name,
             target_display=target_display,
             locator=locator,
@@ -945,6 +1343,36 @@ class HostedExplorationRunner:
             missing_reason=missing_reason,
             extra_facts=action_facts,
         )
+        read_value = None
+        if action_name == "read":
+            raw_text = result.get("text")
+            if isinstance(raw_text, str):
+                read_value = (
+                    _sanitize_text(raw_text, RECENT_ACTION_TEXT_LIMIT, multiline=True) or None
+                )
+        result_detail = ""
+        if action_name == "read":
+            result_detail = read_value or ""
+        elif action_name == "press" and isinstance(action.get("key"), str):
+            result_detail = f"按键 {action['key']}"
+        elif action_name == "check":
+            result_detail = f"勾选状态 {'true' if action.get('checked') is True else 'false'}"
+        elif action_name == "fill":
+            result_detail = "已填写（不发送原始值）"
+        elif action_name == "select":
+            result_detail = "已选择"
+        if evidence_step is not None:
+            self._pending_action = {
+                "evidence_step": evidence_step,
+                "action": action_name,
+                "target": _stable_target_description(target_display, locator),
+                "ok": True,
+                "read_value": read_value,
+                "failure": None,
+                "before_page": before_page,
+                "_action_key": _action_signature(action_name, action, locator, target_display),
+                "_result_detail": result_detail,
+            }
         self.steps_executed += 1
         self.last_action = action_name
         await self._persist_progress()
@@ -961,6 +1389,99 @@ class HostedExplorationRunner:
             # Give SPA state updates a brief settle before the next observation.
             await asyncio.sleep(0.15)
         return None
+
+    def _action_feedback_text(self, entry: dict[str, Any]) -> str:
+        action = entry.get("action") or "action"
+        path = self.current_path or "/"
+        read_value = entry.get("read_value")
+        if isinstance(read_value, str) and read_value:
+            return f"已执行 {action}，读取结果: {read_value}，当前页面 {path}"
+        return f"已执行 {action}，当前页面 {path}"
+
+    def _finalize_pending_action(
+        self, page: dict[str, Any]
+    ) -> tuple[ExplorationOutcome | None, str | None]:
+        pending = self._pending_action
+        self._pending_action = None
+        if pending is None:
+            return None, None
+        before_page = pending.pop("before_page", None)
+        page_change = _page_change_summary(before_page, page)
+        pending["page_change"] = page_change
+        before_sig = _state_signature(before_page) if isinstance(before_page, dict) else None
+        after_sig = _state_signature(page)
+        pending["_before_sig"] = before_sig
+        pending["_after_sig"] = after_sig
+        action_name = pending.get("action")
+        progress = bool(page_change.get("changed"))
+        if action_name == "read":
+            action_key = pending.get("_action_key", "")
+            read_value = pending.get("read_value")
+            if isinstance(read_value, str) and read_value:
+                if action_key not in self._last_reads or self._last_reads[action_key] != read_value:
+                    progress = True
+                self._last_reads[action_key] = read_value
+        pending["_progress"] = progress
+        result_detail = pending.pop("_result_detail", "")
+        detail_parts: list[str] = []
+        if isinstance(result_detail, str) and result_detail:
+            detail_parts.append(result_detail)
+        if page_change.get("changed"):
+            parts = "/".join(str(part) for part in page_change.get("parts", [])) or "page"
+            detail_parts.append(f"页面变化({parts}): {page_change.get('path')}")
+        else:
+            detail_parts.append("页面无明显变化")
+        self._append_timeline(
+            "action",
+            action_name or "action",
+            pending.get("target", ""),
+            "；".join(detail_parts),
+            pending.get("evidence_step") or len(self.evidence),
+        )
+        self._recent_actions.append(pending)
+        if len(self._recent_actions) > MAX_INTERNAL_ACTIONS:
+            del self._recent_actions[: len(self._recent_actions) - MAX_INTERNAL_ACTIONS]
+        feedback = self._action_feedback_text(pending)
+        if progress:
+            self._no_progress_streak = 0
+            return None, feedback
+        action_key = pending.get("_action_key", "")
+        repeat_kind = self._match_repeat(action_key, after_sig)
+        pending["_repeat"] = repeat_kind
+        self._record_no_progress_observation(action_key, after_sig)
+        self._no_progress_streak += 1
+        if self._no_progress_streak >= 3:
+            return self._stop_no_progress(repeat_kind or "NO_PROGRESS"), None
+        if self._no_progress_streak == 2:
+            self._append_timeline("notice", "reroute", "", REROUTE_HINT)
+            feedback = f"{feedback}。{REROUTE_HINT}"
+        return None, feedback
+
+    def _consume_action_feedback(self, default: str) -> str:
+        override = self._action_feedback_override
+        self._action_feedback_override = None
+        return override if override is not None else default
+
+    def _model_recent_actions(self) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        for item in self._recent_actions[-MAX_RECENT_ACTIONS:]:
+            entry: dict[str, Any] = {
+                "evidence_step": item.get("evidence_step"),
+                "action": item.get("action"),
+                "target": _sanitize_text(item.get("target"), RECENT_ACTION_TARGET_LIMIT),
+                "ok": bool(item.get("ok", True)),
+                "page_change": item.get("page_change"),
+            }
+            read_value = item.get("read_value")
+            if isinstance(read_value, str) and read_value:
+                entry["read_value"] = _sanitize_text(
+                    read_value, RECENT_ACTION_TEXT_LIMIT, multiline=True
+                )
+            failure = item.get("failure")
+            if isinstance(failure, str) and failure:
+                entry["failure"] = _sanitize_text(failure, RECENT_ACTION_FAILURE_LIMIT)
+            entries.append(entry)
+        return entries
 
     def _prompt(self, page: dict[str, Any], previous_feedback: str | None) -> str:
         auto_remaining, hard_remaining, _ = self._remaining_time(now_ms())
@@ -1002,6 +1523,7 @@ class HostedExplorationRunner:
             "authorized_origins": list(self.request.authorized_origins),
             "remaining_budget": remaining,
             "previous_action_result": previous_feedback,
+            "recent_actions": self._model_recent_actions(),
             "page": {
                 "url_path": page.get("path"),
                 "title": page.get("title"),
@@ -1166,6 +1688,12 @@ class HostedExplorationRunner:
                     )
                     self._record_policy(self.last_action, stop_reason, code, detail)
                     return self._outcome(stop_reason, code)
+                self._current_page = page
+                progress_outcome, progress_feedback = self._finalize_pending_action(page)
+                if progress_outcome is not None:
+                    return progress_outcome
+                if progress_feedback is not None:
+                    previous_feedback = progress_feedback
                 self.model_calls += 1
                 await self._persist_progress()
                 auto_remaining, hard_remaining, _ = self._remaining_time(now_ms())
@@ -1238,12 +1766,16 @@ class HostedExplorationRunner:
                     )
                     if outcome is not None:
                         return outcome
-                    previous_feedback = f"已执行 open，当前页面 {self.current_path}"
+                    previous_feedback = self._consume_action_feedback(
+                        f"已执行 open，当前页面 {self.current_path}"
+                    )
                     continue
                 if action_name == "press":
                     key = parsed.get("key")
                     if not isinstance(key, str) or not valid_key_sequence(key):
-                        previous_feedback = "按键必须是受支持的固定键名或组合键，请重新选择。"
+                        previous_feedback = self._reject_suggestion(
+                            "press", "按键必须是受支持的固定键名或组合键，请重新选择。"
+                        )
                         continue
                     if self.steps_executed >= self.max_steps:
                         return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
@@ -1256,20 +1788,28 @@ class HostedExplorationRunner:
                     )
                     if outcome is not None:
                         return outcome
-                    previous_feedback = f"已执行 press，当前页面 {self.current_path}"
+                    previous_feedback = self._consume_action_feedback(
+                        f"已执行 press，当前页面 {self.current_path}"
+                    )
                     continue
                 if action_name == "wait" and parsed.get("path") is not None:
                     if parsed.get("index") is not None or parsed.get("element") is not None:
-                        previous_feedback = "等待动作只能在控件索引与站内路径中选择其一。"
+                        previous_feedback = self._reject_suggestion(
+                            "wait", "等待动作只能在控件索引与站内路径中选择其一。"
+                        )
                         continue
                     raw_path = parsed.get("path")
                     if not isinstance(raw_path, str) or not raw_path.strip():
-                        previous_feedback = "等待路径必须是当前站内路径，请重新选择。"
+                        previous_feedback = self._reject_suggestion(
+                            "wait", "等待路径必须是当前站内路径，请重新选择。"
+                        )
                         continue
                     try:
                         wait_path = self._resolve_navigate_path({"path": raw_path})
                     except _ResultStopped:
-                        previous_feedback = "等待路径必须是当前站内路径，请重新选择。"
+                        previous_feedback = self._reject_suggestion(
+                            "wait", "等待路径必须是当前站内路径，请重新选择。"
+                        )
                         continue
                     if self.steps_executed >= self.max_steps:
                         return self._stop_budget("STEPS_EXCEEDED", "超过动作步数预算")
@@ -1282,7 +1822,9 @@ class HostedExplorationRunner:
                     )
                     if outcome is not None:
                         return outcome
-                    previous_feedback = f"已执行 wait，当前页面 {self.current_path}"
+                    previous_feedback = self._consume_action_feedback(
+                        f"已执行 wait，当前页面 {self.current_path}"
+                    )
                     continue
                 if action_name in (
                     "click",
@@ -1296,22 +1838,25 @@ class HostedExplorationRunner:
                     action_kind: str = str(action_name)
                     raw_index = parsed.get("index", parsed.get("element"))
                     if type(raw_index) is not int:
-                        previous_feedback = (
-                            f"控件索引 {raw_index!r} 不在当前可用控件列表中，请重新选择。"
+                        previous_feedback = self._reject_suggestion(
+                            action_kind,
+                            "控件索引必须是整数且只对当次页面快照有效，请重新选择。",
                         )
                         continue
                     elements = page.get("elements", [])
                     if raw_index < 0 or raw_index >= len(elements):
-                        previous_feedback = (
-                            f"控件索引 {raw_index} 不在当前可用控件列表中，请重新选择。"
+                        previous_feedback = self._reject_suggestion(
+                            action_kind,
+                            "控件索引不在当次页面快照的可用控件列表中，请重新选择。",
                         )
                         continue
                     element = elements[raw_index]
                     raw_target = element.get("target") if isinstance(element, dict) else None
                     target = _valid_target(raw_target)
                     if target is None:
-                        previous_feedback = (
-                            "所选控件缺少稳定的角色名称、标签、占位符或测试标识，请重新选择。"
+                        previous_feedback = self._reject_suggestion(
+                            action_kind,
+                            "所选控件缺少稳定的角色名称、标签、占位符或测试标识，请重新选择。",
                         )
                         continue
                     action_payload: dict[str, Any] = {"type": action_kind, "target": target}
@@ -1323,14 +1868,18 @@ class HostedExplorationRunner:
                             or len(value) > MAX_FILL_VALUE_LENGTH
                             or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
                         ):
-                            previous_feedback = "填写值必须是有效文本且不能超过长度上限。"
+                            previous_feedback = self._reject_suggestion(
+                                action_kind, "填写值必须是有效文本且不能超过长度上限。"
+                            )
                             continue
                         action_payload["value"] = value
                     if action_kind == "select":
                         has_value = "value" in parsed
                         has_label = "label" in parsed
                         if has_value == has_label:
-                            previous_feedback = "选择动作必须提供选项值或选项文本之一。"
+                            previous_feedback = self._reject_suggestion(
+                                action_kind, "选择动作必须提供选项值或选项文本之一。"
+                            )
                             continue
                         option_key = "value" if has_value else "label"
                         option_value = parsed.get(option_key)
@@ -1341,13 +1890,17 @@ class HostedExplorationRunner:
                             or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in option_value)
                             or (option_key == "label" and not option_value.strip())
                         ):
-                            previous_feedback = "选择项无效或超出长度上限，请重新选择。"
+                            previous_feedback = self._reject_suggestion(
+                                action_kind, "选择项无效或超出长度上限，请重新选择。"
+                            )
                             continue
                         action_payload[option_key] = option_value
                     if action_kind == "check":
                         checked_value = parsed.get("checked")
                         if type(checked_value) is not bool:
-                            previous_feedback = "勾选状态必须是 true 或 false。"
+                            previous_feedback = self._reject_suggestion(
+                                action_kind, "勾选状态必须是 true 或 false。"
+                            )
                             continue
                         action_payload["checked"] = checked_value
                     if self.steps_executed >= self.max_steps:
@@ -1371,11 +1924,14 @@ class HostedExplorationRunner:
                     )
                     if outcome is not None:
                         return outcome
-                    previous_feedback = f"已执行 {action_kind}，当前页面 {self.current_path}"
+                    previous_feedback = self._consume_action_feedback(
+                        f"已执行 {action_kind}，当前页面 {self.current_path}"
+                    )
                     continue
-                previous_feedback = (
+                previous_feedback = self._reject_suggestion(
+                    action_name,
                     f"未知动作 {str(action_name)}，只允许 navigate、click、read、fill、press、"
-                    "select、check、hover、wait、finish。"
+                    "select、check、hover、wait、finish。",
                 )
             except _Cancelled:
                 return self._cancelled_outcome()

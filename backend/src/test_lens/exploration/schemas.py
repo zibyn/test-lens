@@ -236,10 +236,22 @@ class ExplorationRequestStatus(StrEnum):
     RESULT = "RESULT"
 
 
+class ExplorationTimelineEntry(StrictModel):
+    seq: int = Field(ge=1)
+    kind: Literal["action", "notice", "stop"]
+    action: str = Field(min_length=1, max_length=80)
+    target: str = Field(default="", max_length=240)
+    detail: str = Field(default="", max_length=600)
+    evidence_step: int | None = Field(default=None, ge=1)
+
+
 class ExplorationProgress(StrictModel):
     steps: int = Field(ge=0, le=1000)
     model_calls: int = Field(ge=0, le=1000)
     last_action: str | None = Field(default=None, max_length=200)
+    timeline: list[ExplorationTimelineEntry] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class ExplorationStage(StrEnum):

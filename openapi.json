@@ -4922,6 +4922,13 @@
               }
             ],
             "title": "Last Action"
+          },
+          "timeline": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationTimelineEntry"
+            },
+            "type": "array",
+            "title": "Timeline"
           }
         },
         "additionalProperties": false,
@@ -5155,6 +5162,62 @@
           "FINISHED"
         ],
         "title": "ExplorationStage"
+      },
+      "ExplorationTimelineEntry": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Seq"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "action",
+              "notice",
+              "stop"
+            ],
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Action"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 240,
+            "title": "Target",
+            "default": ""
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 600,
+            "title": "Detail",
+            "default": ""
+          },
+          "evidence_step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Step"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "seq",
+          "kind",
+          "action"
+        ],
+        "title": "ExplorationTimelineEntry"
       },
       "Finding": {
         "properties": {

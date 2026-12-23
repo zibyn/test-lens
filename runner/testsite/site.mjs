@@ -152,6 +152,38 @@ function controlsPage() {
 </body></html>`;
 }
 
+function feedbackPage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>反馈测试页</title></head>
+<body>
+  <h1>反馈测试页</h1>
+  <p data-testid="feedback-value" aria-label="读取反馈值">反馈值 READ-4242</p>
+  <label><input type="checkbox" data-testid="feedback-check"> 同意选项</label>
+  <select data-testid="feedback-select" aria-label="城市选择"
+    onchange="document.querySelector('[data-testid=feedback-option-state]').textContent = this.value || '未选择'">
+    <option value="">请选择</option>
+    <option value="bj">北京</option>
+    <option value="sh">上海</option>
+  </select>
+  <p data-testid="feedback-option-state">未选择</p>
+  <p data-testid="feedback-status">初始状态</p>
+</body></html>`;
+}
+
+
+function cyclePage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>循环测试页</title></head>
+<body>
+  <h1>循环测试页</h1>
+  <button type="button" data-testid="cycle-write"
+    onclick="fetch('/write',{method:'POST'}).catch(()=>{})">循环写入</button>
+  <button type="button" data-testid="cycle-noop">循环空转</button>
+  <p data-testid="cycle-state">循环初始</p>
+</body></html>`;
+}
+
+
 function asyncPage() {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>异步页面</title></head>
@@ -502,6 +534,16 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     if (url.pathname === "/controls") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(controlsPage());
+      return;
+    }
+    if (url.pathname === "/feedback") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(feedbackPage());
+      return;
+    }
+    if (url.pathname === "/cycle") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(cyclePage());
       return;
     }
     if (url.pathname === "/async") {

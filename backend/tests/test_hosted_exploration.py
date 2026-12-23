@@ -932,11 +932,12 @@ def _configure_site(
     capture: dict[str, Any] | None = None,
     reset_url: str | None = None,
     cleanup_url: str | None = None,
+    entry_path: str = "/selftest",
 ) -> None:
     target: dict[str, Any] = {
         "id": "health",
         "name": "见微健康检查",
-        "entry_url": f"{site_origin}/selftest",
+        "entry_url": f"{site_origin}{entry_path}",
         "allowed_origins": [site_origin],
         "dependency_origins": [],
         "login_mode": "none",
@@ -2587,3 +2588,570 @@ async def test_out_of_scope_navigation_stops_before_request(
         outside_server.shutdown()
         outside_server.server_close()
         outside_thread.join(timeout=5)
+
+
+async def test_read_feedback_survives_navigation(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        entry_path="/",
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    calls = [
+        "read_feedback",
+        "nav_async",
+        "read_async",
+        "nav_feedback",
+        "read_feedback_again",
+        "nav_async_again",
+        "finish",
+    ]
+    states: list[dict[str, Any]] = []
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        states.append(state)
+        elements = state.get("page", {}).get("elements", [])
+
+        def by_label(label: str) -> dict[str, Any]:
+            return next(item for item in elements if item.get("label") == label)
+
+        step = calls.pop(0) if calls else "finish"
+        if step in ("read_feedback", "read_feedback_again"):
+            action = {"action": "read", "index": by_label("读取反馈值")["index"]}
+        elif step == "read_async":
+            action = {"action": "read", "index": by_label("已到达异步页面")["index"]}
+        elif step in ("nav_async", "nav_async_again"):
+            action = {"action": "navigate", "path": "/async"}
+        elif step == "nav_feedback":
+            action = {"action": "navigate", "path": "/feedback"}
+        else:
+            action = {
+                "action": "finish",
+                "goal_reached": True,
+                "basis": "已读到并记住反馈值 READ-4242",
+            }
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "read-feedback-survives-navigation",
+        {
+            "url": f"{health_site.origin}/feedback",
+            "goal": "读取反馈值并转页后据此结束",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 12, "max_model_calls": 10, "max_duration_ms": 45_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+    assert detail["execution"]["progress"]["model_calls"] == 7
+    assert calls == [], calls
+    assert len(states) == 7
+
+    after_read = states[1]
+    read_entries = [
+        entry for entry in after_read.get("recent_actions", []) if entry.get("action") == "read"
+    ]
+    assert read_entries, after_read
+    assert read_entries[-1]["read_value"] == "反馈值 READ-4242"
+    assert "feedback-value" in read_entries[-1]["target"]
+    assert read_entries[-1]["evidence_step"] >= 1
+    assert read_entries[-1]["page_change"]["changed"] is False
+
+    after_navigation = states[2]
+    assert after_navigation["page"]["url_path"] == "/async"
+    carried_reads = [
+        entry
+        for entry in after_navigation.get("recent_actions", [])
+        if entry.get("action") == "read" and entry.get("read_value") == "反馈值 READ-4242"
+    ]
+    assert carried_reads, "跨页后模型仍应看到之前的读取结果"
+    assert after_navigation["page"]["url_path"] != "/feedback"
+    navigate_entries = [
+        entry
+        for entry in after_navigation.get("recent_actions", [])
+        if entry.get("action") == "open" and entry.get("target") == "/async"
+    ]
+    assert navigate_entries and navigate_entries[-1]["page_change"]["changed"] is True
+
+    final_state = states[-1]
+    history = final_state["recent_actions"]
+    assert len(history) == 6, history
+    assert [entry["evidence_step"] for entry in history] == sorted(
+        entry["evidence_step"] for entry in history
+    )
+    assert any(entry.get("read_value") == "反馈值 READ-4242" for entry in history)
+    assert all("index" not in entry for entry in history)
+    assert "index" not in json.dumps(history, ensure_ascii=False)
+    assert final_state["page"]["url_path"] == "/async"
+
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    assert exploration["stop_reason"] == "GOAL_REACHED"
+    stats = health_site.stats()
+    assert stats["writes"] == []
+    assert all(request.startswith("GET ") for request in stats["requests"])
+
+
+async def test_repeated_cycle_stops_without_duplicate_effect(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        entry_path="/",
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    model_calls: list[dict[str, Any]] = []
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        model_calls.append(state)
+        elements = state.get("page", {}).get("elements", [])
+        cycle_index = len(model_calls) - 1
+        target_label = "循环写入" if cycle_index % 2 == 0 else "循环空转"
+        element = next(item for item in elements if item.get("label") == target_label)
+        return json.dumps({"action": "click", "index": element["index"]}, ensure_ascii=False)
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "repeated-cycle-no-duplicate",
+        {
+            "url": f"{health_site.origin}/cycle",
+            "goal": "反复点击循环按钮时停止且不重复写入",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 10, "max_model_calls": 8, "max_duration_ms": 45_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "NO_PROGRESS", detail["execution"]
+    assert detail["execution"]["stop_detail"] == "REPEATED_CYCLE"
+    assert detail["execution"]["progress"]["model_calls"] == 3
+    assert len(model_server.requests) == 3
+    last_prompt = model_server.requests[-1]["messages"][-1]["content"]
+    assert "换一种做法" in last_prompt
+
+    listed = (await client.get("/api/v1/exploration-requests")).json()
+    listed_item = next(item for item in listed["items"] if item["id"] == saved["id"])
+    assert "timeline" not in listed_item["execution"]["progress"]
+    assert listed_item["execution"]["progress"]["steps"] >= 2
+
+    timeline = detail["execution"]["progress"]["timeline"]
+    assert [item["seq"] for item in timeline] == list(range(1, len(timeline) + 1))
+    timeline_keys = [
+        (item["kind"], item["action"], item["target"], item["detail"], item.get("evidence_step"))
+        for item in timeline
+    ]
+    assert len(timeline_keys) == len(set(timeline_keys))
+    assert any(item["action"] == "click" and "cycle-write" in item["target"] for item in timeline)
+    assert any(item["kind"] == "stop" and item["action"] == "NO_PROGRESS" for item in timeline)
+    assert "index" not in json.dumps(timeline, ensure_ascii=False)
+
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    assert exploration["stop_reason"] == "NO_PROGRESS"
+    stats = health_site.stats()
+    assert stats["writes"].count("POST /write") == 1
+    assert stats["writes"] == ["POST /write"]
+
+    review = await client.post(
+        f"/api/v1/explorations/{exploration['id']}/reviews",
+        json={"decision": "CONFIRMED", "reason": "已核对循环停止且只执行一次写入"},
+    )
+    assert review.status_code == 201, review.text
+    reviewed = (await client.get(f"/api/v1/explorations/{exploration['id']}")).json()
+    assert [item["action"] for item in reviewed["safe_actions"]] == ["open", "click", "click"]
+    assert reviewed["safe_actions"][1]["locator"]["testid"] == "cycle-write"
+    assert reviewed["safe_actions"][2]["locator"]["testid"] == "cycle-noop"
+
+
+async def test_changed_control_counts_as_progress(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        entry_path="/",
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    calls = [
+        ("select", "bj"),
+        ("select", "sh"),
+        ("select", "bj"),
+        ("check", True),
+        ("check", False),
+        ("check", True),
+        ("finish", None),
+    ]
+    states: list[dict[str, Any]] = []
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        states.append(state)
+        elements = state.get("page", {}).get("elements", [])
+        kind, value = calls.pop(0) if calls else ("finish", None)
+        if kind == "select":
+            element = next(item for item in elements if item.get("label") == "城市选择")
+            action = {"action": "select", "index": element["index"], "value": value}
+        elif kind == "check":
+            element = next(item for item in elements if item.get("label") == "同意选项")
+            action = {"action": "check", "index": element["index"], "checked": value}
+        else:
+            action = {
+                "action": "finish",
+                "goal_reached": True,
+                "basis": "已改变选项和勾选状态",
+            }
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "changed-control-counts-as-progress",
+        {
+            "url": f"{health_site.origin}/feedback",
+            "goal": "改变选项与勾选状态并确认算作进展",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 12, "max_model_calls": 10, "max_duration_ms": 45_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+    assert detail["execution"]["progress"]["model_calls"] == 7
+    assert calls == [], calls
+    assert len(states) == 7
+
+    final_history = states[-1]["recent_actions"]
+    assert len(final_history) == 6
+    assert all(entry["page_change"]["changed"] is True for entry in final_history)
+    assert [entry["action"] for entry in final_history] == [
+        "select",
+        "select",
+        "select",
+        "check",
+        "check",
+        "check",
+    ]
+
+    timeline = detail["execution"]["progress"]["timeline"]
+    assert any(item["action"] == "select" and item["evidence_step"] for item in timeline)
+    assert any(item["action"] == "check" and item["evidence_step"] for item in timeline)
+    assert any(item["kind"] == "stop" and item["action"] == "GOAL_REACHED" for item in timeline)
+    assert not any(item["action"] == "NO_PROGRESS" for item in timeline)
+
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    actions = [step["facts"].get("action") for step in exploration["steps"]]
+    assert actions.count("select") == 3
+    assert actions.count("check") == 3
+    assert exploration["stop_reason"] == "GOAL_REACHED"
+    stats = health_site.stats()
+    assert stats["writes"] == []
+
+
+async def test_stale_index_and_unexecuted_observation_failure_are_corrected(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.execution.adapters.browser import HostedExecutorClient
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        entry_path="/",
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    original_execute = HostedExecutorClient.execute
+    failed_once = {"done": False}
+
+    def execute_failing_first_read(
+        self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        data = original_execute(self, session_id, payload)
+        action = payload.get("action") if isinstance(payload, dict) else None
+        result = data.get("result") if isinstance(data, dict) else None
+        if (
+            not failed_once["done"]
+            and isinstance(action, dict)
+            and action.get("type") == "read"
+            and isinstance(result, dict)
+            and result.get("ok") is True
+        ):
+            failed_once["done"] = True
+            data = {
+                **data,
+                "result": {
+                    "ok": False,
+                    "code": "TARGET_NOT_FOUND",
+                    "detail": "模拟未执行的读取失败",
+                },
+            }
+        return data
+
+    monkeypatch.setattr(HostedExecutorClient, "execute", execute_failing_first_read)
+
+    calls = ["stale_index", "failing_read", "valid_read", "finish"]
+    states: list[dict[str, Any]] = []
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        states.append(state)
+        elements = state.get("page", {}).get("elements", [])
+        step = calls.pop(0) if calls else "finish"
+        if step == "stale_index":
+            action = {"action": "read", "index": 999}
+        elif step in ("failing_read", "valid_read"):
+            element = next(item for item in elements if item.get("label") == "读取反馈值")
+            action = {"action": "read", "index": element["index"]}
+        else:
+            action = {
+                "action": "finish",
+                "goal_reached": True,
+                "basis": "纠正后读到反馈值 READ-4242",
+            }
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "stale-index-observation-failure",
+        {
+            "url": f"{health_site.origin}/feedback",
+            "goal": "纠正失效索引和未执行读取失败",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 8, "max_model_calls": 6, "max_duration_ms": 45_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+    assert detail["execution"]["progress"]["model_calls"] == 4
+    assert calls == [], calls
+    assert len(states) == 4
+
+    rejected_history = states[1]["recent_actions"]
+    assert any(
+        entry["action"] == "read" and "当次页面快照" in (entry.get("failure") or "")
+        for entry in rejected_history
+    )
+    failure_history = states[2]["recent_actions"]
+    assert any(
+        entry.get("ok") is False and "TARGET_NOT_FOUND" in (entry.get("failure") or "")
+        for entry in failure_history
+    )
+    assert "999" not in json.dumps(rejected_history, ensure_ascii=False)
+    assert any(
+        entry.get("read_value") == "反馈值 READ-4242" for entry in states[3]["recent_actions"]
+    )
+
+    timeline = detail["execution"]["progress"]["timeline"]
+    assert any(item["kind"] == "notice" and item["action"] == "rejected" for item in timeline)
+    assert any(
+        item["kind"] == "action"
+        and item["action"] == "read"
+        and "TARGET_NOT_FOUND" in item["detail"]
+        for item in timeline
+    )
+
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    failed_reads = [
+        step
+        for step in exploration["steps"]
+        if step["facts"].get("action") == "read" and step["facts"].get("ok") is False
+    ]
+    assert len(failed_reads) == 1
+    assert failed_reads[0]["facts"]["code"] == "TARGET_NOT_FOUND"
+    assert any(
+        step["facts"].get("action") == "read" and step["facts"].get("text") == "反馈值 READ-4242"
+        for step in exploration["steps"]
+    )
+    assert health_site.stats()["writes"] == []
+
+
+async def test_uncertain_write_stops_immediately_without_resend(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.execution.adapters.browser import HostedExecutorClient
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        entry_path="/",
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+
+    original_execute = HostedExecutorClient.execute
+
+    def execute_uncertain_write(
+        self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        data = original_execute(self, session_id, payload)
+        action = payload.get("action") if isinstance(payload, dict) else None
+        result = data.get("result") if isinstance(data, dict) else None
+        if (
+            isinstance(action, dict)
+            and action.get("type") == "click"
+            and isinstance(result, dict)
+            and result.get("ok") is True
+        ):
+            data = {
+                **data,
+                "result": {
+                    "ok": False,
+                    "code": "ACTION_FAILED",
+                    "detail": "点击后响应超时",
+                },
+            }
+        return data
+
+    monkeypatch.setattr(HostedExecutorClient, "execute", execute_uncertain_write)
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        elements = state.get("page", {}).get("elements", [])
+        element = next(item for item in elements if item.get("label") == "循环写入")
+        return json.dumps({"action": "click", "index": element["index"]}, ensure_ascii=False)
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "uncertain-write-immediate-stop",
+        {
+            "url": f"{health_site.origin}/cycle",
+            "goal": "写动作结果未知时立即停止",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 8, "max_model_calls": 6, "max_duration_ms": 45_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "EXECUTION_ERROR"
+    assert detail["execution"]["stop_detail"] == "EFFECT_UNKNOWN"
+    assert detail["execution"]["progress"]["model_calls"] == 1
+    assert len(model_server.requests) == 1
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    assert any("结果未知" in note for note in exploration["missing_evidence"])
+    assert health_site.stats()["writes"].count("POST /write") == 1
+    timeline = detail["execution"]["progress"]["timeline"]
+    assert any(item["kind"] == "stop" and item["action"] == "EXECUTION_ERROR" for item in timeline)

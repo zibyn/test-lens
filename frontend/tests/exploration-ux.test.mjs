@@ -1,10 +1,75 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import path from 'node:path'
 import test from 'node:test'
+import { promisify } from 'node:util'
 import { launchChromium } from '../../runner/lib/browser.js'
 import { loadHistorySamples } from '../../runner/lib/history-samples.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
 import { serveFrontend } from './serve.mjs'
+
+const execFileAsync = promisify(execFile)
+const BACKEND_DIR = path.resolve(import.meta.dirname, '../../backend')
+const PYTHON = path.join(BACKEND_DIR, '.venv/bin/python')
+const SEED_EXECUTION_SCRIPT = `import asyncio, json, os
+from test_lens.exploration.models import ExplorationExecutionModel, ExplorationRequestModel
+from test_lens.identity.models import UserModel  # noqa: F401
+from test_lens.shared.db import async_session_factory, engine
+
+payload = json.loads(os.environ["SEED_PAYLOAD"])
+
+async def main():
+    now = payload["now"]
+    async with async_session_factory() as session:
+        async with session.begin():
+            session.add(
+                ExplorationRequestModel(
+                    id=payload["request_id"],
+                    url=payload["url"],
+                    goal=payload["goal"],
+                    authorized_origins=[payload["origin"]],
+                    budget={"max_steps": 20, "max_model_calls": 24, "max_duration_ms": 270000},
+                    target_id=None,
+                    owner_user_id=None,
+                    request_key=None,
+                    request_sha=None,
+                    created_ms=now,
+                )
+            )
+            await session.flush()
+            session.add(
+                ExplorationExecutionModel(
+                    request_id=payload["request_id"],
+                    owner_user_id=None,
+                    target_id=None,
+                    state="FINISHED",
+                    epoch=1,
+                    worker_id="seed-worker",
+                    lease_until_ms=None,
+                    dispatched_ms=now + 1,
+                    progress=payload["progress"],
+                    model_version="compat-model",
+                    executor_version="seed-executor",
+                    model_calls=payload["progress"]["model_calls"],
+                    stop_reason=payload["stop_reason"],
+                    stop_detail=payload["stop_detail"],
+                    created_ms=now,
+                    started_ms=now + 1,
+                    ended_ms=now + 2,
+                )
+            )
+    await engine.dispose()
+
+asyncio.run(main())
+`
+
+async function seedExecution(databaseUrl, payload) {
+  await execFileAsync(PYTHON, ['-c', SEED_EXECUTION_SCRIPT], {
+    cwd: BACKEND_DIR,
+    env: { ...process.env, DATABASE_URL: databaseUrl, SEED_PAYLOAD: JSON.stringify(payload) },
+  })
+}
 
 test('探索复核与草稿', async (t) => {
   const platform = await startIsolatedPlatform({
@@ -577,5 +642,89 @@ test('探索复核与草稿', async (t) => {
     await page.getByText('测试数据重置失败: HTTP 500').first().waitFor()
     await page.getByText('清理测试数据成功').waitFor()
     assert.ok((await page.getByText('数据集 ds-ux-hooks-1').count()) > 0)
+  })
+
+  await t.test('工作台刷新后仍显示读取、转页与停止原因，且不泄露登录标记', async () => {
+    const requestId = 'req_timeline_ux_1'
+    const now = Date.now()
+    await seedExecution(platform.databaseUrl, {
+      request_id: requestId,
+      url: 'https://feedback.example/form',
+      goal: '核对近期时间线',
+      origin: 'https://feedback.example',
+      now,
+      stop_reason: 'NO_PROGRESS',
+      stop_detail: 'REPEATED_CYCLE',
+      progress: {
+        steps: 3,
+        model_calls: 4,
+        last_action: 'click',
+        timeline: [
+          {
+            seq: 1,
+            kind: 'action',
+            action: 'open',
+            target: '/feedback',
+            detail: '页面变化(open): /feedback',
+            evidence_step: 1,
+          },
+          {
+            seq: 2,
+            kind: 'action',
+            action: 'read',
+            target: 'testid=feedback-value',
+            detail: '读取值: 反馈值 READ-4242；页面无明显变化',
+            evidence_step: 2,
+          },
+          {
+            seq: 3,
+            kind: 'action',
+            action: 'click',
+            target: 'testid=cycle-write',
+            detail: '页面变化(controls): /feedback',
+            evidence_step: 3,
+          },
+          {
+            seq: 4,
+            kind: 'notice',
+            action: 'wait_login',
+            target: '',
+            detail: '等待人工登录，未采集页面内容或截图',
+          },
+          {
+            seq: 5,
+            kind: 'stop',
+            action: 'NO_PROGRESS',
+            target: 'REPEATED_CYCLE',
+            detail: '',
+          },
+        ],
+      },
+    })
+    await page.goto(root + 'explorations/tasks/' + requestId)
+    await page.getByRole('heading', { name: '探索任务', exact: true }).waitFor()
+    await page.getByText('近期时间线', { exact: true }).waitFor()
+    await page.getByText('读取', { exact: true }).waitFor()
+    await page.getByText('转页', { exact: true }).waitFor()
+    await page.getByText('反馈值 READ-4242', { exact: false }).waitFor()
+    await page.getByText('无进展停止', { exact: true }).first().waitFor()
+    await page
+      .getByText('在相同页面状态之间反复循环，已停止以避免重复操作', { exact: true })
+      .waitFor()
+    await page.reload()
+    await page.getByText('近期时间线', { exact: true }).waitFor()
+    await page.getByText('读取', { exact: true }).waitFor()
+    await page.getByText('转页', { exact: true }).waitFor()
+    await page.getByText('无进展停止', { exact: true }).first().waitFor()
+    await page.getByText('反馈值 READ-4242', { exact: false }).waitFor()
+    const body = await page.locator('body').innerText()
+    for (const marker of ['LOGIN-REDACTED', 'login_token=', 'sid-', 'alice-password-1']) {
+      assert.equal(body.includes(marker), false, marker)
+    }
+    const listed = await api.request('GET', '/api/v1/exploration-requests?limit=100')
+    const item = listed.data.items.find((entry) => entry.id === requestId)
+    assert.ok(item)
+    assert.equal(item.execution.progress.timeline, undefined)
+    assert.equal(item.execution.progress.steps, 3)
   })
 })

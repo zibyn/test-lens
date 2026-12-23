@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { api, formatApiError, unwrap } from '@/api/client'
 import { CopyButton } from '@/components/copy-button'
+import { ExplorationTimeline } from '@/components/exploration-evidence'
 import { AttentionCountdown } from '@/components/exploration-task-summary'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { BrowserLivePanel } from '@/components/live-view'
@@ -349,6 +350,10 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
               </div>
             </CardContent>
           </Card>
+
+          {execution && (
+            <ExplorationTimeline entries={execution.progress.timeline} />
+          )}
 
           {execution && (
             <div id="browser-live">

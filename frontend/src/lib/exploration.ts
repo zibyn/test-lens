@@ -11,6 +11,7 @@ export type ExplorationStage = components['schemas']['ExplorationStage']
 export type ExplorationAttention = components['schemas']['ExplorationAttention']
 export type ExplorationExecution = components['schemas']['ExplorationExecution']
 export type ExplorationExecutionState = components['schemas']['ExplorationExecutionState']
+export type ExplorationTimelineEntry = components['schemas']['ExplorationTimelineEntry']
 export type SafeAction = components['schemas']['SafeAction']
 export type ExplorationReview = components['schemas']['ExplorationReview']
 export type ReviewDecision = components['schemas']['ReviewDecision']
@@ -135,6 +136,7 @@ const STOP_REASON_LABELS: Record<string, BadgeMeta> = {
   EVIDENCE_SOURCE_UNAVAILABLE: { label: '证据来源不可用', variant: 'warning' },
   CANCELLED: { label: '已取消', variant: 'secondary' },
   LOGIN_REQUIRED: { label: '需要登录', variant: 'warning' },
+  NO_PROGRESS: { label: '无进展停止', variant: 'warning' },
   EXECUTION_ERROR: { label: '执行异常', variant: 'destructive' },
 }
 
@@ -149,6 +151,10 @@ const STOP_DETAIL_LABELS: Record<string, string> = {
   MODEL_UNREACHABLE: '模型接口不可达',
   EXECUTOR_UNAVAILABLE: '浏览器执行器离线或未就绪',
   EXECUTOR_LOST: '浏览器执行器失联，结果未完全核实',
+  EFFECT_UNKNOWN: '执行结果未知，已停止且不会重复派发',
+  REPEATED_ACTION: '重复执行相同动作且页面没有变化，已停止以避免重复操作',
+  REPEATED_CYCLE: '在相同页面状态之间反复循环，已停止以避免重复操作',
+  NO_PROGRESS: '连续多次动作没有带来页面进展，已停止自动探索',
   TARGET_UNREACHABLE: '目标站点不可达',
   TARGET_NOT_CONFIGURED: '未配置授权站点',
   TARGET_URL_INVALID: '探索网址不在站点入口来源内',
@@ -165,7 +171,6 @@ const STOP_DETAIL_LABELS: Record<string, string> = {
   DURATION_EXCEEDED: '超过执行时长预算',
   CANCELLED: '已取消，保留部分证据与原因',
   LEASE_EXPIRED: '执行租约已过期',
-  EFFECT_UNKNOWN: '执行器失联，未核实部分结果未知',
   START_FAILED: '执行启动失败',
   WORKER_OFFLINE: 'Worker 不在线',
   ENVIRONMENT_PREPARE_FAILED: '环境准备失败：测试数据重置未完成',

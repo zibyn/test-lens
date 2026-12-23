@@ -1500,6 +1500,8 @@ export interface components {
             model_calls: number;
             /** Last Action */
             last_action?: string | null;
+            /** Timeline */
+            timeline?: components["schemas"]["ExplorationTimelineEntry"][];
         };
         /** ExplorationRequest */
         ExplorationRequest: {
@@ -1563,6 +1565,30 @@ export interface components {
          * @enum {string}
          */
         ExplorationStage: "SAVED" | "QUEUED" | "RUNNING" | "WAITING_LOGIN" | "STOPPING" | "STOPPED" | "FINISHED";
+        /** ExplorationTimelineEntry */
+        ExplorationTimelineEntry: {
+            /** Seq */
+            seq: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "action" | "notice" | "stop";
+            /** Action */
+            action: string;
+            /**
+             * Target
+             * @default
+             */
+            target: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+            /** Evidence Step */
+            evidence_step?: number | null;
+        };
         /** Finding */
         Finding: {
             /** Id */

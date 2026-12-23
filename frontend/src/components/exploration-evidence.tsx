@@ -15,10 +15,12 @@ import {
   evidenceAction,
   evidenceNote,
   evidenceTarget,
+  stopDetailText,
   stopReasonMeta,
   type Evidence,
   type Exploration,
   type ExplorationArtifact,
+  type ExplorationTimelineEntry,
 } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
 
@@ -79,6 +81,86 @@ function FactsCell({ facts }: { facts: Record<string, unknown> }) {
         {JSON.stringify(facts, null, 2)}
       </pre>
     </details>
+  )
+}
+
+
+const TIMELINE_ACTION_LABELS: Record<string, string> = {
+  read: '读取',
+  open: '转页',
+  navigate: '转页',
+  click: '点击',
+  fill: '填写',
+  press: '按键',
+  select: '选择',
+  check: '勾选',
+  hover: '悬停',
+  wait: '等待',
+  finish: '结束',
+  rejected: '已拒绝',
+  blocked: '已阻止',
+  reroute: '换路提示',
+  wait_login: '等待登录',
+}
+
+export function ExplorationTimeline({
+  entries,
+}: {
+  entries: ExplorationTimelineEntry[] | undefined
+}) {
+  if (!entries || entries.length === 0) return null
+  const ordered = [...entries].sort((left, right) => left.seq - right.seq)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>近期时间线</CardTitle>
+        <CardDescription>
+          按时间顺序显示脱敏后的动作、结果与停止原因，不包含模型内部推理、原始表单值或登录信息。
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ol className="flex flex-col gap-2">
+          {ordered.map((entry) => {
+            const isStop = entry.kind === 'stop'
+            const stopMeta = isStop ? stopReasonMeta(entry.action) : null
+            const actionLabel = isStop
+              ? (stopMeta?.label ?? entry.action)
+              : (TIMELINE_ACTION_LABELS[entry.action] ?? entry.action)
+            const detail = isStop
+              ? stopDetailText(entry.target, entry.action) || entry.detail || entry.target
+              : entry.detail
+            return (
+              <li
+                key={`${entry.seq}:${entry.kind}:${entry.action}`}
+                data-timeline-kind={entry.kind}
+                data-timeline-action={entry.action}
+                className="flex flex-wrap items-start gap-2 rounded-md border px-3 py-2 text-sm"
+              >
+                <span className="pt-0.5 font-mono text-xs text-muted-foreground">
+                  #{entry.seq}
+                </span>
+                <Badge variant={isStop ? (stopMeta?.variant ?? 'secondary') : 'secondary'}>
+                  {actionLabel}
+                </Badge>
+                {entry.target && (
+                  <span className="whitespace-normal break-all pt-0.5 font-mono text-xs text-muted-foreground">
+                    {entry.target}
+                  </span>
+                )}
+                {detail && (
+                  <span className="min-w-0 flex-1 whitespace-normal break-words text-muted-foreground">
+                    {detail}
+                  </span>
+                )}
+                {entry.evidence_step !== null && entry.evidence_step !== undefined && (
+                  <Badge variant="outline">证据 {entry.evidence_step}</Badge>
+                )}
+              </li>
+            )
+          })}
+        </ol>
+      </CardContent>
+    </Card>
   )
 }
 

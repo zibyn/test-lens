@@ -89,8 +89,12 @@ def replay_safe_actions(
         return []
     actions: list[SafeAction] = []
     for step in steps:
+        if step.get("source") != "ui":
+            continue
         raw_facts = step.get("facts")
         facts: dict[str, Any] = raw_facts if isinstance(raw_facts, dict) else {}
+        if facts.get("ok") is False:
+            continue
         action = facts.get("action")
         step_no = step.get("step")
         if not isinstance(step_no, int) or step_no < 1:
@@ -269,8 +273,23 @@ async def _replay_request(
     return _request_response(row, execution=execution, attention=attention)
 
 
-def _execution_response(row: ExplorationExecutionModel) -> ExplorationExecution:
+def _execution_progress(
+    row: ExplorationExecutionModel, *, include_timeline: bool
+) -> dict[str, Any]:
     progress = row.progress if isinstance(row.progress, dict) else {}
+    payload: dict[str, Any] = {
+        "steps": int(progress.get("steps", 0)),
+        "model_calls": int(progress.get("model_calls", row.model_calls)),
+        "last_action": progress.get("last_action"),
+    }
+    if include_timeline and isinstance(progress.get("timeline"), list):
+        payload["timeline"] = progress["timeline"]
+    return payload
+
+
+def _execution_response(
+    row: ExplorationExecutionModel, *, include_timeline: bool = True
+) -> ExplorationExecution:
     return ExplorationExecution.model_validate(
         {
             "request_id": row.request_id,
@@ -278,11 +297,7 @@ def _execution_response(row: ExplorationExecutionModel) -> ExplorationExecution:
             "epoch": row.epoch,
             "lease_until_ms": row.lease_until_ms,
             "dispatched_ms": row.dispatched_ms,
-            "progress": {
-                "steps": int(progress.get("steps", 0)),
-                "model_calls": int(progress.get("model_calls", row.model_calls)),
-                "last_action": progress.get("last_action"),
-            },
+            "progress": _execution_progress(row, include_timeline=include_timeline),
             "model_version": row.model_version,
             "executor_version": row.executor_version,
             "stop_reason": row.stop_reason,
@@ -441,6 +456,8 @@ def _request_response(
     latest_review: ExplorationReviewModel | None = None,
     execution: ExplorationExecutionModel | None = None,
     attention: ExplorationAttention | None = None,
+    *,
+    include_timeline: bool = True,
 ) -> ExplorationRequest:
     result_ref = (
         None
@@ -468,7 +485,11 @@ def _request_response(
             "status": _request_status(result, execution),
             "stage": _stage(result, execution, attention),
             "attention": attention,
-            "execution": _execution_response(execution) if execution is not None else None,
+            "execution": (
+                _execution_response(execution, include_timeline=include_timeline)
+                if execution is not None
+                else None
+            ),
             "result": result_ref,
             "created_ms": row.created_ms,
         }
@@ -688,6 +709,7 @@ async def list_requests(offset: int, limit: int, principal: Principal) -> Explor
                 latest,
                 executions.get(row.id),
                 attention_by_request.get(row.id),
+                include_timeline=False,
             )
         )
     return ExplorationRequestList(items=items, total=int(total or 0))
