@@ -1731,6 +1731,7 @@ class Supervisor:
         self.inflight: dict[str, asyncio.Task[None]] = {}
         self.exploration_inflight: dict[str, asyncio.Task[None]] = {}
         self.browser_inflight = 0
+        self.browser_runs: set[str] = set()
         self.stop_event = asyncio.Event()
         self.wake_event = asyncio.Event()
         self.task: asyncio.Task[None] | None = None
@@ -1740,6 +1741,13 @@ class Supervisor:
     def start(self) -> None:
         if settings.lease_ms < settings.heartbeat_ms * 3:
             raise RuntimeError("LEASE_MS 必须至少为 HEARTBEAT_MS 的三倍")
+        if settings.browser_max_sessions > settings.worker_slots:
+            logger.warning(
+                "BROWSER_MAX_SESSIONS=%s 大于 WORKER_SLOTS=%s；"
+                "实际浏览器并发将受 WORKER_SLOTS 限制",
+                settings.browser_max_sessions,
+                settings.worker_slots,
+            )
         self.task = asyncio.create_task(self._run(), name="test-lens-supervisor")
 
     async def stop(self) -> None:
@@ -1760,14 +1768,18 @@ class Supervisor:
         self.wake_event.set()
 
     def _accept(self, candidate: ClaimCandidate) -> bool:
-        if "browser" in candidate.pools and self.browser_inflight >= 1:
-            return False
+        if "browser" in candidate.pools:
+            if self.browser_inflight >= settings.browser_max_sessions:
+                return False
+            if candidate.run_id in self.browser_runs:
+                return False
         return True
 
-    def _finish(self, trial_id: str, browser: bool) -> None:
+    def _finish(self, trial_id: str, browser: bool, run_id: str) -> None:
         self.inflight.pop(trial_id, None)
         if browser:
             self.browser_inflight -= 1
+            self.browser_runs.discard(run_id)
 
     def _finish_exploration(self, request_id: str) -> None:
         self.exploration_inflight.pop(f"exp:{request_id}", None)
@@ -1777,7 +1789,7 @@ class Supervisor:
         try:
             await process_lease(lease)
         finally:
-            self._finish(lease.trial_id, browser)
+            self._finish(lease.trial_id, browser, lease.run_id)
 
     async def _run_exploration(self, lease: ExplorationLease) -> None:
         try:
@@ -1803,7 +1815,14 @@ class Supervisor:
                 logger.exception("recovery tick failed")
             self._last_recovery = mono
         while len(self.inflight) + len(self.exploration_inflight) < settings.worker_slots:
-            lease = await claim_next(self.worker_id, now_ms(), accept=self._accept)
+            browser_allowed = self.browser_inflight < settings.browser_max_sessions
+            lease = await claim_next(
+                self.worker_id,
+                now_ms(),
+                accept=self._accept,
+                browser_allowed=browser_allowed,
+                blocked_browser_runs=frozenset(self.browser_runs),
+            )
             if lease is not None:
                 # Determine browser pool from the trial's case pools for accounting.
                 browser = await self._needs_browser(lease)
@@ -1812,12 +1831,13 @@ class Supervisor:
                     self.inflight[lease.trial_id] = task
                     if browser:
                         self.browser_inflight += 1
+                        self.browser_runs.add(lease.run_id)
                 except Exception:  # noqa: BLE001
                     logger.exception("failed to schedule trial %s", lease.trial_id)
                     break
                 continue
-            # Exploration shares the single browser slot with browser trials.
-            if self.browser_inflight < 1:
+            # Exploration shares browser capacity with browser trials.
+            if self.browser_inflight < settings.browser_max_sessions:
                 exploration_lease = await claim_next_exploration(self.worker_id, now_ms())
                 if exploration_lease is not None:
                     key = f"exp:{exploration_lease.request_id}"
