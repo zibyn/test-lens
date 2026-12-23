@@ -617,6 +617,7 @@ class _FakeExplorationExecutor:
         self.executed_actions: list[dict[str, Any]] = []
         self.login_precheck_sent = False
         self.observe_sequence: list[dict[str, Any] | None] = []
+        self.action_results: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         outer = self
@@ -697,19 +698,22 @@ class _FakeExplorationExecutor:
                         if not precheck:
                             outer.seq += 1
                             outer.executed_actions.append(action)
+                            result = {
+                                "ok": True,
+                                "url": f"http://fake.test{action.get('path') or '/app'}",
+                                "text": "",
+                                "screenshot": {
+                                    "status": "MISSING",
+                                    "code": "CAPTURE_UNAVAILABLE",
+                                    "reason": "未保存截图",
+                                },
+                            }
+                            if outer.action_results:
+                                result.update(outer.action_results.pop(0))
                             payload = {
                                 **outer._common(),
                                 "seq": outer.seq,
-                                "result": {
-                                    "ok": True,
-                                    "url": f"http://fake.test{action.get('path') or '/app'}",
-                                    "text": "",
-                                    "screenshot": {
-                                        "status": "MISSING",
-                                        "code": "CAPTURE_UNAVAILABLE",
-                                        "reason": "未保存截图",
-                                    },
-                                },
+                                "result": result,
                             }
                     if precheck:
                         self._send(
@@ -760,7 +764,7 @@ class _FakeExplorationExecutor:
                 if pathname.startswith(f"/internal/browser/v1/sessions/{outer.session_id}/login/"):
                     with outer._lock:
                         payload = {**outer._common(), "seq": outer.seq}
-                    if pathname.endswith("/verify"):
+                    if pathname.endswith("/verify") or pathname.endswith("/auto"):
                         payload.update({"ok": True, "verified": True})
                     else:
                         payload.update({"ok": True})
@@ -828,6 +832,54 @@ class _FakeExplorationExecutor:
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=5)
+
+
+def _auto_login_target(origin: str, target_id: str) -> dict[str, Any]:
+    return {
+        "id": target_id,
+        "name": "自动登录测试站",
+        "entry_url": f"{origin}/",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "auto",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+            "auto": {
+                "credential_ref": "alice",
+                "username_selector": "#username",
+                "password_selector": "#password",
+                "submit_selector": "#submit",
+                "success_path": "/app",
+                "timeout_ms": 5000,
+            },
+        },
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+
+
+def _available_screenshot(description: str) -> dict[str, Any]:
+    import base64
+    import hashlib
+
+    data = b"\x89PNG\r\n\x1a\nfake-evidence"
+    return {
+        "status": "AVAILABLE",
+        "media_type": "image/png",
+        "data_base64": base64.b64encode(data).decode("ascii"),
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "redacted": True,
+        "description": description,
+    }
 
 
 @pytest.fixture
@@ -3495,6 +3547,325 @@ async def test_hosted_exploration_auto_login_credential_missing_keeps_gap(
     assert exploration["artifacts"] == []
     assert model_server.requests == []
     assert health_site.stats()["writes"] == []
+
+
+async def test_auto_login_landing_missing_replaces_stale_action_screenshot(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared import storage
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(
+        settings,
+        "browser_login_credentials",
+        json.dumps(
+            {"alice": {"username": "alice", "password": "alice-password-1"}},
+            ensure_ascii=False,
+        ),
+    )
+    origin = "http://fake.test"
+    target = _auto_login_target(origin, "auto-login-stale-shot")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    fake = _FakeExplorationExecutor()
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+    fake.action_results = [{"screenshot": _available_screenshot("操作前脱敏截图")}]
+    fake.observe_sequence = [
+        {
+            "ok": True,
+            "sensitive": True,
+            "login_required": True,
+            "code": "LOGIN_REQUIRED",
+            "reason": "需要登录",
+            "url": f"{origin}/login",
+            "path": "/login",
+            "title": "登录",
+            "text": "请登录",
+            "elements": [],
+        },
+        {
+            "ok": True,
+            "url": f"{origin}/app",
+            "path": "/app",
+            "title": "应用",
+            "text": "应用标记",
+            "elements": [],
+            "screenshot": {
+                "status": "MISSING",
+                "code": "CAPTURE_FAILED",
+                "reason": "登录后落地页截图失败",
+            },
+        },
+        {
+            "ok": True,
+            "url": f"{origin}/app",
+            "path": "/app",
+            "title": "应用",
+            "text": "应用标记",
+            "elements": [],
+        },
+    ]
+    deleted_keys: list[str] = []
+    original_delete = storage.delete_object
+
+    async def recording_delete(key: str) -> None:
+        deleted_keys.append(key)
+        await original_delete(key)
+
+    monkeypatch.setattr(storage, "delete_object", recording_delete)
+    model_server.responder = lambda _body: json.dumps(
+        {"action": "finish", "goal_reached": False, "basis": "落地页截图缺失"},
+        ensure_ascii=False,
+    )
+    try:
+        saved = await _save_request(
+            client,
+            "auto-login-stale-shot-001",
+            {
+                "url": f"{origin}/start",
+                "goal": "登录后查看应用首页",
+                "authorized_origins": [origin],
+                "target_id": "auto-login-stale-shot",
+                "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+        )
+        assert lease is not None
+        await process_exploration_lease(lease)
+    finally:
+        fake.close()
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_NOT_REACHED", detail["execution"]
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    open_step = next(
+        step
+        for step in exploration["steps"]
+        if step["source"] == "ui" and step["facts"].get("action") == "open"
+    )
+    assert open_step["object"] == "/app", open_step
+    facts = open_step["facts"]
+    assert facts["path"] == "/app", facts
+    assert facts["target"] == "/app", facts
+    assert "media_note" not in facts, facts
+    assert "redacted" not in facts, facts
+    assert facts.get("capture_code") == "CAPTURE_FAILED", facts
+    assert open_step["attachment_ref"] is None, open_step
+    assert open_step["missing_reason"] == "登录后落地页截图失败", open_step
+    assert exploration["artifacts"] == [], exploration["artifacts"]
+    assert len(deleted_keys) == 1, deleted_keys
+
+
+async def test_auto_login_landing_evidence_after_ask_user_without_pending_action(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    monkeypatch.setattr(
+        settings,
+        "browser_login_credentials",
+        json.dumps(
+            {"alice": {"username": "alice", "password": "alice-password-1"}},
+            ensure_ascii=False,
+        ),
+    )
+    origin = "http://fake.test"
+    target = _auto_login_target(origin, "auto-login-ask-user")
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    fake = _FakeExplorationExecutor()
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+    fake.observe_sequence = [
+        {
+            "ok": True,
+            "url": f"{origin}/start",
+            "path": "/start",
+            "title": "起始页",
+            "text": "起始页面",
+            "elements": [],
+        },
+        {
+            "ok": True,
+            "sensitive": True,
+            "login_required": True,
+            "code": "LOGIN_REQUIRED",
+            "reason": "需要登录",
+            "url": f"{origin}/login",
+            "path": "/login",
+            "title": "登录",
+            "text": "请登录",
+            "elements": [],
+        },
+        {
+            "ok": True,
+            "url": f"{origin}/app",
+            "path": "/app",
+            "title": "应用",
+            "text": "应用标记",
+            "elements": [],
+            "screenshot": _available_screenshot("登录后工作台脱敏截图"),
+        },
+        {
+            "ok": True,
+            "url": f"{origin}/app",
+            "path": "/app",
+            "title": "应用",
+            "text": "应用标记",
+            "elements": [],
+        },
+    ]
+    states: list[dict[str, Any]] = []
+    calls = {"count": 0}
+
+    def responder(body: dict[str, Any]) -> str:
+        prompt = body["messages"][-1]["content"]
+        state = json.loads(prompt[prompt.find("{") :]) if prompt.find("{") >= 0 else {}
+        states.append(state)
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return json.dumps(
+                {
+                    "action": "ask_user",
+                    "question": "要查看哪个工作台？",
+                    "reason": "目标未指定工作台",
+                    "options": ["默认工作台"],
+                },
+                ensure_ascii=False,
+            )
+        landing_entry = next(
+            (
+                entry
+                for entry in reversed(state.get("recent_actions", []))
+                if isinstance(entry, dict) and isinstance(entry.get("evidence_step"), int)
+            ),
+            None,
+        )
+        steps = [landing_entry["evidence_step"]] if landing_entry is not None else []
+        return json.dumps(
+            {
+                "action": "finish",
+                "goal_reached": True,
+                "conclusion": "自动登录后工作台显示应用标记",
+                "basis": "登录后工作台页面显示应用标记",
+                "findings": [{"text": "工作台显示应用标记", "steps": steps}],
+            },
+            ensure_ascii=False,
+        )
+
+    model_server.responder = responder
+    task: asyncio.Task[Any] | None = None
+    try:
+        saved = await _save_request(
+            client,
+            "auto-login-ask-user-landing-001",
+            {
+                "url": f"{origin}/start",
+                "goal": "登录后查看工作台是否显示应用标记",
+                "authorized_origins": [origin],
+                "target_id": "auto-login-ask-user",
+                "budget": {"max_steps": 4, "max_model_calls": 3, "max_duration_ms": 20_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+        )
+        assert lease is not None
+        task = asyncio.create_task(process_exploration_lease(lease))
+        attention: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            fetched = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+            candidate = fetched.get("attention")
+            if isinstance(candidate, dict) and candidate.get("kind") == "question":
+                attention = candidate
+                break
+            assert fetched["result"] is None, fetched
+            await asyncio.sleep(0.05)
+        assert attention is not None, "探索未进入待补充信息"
+        reply = await client.post(
+            f"/api/v1/exploration-requests/{saved['id']}/interactions/"
+            f"{attention['interaction_id']}/reply",
+            json={"intent": "answer", "text": "默认工作台"},
+        )
+        assert reply.status_code == 200, reply.text
+        await asyncio.wait_for(task, timeout=15)
+    finally:
+        fake.close()
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+
+    final = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert final["status"] == "RESULT", final
+    assert final["execution"]["stop_reason"] == "GOAL_REACHED", final["execution"]
+    assert len(model_server.requests) == 2
+    assert len(states) == 2
+    landing_entry = next(
+        (
+            entry
+            for entry in reversed(states[1].get("recent_actions", []))
+            if isinstance(entry, dict) and isinstance(entry.get("evidence_step"), int)
+        ),
+        None,
+    )
+    assert landing_entry is not None, states[1].get("recent_actions")
+    landing_step_no = landing_entry["evidence_step"]
+    assert landing_step_no > 1
+    exploration = (await client.get(f"/api/v1/explorations/{final['result']['id']}")).json()
+    landing_step = next(step for step in exploration["steps"] if step["step"] == landing_step_no)
+    assert landing_step["source"] == "ui", landing_step
+    assert landing_step["object"] == "/app", landing_step
+    facts = landing_step["facts"]
+    assert facts["path"] == "/app", facts
+    assert isinstance(facts.get("media_note"), str) and facts["media_note"], facts
+    assert facts.get("redacted") is True, facts
+    assert landing_step["missing_reason"] is None, landing_step
+    attachment_ref = landing_step["attachment_ref"]
+    assert isinstance(attachment_ref, str) and attachment_ref, landing_step
+    artifact_by_id = {item["id"]: item for item in exploration["artifacts"]}
+    assert attachment_ref in artifact_by_id, exploration["artifacts"]
+    response = await client.get(f"/api/v1/artifacts/{attachment_ref}")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("image/png")
+    report = exploration["report"]
+    assert report["conclusion"]["status"] == "VERIFIED", report["conclusion"]
+    finding = report["findings"][0]
+    assert finding["steps"] == [landing_step_no]
+    assert finding["action_only"] is False
+    assert finding["evidence"][0]["attachment_status"] == "AVAILABLE"
+    assert finding["evidence"][0]["attachment_ref"] == attachment_ref
+    missing = " ".join(exploration["missing_evidence"])
+    assert "自动登录期间未保存登录页面内容或截图" not in missing, exploration["missing_evidence"]
+    serialized = json.dumps(
+        {"final": final, "exploration": exploration, "requests": model_server.requests},
+        ensure_ascii=False,
+    )
+    assert "alice-password-1" not in serialized
+    assert "请登录" not in serialized
 
 
 async def test_sensitive_page_stop_copy_with_login_policy(

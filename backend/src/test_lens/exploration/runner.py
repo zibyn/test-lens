@@ -1912,6 +1912,16 @@ class HostedExplorationRunner:
         self.staged_keys.append(object_key)
         return artifact_id, None, {"media_note": description, "redacted": True}
 
+    async def _discard_artifact(self, artifact_ref: str | None) -> None:
+        if not isinstance(artifact_ref, str) or not artifact_ref:
+            return
+        artifact = next((item for item in self.artifacts if item.id == artifact_ref), None)
+        if artifact is None:
+            return
+        self.artifacts = [item for item in self.artifacts if item.id != artifact_ref]
+        self.staged_keys = [key for key in self.staged_keys if key != artifact.object_key]
+        await _cleanup_artifacts([artifact.object_key])
+
     async def _adopt_landing_evidence(
         self, step_no: int | None, page: dict[str, Any] | None
     ) -> None:
@@ -1926,12 +1936,14 @@ class HostedExplorationRunner:
         entry = self.evidence[step_no - 1]
         if not isinstance(entry, dict) or entry.get("step") != step_no:
             return
+        old_ref = entry.get("attachment_ref")
         attachment_ref, missing_reason, screenshot_facts = await self._stage_screenshot(
             step_no, page.get("screenshot")
         )
         path = _clip(self.current_path or page.get("path") or "/", 256) or "/"
         facts = dict(entry.get("facts") or {})
-        facts.pop("capture_code", None)
+        for key in ("capture_code", "media_note", "redacted"):
+            facts.pop(key, None)
         facts["path"] = path
         if facts.get("action") == "open":
             facts["target"] = path
@@ -1949,13 +1961,73 @@ class HostedExplorationRunner:
                 }
             ).model_dump(mode="json")
         except ValidationError:
+            if attachment_ref != old_ref:
+                await self._discard_artifact(attachment_ref)
             logger.warning(
                 "invalid exploration landing evidence for %s step %s",
                 self.lease.request_id,
                 step_no,
             )
             return
+        if old_ref != attachment_ref:
+            await self._discard_artifact(old_ref)
         self.evidence[step_no - 1] = updated
+
+    async def _record_landing_evidence(self, page: dict[str, Any] | None) -> int | None:
+        if (
+            not isinstance(page, dict)
+            or page.get("ok") is not True
+            or page.get("sensitive") is True
+        ):
+            return None
+        path = _clip(self.current_path or page.get("path") or "/", 256) or "/"
+        step_no = len(self.evidence) + 1
+        attachment_ref, missing_reason, screenshot_facts = await self._stage_screenshot(
+            step_no, page.get("screenshot")
+        )
+        facts: dict[str, Any] = {"action": "open", "path": path, "target": path}
+        facts.update(screenshot_facts)
+        try:
+            entry = Evidence.model_validate(
+                {
+                    "source": "ui",
+                    "step": step_no,
+                    "object": path,
+                    "observed_at_ms": now_ms(),
+                    "facts": facts,
+                    "attachment_ref": attachment_ref,
+                    "missing_reason": missing_reason,
+                }
+            ).model_dump(mode="json")
+        except ValidationError:
+            if attachment_ref is not None:
+                await self._discard_artifact(attachment_ref)
+            logger.warning(
+                "invalid exploration landing evidence for %s step %s",
+                self.lease.request_id,
+                step_no,
+            )
+            return None
+        self.evidence.append(entry)
+        page_change = _page_change_summary(self._current_page, page)
+        self._current_page = page
+        target = _stable_target_description(path, None)
+        self._append_timeline("action", "open", target, "自动登录后落地页", step_no)
+        self._recent_actions.append(
+            {
+                "evidence_step": step_no,
+                "action": "open",
+                "target": target,
+                "ok": True,
+                "read_value": None,
+                "failure": None,
+                "page_change": page_change,
+                "_progress": True,
+            }
+        )
+        if len(self._recent_actions) > MAX_INTERNAL_ACTIONS:
+            del self._recent_actions[: len(self._recent_actions) - MAX_INTERNAL_ACTIONS]
+        return step_no
 
     def _record_action(
         self,
@@ -2633,10 +2705,17 @@ class HostedExplorationRunner:
                         )
                         if resumed_outcome is not None:
                             return resumed_outcome
-                        if self._auto_login_enabled() and self._pending_action is not None:
-                            await self._adopt_landing_evidence(
-                                self._pending_action.get("evidence_step"), resumed_page
-                            )
+                        if self._auto_login_enabled():
+                            if self._pending_action is not None:
+                                await self._adopt_landing_evidence(
+                                    self._pending_action.get("evidence_step"), resumed_page
+                                )
+                            else:
+                                landing_step = await self._record_landing_evidence(resumed_page)
+                                if landing_step is not None:
+                                    previous_feedback = (
+                                        f"自动登录后已恢复页面 {self.current_path or '/'}"
+                                    )
                         await self._require_permission()
                         continue
                     return self._sensitive_stop(
