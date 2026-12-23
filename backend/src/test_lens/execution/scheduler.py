@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,6 +66,9 @@ async def claim_next(
     worker_id: str,
     now_ms_value: int,
     accept: Callable[[ClaimCandidate], bool] | None = None,
+    *,
+    browser_allowed: bool = True,
+    blocked_browser_runs: Collection[str] = (),
 ) -> Lease | None:
     """Atomically claim the oldest READY trial that the caller can accept."""
     async with async_session_factory() as session:
@@ -77,10 +80,26 @@ async def claim_next(
                 JOIN runs r ON r.id = t.run_id
                 WHERE t.state = 'READY' AND t.epoch < 2
                   AND r.state IN ('QUEUED', 'RUNNING')
+                  AND (
+                    CAST(:browser_allowed AS boolean)
+                    OR NOT (
+                      COALESCE(r.manifest -> 'case_pools' -> t.case_id, '[]'::jsonb)
+                      @> '["browser"]'::jsonb
+                    )
+                  )
+                  AND NOT (
+                    COALESCE(r.manifest -> 'case_pools' -> t.case_id, '[]'::jsonb)
+                    @> '["browser"]'::jsonb
+                    AND t.run_id = ANY(CAST(:blocked_browser_runs AS text[]))
+                  )
                 ORDER BY r.created_ms, r.id, t.id
                 LIMIT 200
                 """
-            )
+            ),
+            {
+                "browser_allowed": browser_allowed,
+                "blocked_browser_runs": list(blocked_browser_runs),
+            },
         )
         candidates: list[ClaimCandidate] = []
         for row in rows:

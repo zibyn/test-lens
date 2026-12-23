@@ -51,7 +51,7 @@ flowchart LR
 4. 服务器浏览器环境在创建运行与派发前核对账号是否在站点 `allowed_users` 中、构建与站点绑定、执行器就绪；Worker 通过私有控制协议启动每任务独立浏览器会话，登记派发标记后执行 `browser.open@1`、`browser.click@1`、`browser.read@1`、`browser.fill@1`、`browser.press@1`、`browser.select@1`、`browser.check@1`、`browser.hover@1`、`browser.wait@1`，页面快照返回输入类型、标签、占位符、禁用和只读状态、下拉选项与勾选状态，按站点 `capture` 生成脱敏截图。托管浏览器放行授权站点上的界面操作（含填写、按键、选择、勾选、悬停、等待与任意可见控件点击）以及页面发出的全部 HTTP/HTTPS/WebSocket 请求（含方法、路径与跨来源请求），并在试验的 `trace` 附件中记录所有浏览器操作：结构化动作、目标、脱敏填写值、按键、选择项、勾选状态、等待路径与结果、页面导航、网络请求与响应、页面错误及登录接管输入（敏感字段与登录文本脱敏）。站点配置 `reset_url` 与 `cleanup_url` 时，其地址冻结进站点策略快照并计入站点策略版本；托管试验和探索在访问、打开目标页面前带稳定数据集标识重置测试数据，在结束、取消、超时、失败或执行器失联后的收尾中尝试清理，结果、耗时、数据集标识和失败原因写入操作记录或探索证据（不包含凭据或响应正文），清理失败不覆盖已采集的事实和结论；重置失败时不访问目标页面并按环境准备失败停止。站点撤销、账号禁用、租约丢失或取消会停止动作并拒绝过期写入。
 5. 登录页触发手动登录等待：自动化、模型、取证与普通直播暂停，只有本人单个连接临时获得输入权；断线后短时等待原用户重连并换代，交还前按站点 `identity` 信号核验账号与项目空间，不匹配或过期则保持暂停/停止并回收名额。
 6. 实时观看与登录控制经同源受鉴权 WebSocket 传输；输入与画面绑定会话、执行代次和归属用户，会话结束、退出、禁用与站点撤权都会关闭相应访问。
-7. Taskiq worker 主进程（`--workers 1`）每 500ms 按租约领取试验，最多 4 个槽位（browser 池 1 个），每 10s 续租并刷新心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。
+7. Taskiq worker 主进程（`--workers 1`）每 500ms 按租约领取试验，最多 `WORKER_SLOTS` 个槽位（默认 4），其中浏览器试验与探索共享 `BROWSER_MAX_SESSIONS` 个浏览器名额（默认 1）。同一运行最多同时执行一个浏览器试验，不同运行可并行；超出容量的试验保持 `READY`、探索保持 `QUEUED`，等待不消耗租约、超时与执行代次，名额释放后下一轮调度自动领取。每 10s 续租并刷新心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。当前只支持单 Worker 进程与单 `browser-executor` 容器部署，多 Worker/多执行器副本不共享名额。
 8. 试验提交在单事务内写入执行终态、尝试、附件与评测结果；封存事务校验租约/尝试/终态/清单完整性，写入 `Summary`、`Report`（含默认门禁结论）并把运行置为 `FINISHED` 或 `CANCELLED`。局部复测产生新运行，关联问题时仍要求全量复验才能核验解决，原报告不变。
 9. `GET /api/v1/artifacts/{id}` 校验归属后从 RustFS 读取附件并校验大小与 SHA-256；`/summary`、`/gate-decision` 与 `/reports/{kind}` 只读已封存结果。
 
@@ -59,7 +59,7 @@ flowchart LR
 
 `make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。项目侧执行器通过前端的同源代理访问 API。它登记系统、构建和[测试集版本](../selftest/suite.json)，运行[浏览器脚本](../selftest/regression.mjs)，再调用 `POST /api/v1/runs/import`。平台按测试集规则判定每一行并封存报告。自测核对试验详情中的证据、页面门禁、报告终态与接口结果。此流程无需 Worker 或模型。
 
-服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目验证执行器与沙箱，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布浏览器步骤复验，`make verify-online-exploration` 使用获授权兼容模型端点验证智能探索。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。
+服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目以双会话配置验证执行器与沙箱、容量拒绝、名额释放和清理，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布浏览器步骤复验，`make verify-online-exploration` 使用获授权兼容模型端点验证智能探索。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。
 
 不执行写操作的回归无需重置数据；涉及写操作时应使用可恢复的测试环境。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。托管站点的写操作同样应由管理员配置成对的 `reset_url` 与 `cleanup_url`，未配置钩子的站点保持只读友好行为，不会把缺失的重置记录显示成已重置。
 
@@ -72,7 +72,7 @@ flowchart LR
 | 关注点 | 选型 | 备选与理由 |
 | --- | --- | --- |
 | 运行时 | Python 3.14 + uv | uv 提供锁文件与快速解析；`requires-python = ">=3.14"` |
-| 服务端浏览器 | Node.js + Playwright + Chromium（独立 `browser-executor` 容器） | 每活动任务独占临时浏览器进程与上下文；非 root、只读根文件系统、启用沙箱、单名额，无数据库/Redis/存储/模型凭据，不暴露调试端口 |
+| 服务端浏览器 | Node.js + Playwright + Chromium（独立 `browser-executor` 容器） | 每活动任务独占临时浏览器进程与上下文；非 root、只读根文件系统、启用沙箱、可配置多会话名额（`BROWSER_MAX_SESSIONS`，默认 1）并按会话数调整资源上限，无数据库/Redis/存储/模型凭据，不暴露调试端口 |
 | Web 框架 | FastAPI + Uvicorn | 原生异步、OpenAPI 契约、Pydantic v2 校验 |
 | 配置 | pydantic-settings | 从环境变量与根目录 `.env` 读取，带类型与默认值 |
 | ORM / 迁移 | SQLAlchemy 2.1 async + asyncpg + Alembic | 异步驱动；Alembic async 模板，迁移由 `settings.database_url` 驱动；多模块共享 `shared.db.Base`，`migrations/env.py` 导入全部上下文模型 |
@@ -107,8 +107,8 @@ flowchart LR
 ## 6. 当前边界与尚未包含
 
 - 多租户组织权限、浏览器农场与完整桌面、弹窗单点登录、自动托管测试账号、设备密钥与通用脚本编辑器。
-- 首版每个执行节点只有一个浏览器名额，按单节点验收；并发上限、任务时长与模型调用量保持受控假设。
+- 单 Worker 进程与单 `browser-executor` 容器部署；多 Worker 进程或多执行器副本之间的分布式名额协调、跨节点浏览器农场不在范围。`BROWSER_MAX_SESSIONS` 与 `WORKER_SLOTS` 控制单节点并发（`WORKER_SLOTS` 需不小于 `BROWSER_MAX_SESSIONS`），每个会话按约 1G 内存、1 CPU、256 进程与 128M 临时目录作为起始资源口径；例如五个站点并行时可将两者设为 5 并按该口径放大 `BROWSER_EXECUTOR_*` 资源上限。任务时长与模型调用量保持受控假设。
 - 结构化动作覆盖导航、点击、填写、按键与文字读取等界面操作；任意脚本执行、密码或验证码代填、跨任务保存登录态不在范围内。
-- 真实站点兼容性、真实模型完成质量与真人理解效果需要单独取证；隔离站点与受控模型通过不代表其他站点或总体产品效果。
+- 真实站点兼容性、真实站点与高并发下的性能或长期稳定性、真实模型完成质量与真人理解效果需要单独取证；隔离站点与受控模型通过不代表其他站点、其他并发容量或总体产品效果。
 - 孤立附件定时清理任务、结构化日志 / 指标 / 链路追踪、备份恢复演练与自动化 CI 流水线。
 - 旧版项目侧 CLI 与导入路径保留，不自动升级为服务器托管执行；历史无主数据不新增接管入口。

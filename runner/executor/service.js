@@ -16,8 +16,8 @@
 //           dependency_origins?, denied_paths?}, deadline_ms, lease_until_ms?}
 //     -> 200 {session_id, task_id, epoch, seq:0, executor, browser_version,
 //             deadline_ms, lease_until_ms, started_at_ms}
-//     Reserves the single slot and starts a fresh browser process/context.
-//     It does not visit the target. Duplicate occupation -> 409 SLOT_BUSY;
+//     Reserves a session slot and starts a fresh browser process/context.
+//     It does not visit the target. Full capacity -> 409 SLOT_BUSY;
 //     non-increasing epoch for the same task -> 409 CONFLICTING_EPOCH.
 //     lease_until_ms defaults to deadline_ms for older callers.
 //   POST /sessions/{session_id}/actions
@@ -91,7 +91,17 @@ const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const VIEW_FRAME_INTERVAL_MS = 350;
 const VIEW_HEARTBEAT_MS = 1500;
 const VIEWER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
-const MAX_RETAINED_TASK_EPOCHS = 8;
+const BASE_RETAINED_TASK_EPOCHS = 8;
+
+function normalizeMaxSessions(value) {
+  if (value === undefined || value === null) return 1;
+  const raw = typeof value === "string" ? value.trim() : value;
+  const parsed = typeof raw === "number" ? raw : /^\d+$/.test(String(raw)) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new Error("BROWSER_MAX_SESSIONS 必须是正整数");
+  }
+  return parsed;
+}
 
 function sanitize(text, secrets = []) {
   let value = redactText(String(text ?? ""), 600).replace(
@@ -188,23 +198,28 @@ export async function startHostedExecutor({
   bind = process.env.BROWSER_EXECUTOR_BIND || "127.0.0.1",
   port = Number(process.env.BROWSER_EXECUTOR_PORT || 0),
   tmpRoot = process.env.BROWSER_EXECUTOR_TMP_DIR || path.join(os.tmpdir(), "test-lens-browser-executor"),
+  maxSessions = process.env.BROWSER_MAX_SESSIONS,
 } = {}) {
   if (typeof token !== "string" || token.length === 0) {
     throw new Error("缺少 BROWSER_EXECUTOR_TOKEN，拒绝启动私有浏览器执行器");
   }
+  const capacity = normalizeMaxSessions(maxSessions);
+  const retainedTaskEpochs = Math.max(BASE_RETAINED_TASK_EPOCHS, 2 * capacity);
   await mkdir(tmpRoot, { recursive: true });
   let readyState = { ready: false, starting: true, reason: "尚未完成浏览器启动检查" };
   let browserVersion = null;
   let executor = makeExecutorInfo(null);
-  let activeSession = null;
-  let preparing = false;
+  const sessions = new Map();
+  const preparingTasks = new Set();
+  const inFlightPrepares = new Set();
+  let shuttingDown = false;
   const taskEpochs = new Map();
   const secrets = [token];
 
   function rememberTaskEpoch(taskId, epoch) {
     taskEpochs.delete(taskId);
     taskEpochs.set(taskId, epoch);
-    while (taskEpochs.size > MAX_RETAINED_TASK_EPOCHS) {
+    while (taskEpochs.size > retainedTaskEpochs) {
       taskEpochs.delete(taskEpochs.keys().next().value);
     }
   }
@@ -408,7 +423,7 @@ export async function startHostedExecutor({
       if (
         session.stopped ||
         session.stopping ||
-        activeSession !== session ||
+        sessions.get(session.id) !== session ||
         session.viewers.size === 0 ||
         session.viewEnded
       ) {
@@ -467,7 +482,7 @@ export async function startHostedExecutor({
           session.viewers.size > 0 &&
           !session.stopped &&
           !session.stopping &&
-          activeSession === session &&
+          sessions.get(session.id) === session &&
           !session.viewEnded
         ) {
           session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
@@ -489,7 +504,7 @@ export async function startHostedExecutor({
       if (
         session.stopped ||
         session.stopping ||
-        activeSession !== session ||
+        sessions.get(session.id) !== session ||
         session.viewers.size === 0 ||
         session.viewEnded
       ) {
@@ -543,7 +558,7 @@ export async function startHostedExecutor({
         session.viewers.size > 0 &&
         !session.stopped &&
         !session.stopping &&
-        activeSession === session &&
+        sessions.get(session.id) === session &&
         !session.viewEnded
       ) {
         session.viewTimer = setTimeout(tick, VIEW_FRAME_INTERVAL_MS);
@@ -617,7 +632,7 @@ export async function startHostedExecutor({
       }
       session.stopped = true;
       session.stopReason = reason;
-      if (activeSession === session) activeSession = null;
+      if (sessions.get(session.id) === session) sessions.delete(session.id);
       return {
         browser_closed: browserClosed,
         proxy_closed: proxyClosed,
@@ -669,11 +684,15 @@ export async function startHostedExecutor({
         executor,
         browser_version: executor.browser_version,
         sandbox: true,
-        slot_available: activeSession === null && !preparing,
+        slot_available: sessions.size + preparingTasks.size < capacity,
       });
       return;
     }
     if (req.method === "POST" && pathname === `${BASE_PATH}/sessions/prepare`) {
+      if (shuttingDown) {
+        sendJson(res, 503, { code: "SHUTTING_DOWN", message: "执行器正在关闭" });
+        return;
+      }
       if (!readyState.ready) {
         sendJson(res, 503, {
           ready: false,
@@ -721,8 +740,17 @@ export async function startHostedExecutor({
         sendJson(res, 400, { code: "INVALID_LEASE", message: "租约截止时间无效" });
         return;
       }
-      if (activeSession || preparing) {
+      if (sessions.size + preparingTasks.size >= capacity) {
         sendJson(res, 409, { code: "SLOT_BUSY", message: "浏览器名额已被占用" });
+        return;
+      }
+      if (
+        preparingTasks.has(body.task_id) ||
+        Array.from(sessions.values()).some(
+          (active) => active.taskId === body.task_id && !active.stopped,
+        )
+      ) {
+        sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "任务已有活动会话" });
         return;
       }
       const loginWaitTimeoutMs =
@@ -741,15 +769,28 @@ export async function startHostedExecutor({
         sendJson(res, 409, { code: "CONFLICTING_EPOCH", message: "执行代次冲突" });
         return;
       }
-      preparing = true;
+      if (shuttingDown) {
+        sendJson(res, 503, { code: "SHUTTING_DOWN", message: "执行器正在关闭" });
+        return;
+      }
+      let releasePrepare;
+      const prepareDone = new Promise((resolve) => {
+        releasePrepare = resolve;
+      });
+      inFlightPrepares.add(prepareDone);
+      preparingTasks.add(body.task_id);
       let sessionDir = null;
       let browser = null;
+      let isolated = null;
       try {
         sessionDir = await mkdtemp(path.join(tmpRoot, "session-"));
+        if (shuttingDown) throw new Error("执行器正在关闭");
         const launched = await launchChromium({ hosted: true, sessionDir });
         browser = launched.browser;
+        if (shuttingDown) throw new Error("执行器正在关闭");
         if (!browserVersion) browserVersion = browser.version();
-        const isolated = await createIsolatedSession(browser, policy, { hosted: true });
+        isolated = await createIsolatedSession(browser, policy, { hosted: true });
+        if (shuttingDown) throw new Error("执行器正在关闭");
         const sessionId = `browser_${randomBytes(12).toString("hex")}`;
         const session = {
           id: sessionId,
@@ -778,9 +819,8 @@ export async function startHostedExecutor({
           loginWaitTimeoutMs: loginWaitTimeoutMs ?? null,
         };
         scheduleDeadline(session);
-        activeSession = session;
+        sessions.set(sessionId, session);
         rememberTaskEpoch(body.task_id, body.epoch);
-        preparing = false;
         sendJson(res, 200, {
           session_id: sessionId,
           task_id: body.task_id,
@@ -793,21 +833,25 @@ export async function startHostedExecutor({
           started_at_ms: session.startedMs,
         });
       } catch (error) {
-        preparing = false;
+        if (isolated) await stopSession(isolated).catch(() => {});
         if (browser) await browser.close().catch(() => {});
         if (sessionDir) await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
         sendJson(res, 503, {
-          code: "BROWSER_UNAVAILABLE",
+          code: shuttingDown ? "SHUTTING_DOWN" : "BROWSER_UNAVAILABLE",
           message: sanitize(error?.message || String(error), secrets),
         });
+      } finally {
+        preparingTasks.delete(body.task_id);
+        inFlightPrepares.delete(prepareDone);
+        releasePrepare();
       }
       return;
     }
     const actionMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/actions$/);
     if (req.method === "POST" && actionMatch) {
       const body = await readJsonBody(req);
-      const session = activeSession;
-      if (!session || session.id !== actionMatch[1] || session.stopped) {
+      const session = sessions.get(actionMatch[1]);
+      if (!session || session.stopped) {
         sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
         return;
       }
@@ -927,8 +971,8 @@ export async function startHostedExecutor({
     const framesMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/frames$/);
     if (req.method === "POST" && framesMatch) {
       const body = await readJsonBody(req);
-      const session = activeSession;
-      if (!session || session.id !== framesMatch[1] || session.stopped) {
+      const session = sessions.get(framesMatch[1]);
+      if (!session || session.stopped) {
         sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
         return;
       }
@@ -972,8 +1016,8 @@ export async function startHostedExecutor({
     const observeMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/observe$/);
     if (req.method === "POST" && observeMatch) {
       const body = await readJsonBody(req);
-      const session = activeSession;
-      if (!session || session.id !== observeMatch[1] || session.stopped) {
+      const session = sessions.get(observeMatch[1]);
+      if (!session || session.stopped) {
         sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
         return;
       }
@@ -1049,9 +1093,9 @@ export async function startHostedExecutor({
     const loginActionMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/login\/(status|grant|freeze|revoke|input|verify)$/);
     if (req.method === "POST" && loginActionMatch) {
       const body = await readJsonBody(req);
-      const session = activeSession;
+      const session = sessions.get(loginActionMatch[1]);
       const loginAction = loginActionMatch[2];
-      if (!session || session.id !== loginActionMatch[1] || session.stopped) {
+      if (!session || session.stopped) {
         sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
         return;
       }
@@ -1335,8 +1379,8 @@ export async function startHostedExecutor({
     const renewMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/renew$/);
     if (req.method === "POST" && renewMatch) {
       const body = await readJsonBody(req);
-      const session = activeSession;
-      if (!session || session.id !== renewMatch[1] || session.stopped) {
+      const session = sessions.get(renewMatch[1]);
+      if (!session || session.stopped) {
         sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
         return;
       }
@@ -1397,8 +1441,8 @@ export async function startHostedExecutor({
     const stopMatch = pathname.match(/^\/internal\/browser\/v1\/sessions\/([^/]+)\/stop$/);
     if (req.method === "POST" && stopMatch) {
       const body = await readJsonBody(req);
-      const session = activeSession;
-      if (!session || session.id !== stopMatch[1] || session.stopped) {
+      const session = sessions.get(stopMatch[1]);
+      if (!session || session.stopped) {
         sendJson(res, 404, { code: "SESSION_NOT_FOUND", message: "会话不存在或已结束" });
         return;
       }
@@ -1446,10 +1490,11 @@ export async function startHostedExecutor({
   const actualPort = address && typeof address === "object" ? address.port : port;
   const hostForUrl = bind === "0.0.0.0" || bind === "::" ? "127.0.0.1" : bind;
   const reaper = setInterval(() => {
-    const session = activeSession;
-    if (!session || session.stopped) return;
-    const reason = expiryReason(session);
-    if (reason) stopActive(session, reason).catch(() => {});
+    for (const session of Array.from(sessions.values())) {
+      if (session.stopped || session.stopping) continue;
+      const reason = expiryReason(session);
+      if (reason) stopActive(session, reason).catch(() => {});
+    }
   }, 100);
   reaper.unref?.();
 
@@ -1459,8 +1504,14 @@ export async function startHostedExecutor({
     token,
     readyState: () => readyState,
     async stop() {
+      shuttingDown = true;
       clearInterval(reaper);
-      if (activeSession) await stopActive(activeSession, "shutdown").catch(() => {});
+      await Promise.all(Array.from(inFlightPrepares));
+      await Promise.all(
+        Array.from(sessions.values()).map((session) =>
+          stopActive(session, "shutdown").catch(() => {}),
+        ),
+      );
       const closed = new Promise((resolve) => server.close(() => resolve()));
       server.closeAllConnections?.();
       await closed;

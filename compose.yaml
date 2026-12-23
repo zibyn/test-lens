@@ -33,6 +33,8 @@ x-backend-env: &backend-env
   TEST_LENS_ISOLATED_TEST_MODE: ${TEST_LENS_ISOLATED_TEST_MODE:-0}
   BROWSER_EXECUTOR_URL: http://browser-executor:${BROWSER_EXECUTOR_PORT:-8090}
   BROWSER_EXECUTOR_TOKEN: '${BROWSER_EXECUTOR_TOKEN:-}'
+  BROWSER_MAX_SESSIONS: ${BROWSER_MAX_SESSIONS:-1}
+  WORKER_SLOTS: ${WORKER_SLOTS:-4}
   EVIDENCE_RETENTION_DAYS: ${EVIDENCE_RETENTION_DAYS:-30}
   EXPLORATION_MODEL_BASE_URL: '${EXPLORATION_MODEL_BASE_URL:-}'
   EXPLORATION_MODEL_NAME: '${EXPLORATION_MODEL_NAME:-}'
@@ -146,11 +148,12 @@ services:
       BROWSER_EXECUTOR_TOKEN: '${BROWSER_EXECUTOR_TOKEN:-}'
       BROWSER_EXECUTOR_BIND: ${BROWSER_EXECUTOR_CONTROL_IP:-172.30.240.10}
       BROWSER_EXECUTOR_PORT: ${BROWSER_EXECUTOR_PORT:-8090}
+      BROWSER_MAX_SESSIONS: ${BROWSER_MAX_SESSIONS:-1}
     user: "10001:10001"
     read_only: true
     init: true
     tmpfs:
-      - /tmp:size=128m,mode=1777,nosuid,nodev
+      - /tmp:size=${BROWSER_EXECUTOR_TMP_SIZE:-128m},mode=1777,nosuid,nodev
     cap_drop:
       - ALL
     security_opt:
@@ -160,9 +163,9 @@ services:
       # --no-sandbox / chromiumSandbox:false: without sandbox the executor
       # stays not-ready and verification fails.
       - seccomp=unconfined
-    pids_limit: 256
-    mem_limit: 1g
-    cpus: 1.0
+    pids_limit: ${BROWSER_EXECUTOR_PIDS_LIMIT:-256}
+    mem_limit: ${BROWSER_EXECUTOR_MEM_LIMIT:-1g}
+    cpus: ${BROWSER_EXECUTOR_CPUS:-1.0}
     networks:
       browser-control:
         ipv4_address: ${BROWSER_EXECUTOR_CONTROL_IP:-172.30.240.10}
