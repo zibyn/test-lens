@@ -552,6 +552,29 @@ test("shutdown_stops_all_sessions_and_cleans_temp_dirs", async (t) => {
   await assert.rejects(fetch(`${service.url}/internal/browser/v1/ready`));
 });
 
+test("shutdown_during_inflight_prepare_cleans_up_without_registering_session", async (t) => {
+  const service = await startExecutor(t, { maxSessions: 2 });
+  const origin = "http://127.0.0.1:9";
+  const pending = prepare(service, origin, { taskId: "task-shutdown-prepare" });
+  let dirs = [];
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    dirs = await readdir(service.tmpRoot);
+    if (dirs.some((name) => name.startsWith("session-"))) break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.ok(
+    dirs.some((name) => name.startsWith("session-")),
+    "应能观察到准备中的会话临时目录",
+  );
+  await service.stop();
+  const result = await pending;
+  assert.equal(result.status, 503, JSON.stringify(result.json));
+  assert.equal(result.json.code, "SHUTTING_DOWN");
+  assert.deepEqual(await readdir(service.tmpRoot), [], "关闭时应清理准备中会话的临时目录");
+  await assert.rejects(fetch(`${service.url}/internal/browser/v1/ready`));
+});
+
 test("max_sessions_configuration_reads_env_and_rejects_invalid", async (t) => {
   const previous = process.env.BROWSER_MAX_SESSIONS;
   t.after(() => {
