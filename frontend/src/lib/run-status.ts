@@ -128,7 +128,7 @@ export const reasonLabels: Record<string, string> = {
 }
 
 export function reasonLabel(code: string): string {
-  const label = reasonLabels[code]
+  const label = Object.hasOwn(reasonLabels, code) ? reasonLabels[code] : undefined
   return label ? `${label}（${code}）` : code
 }
 

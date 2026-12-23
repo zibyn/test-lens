@@ -4,6 +4,7 @@ import demo from '../../backend/tests/fixtures/assistant-outcomes.json' with { t
 import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
+import { reasonLabel } from '../src/lib/run-status.ts'
 import { serveFrontend } from './serve.mjs'
 
 function batch(name) {
@@ -36,6 +37,13 @@ async function waitUntil(check, message, timeoutMs = 30_000) {
   }
   throw new Error(`${message}${lastError ? `: ${lastError.message}` : ''}`)
 }
+
+test('未知原因码回退原始码且不读取对象原型键', () => {
+  assert.equal(reasonLabel('constructor'), 'constructor')
+  assert.equal(reasonLabel('toString'), 'toString')
+  assert.equal(reasonLabel('__proto__'), '__proto__')
+  assert.equal(reasonLabel('ASSERTION_FAILED'), '断言失败（ASSERTION_FAILED）')
+})
 
 test('内置环境显示为内置，运行详情使用代次与中文原因并保留原始码', async (t) => {
   const platform = await startIsolatedPlatform({
@@ -78,8 +86,19 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
   await api.createSystem(demo.system)
   const build = (await api.createBuild(demo.system.id, demo.build)).data
   await api.saveSuiteVersion(demo.suite.id, demo.suite.spec)
+  const baselineObservations = batch('baseline').observations.map((obs) => ({
+    ...obs,
+    evidence: obs.evidence.map((ev, index) =>
+      obs.row_id === 'ex-04-missing-window' && index === 0
+        ? { ...ev, missing_reason: 'LOGIN_REQUIRED' }
+        : ev,
+    ),
+  }))
   const baseline = await api.importRun(
-    importPayload(build.id, batch('baseline')),
+    importPayload(build.id, {
+      source_label: batch('baseline').source_label,
+      observations: baselineObservations,
+    }),
     batch('baseline').idempotency_key,
   )
   const candidate = await api.importRun(
@@ -122,6 +141,35 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
   assert.match(expandedText, /MISSING_FACT/)
   await page.getByText('执行代次 0').first().waitFor()
   assert.doesNotMatch(await page.locator('body').innerText(), /Epoch/)
+
+  // 缺证原因是自由文本说明，即使文本恰好等于原因码也按原样显示。
+  const evidenceTable = page
+    .getByRole('table')
+    .filter({ has: page.getByRole('columnheader', { name: '缺证原因' }) })
+    .last()
+  const missingRow = evidenceTable.getByRole('row').filter({ hasText: 'LOGIN_REQUIRED' }).first()
+  await missingRow.waitFor()
+  assert.equal((await missingRow.getByRole('cell').last().innerText()).trim(), 'LOGIN_REQUIRED')
+
+  // 未知原因码在界面上保留原始码，不改写为内置文案。
+  const unknownObservations = batch('baseline').observations.map((obs) => ({
+    ...obs,
+    source_id: `unknown-${obs.source_id}`,
+    execution_failed: obs.row_id === 'ex-01-created-once',
+  }))
+  const unknownRun = await api.importRun(
+    importPayload(build.id, {
+      source_label: '未知原因',
+      observations: unknownObservations,
+    }),
+    'run-display-labels-unknown-01',
+  )
+  await page.goto(`${root}runs/${unknownRun.id}`)
+  await page.getByText('本次结果摘要', { exact: true }).waitFor()
+  const unknownReasonRow = page.getByRole('row').filter({ hasText: 'ex-01-created-once' }).first()
+  await unknownReasonRow.waitFor()
+  assert.match(await unknownReasonRow.innerText(), /EXTERNAL_EXECUTION_FAILED/)
+  assert.doesNotMatch(await unknownReasonRow.innerText(), /未知原因（EXTERNAL_EXECUTION_FAILED）/)
 
   // 对比定位表中的原因同样使用中文释义并保留原始码。
   await page.goto(`${root}runs/${candidate.id}`)
