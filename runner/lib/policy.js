@@ -122,6 +122,13 @@ export function originAllowed(policy, raw) {
   return policy.allowedOrigins.includes(url.origin);
 }
 
+export function pageOriginAllowed(policy, raw) {
+  const url = parseHttpUrl(raw);
+  if (!url) return false;
+  const origins = policy.pageOrigins || policy.allowedOrigins || [];
+  return origins.includes(url.origin);
+}
+
 function matchesPrefix(pathname, prefixes) {
   return prefixes.some(
     (prefix) =>
@@ -181,6 +188,16 @@ export function networkAllowed(
   if (granted === true && login !== true) return true;
   const rules = policy.networkWriteRules || [];
   return rules.some((rule) => rule.method === normalized && rule.path === url.pathname);
+}
+
+export function pageAllowed(policy, raw) {
+  const url = parseHttpUrl(raw);
+  if (!url) return false;
+  if (Array.isArray(policy.pageOrigins)) {
+    if (!policy.pageOrigins.includes(url.origin)) return false;
+    return !matchesPrefix(url.pathname, policy.deniedPaths || []);
+  }
+  return networkAllowed(policy, raw, "GET");
 }
 
 export function checkBudget(policy, usage = {}, kind = "action", action = null) {
@@ -701,6 +718,7 @@ export function normalizeHostedPolicy(raw) {
     entryOrigin,
     entryPath: entry.pathname || "/",
     allowedOrigins,
+    pageOrigins: Array.from(new Set(siteOrigins)),
     dependencyOrigins: Array.from(new Set(dependency)),
     allowAllNetwork: true,
     deniedPaths,

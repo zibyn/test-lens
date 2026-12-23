@@ -534,6 +534,35 @@ async def _receive_until(ws: Any, predicate: Any, timeout: float = 5.0) -> list[
     raise AssertionError(f"未在限定时间内收到期望消息: {seen}")
 
 
+async def _send_login_input(ws: Any, message: dict[str, Any]) -> None:
+    await ws.send(json.dumps(message))
+    replies = await _receive_until(ws, lambda m, _all: m.get("type") in ("input_ack", "error"), 5)
+    last = replies[-1]
+    assert last.get("type") == "input_ack" and last.get("seq") == message["seq"], last
+
+
+async def _type_login(ws: Any, *, username: str, password: str) -> int:
+    seq = 1
+
+    async def click(x: int, y: int) -> None:
+        nonlocal seq
+        await _send_login_input(ws, {"type": "input", "kind": "click", "seq": seq, "x": x, "y": y})
+        seq += 1
+
+    async def text(value: str) -> None:
+        nonlocal seq
+        await _send_login_input(ws, {"type": "input", "kind": "text", "seq": seq, "text": value})
+        seq += 1
+
+    await click(210, 115)
+    await text(username)
+    await click(210, 165)
+    await text(password)
+    await click(160, 268)
+    await asyncio.sleep(0.35)
+    return seq
+
+
 class _FakeExplorationExecutor:
     """Private-executor boundary driving the precheck LOGIN_REQUIRED path."""
 
@@ -1062,6 +1091,10 @@ async def test_exploration_evidence_owner(
     assert [m["role"] for m in first_body["messages"]] == ["system", "user"]
     assert "test-model-key" not in json.dumps(first_body, ensure_ascii=False)
     assert exploration["safe_actions"] == []
+    assert not any(step["source"] == "environment" for step in steps)
+    serialized_exploration = json.dumps(exploration, ensure_ascii=False)
+    assert "已清理" not in serialized_exploration
+    assert "清理测试数据成功" not in serialized_exploration
 
     await identity_service.create_user("other", "other-password-1", "usr_other")
     other = await _login(client_factory, "other", "other-password-1")
@@ -1087,6 +1120,40 @@ async def test_exploration_evidence_owner(
         },
     ]
     assert (await client.get("/api/v1/runs")).json()["total"] == 0
+
+
+async def test_dispatched_lease_reclaim_marks_unknown_without_replay(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import (
+        claim_next_exploration,
+        mark_exploration_dispatched,
+        reap_expired_explorations,
+    )
+    from test_lens.shared.clock import now_ms
+
+    _configure_target(monkeypatch)
+    saved = await _save_request(client, "lease-reclaim-unknown")
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration(
+        "worker-a", now_ms(), accept=lambda item: item == saved["id"]
+    )
+    assert lease is not None
+    assert await mark_exploration_dispatched(lease, now_ms()) is True
+    expired_at = lease.lease_until_ms + 1
+    assert await reap_expired_explorations(expired_at) == 1
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "STOPPED", detail
+    assert detail["execution"]["state"] == "CANCELLED"
+    assert detail["execution"]["stop_reason"] == "EXECUTION_ERROR"
+    assert detail["execution"]["stop_detail"] == "EFFECT_UNKNOWN"
+    assert detail["result"] is None
+    replay = await claim_next_exploration(
+        "worker-b", expired_at, accept=lambda item: item == saved["id"]
+    )
+    assert replay is None
 
 
 async def test_hosted_exploration_reset_and_cleanup_hooks(
@@ -1244,6 +1311,71 @@ async def test_hosted_exploration_reset_failure_and_cleanup_failure(
         for step in exploration["steps"]
     )
     assert "SECRET-FAILURE-BODY" not in json.dumps(exploration, ensure_ascii=False)
+
+
+async def test_hosted_exploration_timeout_calls_cleanup_hook(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+        reset_url=f"{health_site.origin}/reset",
+        cleanup_url=f"{health_site.origin}/cleanup",
+    )
+    model_server.responder = lambda _body: json.dumps(
+        {"action": "wait", "path": "/never-reached"}, ensure_ascii=False
+    )
+    saved = await _save_request(
+        client,
+        "hosted-exploration-timeout-hook",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "超时后仍清理测试数据",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 800},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "BUDGET_EXHAUSTED", detail["execution"]
+    assert detail["execution"]["stop_detail"] == "DURATION_EXCEEDED"
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    stats = health_site.stats()
+    assert len(stats["resets"]) == 1 and len(stats["cleanups"]) == 1
+    dataset_id = stats["resets"][0]["dataset_id"]
+    assert dataset_id and stats["cleanups"][0]["dataset_id"] == dataset_id
+    assert stats["requests"][0] == "POST /reset"
+    assert stats["requests"][-1] == "POST /cleanup"
+    assert any(
+        step["source"] == "ui" and step["facts"].get("action") == "open"
+        for step in exploration["steps"]
+    )
+    hook_steps = [step for step in exploration["steps"] if step["source"] == "environment"]
+    assert [(step["facts"]["action"], step["facts"]["ok"]) for step in hook_steps] == [
+        ("reset", True),
+        ("cleanup", True),
+    ]
 
 
 async def test_hosted_exploration_executor_lost_calls_cleanup_hook(
@@ -1453,6 +1585,275 @@ async def test_hosted_exploration_fill_and_press_form(
     assert fill_actions[0]["value"] == "订单 456"
     assert fill_actions[1]["value"] == "[redacted]"
     assert reviewed_actions[-1]["key"] == "Enter"
+
+
+async def test_autonomous_submit_once_without_approval(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from urllib.parse import parse_qs
+
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        "id": "form-site",
+        "name": "表单测试站",
+        "entry_url": f"{health_site.origin}/",
+        "allowed_origins": [health_site.origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    calls = ["fill_title", "select_city", "submit", "finish"]
+    prompts: list[dict[str, Any]] = []
+
+    def submit_responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        prompts.append(state)
+        elements = state.get("page", {}).get("elements", [])
+        step = calls.pop(0) if calls else "finish"
+        if step == "fill_title":
+            element = next(item for item in elements if item.get("label") == "标题")
+            action = {"action": "fill", "index": element["index"], "value": "订单 789"}
+        elif step == "select_city":
+            element = next((item for item in elements if item.get("label") == "城市"), None)
+            if element is None:
+                return json.dumps(
+                    {"action": "finish", "goal_reached": False, "basis": "页面缺少城市选项"},
+                    ensure_ascii=False,
+                )
+            action = {"action": "select", "index": element["index"], "value": "sh"}
+        elif step == "submit":
+            element = next(
+                (item for item in elements if item.get("label") == "提交表单"),
+                None,
+            )
+            if element is None:
+                return json.dumps(
+                    {"action": "finish", "goal_reached": False, "basis": "页面缺少提交按钮"},
+                    ensure_ascii=False,
+                )
+            action = {"action": "click", "index": element["index"]}
+        else:
+            action = {
+                "action": "finish",
+                "goal_reached": True,
+                "basis": "已填写标题、选择城市并提交一次测试订单",
+            }
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = submit_responder
+    saved = await _save_request(
+        client,
+        "autonomous-submit-once",
+        {
+            "url": f"{health_site.origin}/form",
+            "goal": "填写标题、选择城市并提交一笔测试订单",
+            "authorized_origins": [health_site.origin],
+            "target_id": "form-site",
+            "budget": {"max_steps": 8, "max_model_calls": 8, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["attention"] is None
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+    assert calls == [], calls
+    assert len(prompts) == 4
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    steps = exploration["steps"]
+    assert [step["facts"].get("action") for step in steps if step["source"] == "ui"] == [
+        "open",
+        "fill",
+        "select",
+        "click",
+    ]
+    assert not any(step["source"] == "interaction" for step in steps)
+    assert not any(step["facts"].get("action") in ("ask_user", "wait_login") for step in steps)
+    stats = health_site.stats()
+    assert stats["writes"].count("POST /form-submit") == 1
+    form = parse_qs(stats["forms"][0])
+    assert form["title"] == ["订单 789"]
+    assert form["city"] == ["sh"]
+    assert "title=" in stats["forms"][0]
+    assert exploration["safe_actions"] == []
+
+
+async def test_login_after_submit_does_not_resend(
+    client: AsyncClient,
+    client_factory: Any,
+    stream_server: dict[str, str],
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from urllib.parse import parse_qs
+
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    origin = health_site.origin
+    target = {
+        "id": "checkout-site",
+        "name": "结算测试站",
+        "entry_url": f"{origin}/checkout",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "manual",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+        },
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    calls = ["fill", "submit"]
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        elements = state.get("page", {}).get("elements", [])
+        text = state.get("page", {}).get("text", "")
+        if "应用标记" in text:
+            return json.dumps(
+                {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "basis": "登录交还后看到应用标记，订单已提交一次",
+                },
+                ensure_ascii=False,
+            )
+        step = calls.pop(0) if calls else "finish"
+        if step == "fill":
+            element = next((item for item in elements if item.get("label") == "订单标题"), None)
+            if element is None:
+                return json.dumps(
+                    {"action": "finish", "goal_reached": False, "basis": "缺少订单标题"},
+                    ensure_ascii=False,
+                )
+            action = {"action": "fill", "index": element["index"], "value": "订单 1001"}
+        elif step == "submit":
+            element = next((item for item in elements if item.get("label") == "提交订单"), None)
+            if element is None:
+                return json.dumps(
+                    {"action": "finish", "goal_reached": False, "basis": "缺少提交订单"},
+                    ensure_ascii=False,
+                )
+            action = {"action": "click", "index": element["index"]}
+        else:
+            action = {
+                "action": "finish",
+                "goal_reached": True,
+                "basis": "订单已提交并确认结果",
+            }
+        return json.dumps(action, ensure_ascii=False)
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "login-after-submit-no-resend",
+        {
+            "url": f"{origin}/checkout",
+            "goal": "提交一笔测试订单，登录后核对结果且不重复提交",
+            "authorized_origins": [origin],
+            "target_id": "checkout-site",
+            "budget": {"max_steps": 8, "max_model_calls": 8, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    task = asyncio.create_task(process_exploration_lease(lease))
+    ref: dict[str, Any] | None = None
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if task.done():
+            break
+        response = await client.get(f"/api/v1/exploration-requests/{saved['id']}/browser-session")
+        if response.status_code == 200:
+            data = response.json()
+            if isinstance(data.get("login"), dict) and data["login"].get("state") == "waiting":
+                ref = data
+                break
+        await asyncio.sleep(0.05)
+    assert ref is not None, "提交后进入登录页应等待人工登录"
+    assert health_site.stats()["writes"].count("POST /checkout-submit") == 1
+    assert len(model_server.requests) == 2, "登录等待期间不应继续调用模型或重试提交"
+    _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+    url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+    headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+    async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await ws.send(json.dumps({"type": "control_request"}))
+        granted = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+        )
+        assert granted[-1]["type"] == "control_granted", granted[-1]
+        await _type_login(ws, username="alice", password="alice-password-1")
+        await ws.send(json.dumps({"type": "control_handoff"}))
+        handed = await _receive_until(
+            ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 10
+        )
+        assert handed[-1]["type"] == "control_handed_off", handed[-1]
+    await asyncio.wait_for(task, timeout=30)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["attention"] is None
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+    assert calls == [], calls
+    assert len(model_server.requests) == 3, "登录交还后只继续观察，不重放已成功提交"
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    ui_actions = [
+        step["facts"].get("action") for step in exploration["steps"] if step["source"] == "ui"
+    ]
+    assert ui_actions == ["open", "fill", "click"]
+    click = next(step for step in exploration["steps"] if step["facts"].get("action") == "click")
+    assert click["facts"]["locator"] == {"testid": "checkout-submit"}
+    stats = health_site.stats()
+    assert stats["writes"].count("POST /checkout-submit") == 1
+    assert parse_qs(stats["forms"][0])["title"] == ["订单 1001"]
+    assert any("登录" in note for note in exploration["missing_evidence"])
 
 
 async def test_hosted_exploration_sensitive_snapshot_raw_executor_value_redacted(
@@ -2475,6 +2876,145 @@ async def test_exploration_login_precheck_retries_unfinished_action(
         fake.close()
 
 
+async def test_login_precheck_requires_target_still_matches(
+    client: AsyncClient,
+    client_factory: Any,
+    stream_server: dict[str, str],
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    origin = "http://fake.test"
+    target = {
+        "id": "login-site",
+        "name": "登录探索站",
+        "entry_url": f"{origin}/app",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "manual",
+        "login": {
+            "page_paths": ["/login"],
+            "page_selectors": ["[data-testid=login-form]"],
+            "allowed_origins": [origin],
+            "allowed_requests": [{"method": "POST", "path": "/login"}],
+            "identity": {
+                "account_selector": "[data-testid=identity-account]",
+                "account": "alice",
+                "workspace_selector": "[data-testid=identity-workspace]",
+                "workspace": "测试空间",
+            },
+        },
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    fake = _FakeExplorationExecutor()
+    fake.observe_sequence = [
+        None,
+        {
+            "ok": True,
+            "url": "http://fake.test/app",
+            "path": "/app",
+            "title": "应用",
+            "text": "应用页面",
+            "elements": [
+                {
+                    "index": 0,
+                    "tag": "button",
+                    "label": "其他动作",
+                    "target": {"testid": "other"},
+                }
+            ],
+        },
+    ]
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        state = json.loads(prompt[prompt.find("{") :])
+        elements = state.get("page", {}).get("elements", [])
+        element = next(
+            (item for item in elements if item.get("label") == "执行动作"),
+            None,
+        )
+        if element is None:
+            return json.dumps(
+                {"action": "finish", "goal_reached": False, "basis": "缺少执行动作"},
+                ensure_ascii=False,
+            )
+        return json.dumps({"action": "click", "index": element["index"]}, ensure_ascii=False)
+
+    model_server.responder = responder
+    try:
+        saved = await _save_request(
+            client,
+            "login-precheck-target-changed",
+            {
+                "url": f"{origin}/app",
+                "goal": "点击执行动作",
+                "authorized_origins": [origin],
+                "target_id": "login-site",
+                "budget": {"max_steps": 4, "max_model_calls": 4, "max_duration_ms": 20_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+        )
+        assert lease is not None
+        task = asyncio.create_task(process_exploration_lease(lease))
+        ref: dict[str, Any] | None = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = await client.get(
+                f"/api/v1/exploration-requests/{saved['id']}/browser-session"
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data.get("login"), dict) and data["login"].get("state") == "waiting":
+                    ref = data
+                    break
+            await asyncio.sleep(0.05)
+        assert ref is not None, "探索未进入等待登录"
+        _, owner_cookie = await _login_web(client_factory, "tester", "tester-password-1")
+        url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{ref['session_id']}/stream"
+        headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
+        async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await ws.send(json.dumps({"type": "control_request"}))
+            granted = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
+            )
+            assert granted[-1]["type"] == "control_granted", granted[-1]
+            await ws.send(json.dumps({"type": "control_handoff"}))
+            handed = await _receive_until(
+                ws, lambda m, _all: m.get("type") in ("control_handed_off", "error"), 5
+            )
+            assert handed[-1]["type"] == "control_handed_off", handed[-1]
+
+        await asyncio.wait_for(task, timeout=15)
+        detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+        assert detail["status"] == "RESULT", detail
+        assert detail["execution"]["stop_reason"] == "EXECUTION_ERROR", detail["execution"]
+        assert detail["execution"]["stop_detail"] == "TARGET_CHANGED"
+        assert detail["execution"]["progress"]["model_calls"] == 1
+        assert [action["type"] for action in fake.action_calls] == ["open", "click"]
+        assert [action["type"] for action in fake.executed_actions] == ["open"]
+        assert len(model_server.requests) == 1
+        exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+        assert any("未重新派发" in note for note in exploration["missing_evidence"])
+    finally:
+        fake.close()
+
+
 async def test_unknown_action_is_bounded_by_model_budget(
     client: AsyncClient,
     browser_executor: dict[str, Any],
@@ -2598,6 +3138,189 @@ async def test_out_of_scope_navigation_stops_before_request(
         outside_server.shutdown()
         outside_server.server_close()
         outside_thread.join(timeout=5)
+
+
+async def test_dependency_origin_only_allows_resources_not_pages(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import http.server
+    import threading
+
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    dependency_hits: list[str] = []
+
+    class DependencyHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            dependency_hits.append(self.path)
+            self.send_response(200)
+            if self.path.endswith(".png"):
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                self.wfile.write(
+                    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+                    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\xff"
+                    b"\xff?\x00\x05\xfe\x02\xfe\xa7\x9a\xa0\xa9\x00\x00\x00\x00IEND\xaeB`\x82"
+                )
+                return
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"<html><body><p>dependency-page-marker</p></body></html>")
+
+    dependency_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DependencyHandler)
+    dependency_thread = threading.Thread(target=dependency_server.serve_forever, daemon=True)
+    dependency_thread.start()
+    try:
+        dependency_origin = f"http://127.0.0.1:{dependency_server.server_address[1]}"
+        monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+        monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+        monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+        monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+        monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+        target = {
+            "id": "dependency-site",
+            "name": "依赖测试站",
+            "entry_url": f"{health_site.origin}/",
+            "allowed_origins": [health_site.origin],
+            "dependency_origins": [dependency_origin],
+            "login_mode": "none",
+            "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+        }
+        monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+        def finish_responder(body: dict[str, Any]) -> str:
+            return json.dumps(
+                {"action": "finish", "goal_reached": True, "basis": "页面已观察"},
+                ensure_ascii=False,
+            )
+
+        model_server.responder = finish_responder
+
+        async def run_once(key: str, path: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+            saved = await _save_request(
+                client,
+                key,
+                {
+                    "url": f"{health_site.origin}{path}",
+                    "goal": "核对来源与页面边界",
+                    "authorized_origins": [health_site.origin],
+                    "target_id": "dependency-site",
+                    "budget": {"max_steps": 4, "max_model_calls": 3, "max_duration_ms": 20_000},
+                },
+            )
+            started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+            assert started.status_code == 202, started.text
+            lease = await claim_next_exploration("explore-worker", now_ms())
+            assert lease is not None and lease.request_id == saved["id"]
+            await process_exploration_lease(lease)
+            detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+            exploration = None
+            if detail.get("result"):
+                exploration = (
+                    await client.get(f"/api/v1/explorations/{detail['result']['id']}")
+                ).json()
+            return detail, exploration
+
+        resource_detail, resource_exploration = await run_once(
+            "dependency-resource-allowed",
+            f"/subresource?to={dependency_origin}/pixel.png",
+        )
+        assert resource_detail["execution"]["stop_reason"] == "GOAL_REACHED", resource_detail
+        assert resource_exploration is not None
+        assert "/pixel.png" in dependency_hits
+        requests_before = len(model_server.requests)
+        assert requests_before == 1
+
+        page_detail, page_exploration = await run_once(
+            "dependency-page-denied",
+            f"/redirect?to={dependency_origin}/landing",
+        )
+        assert page_detail["status"] == "RESULT", page_detail
+        assert page_detail["execution"]["stop_reason"] == "AUTHORIZATION_DENIED", page_detail[
+            "execution"
+        ]
+        assert page_detail["execution"]["stop_detail"] == "OUT_OF_SCOPE_ORIGIN"
+        assert len(model_server.requests) == requests_before
+        assert "/landing" in dependency_hits
+        assert page_exploration is not None
+        assert "dependency-page-marker" not in json.dumps(model_server.requests, ensure_ascii=False)
+        assert "dependency-page-marker" not in json.dumps(page_exploration, ensure_ascii=False)
+    finally:
+        dependency_server.shutdown()
+        dependency_server.server_close()
+        dependency_thread.join(timeout=5)
+
+
+async def test_site_revocation_after_observe_stops_before_model(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.execution.adapters.browser import HostedExecutorClient
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    _configure_site(
+        monkeypatch,
+        site_origin=health_site.origin,
+        capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    )
+    original_observe = HostedExecutorClient.observe
+    revoked = {"done": False}
+
+    def observe_then_revoke(
+        self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        data = original_observe(self, session_id, payload)
+        if not revoked["done"]:
+            revoked["done"] = True
+            monkeypatch.setattr(settings, "browser_targets", "[]")
+        return data
+
+    monkeypatch.setattr(HostedExecutorClient, "observe", observe_then_revoke)
+    saved = await _save_request(
+        client,
+        "revocation-after-observe",
+        {
+            "url": f"{health_site.origin}/selftest",
+            "goal": "站点撤销后停止且不把页面内容发给模型",
+            "authorized_origins": [health_site.origin],
+            "target_id": "health",
+            "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "AUTHORIZATION_DENIED", detail["execution"]
+    assert detail["execution"]["stop_detail"] == "TARGET_NOT_CONFIGURED"
+    assert detail["execution"]["progress"]["model_calls"] == 0
+    assert model_server.requests == []
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    assert any("未配置授权站点" in note for note in exploration["missing_evidence"])
+    assert "只读自测视图" not in json.dumps(exploration, ensure_ascii=False)
 
 
 async def test_read_feedback_survives_navigation(
@@ -3163,6 +3886,99 @@ async def test_uncertain_write_stops_immediately_without_resend(
     exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
     assert any("结果未知" in note for note in exploration["missing_evidence"])
     assert health_site.stats()["writes"].count("POST /write") == 1
+    timeline = detail["execution"]["progress"]["timeline"]
+    assert any(item["kind"] == "stop" and item["action"] == "EXECUTION_ERROR" for item in timeline)
+
+
+async def test_uncertain_write_stops_without_replay(
+    client: AsyncClient,
+    browser_executor: dict[str, Any],
+    model_server: _ModelServer,
+    health_site: _TargetSite,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.execution.adapters.browser import ExecutorClientError, HostedExecutorClient
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
+    monkeypatch.setattr(settings, "browser_executor_token", browser_executor["token"])
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    target = {
+        "id": "checkout-site",
+        "name": "结算测试站",
+        "entry_url": f"{health_site.origin}/checkout",
+        "allowed_origins": [health_site.origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+
+    original_execute = HostedExecutorClient.execute
+
+    def lose_response_after_write(
+        self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        data = original_execute(self, session_id, payload)
+        action = payload.get("action") if isinstance(payload, dict) else None
+        if isinstance(action, dict) and action.get("type") == "click":
+            raise ExecutorClientError("EXECUTOR_UNAVAILABLE", "提交后连接中断")
+        return data
+
+    monkeypatch.setattr(HostedExecutorClient, "execute", lose_response_after_write)
+
+    def responder(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        prompt = messages[-1].get("content", "") if messages else ""
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        elements = state.get("page", {}).get("elements", [])
+        element = next(
+            (item for item in elements if item.get("label") == "提交订单"),
+            None,
+        )
+        if element is None:
+            return json.dumps(
+                {"action": "finish", "goal_reached": False, "basis": "缺少提交订单"},
+                ensure_ascii=False,
+            )
+        return json.dumps({"action": "click", "index": element["index"]}, ensure_ascii=False)
+
+    model_server.responder = responder
+    saved = await _save_request(
+        client,
+        "uncertain-write-disconnect-no-replay",
+        {
+            "url": f"{health_site.origin}/checkout",
+            "goal": "提交订单后失联时标记结果未知且不重放",
+            "authorized_origins": [health_site.origin],
+            "target_id": "checkout-site",
+            "budget": {"max_steps": 8, "max_model_calls": 6, "max_duration_ms": 45_000},
+        },
+    )
+    started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+    assert started.status_code == 202, started.text
+    lease = await claim_next_exploration("explore-worker", now_ms())
+    assert lease is not None and lease.request_id == saved["id"]
+    await process_exploration_lease(lease)
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "EXECUTION_ERROR"
+    assert detail["execution"]["stop_detail"] == "EFFECT_UNKNOWN"
+    assert detail["execution"]["progress"]["model_calls"] == 1
+    assert len(model_server.requests) == 1
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    missing = " ".join(exploration["missing_evidence"])
+    assert "结果未知" in missing and "EXECUTOR_UNAVAILABLE" in missing and "连接中断" in missing
+    policy_steps = [step for step in exploration["steps"] if step["source"] == "policy"]
+    assert policy_steps[-1]["facts"]["code"] == "EFFECT_UNKNOWN"
+    assert "写动作 click" in policy_steps[-1]["facts"]["detail"]
+    assert health_site.stats()["writes"].count("POST /checkout-submit") == 1
     timeline = detail["execution"]["progress"]["timeline"]
     assert any(item["kind"] == "stop" and item["action"] == "EXECUTION_ERROR" for item in timeline)
 

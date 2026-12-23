@@ -56,6 +56,12 @@ function formPage() {
   <form action="/form-submit" method="post">
     <label for="title">标题</label>
     <input id="title" name="title" data-testid="form-title" placeholder="请输入标题">
+    <label for="city">城市</label>
+    <select id="city" name="city" data-testid="form-city">
+      <option value="">请选择</option>
+      <option value="sh">上海</option>
+      <option value="bj">北京</option>
+    </select>
     <input name="note" aria-label="备注" placeholder="备注说明">
     <label for="dup-a">重复输入</label>
     <input id="dup-a" name="dup" placeholder="重复输入">
@@ -72,6 +78,20 @@ function formPage() {
     <button type="submit" data-testid="form-submit">提交表单</button>
   </form>
   <p data-testid="form-result">尚未提交</p>
+</body></html>`;
+}
+
+
+function checkoutPage() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>订单测试页</title></head>
+<body>
+  <h1>订单测试页</h1>
+  <form action="/checkout-submit" method="post">
+    <label for="order-title">订单标题</label>
+    <input id="order-title" name="title" data-testid="order-title" placeholder="请输入订单标题">
+    <button type="submit" data-testid="checkout-submit">提交订单</button>
+  </form>
 </body></html>`;
 }
 
@@ -474,6 +494,18 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
       res.end("written");
       return;
     }
+    if (req.method === "POST" && url.pathname === "/checkout-submit") {
+      let body = "";
+      req.on("data", (chunk) => {
+        if (body.length < 4096) body += chunk.toString("utf8");
+      });
+      req.on("end", () => {
+        forms.push(body);
+        res.writeHead(303, { Location: "/login" });
+        res.end();
+      });
+      return;
+    }
     if (req.method === "POST" && url.pathname === "/form-submit") {
       let body = "";
       req.on("data", (chunk) => {
@@ -529,6 +561,11 @@ export async function startTestSite({ host = "127.0.0.1", port = 0, healthMode =
     if (url.pathname === "/form") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(formPage());
+      return;
+    }
+    if (url.pathname === "/checkout") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(checkoutPage());
       return;
     }
     if (url.pathname === "/controls") {

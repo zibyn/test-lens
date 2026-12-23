@@ -673,14 +673,20 @@ class HostedExplorationRunner:
             )
             await self._persist_progress()
 
-    async def _after_login_resume(self, action_name: str) -> ExplorationOutcome | None:
+    async def _after_login_resume(
+        self, action_name: str
+    ) -> tuple[ExplorationOutcome | None, dict[str, Any] | None]:
         await self._require_permission()
         page = await self._observe_hosted()
+        await self._require_permission()
         if page.get("sensitive") is True:
-            return self._sensitive_stop(
-                action_name,
-                page=True,
-                login_required=page.get("login_required") is True,
+            return (
+                self._sensitive_stop(
+                    action_name,
+                    page=True,
+                    login_required=page.get("login_required") is True,
+                ),
+                page,
             )
         if page.get("ok") is not True:
             raw_code = page.get("code")
@@ -689,8 +695,52 @@ class HostedExplorationRunner:
             stop_reason = "AUTHORIZATION_DENIED" if code in DENIED_CODES else "EXECUTION_ERROR"
             self._add_missing(f"停止原因: {detail}")
             self._record_policy(self.last_action, stop_reason, code, detail)
-            return self._outcome(stop_reason, code)
-        return None
+            return self._outcome(stop_reason, code), page
+        return None, page
+
+    def _uncertain_write_outcome(
+        self, action_name: str, reason_code: str, detail: str
+    ) -> ExplorationOutcome:
+        message = (
+            f"写动作 {action_name} 结果未知（{reason_code}）："
+            f"{_sanitize_text(detail, 200)}；缺少可确认写入结果的页面证据，已停止且不会自动重发"
+        )
+        self._add_missing(message)
+        self._record_policy(action_name, "EXECUTION_ERROR", "EFFECT_UNKNOWN", message)
+        return self._outcome("EXECUTION_ERROR", "EFFECT_UNKNOWN")
+
+    def _observed_target_matches(
+        self, page: dict[str, Any] | None, locator: dict[str, Any] | None
+    ) -> bool:
+        if locator is None:
+            return True
+        if not isinstance(page, dict):
+            return False
+        expected = _stable_locator_key(locator)
+        if expected is None:
+            return False
+        elements = page.get("elements")
+        if not isinstance(elements, list):
+            return False
+        matches = 0
+        for element in elements:
+            if not isinstance(element, dict):
+                continue
+            normalized = _valid_target(element.get("target"))
+            if normalized is not None and _stable_locator_key(normalized) == expected:
+                matches += 1
+        if type(locator.get("nth")) is int:
+            return matches > locator["nth"]
+        return matches == 1
+
+    def _target_changed_outcome(
+        self, action_name: str, locator: dict[str, Any] | None
+    ) -> ExplorationOutcome:
+        target_desc = _stable_target_description(self.current_path, locator)
+        message = f"登录交还后目标控件 {target_desc} 已变化，未重新派发未执行的动作 {action_name}"
+        self._add_missing(message)
+        self._record_policy(action_name, "EXECUTION_ERROR", "TARGET_CHANGED", message)
+        return self._outcome("EXECUTION_ERROR", "TARGET_CHANGED")
 
     def _add_missing(self, note: str) -> None:
         text = _clip(note, 500)
@@ -1333,6 +1383,7 @@ class HostedExplorationRunner:
                 )
         login_retry_used = False
         before_page = self._current_page
+        write_action = action_name in WRITE_ACTIONS
         while True:
             try:
                 result = await self._execute_hosted(action)
@@ -1344,10 +1395,32 @@ class HostedExplorationRunner:
                 ):
                     login_retry_used = True
                     await self._enter_login_wait()
-                    resumed = await self._after_login_resume(action_name)
+                    resumed, resumed_page = await self._after_login_resume(action_name)
                     if resumed is not None:
                         return resumed
+                    if not self._observed_target_matches(resumed_page, locator):
+                        return self._target_changed_outcome(action_name, locator)
                     continue
+                if write_action:
+                    return self._uncertain_write_outcome(action_name, exc.code, exc.message)
+                raise
+            except _ExecutorLost:
+                if write_action:
+                    return self._uncertain_write_outcome(
+                        action_name, "EXECUTOR_LOST", "执行器失联，无法确认写入结果"
+                    )
+                raise
+            except _DeadlineReached:
+                if write_action:
+                    return self._uncertain_write_outcome(
+                        action_name, "DURATION_EXCEEDED", "写动作执行期间超过时长上限"
+                    )
+                raise
+            except _Cancelled:
+                if write_action:
+                    self._add_missing(
+                        f"写动作 {action_name} 执行期间被取消，结果未知且不会自动重发"
+                    )
                 raise
             if result.get("ok") is not True:
                 raw_code = result.get("code")
@@ -1360,9 +1433,11 @@ class HostedExplorationRunner:
                 ):
                     login_retry_used = True
                     await self._enter_login_wait()
-                    resumed = await self._after_login_resume(action_name)
+                    resumed, resumed_page = await self._after_login_resume(action_name)
                     if resumed is not None:
                         return resumed
+                    if not self._observed_target_matches(resumed_page, locator):
+                        return self._target_changed_outcome(action_name, locator)
                     continue
                 if action_name == "open" and code == "ACTION_FAILED":
                     code = "TARGET_UNREACHABLE"
@@ -1386,7 +1461,10 @@ class HostedExplorationRunner:
                     unknown = code not in PRE_EXECUTION_WRITE_CODES
                     if unknown:
                         code = "EFFECT_UNKNOWN"
-                        detail = f"写动作 {action_name} 结果未知，已立即停止且不会重发：{detail}"
+                        detail = (
+                            f"写动作 {action_name} 结果未知（{detail}），"
+                            "缺少可确认写入结果的页面证据，已立即停止且不会重发"
+                        )
                     self._add_missing(f"停止原因: {detail}")
                     self._record_policy(action_name, "EXECUTION_ERROR", code, detail)
                     return self._outcome("EXECUTION_ERROR", code)
@@ -1395,11 +1473,8 @@ class HostedExplorationRunner:
                 return self._outcome("EXECUTION_ERROR", code)
             break
         shot = result.get("screenshot")
-        if result.get("login_required") is True and self._login_supported():
-            await self._enter_login_wait()
-            resumed_outcome = await self._after_login_resume(action_name)
-            if resumed_outcome is not None:
-                return resumed_outcome
+        login_after_success = result.get("login_required") is True and self._login_supported()
+        if login_after_success:
             shot = {
                 "status": "MISSING",
                 "code": "LOGIN_REQUIRED",
@@ -1539,6 +1614,11 @@ class HostedExplorationRunner:
         ):
             # Give SPA state updates a brief settle before the next observation.
             await asyncio.sleep(0.15)
+        if login_after_success:
+            await self._enter_login_wait()
+            resumed_outcome, _resumed_page = await self._after_login_resume(action_name)
+            if resumed_outcome is not None:
+                return resumed_outcome
         return None
 
     def _action_feedback_text(self, entry: dict[str, Any]) -> str:
@@ -1820,6 +1900,7 @@ class HostedExplorationRunner:
                 if self.model_calls >= self.max_model_calls:
                     return self._stop_budget("MODEL_CALLS_EXCEEDED", "超过模型调用预算")
                 page = await self._observe_hosted()
+                await self._require_permission()
                 if page.get("sensitive") is True:
                     if page.get("login_required") is True and self._login_supported():
                         await self._enter_login_wait()

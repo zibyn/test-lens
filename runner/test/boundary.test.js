@@ -396,8 +396,9 @@ test("hosted_allows_all_network_and_records_operations", async (t) => {
 
   res = await act(session, { type: "open", path: "/redirect" });
   assert.equal(res.status, 200);
-  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
-  assert.match(res.json.result.url, /127\.0\.0\.1/);
+  assert.equal(res.json.result.ok, false, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.stop_reason, "AUTHORIZATION_DENIED");
+  assert.equal(res.json.result.code, "OUT_OF_SCOPE_ORIGIN");
 
   res = await act(session, { type: "open", path: "/subresource" });
   assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
@@ -432,6 +433,84 @@ test("hosted_allows_all_network_and_records_operations", async (t) => {
     ),
   );
   await stop(session);
+});
+
+test("hosted_dependency_origin_allows_resources_but_not_pages", async (t) => {
+  const dependencyHits = [];
+  const dependency = await listen(t, (req, res) => {
+    dependencyHits.push(req.url);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end("<html><body><p>dependency-page-marker</p></body></html>");
+  });
+  const site = await listen(t, (req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    if (req.url === "/") {
+      res.end(
+        `<img src="${dependency}/pixel.png"><p data-testid="marker">站点标记</p>`,
+      );
+    } else if (req.url === "/redirect") {
+      res.writeHead(302, { Location: `${dependency}/landing` }).end();
+    } else {
+      res.statusCode = 404;
+      res.end("not found");
+    }
+  });
+  const service = await startExecutor(t);
+  const policy = {
+    entry_url: `${site}/`,
+    allowed_origins: [site],
+    dependency_origins: [dependency],
+  };
+  const prepared = await executorRequest(service, "POST", "/internal/browser/v1/sessions/prepare", {
+    task_id: "task-dependency-boundary",
+    epoch: 1,
+    policy,
+    deadline_ms: Date.now() + 60_000,
+  });
+  assert.equal(prepared.status, 200, JSON.stringify(prepared.json));
+  const session = prepared.json;
+  const act = (action) =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/actions`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+      action,
+    });
+  const observe = () =>
+    executorRequest(service, "POST", `/internal/browser/v1/sessions/${session.session_id}/observe`, {
+      task_id: session.task_id,
+      epoch: session.epoch,
+    });
+
+  let res = await act({ type: "open", path: "/" });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  res = await act({ type: "read", target: { testid: "marker" } });
+  assert.equal(res.json.result.ok, true, JSON.stringify(res.json.result));
+  assert.match(res.json.result.text, /站点标记/);
+  for (let i = 0; i < 20 && !dependencyHits.includes("/pixel.png"); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(dependencyHits.includes("/pixel.png"), "依赖来源子资源应允许加载");
+
+  res = await act({ type: "open", path: "/redirect" });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.result.ok, false, JSON.stringify(res.json.result));
+  assert.equal(res.json.result.stop_reason, "AUTHORIZATION_DENIED");
+  assert.equal(res.json.result.code, "OUT_OF_SCOPE_ORIGIN");
+  assert.ok(dependencyHits.includes("/landing"), "跨来源请求语义保持放行");
+
+  const observed = await observe();
+  assert.equal(observed.status, 200, JSON.stringify(observed.json));
+  assert.equal(observed.json.result.ok, false, JSON.stringify(observed.json.result));
+  assert.equal(observed.json.result.code, "OUT_OF_SCOPE_ORIGIN");
+  assert.doesNotMatch(JSON.stringify(observed.json.result), /dependency-page-marker/);
+
+  const stopped = await executorRequest(
+    service,
+    "POST",
+    `/internal/browser/v1/sessions/${session.session_id}/stop`,
+    { task_id: session.task_id, epoch: session.epoch },
+  );
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.json));
 });
 
 test("hosted_form_snapshot_fields_and_duplicate_nth", async (t) => {

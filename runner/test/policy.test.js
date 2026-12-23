@@ -6,6 +6,7 @@ import {
   checkBudget,
   defaultPolicy,
   networkAllowed,
+  pageAllowed,
   normalizeHostedPolicy,
   validateHostedAction,
   resolvedAddressAllowed,
@@ -320,6 +321,30 @@ test("托管站点策略放行全部网络请求，动作仅接受结构化操�
   ]) {
     assert.equal(validateHostedAction(bad).ok, false, JSON.stringify(bad));
   }
+});
+
+test("托管站点策略区分站点页面来源与依赖资源来源", () => {
+  const hosted = normalizeHostedPolicy({
+    entry_url: "https://lens.test/app",
+    allowed_origins: ["https://lens.test", "https://workspace.lens.test"],
+    dependency_origins: ["https://static.lens.test"],
+  });
+  assert.deepEqual(hosted.pageOrigins, [
+    "https://lens.test",
+    "https://workspace.lens.test",
+  ]);
+  assert.deepEqual(hosted.allowedOrigins, [
+    "https://lens.test",
+    "https://workspace.lens.test",
+    "https://static.lens.test",
+  ]);
+  assert.equal(pageAllowed(hosted, "https://lens.test/app"), true);
+  assert.equal(pageAllowed(hosted, "https://workspace.lens.test/form"), true);
+  assert.equal(pageAllowed(hosted, "https://static.lens.test/app.js"), false);
+  assert.equal(pageAllowed(hosted, "https://other.test/landing"), false);
+  assert.equal(pageAllowed(hosted, "https://lens.test/__admin/state"), false);
+  assert.equal(networkAllowed(hosted, "https://static.lens.test/app.js", "POST"), true);
+  assert.equal(networkAllowed(hosted, "https://other.test/beacon", "POST"), true);
 });
 
 test("托管站点策略的重置与清理钩子必须成对、使用 http/https 且位于授权来源内", () => {

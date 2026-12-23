@@ -22,7 +22,8 @@ import {
   HOSTED_ROLES,
   loginPathAllowed,
   networkAllowed,
-  originAllowed,
+  pageAllowed,
+  pageOriginAllowed,
   resolvedAddressAllowed,
   STOP_REASONS,
   TESTID_PATTERN,
@@ -930,11 +931,11 @@ export async function executeAction(session, policy, usage, action) {
   const networkStop = takeSessionViolation(session);
   if (networkStop) return { ...networkStop, durationMs };
   const currentUrl = page.url();
-  if (currentUrl && currentUrl !== "about:blank" && !networkAllowed(policy, currentUrl)) {
+  if (currentUrl && currentUrl !== "about:blank" && !pageAllowed(policy, currentUrl)) {
     return {
       ok: false,
       stop_reason: STOP_REASONS.AUTHORIZATION_DENIED,
-      code: originAllowed(policy, currentUrl) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      code: pageOriginAllowed(policy, currentUrl) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
       detail: `浏览器最终地址不在授权范围: ${sanitizeUrlForEvidence(currentUrl)}`,
       durationMs,
     };
@@ -1081,7 +1082,7 @@ const LOGIN_PATH_PATTERN = /(^|\/)(login|signin|sign-in|auth)(\/|$)/i;
 
 export async function hostedPageSensitivity(page, policy) {
   const current = page.url();
-  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+  if (!current || current === "about:blank" || !pageAllowed(policy, current)) {
     return { allowed: false, sensitive: false, pathname: null, uncertain: false, login: false };
   }
   let pageState;
@@ -1159,10 +1160,10 @@ export async function snapshotHostedPage(page, policy) {
   if (!current || current === "about:blank") {
     return { ok: false, code: "NOT_OPENED", reason: "页面尚未打开" };
   }
-  if (!networkAllowed(policy, current, "GET")) {
+  if (!pageAllowed(policy, current)) {
     return {
       ok: false,
-      code: originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      code: pageOriginAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
       reason: `当前页面不在授权范围: ${sanitizeUrlForEvidence(current)}`,
     };
   }
@@ -1754,7 +1755,7 @@ export async function captureViewFrame(page, policy, live = null, previous = nul
   if (!current || current === "about:blank") {
     return { state: "starting", viewport };
   }
-  if (!networkAllowed(policy, current, "GET")) {
+  if (!pageAllowed(policy, current)) {
     return { state: "unavailable", viewport };
   }
   if (live) {
@@ -1870,7 +1871,7 @@ export async function captureViewFrame(page, policy, live = null, previous = nul
 
 export async function captureHostedScreenshot(page, policy) {
   const current = page.url();
-  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+  if (!current || current === "about:blank" || !pageAllowed(policy, current)) {
     return missingScreenshot("PAGE_NOT_ALLOWED", "当前页面不在授权采集范围，未保存截图");
   }
   const sensitivity = await hostedPageSensitivity(page, policy);
@@ -1991,7 +1992,7 @@ export async function captureLoginFrame(page, policy) {
   } catch {
     current = "";
   }
-  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+  if (!current || current === "about:blank" || !pageAllowed(policy, current)) {
     return { state: "unavailable", viewport };
   }
   let buffer;
@@ -2041,10 +2042,10 @@ export async function applyLoginInput(session, policy, input) {
     return { ok: false, code: violation.code, detail: violation.detail };
   }
   const current = page.url();
-  if (current && current !== "about:blank" && !networkAllowed(policy, current, "GET")) {
+  if (current && current !== "about:blank" && !pageAllowed(policy, current)) {
     return {
       ok: false,
-      code: originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+      code: pageOriginAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
       detail: "登录后页面不在授权来源内",
     };
   }
@@ -2056,7 +2057,7 @@ export async function verifyLoginIdentity(session, policy) {
   if (!login) return { ok: false, code: "LOGIN_POLICY_MISSING" };
   const page = session.page;
   const current = page.url();
-  if (!current || current === "about:blank" || !networkAllowed(policy, current, "GET")) {
+  if (!current || current === "about:blank" || !pageAllowed(policy, current)) {
     return { ok: false, code: "SITE_NOT_ALLOWED" };
   }
   const violation = takeSessionViolation(session);
@@ -2482,9 +2483,9 @@ async function _executeHostedAction(session, policy, usage, action) {
     if (!current || current === "about:blank") {
       return denied("NOT_OPENED", "页面尚未打开");
     }
-    if (!networkAllowed(policy, current, "GET")) {
+    if (!pageAllowed(policy, current)) {
       return denied(
-        originAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
+        pageOriginAllowed(policy, current) ? "DENIED_PATH" : "OUT_OF_SCOPE_ORIGIN",
         `当前页面不在授权范围: ${sanitizeUrlForEvidence(current)}`,
       );
     }
