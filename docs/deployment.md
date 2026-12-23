@@ -19,6 +19,9 @@
 | `BROWSER_EXECUTOR_TOKEN` | 设置为非空随机密钥；为空时执行器拒绝启动。该密钥只给后端、Worker 与执行器，不写入页面或执行器日志。 |
 | `BROWSER_TARGETS` | 授权站点 JSON 数组；启用服务端浏览器时不能为空，否则后端拒绝启动。 |
 | `BROWSER_EXECUTOR_URL` | Compose 内由编排注入为私有控制网络地址 `http://browser-executor:8090`，不要向宿主机映射控制端口或调试端口。 |
+| `BROWSER_MAX_SESSIONS` | 单个 `browser-executor` 容器可同时维持的浏览器会话上限，正整数，默认 `1`；Worker/后端与执行器共用同一值。需要同时操作 N 个授权站点时设为 N，并同步配置 `WORKER_SLOTS` 与执行器资源。 |
+| `WORKER_SLOTS` | Worker 总领取槽位上限，默认 `4`；浏览器并发同时受 `BROWSER_MAX_SESSIONS` 与 `WORKER_SLOTS` 限制，请设为不小于 `BROWSER_MAX_SESSIONS`，小于时启动日志会告警且实际并发受 `WORKER_SLOTS` 限制。 |
+| `BROWSER_EXECUTOR_MEM_LIMIT`、`BROWSER_EXECUTOR_CPUS`、`BROWSER_EXECUTOR_PIDS_LIMIT`、`BROWSER_EXECUTOR_TMP_SIZE` | `browser-executor` 容器资源上限，默认 `1g` / `1.0` / `256` / `128m`；多会话时按会话数放大，每会话起始口径约 1G 内存、1 CPU、256 进程与 128M `/tmp`，再按页面负载调整。 |
 | `HOSTED_BROWSER_ENABLED=true` | 启用服务端浏览器时同时启用身份校验并配置有效授权站点。 |
 | `EXPLORATION_MODEL_BASE_URL`、`EXPLORATION_MODEL_NAME`、`EXPLORATION_MODEL_API_KEY` | 兼容 OpenAI Chat Completions 的已授权端点、模型名与密钥。仅后端与 Worker 持有；未配置时仍可保存探索请求与运行已发布的无模型回归。 |
 | `EVIDENCE_RETENTION_DAYS` | 脱敏截图的保留天数，默认 30 天。到期清理后保留记录与已采集事实，但截图不可回读。 |
@@ -48,18 +51,28 @@ curl -fsS https://testlens.example.com/api/health
 ### 持久存储与配置完整性核对
 
 - **持久存储**：确认 `postgres-data`、`redis-data`、`rustfs-data` 卷存在且已挂载；重启容器后原构建、草稿、外部结果、封存报告与证据记录仍可查询。对象存储中证据对象按 `EVIDENCE_RETENTION_DAYS` 在部署侧清理。
-- **配置完整性**：`GET /api/health` 应返回 `ok`；`BROWSER_EXECUTOR_TOKEN` 为空、`BROWSER_TARGETS` 为空或不是合法 JSON、启用了无身份校验的运行模式时，后端或执行器会拒绝启动并在日志给出原因。可运行 `make verify-browser-runtime` 在隔离 Compose 项目验证执行器沙箱、就绪、读取与回收。
+- **配置完整性**：`GET /api/health` 应返回 `ok`；`BROWSER_EXECUTOR_TOKEN` 为空、`BROWSER_TARGETS` 为空或不是合法 JSON、启用了无身份校验的运行模式时，后端或执行器会拒绝启动并在日志给出原因。可运行 `make verify-browser-runtime` 在隔离 Compose 项目验证执行器沙箱、双会话并发、就绪、读取与回收。
 - **身份与站点**：网页登录后打开“我的测试站点”，只应看到当前账号获准的站点；管理员未写入 `allowed_users` 的用户看不到对应站点。
 - **禁止替代**：服务端执行器或模型未就绪时，必须按提示修复部署配置；不要用用户电脑上的项目侧执行器或本机模型命令冒充服务器能力完成验收。
 
 ### 服务端浏览器执行器隔离
 
-服务端浏览器由独立的 `browser-executor` 容器运行：非 root（UID 10001）、只读根文件系统、启用 Chromium 沙箱、限制 CPU/内存/进程数，并且只有一个浏览器名额。执行器没有数据库、Redis、对象存储或模型凭据，不向宿主机映射控制端口或调试端口。
+服务端浏览器由独立的 `browser-executor` 容器运行：非 root（UID 10001）、只读根文件系统、启用 Chromium 沙箱、限制 CPU/内存/进程数，默认提供一个浏览器名额，可通过 `BROWSER_MAX_SESSIONS` 配置为多个相互隔离的浏览器会话。执行器没有数据库、Redis、对象存储或模型凭据，不向宿主机映射控制端口或调试端口。
 
 - 控制接口只监听 `browser-control` 私有内部网络上的执行器地址，目标页面所在容器只接入 `browser-egress` 网络，无法访问控制接口。`BROWSER_EXECUTOR_URL` 指向该内部控制地址。
 - 托管浏览器不继承项目侧 CLI 的 `--no-sandbox`，使用锁文件对应 Playwright 安装的 Chromium。Linux 上 Chromium 用户命名空间沙箱需要允许非特权 user namespace，因此 `browser-executor` 使用 `seccomp=unconfined` 配合 `cap_drop: ALL`、`no-new-privileges` 与只读文件系统；不要用关闭沙箱代替。宿主机无法提供沙箱时执行器会保持未就绪，自检以非零退出码明确报告不可用。
 - 托管浏览器支持打开站内路径、点击、读取文字、填写文本、按键、选择下拉选项、勾选复选框或单选框、悬停以及等待目标可见或站内路径到达等结构化动作；定位支持测试标识、角色与名称、标签、占位符和可视匹配序号 `nth`，页面快照返回输入类型、标签、占位符、禁用和只读状态、下拉选项列表与勾选状态（数量与长度有上限）而不回传输入值。允许点击任意可见控件、填写、按键、选择与勾选，仍不执行任意脚本和文件路径。页面网络请求不再按来源、路径或方法拦截：HTTP/HTTPS/WebSocket、跨来源重定向、子资源及任意方法请求全部放行。所有浏览器操作（动作、目标、脱敏填写值、按键、选择项、勾选状态、等待路径、导航、网络请求与响应、页面错误、登录接管输入）以及站点重置、清理钩子的结果与失败原因写入试验 `trace` 附件，敏感字段值与登录输入文本始终脱敏，便于事后审计和排障。重置失败时不访问目标页面，试验以环境准备失败结束，探索以对应错误停止；清理失败保留在记录中，不覆盖结论。
-- `make verify-browser-runtime` 在独立 Compose 项目（独立的子网、端口、网络与卷）验证执行器就绪与沙箱、准备会话不访问目标站、打开、点击、读回标记、续租、停止、临时文件与名额回收，以及下一次会话成功，并核对测试站实际请求计数与零写入。失败时命令返回非零（就绪/沙箱不可用为 2，其他校验失败为 1）并输出脱敏诊断；不会停止或修改已部署的 `test-lens` 项目。
+- **多会话名额与排队**：`BROWSER_MAX_SESSIONS` 与 `WORKER_SLOTS` 同时控制单节点浏览器并发，浏览器试验与探索共享名额；同一运行最多同时执行一个浏览器试验，不同运行可并行。超出容量的试验保持 `READY`、探索保持 `QUEUED`，等待不占用租约、超时与执行代次，名额释放后自动领取。需要同时操作五个授权站点时，可按以下起始配置并重启 `backend` / `worker` / `browser-executor`（示例按每会话约 1G 内存、1 CPU、256 进程与 128M `/tmp` 放大，实际按站点页面负载调整）：
+  ```bash
+  BROWSER_MAX_SESSIONS=5
+  WORKER_SLOTS=5
+  BROWSER_EXECUTOR_MEM_LIMIT=5g
+  BROWSER_EXECUTOR_CPUS=5.0
+  BROWSER_EXECUTOR_PIDS_LIMIT=1280
+  BROWSER_EXECUTOR_TMP_SIZE=640m
+  ```
+  当前按单 Worker 进程（`--workers 1`）与单 `browser-executor` 容器验收，多 Worker 或多执行器副本之间的名额协调不在范围；`WORKER_SLOTS` 小于 `BROWSER_MAX_SESSIONS` 时启动日志告警且实际并发受前者限制。
+- `make verify-browser-runtime` 在独立 Compose 项目（独立的子网、端口、网络与卷）以 `BROWSER_MAX_SESSIONS=2` 启动隔离执行器，验证执行器就绪与沙箱、同时准备两个会话且准备不访问目标站、第三个会话收到 409 `SLOT_BUSY`、两个会话独立打开并读取各自页面、续租、点击、读回标记、停止一个会话后名额释放并成功准备第三个会话、全部会话停止后的临时文件与名额回收，并核对测试站实际请求计数与零写入。失败时命令返回非零（就绪/沙箱不可用为 2，其他校验失败为 1）并输出脱敏诊断；不会停止或修改已部署的 `test-lens` 项目。默认 Compose 仍为单名额配置，单名额执行器契约与既有测试保持通过。
 
 ## 3. 初始化个人账号与授权站点
 
@@ -145,7 +158,7 @@ make verify-online-browser
 
 - 上述命令都在隔离数据库、隔离 Redis 库、临时端口或独立 Compose 项目（`test-lens-browser-verify`）中运行，不启动、不停止、不修改已部署的 `test-lens` 服务与数据。
 - `make verify-online-browser` 串行复用前六个入口，一项未就绪或失败仍继续其余独立检查，并在 `runner/.runs/acceptance/<时间>/` 保留脱敏的 `acceptance.md`、`acceptance.json` 与日志。
-- 自动化范围与完整验收分开：完整验收还需要获授权模型端点、真实站点授权、真人同页登录和另一台电脑的普通浏览器实测。缺少这些条件时对应项明确标为未验证，命令返回非零；禁止用同机隔离上下文冒充跨设备实测。
+- 自动化范围与完整验收分开：完整验收还需要获授权模型端点、真实站点授权、真人同页登录和另一台电脑的普通浏览器实测。缺少这些条件时对应项明确标为未验证，命令返回非零；禁止用同机隔离上下文冒充跨设备实测。隔离运行时验收只证明隔离测试站上的双会话并发、容量拒绝与回收，真实站点兼容性及真实站点上的高并发/长期性能与容量调优未验证，需用获授权真实站点另行取证。
 - 人工记录格式与填写要求见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)。通过 `node selftest/acceptance.mjs --manual <记录.json>` 合并人工结果；人工作答必须注明是否首次独立完成、首次完成耗时与求助。
 
 ## 6. 升级与升级前后核对
@@ -175,6 +188,7 @@ make verify-online-browser
 | `TARGET_NOT_AUTHORIZED` / 站点列表为空 | 核对当前用户编号是否在对应站点的 `allowed_users`，修改配置后重建 backend/worker；禁用账号后旧会话会失效。 |
 | 登录接管保持暂停 | 核对 `login.page_paths` / `page_selectors`、`allowed_requests` 与 `identity` 选择器和预期账号/空间文本；错误身份或无法核验时不会恢复自动化。登录等待超时后会话与名额回收，业务记为未知。 |
 | `LOGIN_TIMEOUT` / 取消 / 执行器中断 | 登录等待过期后名额自动释放；从运行列表取消只中止当前会话并保留已观察事实；执行器失联时已派发任务记未知且不自动重放，下一任务应恢复可用。 |
+| `SLOT_BUSY` / 浏览器任务持续排队 | 核对 `BROWSER_MAX_SESSIONS`、`WORKER_SLOTS` 与 `BROWSER_EXECUTOR_*` 资源是否匹配；容量已满时新任务保持在 `READY`/`QUEUED`，完成、取消、到期或停止一个会话释放名额后自动继续。正常排队不应出现 `SLOT_BUSY` 失败；若出现，确认 Worker 与执行器的 `BROWSER_MAX_SESSIONS` 一致且只有一个 Worker 进程。 |
 | 存储缺失 / `EXECUTOR_LOST` | `/api/health` 检查 RustFS 与桶；缺证页面会显示原因；截图过期后只保留记录。确认没有把 `SESSION_COOKIE_SECURE=true` 用于本机明文 HTTP，或反之在 HTTPS 下关闭安全 Cookie。 |
 | 端口或代理问题 | 默认 PG 5433、Redis 6379、RustFS 9100/9101、API 8010、前端容器 5180、Vite 5173。反向代理需支持 WebSocket Upgrade，否则实时观看与登录接管连接失败。 |
 

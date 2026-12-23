@@ -65,7 +65,7 @@ suite/published  PASS
 make up
 ```
 
-打开 [见微工作台](http://localhost:5180)。[API 文档](http://localhost:8010/docs) 和 [健康检查](http://localhost:8010/api/health) 默认使用端口 8010。服务器浏览器执行器随 Compose 的 `browser-executor` 容器启动；部署、账号、授权站点、HTTPS 入口与排障见[部署与交付验收](docs/deployment.md)。
+打开 [见微工作台](http://localhost:5180)。[API 文档](http://localhost:8010/docs) 和 [健康检查](http://localhost:8010/api/health) 默认使用端口 8010。服务器浏览器执行器随 Compose 的 `browser-executor` 容器启动，支持按 `BROWSER_MAX_SESSIONS` 配置多会话名额（默认 1，超出容量自动排队）；部署、账号、授权站点、并发与资源配置、HTTPS 入口与排障见[部署与交付验收](docs/deployment.md)。
 
 如需在工作台查看自测结果，等待服务健康后执行下面的命令。将 `--build` 设为当前部署的实际构建标识。示例假设本地容器使用当前 Git 提交构建。
 
@@ -117,7 +117,7 @@ node runner/bin/explore.js \
 | 导入评测 | 现有 CI 或智能体评测工具已经采集了结果 | 通过 **导入评测** 或 `POST /api/v1/runs/import` 提交观测，由见微计算判定和报告 |
 | 实时运行 | 用例使用运行环境支持的步骤 | 选择运行环境并点击 **开始运行**，由 Worker 执行。当前内置适配器为 `sandbox` 与 `browser`（服务器浏览器步骤，可配置授权站点、脱敏截图与同页登录接管） |
 
-内置 `sandbox` 只读取本次运行冻结的构建字段和检查文本。可用[构建信息检查定义](backend/tests/fixtures/build-suite.json)验证 Worker、附件、阻断与失败复跑。示例中的提交号长度是该测试集的要求。旧版模拟业务操作已移除，历史封存报告保留，依赖已移除操作的测试集需要发布新版本。服务器浏览器运行环境由管理员关联授权站点，可执行 `browser.open@1`、`browser.click@1`、`browser.read@1`、`browser.fill@1`、`browser.press@1`、`browser.select@1`、`browser.check@1`、`browser.hover@1`、`browser.wait@1` 步骤；页面快照包含输入类型与状态、下拉选项和勾选状态，页面可发出任意网络请求，动作、目标、脱敏填写值、按键、选择项、勾选状态、路径、导航、请求/响应与登录输入记录在试验的 `trace` 操作记录中（敏感字段与登录文本脱敏）。模型未配置时仍可运行已发布的步骤版本。
+内置 `sandbox` 只读取本次运行冻结的构建字段和检查文本。可用[构建信息检查定义](backend/tests/fixtures/build-suite.json)验证 Worker、附件、阻断与失败复跑。示例中的提交号长度是该测试集的要求。旧版模拟业务操作已移除，历史封存报告保留，依赖已移除操作的测试集需要发布新版本。服务器浏览器运行环境由管理员关联授权站点，可执行 `browser.open@1`、`browser.click@1`、`browser.read@1`、`browser.fill@1`、`browser.press@1`、`browser.select@1`、`browser.check@1`、`browser.hover@1`、`browser.wait@1` 步骤；并发由 `BROWSER_MAX_SESSIONS` 与 `WORKER_SLOTS` 配置（同一运行最多同时执行一个浏览器试验，其余自动排队；同时操作五个站点可将两者设为 5 并按每会话约 1G 内存、1 CPU、256 进程与 128M `/tmp` 放大 `BROWSER_EXECUTOR_*`；当前仅支持单 Worker、单执行器，多副本不在范围）；页面快照包含输入类型与状态、下拉选项和勾选状态，页面可发出任意网络请求，动作、目标、脱敏填写值、按键、选择项、勾选状态、路径、导航、请求/响应与登录输入记录在试验的 `trace` 操作记录中（敏感字段与登录文本脱敏）。模型未配置时仍可运行已发布的步骤版本。
 
 首次运行浏览器回归时，先在 **被测系统** 中登记系统和构建。在任务发布结果中点击 **运行回归**，页面会选中刚发布的版本。将导出的请求保存到仓库根目录，按页面提示执行。假设文件名为 `regression.json`，可以运行以下命令。
 
@@ -168,7 +168,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 本地开发
 
-前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行；项目侧 Playwright 执行器仍保留给旧入口。
+前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给旧入口。
 
 完成 `make install` 和 `make infra` 后，运行 `make migrate`。在三个终端中分别启动 `make dev-api`、`make dev-worker` 和 `make dev-web`，访问 [Vite 开发站点](http://localhost:5173)。本地 API 与容器 API 默认共用 8010 端口，请选择一种启动方式。
 
@@ -179,7 +179,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 | `make openapi` | 从后端导出 OpenAPI 并生成前端类型 |
 | `make test-ux` | 在隔离实例验证探索、草稿、回归、对比和复测 |
 | `make verify-browser` | 检查浏览器边界、自测、探索与复测。没有模型授权时，真实模型探索标为未验证，命令返回非零状态 |
-| `make verify-browser-runtime` | 在隔离 Compose 项目验证服务端浏览器沙箱、打开/点击/读取与回收 |
+| `make verify-browser-runtime` | 在隔离 Compose 项目验证服务端浏览器沙箱、双会话并发、容量拒绝、打开/点击/读取与回收 |
 | `make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` | 在隔离全栈经网页验收首次无模型回归、只读观看、同页登录接管、复核发布浏览器步骤与复验 |
 | `make verify-online-exploration` | 使用获授权兼容模型端点验证服务端智能探索；未配置时标为未验证 |
 | `make verify-online-browser` | 串行运行上述隔离验收入口，区分自动化范围与完整验收；缺少真实模型、真实站点、真人登录或另一台电脑时标为未验证并返回非零。记录模板见[验收记录模板](selftest/acceptance-template.md) |
