@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,16 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from test_lens.config import settings
+# 显式隔离部署配置，避免本机 .env 中的真实站点/模型配置让测试站点请求返回 422 或访问外部服务。
+# 生产站点校验本身保持不变，需要站点的测试仍通过 monkeypatch 配置自己的目标。
+os.environ["BROWSER_TARGETS"] = "[]"
+os.environ["HOSTED_BROWSER_ENABLED"] = "false"
+os.environ["EXPLORATION_MODEL_BASE_URL"] = ""
+os.environ["EXPLORATION_MODEL_NAME"] = ""
+os.environ["EXPLORATION_MODEL_API_KEY"] = ""
+os.environ["CATALOG_TARGETS"] = ""
+
+from test_lens.config import settings  # noqa: E402
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
