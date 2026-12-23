@@ -177,21 +177,6 @@ function messageReader(response) {
   };
 }
 
-async function waitUntil(check, message, timeoutMs = 5000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = null;
-  while (Date.now() < deadline) {
-    try {
-      const value = await check();
-      if (value) return value;
-    } catch (error) {
-      lastError = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`${message}${lastError ? `: ${lastError.message}` : ""}`);
-}
-
 test("capacity_limits_concurrent_prepare", async (t) => {
   const site = await startTestSite({ host: "127.0.0.1", port: 0 });
   t.after(() => site.close());
@@ -274,14 +259,15 @@ test("sessions_route_actions_and_leases_by_session_id", async (t) => {
   assert.equal(tagA.json.result.text, "alpha", "会话 A 页面状态不得串到会话 B");
   assert.equal(tagB.json.result.text, "beta", "会话 B 页面状态不得串到会话 A");
 
+  const renewedDeadline = Date.now() + 28_000;
   const renewedLease = Date.now() + 18_000;
   response = await post(service, sessionA, "renew", {
-    deadline_ms: Date.now() + 28_000,
+    deadline_ms: renewedDeadline,
     lease_until_ms: renewedLease,
   });
   assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.deadline_ms, renewedDeadline);
   assert.equal(response.json.lease_until_ms, renewedLease);
-  const deadlineAfterRenew = response.json.deadline_ms;
 
   const crossCredential = await executorRequest(
     service,
@@ -291,6 +277,26 @@ test("sessions_route_actions_and_leases_by_session_id", async (t) => {
   );
   assert.equal(crossCredential.status, 409, JSON.stringify(crossCredential.json));
   assert.equal(crossCredential.json.code, "CONFLICTING_EPOCH");
+
+  const observeA = await post(service, sessionA, "observe");
+  assert.equal(observeA.status, 200, JSON.stringify(observeA.json));
+  assert.equal(observeA.json.session_id, sessionA.session_id);
+  assert.equal(observeA.json.seq, 3, "观察会话不得受另一会话动作影响");
+  assert.equal(observeA.json.deadline_ms, renewedDeadline);
+  assert.equal(observeA.json.lease_until_ms, renewedLease);
+  assert.equal(observeA.json.result.ok, true, JSON.stringify(observeA.json.result));
+  assert.match(observeA.json.result.text, /alpha/);
+  assert.doesNotMatch(observeA.json.result.text, /beta/);
+
+  const observeB = await post(service, sessionB, "observe");
+  assert.equal(observeB.status, 200, JSON.stringify(observeB.json));
+  assert.equal(observeB.json.session_id, sessionB.session_id);
+  assert.equal(observeB.json.seq, 3, "观察另一会话不得推进本会话序号");
+  assert.equal(observeB.json.deadline_ms, deadlineB);
+  assert.equal(observeB.json.lease_until_ms, leaseB);
+  assert.equal(observeB.json.result.ok, true, JSON.stringify(observeB.json.result));
+  assert.match(observeB.json.result.text, /beta/);
+  assert.doesNotMatch(observeB.json.result.text, /alpha/);
 
   tagB = await readTag(sessionB);
   assert.equal(tagB.json.deadline_ms, deadlineB, "续租其他会话不得改动本会话截止时间");
@@ -406,6 +412,16 @@ test("frames_and_login_control_are_isolated_per_session", async (t) => {
   });
   assert.equal(response.status, 409, JSON.stringify(response.json));
   assert.equal(response.json.code, "LOGIN_NOT_ACTIVE", "会话 A 的登录接管不得让会话 B 可接管");
+
+  response = await post(service, sessionB, "login/freeze", {});
+  assert.equal(response.status, 200, JSON.stringify(response.json));
+  assert.equal(response.json.login, null, "冻结无登录会话不得返回其他会话的登录状态");
+  response = await post(service, sessionB, "login/verify", {});
+  assert.equal(response.status, 409, JSON.stringify(response.json));
+  assert.equal(response.json.code, "LOGIN_NOT_ACTIVE");
+  status = await post(service, sessionA, "login/status");
+  assert.equal(status.status, 200, JSON.stringify(status.json));
+  assert.equal(status.json.login.state, "controlling", "对会话 B 的登录控制不得改动会话 A 的登录状态");
 
   const controllerA = new AbortController();
   t.after(() => controllerA.abort());
