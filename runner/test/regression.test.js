@@ -374,6 +374,48 @@ test("平台已写入但响应丢失时重试只得到原运行", { timeout: 120
   assert.equal((await listPlatformRuns(fixture.platform)).total, 2);
 });
 
+test("相对或带尾斜杠的运行目录在响应丢失后可恢复原运行", { timeout: 120_000 }, async (t) => {
+  for (const [label, key, toEnv] of [
+    ["相对路径", "relative-run-root-0001", (root) => path.relative(PROJECT_ROOT, root)],
+    ["尾斜杠路径", "trailing-run-root-0001", (root) => `${root}${path.sep}`],
+  ]) {
+    await t.test(label, async (st) => {
+      const fixture = await countingRunFixture(st, { key });
+      const proxy = await startApiProxy(st, fixture.api.baseUrl);
+      let importsSeen = 0;
+      proxy.setHandler((entry) => {
+        if (entry.method === "POST" && entry.path === "/api/v1/runs/import") {
+          importsSeen += 1;
+          return importsSeen === 1 ? "drop-after" : "forward";
+        }
+        return "forward";
+      });
+      const runRootEnv = toEnv(fixture.runRoot);
+      const submit = (name) => fixture.spawnSubmission({
+        name, apiUrl: proxy.origin, env: { TEST_LENS_RUN_ROOT: runRootEnv },
+      });
+
+      const first = await submit("first");
+      assert.notEqual(first.code, 0, "首次响应丢失时进程不应报告成功");
+      const runsAfterFirst = await listPlatformRuns(fixture.platform);
+      assert.equal(runsAfterFirst.total, 1, "隔离平台应已写入正式运行");
+
+      const retry = await submit("retry");
+      assert.equal(retry.code, 0, retry.stderr || retry.stdout);
+      const result = JSON.parse(retry.stdout);
+      assert.equal(result.status, "completed");
+      assert.equal(result.run_id, runsAfterFirst.items[0].id);
+      assert.equal((await listPlatformRuns(fixture.platform)).total, 1, "恢复不应创建第二个运行");
+      const imports = proxy.importRequests();
+      assert.equal(imports.length, 2, "恢复应只再发送一次导入请求");
+      assert.equal(imports[1].bodyText, imports[0].bodyText, "恢复必须重送原始导入体");
+      const lines = await fixture.countLines();
+      assert.equal(lines.filter((line) => line === "load").length, 1, "恢复不应重新载入项目脚本");
+      assert.equal(lines.filter((line) => line === "execute").length, 1, "恢复不应再次执行脚本");
+    });
+  }
+});
+
 test("提交前断网时保留完整原始载荷，恢复只重送原键原体", { timeout: 120_000 }, async (t) => {
   const fixture = await countingRunFixture(t, { key: "network-down-0001" });
   const proxy = await startApiProxy(t, fixture.api.baseUrl);
