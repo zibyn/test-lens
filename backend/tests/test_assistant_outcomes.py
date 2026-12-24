@@ -144,10 +144,14 @@ async def test_claim_vs_outcome(client: AsyncClient) -> None:
             assert "issued_count" not in evidence["business"]["facts"]
             assert evidence["business"]["facts"] == {}
             assert evidence["business"]["missing_reason"] == example["missing_reason"]
+            assert evidence["business"]["missing_target"] == "fact"
+            assert evidence["business"]["missing_fact_fields"] == ["issued_count"]
             assert detail["result"]["facts"]["business"] == {}
         else:
             assert evidence["business"]["facts"] == {"issued_count": example["issued_count"]}
             assert evidence["business"]["missing_reason"] is None
+            assert "missing_target" not in evidence["business"]
+            assert "missing_fact_fields" not in evidence["business"]
             assert detail["result"]["facts"]["business"] == {
                 "issued_count": example["issued_count"]
             }

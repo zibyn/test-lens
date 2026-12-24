@@ -5280,6 +5280,37 @@
               }
             ],
             "title": "Missing Reason"
+          },
+          "missing_target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fact",
+                  "attachment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Target"
+          },
+          "missing_fact_fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 50,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Fact Fields"
           }
         },
         "additionalProperties": false,

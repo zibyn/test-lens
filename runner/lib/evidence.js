@@ -90,6 +90,8 @@ export function normalizeEvidence({
   facts = {},
   attachmentRef = null,
   missingReason = null,
+  missingTarget = null,
+  missingFactFields = null,
 }) {
   if (typeof source !== "string" || !SOURCE_PATTERN.test(source)) {
     throw new Error(`无效的证据来源: ${String(source)}`);
@@ -121,7 +123,59 @@ export function normalizeEvidence({
       throw new Error("无效的缺失证据说明");
     }
   }
-  return {
+  if (
+    missingTarget !== null &&
+    missingTarget !== undefined &&
+    missingTarget !== "fact" &&
+    missingTarget !== "attachment"
+  ) {
+    throw new Error("无效的缺失对象");
+  }
+  let factFields = null;
+  if (missingFactFields !== null && missingFactFields !== undefined) {
+    if (
+      !Array.isArray(missingFactFields) ||
+      missingFactFields.length === 0 ||
+      missingFactFields.length > MAX_FACT_ITEMS
+    ) {
+      throw new Error("无效的缺失事实字段列表");
+    }
+    const seen = new Set();
+    for (const field of missingFactFields) {
+      if (typeof field !== "string" || field.length === 0 || field.length > 64 || seen.has(field)) {
+        throw new Error("无效的缺失事实字段");
+      }
+      seen.add(field);
+    }
+    factFields = [...missingFactFields];
+  }
+  const factKeys = Object.keys(facts);
+  if (missingTarget === "attachment") {
+    if (attachmentRef !== null && attachmentRef !== undefined) {
+      throw new Error("附件缺失声明与附件引用矛盾");
+    }
+    if (factFields) throw new Error("附件缺失声明不能同时声明缺失事实字段");
+  } else {
+    if (factFields) {
+      for (const field of factFields) {
+        if (Object.hasOwn(facts, field)) {
+          throw new Error(`事实字段 ${field} 同时被声明缺失并给出值`);
+        }
+      }
+    }
+    if (missingTarget === "fact" && factKeys.length > 0 && !factFields) {
+      throw new Error("缺失事实声明必须指明缺失字段");
+    }
+    if (
+      missingReason &&
+      factKeys.length > 0 &&
+      (missingTarget === null || missingTarget === undefined) &&
+      !factFields
+    ) {
+      throw new Error("旧格式缺失声明无法区分缺失事实与附件，请明确缺失对象");
+    }
+  }
+  const entry = {
     source,
     step,
     object,
@@ -130,6 +184,11 @@ export function normalizeEvidence({
     attachment_ref: attachmentRef ?? null,
     missing_reason: missingReason ?? null,
   };
+  if (missingTarget !== null && missingTarget !== undefined) {
+    entry.missing_target = missingTarget;
+  }
+  if (factFields) entry.missing_fact_fields = factFields;
+  return entry;
 }
 
 export function sha256Hex(buffer) {

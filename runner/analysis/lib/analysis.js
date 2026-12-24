@@ -106,8 +106,26 @@ function normalizeExplorationInput(input) {
     if (usedRefs.has(ref)) ref = `exploration:${scopeId}:step:${step}:item:${index + 1}`;
     usedRefs.add(ref);
     const facts = redactText(JSON.stringify(entry.facts ?? {}), 800);
+    const missingTarget =
+      entry.missing_target === "fact" || entry.missing_target === "attachment"
+        ? entry.missing_target
+        : null;
+    const missingFactFields = Array.isArray(entry.missing_fact_fields)
+      ? entry.missing_fact_fields.filter((field) => typeof field === "string")
+      : null;
+    const factGap =
+      missingTarget === "fact"
+        ? Boolean(entry.missing_reason) || Boolean(missingFactFields?.length)
+        : missingTarget === "attachment"
+          ? false
+          : Boolean(entry.missing_reason);
+    const attachmentMissing = missingTarget === "attachment";
     const attachment = entry.attachment_ref ? `；附件引用 ${entry.attachment_ref}` : "";
-    const missing = entry.missing_reason ? `；缺失说明 ${clipText(entry.missing_reason, 500)}` : "";
+    const missing = entry.missing_reason
+      ? attachmentMissing
+        ? `；可选附件缺失 ${clipText(entry.missing_reason, 500)}`
+        : `；缺失说明 ${clipText(entry.missing_reason, 500)}`
+      : "";
     const statement = `来源 ${entry.source} 在步骤 ${step} 对对象 ${clipText(entry.object, 256)} 观察到事实 ${facts}${attachment}${missing}`;
     return {
       ref,
@@ -119,6 +137,10 @@ function normalizeExplorationInput(input) {
       facts: entry.facts ?? {},
       attachment_ref: entry.attachment_ref ?? null,
       missing_reason: entry.missing_reason ?? null,
+      missing_target: missingTarget,
+      missing_fact_fields: missingFactFields,
+      fact_gap: factGap,
+      attachment_missing: attachmentMissing,
       summary: statement,
     };
   });
@@ -345,13 +367,21 @@ function buildDeterministicSections(normalized) {
 
   if (normalized.kind === "exploration") {
     for (const entry of index.entries) {
-      if (entry.missing_reason) {
+      if (entry.fact_gap) {
         add(
           "evidence_gaps",
-          `证据步骤 ${entry.step}（对象 ${entry.object}）存在缺失说明：${entry.missing_reason}`,
+          `证据步骤 ${entry.step}（对象 ${entry.object}）存在缺失说明：${entry.missing_reason ?? "必要事实缺失"}`,
           [entry.ref],
         );
         continue;
+      }
+      if (entry.attachment_missing) {
+        add(
+          "evidence_gaps",
+          `证据步骤 ${entry.step}（对象 ${entry.object}）可选附件缺失：${entry.missing_reason ?? "附件不可用"}`,
+          [entry.ref],
+          { attachment: true },
+        );
       }
       if (typeof entry.source === "string" && entry.source.toLowerCase() === "agent") {
         add("unverified_causes", entry.summary, [entry.ref], {
@@ -380,7 +410,7 @@ function buildDeterministicSections(normalized) {
         "suggested_actions",
         `核查停止原因 ${stopReason}，在相同授权范围与预算下复跑探索。`,
       );
-    } else if (index.missingNotes.length > 0 || index.entries.some((entry) => entry.missing_reason)) {
+    } else if (index.missingNotes.length > 0 || index.entries.some((entry) => entry.fact_gap)) {
       add("suggested_actions", "补齐记录的缺失证据后重新分析，避免把缺口当作已确认事实。");
     } else if (index.entries.length > 0) {
       add("suggested_actions", "由人复核已确认现象涉及的控件与页面证据；如需调整任务定义，须显式确认。");
@@ -550,8 +580,12 @@ function buildModelPrompt(normalized) {
       missing_count:
         index.missingNotes.length +
         (index.kind === "exploration"
-          ? index.entries.filter((entry) => entry.missing_reason).length
+          ? index.entries.filter((entry) => entry.fact_gap).length
           : 0),
+      attachment_missing_count:
+        index.kind === "exploration"
+          ? index.entries.filter((entry) => entry.attachment_missing).length
+          : 0,
       sources: scopeSources(index),
       real_user_data: index.hasRealUserData,
       allowed_refs: includedEvidence.map((entry) => entry.ref),
@@ -648,8 +682,10 @@ function renderSummary(result) {
     `- 模型版本：${result.model.version || "未调用"}（状态：${result.model.status}）`,
   );
   const scope = result.evidence_scope;
+  const attachmentMissing =
+    scope.attachment_missing_count > 0 ? `，可选附件缺失 ${scope.attachment_missing_count} 条` : "";
   lines.push(
-    `- 证据范围：${scope.kind === "exploration" ? `探索 ${scope.exploration_id || ""}` : `候选 ${scope.run_id || ""} 对照基线 ${scope.baseline_run_id || "未提供"}`}，证据 ${scope.evidence_count} 条，缺失 ${scope.missing_count} 条，来源 ${scope.sources.join("、") || "无"}，真人数据 ${scope.real_user_data ? "有" : "未提供"}`,
+    `- 证据范围：${scope.kind === "exploration" ? `探索 ${scope.exploration_id || ""}` : `候选 ${scope.run_id || ""} 对照基线 ${scope.baseline_run_id || "未提供"}`}，证据 ${scope.evidence_count} 条，缺失 ${scope.missing_count} 条${attachmentMissing}，来源 ${scope.sources.join("、") || "无"}，真人数据 ${scope.real_user_data ? "有" : "未提供"}`,
   );
   if (result.decisions) {
     lines.push(
@@ -770,8 +806,12 @@ export async function analyzeInput(input, options = {}) {
       missing_count:
         scope.missingNotes.length +
         (scope.kind === "exploration"
-          ? scope.entries.filter((entry) => entry.missing_reason).length
+          ? scope.entries.filter((entry) => entry.fact_gap).length
           : 0),
+      attachment_missing_count:
+        scope.kind === "exploration"
+          ? scope.entries.filter((entry) => entry.attachment_missing).length
+          : 0,
       sources: scopeSources(scope),
       real_user_data: scope.hasRealUserData,
       allowed_refs: [...scope.byRef.keys()],

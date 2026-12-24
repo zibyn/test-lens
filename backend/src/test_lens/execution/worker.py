@@ -821,6 +821,7 @@ class _LiveRunner:
                 "facts": facts,
                 "attachment_ref": None,
                 "missing_reason": _bounded_reason(reason, "未保存截图"),
+                "missing_target": "attachment",
             }
         )
 

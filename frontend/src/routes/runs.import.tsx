@@ -185,6 +185,9 @@ function locateServerObservationError(
       } else if (detail === 'step') label = `${source}步骤`
       else if (detail === 'observed_at_ms') label = `${source}观察时间`
       else if (detail === 'missing_reason') label = `${source}缺证原因`
+      else if (detail === 'missing_target') label = `${source}缺失对象`
+      else if (detail === 'missing_fact_fields' || detail.startsWith('missing_fact_fields.'))
+        label = `${source}缺失事实字段`
       else if (detail.startsWith('facts.')) {
         const fact = detail.slice('facts.'.length)
         label =

@@ -2368,7 +2368,18 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                     {entry.attachment_ref ?? '—'}
                   </TableCell>
                   <TableCell className="whitespace-normal">
-                    {entry.missing_reason ?? '—'}
+                    {entry.missing_reason ? (
+                      <>
+                        {entry.missing_target === 'attachment'
+                          ? '附件缺失：'
+                          : entry.missing_target === 'fact'
+                            ? '事实缺失：'
+                            : ''}
+                        {entry.missing_reason}
+                      </>
+                    ) : (
+                      '—'
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

@@ -290,7 +290,13 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
         object: 'sample-gap',
         observed_at_ms: Date.now(),
         facts: count === null ? {} : { count },
-        ...(count === null ? { missing_reason: '业务记录未返回' } : {}),
+        ...(count === null
+          ? {
+              missing_reason: '业务记录未返回',
+              missing_target: 'fact',
+              missing_fact_fields: ['count'],
+            }
+          : {}),
       },
     ],
   })

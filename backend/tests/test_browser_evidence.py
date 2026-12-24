@@ -376,6 +376,7 @@ async def test_browser_artifact_owner(
     assert evidence_by_step["open"]["attachment_ref"] == screenshot_by_step["open"]["id"]
     assert evidence_by_step["read"]["attachment_ref"] == screenshot_by_step["read"]["id"]
     assert evidence_by_step["open"]["missing_reason"] is None
+    assert "missing_target" not in evidence_by_step["open"]
 
     shot = screenshot_by_step["read"]
     response = await client.get(f"/api/v1/artifacts/{shot['id']}")
@@ -484,6 +485,9 @@ async def test_missing_or_corrupt_screenshot(
         assert entry["attachment_ref"] is None
         assert entry["missing_reason"]
         assert "未配置" in entry["missing_reason"]
+        assert entry["missing_target"] == "attachment"
+        assert entry["facts"]["uses"]
+        assert entry["facts"]["status"] == "MISSING"
 
     # Sensitive/login page: never store the frame even when a capture region exists.
     await _configure_targets(
@@ -529,6 +533,7 @@ async def test_missing_or_corrupt_screenshot(
     login_open = next(entry for entry in login_detail["evidence"] if entry["object"] == "open")
     assert login_open["attachment_ref"] is None
     assert "疑似登录" in login_open["missing_reason"]
+    assert login_open["missing_target"] == "attachment"
     assert not login_detail["result"]["facts"].get("read")
     login_check = next(
         item for item in login_detail["result"]["checks"] if item["id"] == "marker_text"

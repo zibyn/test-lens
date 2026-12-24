@@ -702,6 +702,8 @@ test('导入受控助手答复与业务记录，在工作台按行查证并对�
     const business = clone.evidence.find((item) => item.source === 'business')
     business.facts = { issued_count: 1 }
     delete business.missing_reason
+    delete business.missing_target
+    delete business.missing_fact_fields
     return clone
   }
 
@@ -1177,6 +1179,33 @@ test('已有 JSON 观测可无损转入样例表格，无法表示时说明原�
   assert.equal(refused.ok, false)
   assert.match(refused.reason, /attachment_ref/)
   assert.equal(unsupported[0].evidence[0].attachment_ref, 'shot-1')
+
+  const attachmentMissing = structuredClone(baseline)
+  const attachmentTarget = attachmentMissing.find((item) => item.row_id === 'ex-01-created-once')
+  const attachmentBusiness = attachmentTarget.evidence.find((item) => item.source === 'business')
+  attachmentBusiness.missing_target = 'attachment'
+  attachmentBusiness.missing_reason = '截图不可用'
+  const refusedAttachment = decodeEvidenceRows({
+    text: JSON.stringify(attachmentMissing),
+    samples: template.samples,
+  })
+  assert.equal(refusedAttachment.ok, false)
+  assert.match(refusedAttachment.reason, /missing_target/)
+  assert.equal(
+    attachmentMissing.find((item) => item.row_id === 'ex-01-created-once').evidence[1]
+      .missing_target,
+    'attachment',
+  )
+
+  const contradictory = structuredClone(baseline)
+  const gapRow = contradictory.find((item) => item.row_id === 'ex-04-missing-window')
+  gapRow.evidence[1].facts = { issued_count: 1 }
+  const refusedContradiction = decodeEvidenceRows({
+    text: JSON.stringify(contradictory),
+    samples: template.samples,
+  })
+  assert.equal(refusedContradiction.ok, false)
+  assert.match(refusedContradiction.reason, /缺失声明/)
 })
 
 test('按样例表格填写时定位问题、预览无写入，并在切换模式、范围和版本时保留输入', async (t) => {
@@ -2445,6 +2474,8 @@ test('部分缺证保留已采集来源，缺少步骤或观察时间时定位�
           observed_at_ms: 1760001100001,
           facts: {},
           missing_reason: '观察窗口未覆盖完整，无法确认实际创建次数',
+          missing_target: 'fact',
+          missing_fact_fields: ['issued_count'],
         },
       ],
     },

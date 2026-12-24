@@ -314,6 +314,38 @@ def normalize_observations(
                     f"{efield}.source",
                 )
             facts = ev.get("facts") or {}
+            missing_target = ev.get("missing_target")
+            missing_fact_fields = ev.get("missing_fact_fields") or []
+            if (
+                ev.get("missing_reason")
+                and facts
+                and missing_target is None
+                and not missing_fact_fields
+            ):
+                raise CompileError(
+                    "VALIDATION_ERROR",
+                    "旧格式缺失声明无法区分缺失事实与附件，请明确缺失对象或字段",
+                    f"{efield}.missing_reason",
+                )
+            if missing_target == "attachment":
+                if missing_fact_fields:
+                    raise CompileError(
+                        "VALIDATION_ERROR",
+                        "附件缺失声明不能同时声明缺失事实字段",
+                        f"{efield}.missing_fact_fields",
+                    )
+                if ev.get("attachment_ref") is not None:
+                    raise CompileError(
+                        "VALIDATION_ERROR",
+                        "附件缺失声明与附件引用矛盾",
+                        f"{efield}.attachment_ref",
+                    )
+            if missing_target == "fact" and facts and not missing_fact_fields:
+                raise CompileError(
+                    "VALIDATION_ERROR",
+                    "缺失事实声明必须指明缺失字段",
+                    f"{efield}.missing_fact_fields",
+                )
             for field_name in facts:
                 if field_name not in declared:
                     raise CompileError(
@@ -326,6 +358,19 @@ def normalize_observations(
                     raise CompileError(
                         "VALIDATION_ERROR",
                         f"事实字段 {source}.{field_name} 类型应为 {declared[field_name]}",
+                        f"{efield}.facts.{field_name}",
+                    )
+            for missing_index, field_name in enumerate(missing_fact_fields):
+                if field_name not in declared:
+                    raise CompileError(
+                        "INVALID_REFERENCE",
+                        f"未声明的事实字段: {source}.{field_name}",
+                        f"{efield}.missing_fact_fields[{missing_index}]",
+                    )
+                if field_name in facts:
+                    raise CompileError(
+                        "VALIDATION_ERROR",
+                        f"事实字段 {source}.{field_name} 同时被声明缺失并给出值",
                         f"{efield}.facts.{field_name}",
                     )
             object_id = ev.get("object")

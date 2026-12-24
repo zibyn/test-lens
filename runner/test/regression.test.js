@@ -124,6 +124,47 @@ test("回归数据隔离与平台判定", async (t) => {
     assert.equal(result.platform_readback.gate_decision.decision, "CLEAR");
   });
 
+  await t.test("可选附件缺失不能把有效事实当成缺失", async () => {
+    const missingScript = path.join(runRoot, "attachment-missing.mjs");
+    await writeFile(missingScript, `export default async function(ctx) {
+      ctx.recordEvidence({
+        source: "build",
+        facts: { name: ctx.build.build },
+        missingReason: "截图不可用",
+        missingTarget: "attachment",
+      });
+    }`);
+    const result = await run({ target, script: missingScript });
+    assert.equal(result.status, "completed");
+    const [trial] = result.platform_readback.trials;
+    assert.equal(trial.verdict, "PASS");
+    assert.equal(trial.result.facts.build.name, task.build);
+    assert.equal(trial.evidence[0].facts.name, task.build);
+    assert.equal(trial.evidence[0].missing_reason, "截图不可用");
+    assert.equal(trial.evidence[0].missing_target, "attachment");
+  });
+
+  await t.test("项目脚本显式声明缺失事实时只使依赖检查缺证", async () => {
+    const factMissingScript = path.join(runRoot, "fact-missing.mjs");
+    await writeFile(factMissingScript, `export default async function(ctx) {
+      ctx.recordEvidence({
+        source: "build",
+        facts: {},
+        missingReason: "业务记录未返回",
+        missingTarget: "fact",
+        missingFactFields: ["name"],
+      });
+    }`);
+    const result = await run({ target, script: factMissingScript });
+    assert.equal(result.status, "completed");
+    const [trial] = result.platform_readback.trials;
+    assert.equal(trial.verdict, "UNKNOWN");
+    assert.equal(trial.reason, "MISSING_FACT");
+    assert.equal(trial.evidence[0].missing_target, "fact");
+    assert.deepEqual(trial.evidence[0].missing_fact_fields, ["name"]);
+    assert.equal(trial.evidence[0].missing_reason, "业务记录未返回");
+  });
+
   await t.test("每次重复使用单独的数据集，旧版单行请求仍保留复测范围", async () => {
     const result = await run({
       policy: grants,

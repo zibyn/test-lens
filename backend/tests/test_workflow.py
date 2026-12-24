@@ -815,6 +815,85 @@ async def test_exploration_missing_evidence_count(
     assert listed["items"][0]["missing_evidence_count"] == expected
 
 
+async def test_exploration_distinguishes_optional_attachment_and_fact_missing(
+    client: AsyncClient,
+) -> None:
+    async def report_for(step_extra: dict[str, Any]) -> dict[str, Any]:
+        seeded = await seed_history_sample(
+            url="http://localhost/selftest",
+            goal="确认健康检查正常",
+            stop_reason="GOAL_REACHED",
+            missing_evidence=[],
+            steps=[
+                {
+                    "source": "ui",
+                    "step": 1,
+                    "object": "/selftest",
+                    "observed_at_ms": 100,
+                    "facts": {
+                        "action": "read",
+                        "path": "/selftest",
+                        "target": "Redis",
+                        "text": "正常",
+                    },
+                    "attachment_ref": None,
+                    **step_extra,
+                },
+                {
+                    "source": "agent",
+                    "step": 2,
+                    "object": "/selftest",
+                    "observed_at_ms": 101,
+                    "facts": {
+                        "action": "finding",
+                        "text": "Redis 正常",
+                        "step_refs": [1],
+                    },
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                },
+                {
+                    "source": "agent",
+                    "step": 3,
+                    "object": "/selftest",
+                    "observed_at_ms": 102,
+                    "facts": {
+                        "action": "finish",
+                        "goal_reached": True,
+                        "goal_basis": "读取到 Redis 正常",
+                    },
+                    "attachment_ref": None,
+                    "missing_reason": None,
+                },
+            ],
+        )
+        fetched = await client.get(f"/api/v1/explorations/{seeded['exploration_id']}")
+        assert fetched.status_code == 200, fetched.text
+        return fetched.json()["report"]
+
+    attachment_missing = await report_for(
+        {"missing_reason": "截图不可用", "missing_target": "attachment"}
+    )
+    assert attachment_missing["conclusion"]["status"] == "VERIFIED"
+    ref = attachment_missing["findings"][0]["evidence"][0]
+    assert ref["attachment_status"] == "MISSING"
+    assert ref["result_material"] is True
+    assert {gap["reason"] for gap in attachment_missing["evidence_gaps"]} >= {"截图不可用"}
+
+    fact_missing = await report_for(
+        {
+            "missing_reason": "补充说明缺失",
+            "missing_target": "fact",
+            "missing_fact_fields": ["detail"],
+        }
+    )
+    assert fact_missing["conclusion"]["status"] == "VERIFIED"
+    fact_ref = fact_missing["findings"][0]["evidence"][0]
+    assert fact_ref["attachment_status"] == "NONE"
+    assert fact_ref["result_material"] is True
+    assert {gap["reason"] for gap in fact_missing["evidence_gaps"]} >= {"补充说明缺失"}
+
+
 async def test_goal_claim_without_evidence_is_unverified(client: AsyncClient) -> None:
     seeded = await seed_history_sample(
         url="http://localhost/selftest",
@@ -1337,6 +1416,349 @@ async def test_external_task_rejects_invalid_source(client: AsyncClient) -> None
     )
     assert good.status_code == 202, good.text
     assert good.json()["state"] == "FINISHED"
+
+
+async def test_import_contradictory_fact_and_missing_claim_rejects_whole_batch(
+    client: AsyncClient,
+) -> None:
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
+    await save_suite(client, "history", _external_version_spec())
+    response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "test-lens",
+            "build_id": build["id"],
+            "suite": {"id": "history", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "contradiction-batch",
+            "observations": [
+                {
+                    "case_id": "history",
+                    "row_id": "ok",
+                    "rep": 1,
+                    "source_id": "contradiction-ok",
+                    "evidence": [
+                        _evidence("before", 1, "suite-1", 0),
+                        _evidence("after", 2, "suite-1", 1),
+                    ],
+                },
+                {
+                    "case_id": "history",
+                    "row_id": "bad",
+                    "rep": 1,
+                    "source_id": "contradiction-bad",
+                    "evidence": [
+                        _evidence("before", 1, "suite-2", 0),
+                        _evidence(
+                            "after",
+                            2,
+                            "suite-2",
+                            1,
+                            missing_reason="业务记录声称缺失，却给出了创建数量",
+                        ),
+                    ],
+                },
+            ],
+        },
+        headers={"Idempotency-Key": "contradiction-batch-01"},
+    )
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert body["field"] == "observations[1].evidence[1].missing_reason"
+    assert "缺失" in body["message"]
+    assert (await client.get("/api/v1/runs")).json()["total"] == 0
+
+
+async def test_import_explicit_missing_fact_contradiction_names_evidence_path(
+    client: AsyncClient,
+) -> None:
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
+    await save_suite(client, "history", _external_version_spec())
+    response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "test-lens",
+            "build_id": build["id"],
+            "suite": {"id": "history", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "explicit-contradiction",
+            "observations": [
+                {
+                    "case_id": "history",
+                    "row_id": "ok",
+                    "rep": 1,
+                    "source_id": "explicit-contradiction-ok",
+                    "evidence": [
+                        _evidence("before", 1, "suite-1", 0),
+                        {
+                            **_evidence("after", 2, "suite-1", 1),
+                            "missing_target": "fact",
+                            "missing_fact_fields": ["count"],
+                            "missing_reason": "声明 after.count 缺失同时给出 1",
+                        },
+                    ],
+                }
+            ],
+        },
+        headers={"Idempotency-Key": "explicit-contradiction-01"},
+    )
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert body["field"] == "observations[0].evidence[1].facts.count"
+    assert "after.count" in body["message"]
+    assert (await client.get("/api/v1/runs")).json()["total"] == 0
+
+
+async def test_partial_observation_declares_missing_fact_and_keeps_zero_and_failure(
+    client: AsyncClient,
+) -> None:
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
+    spec = {
+        "name": "部分观测",
+        "cases": [
+            {
+                "id": "partial",
+                "name": "部分观测",
+                "rows": [
+                    {"id": "zero", "values": {"object": "obj", "count": 0, "note": "ok"}},
+                    {"id": "gap", "values": {"object": "obj", "count": 1, "note": "ok"}},
+                    {"id": "mixed", "values": {"object": "obj", "count": 1, "note": "ok"}},
+                ],
+                "sources": {"business": {"count": "int", "note": "str"}},
+                "checks": [
+                    {
+                        "id": "count_matches",
+                        "actual": "facts.business.count",
+                        "op": "eq",
+                        "expected": {"$": "row.count"},
+                        "block": True,
+                    },
+                    {
+                        "id": "note_matches",
+                        "actual": "facts.business.note",
+                        "op": "eq",
+                        "expected": {"$": "row.note"},
+                        "block": True,
+                    },
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "partial", spec)
+
+    def evidence(facts: dict[str, Any], row_id: str, **extra: Any) -> dict[str, Any]:
+        return {
+            "source": "business",
+            "step": 1,
+            "object": row_id,
+            "observed_at_ms": 1760000700000,
+            "facts": facts,
+            **extra,
+        }
+
+    response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "test-lens",
+            "build_id": build["id"],
+            "suite": {"id": "partial", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "partial-batch",
+            "observations": [
+                {
+                    "case_id": "partial",
+                    "row_id": "zero",
+                    "rep": 1,
+                    "source_id": "partial-zero",
+                    "evidence": [evidence({"count": 0, "note": "ok"}, "obj")],
+                },
+                {
+                    "case_id": "partial",
+                    "row_id": "gap",
+                    "rep": 1,
+                    "source_id": "partial-gap",
+                    "evidence": [
+                        evidence(
+                            {"note": "ok"},
+                            "obj",
+                            missing_target="fact",
+                            missing_fact_fields=["count"],
+                            missing_reason="业务记录未返回创建数量",
+                        )
+                    ],
+                },
+                {
+                    "case_id": "partial",
+                    "row_id": "mixed",
+                    "rep": 1,
+                    "source_id": "partial-mixed",
+                    "evidence": [
+                        evidence(
+                            {"note": "bad"},
+                            "obj",
+                            missing_target="fact",
+                            missing_fact_fields=["count"],
+                            missing_reason="业务记录未返回创建数量",
+                        )
+                    ],
+                },
+            ],
+        },
+        headers={"Idempotency-Key": "partial-batch-01"},
+    )
+    assert response.status_code == 202, response.text
+    run = response.json()
+    trials = {
+        trial["row_id"]: trial
+        for trial in (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"]
+    }
+    details = {
+        row_id: (await client.get(f"/api/v1/trials/{trial['id']}")).json()
+        for row_id, trial in trials.items()
+    }
+
+    assert trials["zero"]["verdict"] == "PASS"
+    assert details["zero"]["result"]["checks"][0]["actual"] == 0
+
+    gap = details["gap"]
+    assert gap["trial"]["verdict"] == "UNKNOWN"
+    assert gap["trial"]["reason"] == "MISSING_FACT"
+    gap_checks = {check["id"]: check for check in gap["result"]["checks"]}
+    assert gap_checks["count_matches"] == {
+        "id": "count_matches",
+        "status": "UNKNOWN",
+        "reason": "MISSING_FACT",
+        "actual": None,
+        "expected": 1,
+        "block": True,
+    }
+    assert gap_checks["note_matches"]["status"] == "PASS"
+    assert gap["result"]["blocked"] is False
+    assert gap["result"]["facts"]["business"] == {"note": "ok"}
+    stored = gap["evidence"][0]
+    assert stored["missing_target"] == "fact"
+    assert stored["missing_fact_fields"] == ["count"]
+    assert stored["missing_reason"] == "业务记录未返回创建数量"
+
+    mixed = details["mixed"]
+    assert mixed["trial"]["verdict"] == "FAIL"
+    assert mixed["trial"]["reason"] == "ASSERTION_FAILED"
+    assert mixed["result"]["blocked"] is True
+    mixed_checks = {check["id"]: check for check in mixed["result"]["checks"]}
+    assert mixed_checks["count_matches"]["status"] == "UNKNOWN"
+    assert mixed_checks["note_matches"]["status"] == "FAIL"
+
+    summary = (await client.get(f"/api/v1/runs/{run['id']}/summary")).json()
+    assert summary["totals"] == {
+        "planned": 3,
+        "passed": 1,
+        "failed": 1,
+        "unknown": 1,
+        "blocked": 1,
+        "stable": 1,
+        "rows": 3,
+    }
+    assert summary["unknown_checks"] == 2
+    gate = (await client.get(f"/api/v1/runs/{run['id']}/gate-decision")).json()
+    assert gate["decision"] == "BLOCKED"
+
+
+async def test_optional_attachment_missing_preserves_facts_and_contradiction_is_rejected(
+    client: AsyncClient,
+) -> None:
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
+    await save_suite(client, "history", _external_version_spec())
+    body: dict[str, Any] = {
+        "system_id": "test-lens",
+        "build_id": build["id"],
+        "suite": {"id": "history", "version": 1},
+        "repeats": 1,
+        "selection": {"kind": "selected", "pairs": [{"case_id": "history", "row_id": "ok"}]},
+        "source_label": "attachment-missing",
+        "observations": [
+            {
+                "case_id": "history",
+                "row_id": "ok",
+                "rep": 1,
+                "source_id": "attachment-missing-ok",
+                "evidence": [
+                    _evidence(
+                        "before",
+                        1,
+                        "suite-1",
+                        0,
+                        missing_target="attachment",
+                        missing_reason="截图不可用",
+                    ),
+                    _evidence("after", 2, "suite-1", 1),
+                ],
+            }
+        ],
+    }
+    accepted = await client.post(
+        "/api/v1/runs/import", json=body, headers={"Idempotency-Key": "attachment-missing-01"}
+    )
+    assert accepted.status_code == 202, accepted.text
+    run = accepted.json()
+    trial = (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"][0]
+    assert trial["verdict"] == "PASS"
+    detail = (await client.get(f"/api/v1/trials/{trial['id']}")).json()
+    assert detail["result"]["facts"] == {"before": {"count": 0}, "after": {"count": 1}}
+    assert detail["evidence"][0]["facts"] == {"count": 0}
+    assert detail["evidence"][0]["missing_target"] == "attachment"
+    assert detail["evidence"][0]["missing_reason"] == "截图不可用"
+    assert "missing_fact_fields" not in detail["evidence"][0]
+    assert detail["evidence"][1]["missing_reason"] is None
+    assert "missing_target" not in detail["evidence"][1]
+
+    contradictory_ref = copy.deepcopy(body)
+    contradictory_ref["observations"][0]["source_id"] = "attachment-contradiction-ref"
+    contradictory_ref["observations"][0]["evidence"][0]["attachment_ref"] = "shot-1"
+    rejected = await client.post(
+        "/api/v1/runs/import",
+        json=contradictory_ref,
+        headers={"Idempotency-Key": "attachment-contradiction-ref-01"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["code"] == "VALIDATION_ERROR"
+    assert rejected.json()["field"] == "observations[0].evidence[0].attachment_ref"
+
+    contradictory_scope = copy.deepcopy(body)
+    contradictory_scope["observations"][0]["source_id"] = "attachment-contradiction-scope"
+    contradictory_scope["observations"][0]["evidence"][0]["missing_fact_fields"] = ["count"]
+    rejected = await client.post(
+        "/api/v1/runs/import",
+        json=contradictory_scope,
+        headers={"Idempotency-Key": "attachment-contradiction-scope-01"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["code"] == "VALIDATION_ERROR"
+    assert rejected.json()["field"] == "observations[0].evidence[0].missing_fact_fields"
+
+    undeclared_missing = copy.deepcopy(body)
+    undeclared_missing["observations"][0]["source_id"] = "missing-field-undeclared"
+    undeclared_missing["observations"][0]["evidence"][0].pop("missing_target")
+    undeclared_missing["observations"][0]["evidence"][0]["missing_fact_fields"] = ["extra"]
+    rejected = await client.post(
+        "/api/v1/runs/import",
+        json=undeclared_missing,
+        headers={"Idempotency-Key": "missing-field-undeclared-01"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["code"] == "INVALID_REFERENCE"
+    assert rejected.json()["field"] == "observations[0].evidence[0].missing_fact_fields[0]"
+
+    # Invalid imports did not create more runs.
+    assert (await client.get("/api/v1/runs")).json()["total"] == 1
 
 
 @pytest.mark.parametrize(("block", "expected"), [(False, "INCOMPLETE"), (True, "BLOCKED")])

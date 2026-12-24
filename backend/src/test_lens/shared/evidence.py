@@ -8,7 +8,7 @@ attachment reference; it never carries local paths or download instructions.
 from __future__ import annotations
 
 import math
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, StringConstraints, field_validator
 
@@ -59,6 +59,29 @@ class Evidence(StrictModel):
     facts: dict[str, Any] = Field(default_factory=dict)
     attachment_ref: str | None = Field(default=None, pattern=ATTACHMENT_REF_PATTERN)
     missing_reason: str | None = Field(default=None, min_length=1, max_length=500)
+    missing_target: Literal["fact", "attachment"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    missing_fact_fields: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_FACT_ITEMS,
+        exclude_if=lambda value: value is None,
+    )
+
+    @field_validator("missing_fact_fields")
+    @classmethod
+    def _bounded_missing_fields(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        for field in value:
+            if not field or len(field) > 64:
+                raise ValueError("缺失事实字段名无效")
+            if field in seen:
+                raise ValueError("缺失事实字段重复")
+            seen.add(field)
+        return value
 
     @field_validator("facts")
     @classmethod

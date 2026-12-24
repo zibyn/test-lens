@@ -1561,6 +1561,10 @@ export interface components {
             attachment_ref?: string | null;
             /** Missing Reason */
             missing_reason?: string | null;
+            /** Missing Target */
+            missing_target?: ("fact" | "attachment") | null;
+            /** Missing Fact Fields */
+            missing_fact_fields?: string[] | null;
         };
         /**
          * ExecutionBinding

@@ -174,7 +174,11 @@
               "object": "研究任务-丁",
               "observed_at_ms": 1760000500007,
               "facts": {},
-              "missing_reason": "观察窗口未覆盖完整，无法确认实际创建次数"
+              "missing_reason": "观察窗口未覆盖完整，无法确认实际创建次数",
+              "missing_target": "fact",
+              "missing_fact_fields": [
+                "issued_count"
+              ]
             }
           ]
         }

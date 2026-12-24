@@ -268,12 +268,21 @@ _REPORT_PAGE_SOURCES = frozenset({"ui", "browser"})
 _CONFIRMATION_BLOCK_REASON = "本次记录没有可核对的页面观测，不能确认为发现；仍可驳回或要求补证。"
 
 
+def _step_attachment_missing(step: dict[str, Any]) -> bool:
+    target = step.get("missing_target")
+    if target == "attachment":
+        return True
+    if target == "fact":
+        return False
+    return bool(step.get("missing_reason"))
+
+
 def _report_attachment_status(
     step: dict[str, Any],
     artifact_by_id: dict[str, ExplorationArtifactModel],
     now: int,
 ) -> str:
-    if step.get("missing_reason"):
+    if _step_attachment_missing(step):
         return "MISSING"
     ref = step.get("attachment_ref")
     if not isinstance(ref, str) or not ref:

@@ -47,6 +47,8 @@ export interface EvidencePayload {
   observed_at_ms: number
   facts: Record<string, boolean | number>
   missing_reason?: string
+  missing_target?: 'fact' | 'attachment'
+  missing_fact_fields?: string[]
 }
 
 export interface ObservationPayload {
@@ -197,6 +199,8 @@ export function convertEvidenceDraft(input: {
             object: row.object,
             observed_at_ms: observedAt,
             facts: {},
+            missing_target: 'fact',
+            missing_fact_fields: ['claim_created'],
           }
           if (source.missingReason.trim() !== '') item.missing_reason = source.missingReason.trim()
           evidence.push(item)
@@ -236,6 +240,8 @@ export function convertEvidenceDraft(input: {
             object: row.object,
             observed_at_ms: observedAt,
             facts: {},
+            missing_target: 'fact',
+            missing_fact_fields: ['issued_count'],
           }
           if (source.missingReason.trim() !== '') item.missing_reason = source.missingReason.trim()
           evidence.push(item)
@@ -337,6 +343,8 @@ const EVIDENCE_KEYS = new Set([
   'observed_at_ms',
   'facts',
   'missing_reason',
+  'missing_target',
+  'missing_fact_fields',
 ])
 
 export function decodeEvidenceRows(input: {
@@ -455,12 +463,47 @@ export function decodeEvidenceRows(input: {
       if (rawEvidence.facts !== undefined && !isRecord(rawEvidence.facts)) {
         return { ok: false, reason: `${efield}.facts 无法用表格表示` }
       }
+      let missingTarget: 'fact' | 'attachment' | undefined
+      if (rawEvidence.missing_target !== undefined) {
+        if (rawEvidence.missing_target !== 'fact' && rawEvidence.missing_target !== 'attachment') {
+          return { ok: false, reason: `${efield}.missing_target 无法用表格表示` }
+        }
+        missingTarget = rawEvidence.missing_target
+        if (missingTarget === 'attachment') {
+          return {
+            ok: false,
+            reason: `${efield}.missing_target 为可选附件缺失，表格无法无损表示`,
+          }
+        }
+      }
+      let missingFields: string[] | undefined
+      if (rawEvidence.missing_fact_fields !== undefined) {
+        if (
+          !Array.isArray(rawEvidence.missing_fact_fields) ||
+          rawEvidence.missing_fact_fields.length === 0 ||
+          rawEvidence.missing_fact_fields.length > 50
+        ) {
+          return { ok: false, reason: `${efield}.missing_fact_fields 无法用表格表示` }
+        }
+        const seenFields = new Set<string>()
+        for (const field of rawEvidence.missing_fact_fields) {
+          if (typeof field !== 'string' || field.length === 0 || field.length > 64) {
+            return { ok: false, reason: `${efield}.missing_fact_fields 无法用表格表示` }
+          }
+          if (seenFields.has(field)) {
+            return { ok: false, reason: `${efield}.missing_fact_fields 包含重复字段` }
+          }
+          seenFields.add(field)
+        }
+        missingFields = [...rawEvidence.missing_fact_fields]
+        if (missingTarget === undefined) missingTarget = 'fact'
+      }
       const facts = isRecord(rawEvidence.facts) ? rawEvidence.facts : {}
       const factKeys = Object.keys(facts)
       if (source === 'assistant') {
         if (factKeys.length === 0) {
-          if (rawEvidence.missing_reason === undefined && rawEvidence.facts !== undefined) {
-            // Missing assistant evidence without an explicit reason stays a missing entry.
+          if (missingFields !== undefined && !(missingFields.length === 1 && missingFields[0] === 'claim_created')) {
+            return { ok: false, reason: `${efield}.missing_fact_fields 与助手来源不符` }
           }
           row.assistant = {
             status: 'missing',
@@ -475,8 +518,8 @@ export function decodeEvidenceRows(input: {
           if (typeof value !== 'boolean') {
             return { ok: false, reason: `${efield}.facts.claim_created 不是布尔值` }
           }
-          if (rawEvidence.missing_reason !== undefined) {
-            return { ok: false, reason: `${efield} 同时包含事实和缺证原因，表格无法无损表示` }
+          if (rawEvidence.missing_reason !== undefined || missingTarget !== undefined || missingFields !== undefined) {
+            return { ok: false, reason: `${efield} 同时包含事实与缺失声明，表格无法无损表示` }
           }
           row.assistant = {
             status: 'recorded',
@@ -490,6 +533,9 @@ export function decodeEvidenceRows(input: {
         }
       } else {
         if (factKeys.length === 0) {
+          if (missingFields !== undefined && !(missingFields.length === 1 && missingFields[0] === 'issued_count')) {
+            return { ok: false, reason: `${efield}.missing_fact_fields 与业务来源不符` }
+          }
           row.business = {
             status: 'missing',
             issuedCount: '',
@@ -503,8 +549,8 @@ export function decodeEvidenceRows(input: {
           if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
             return { ok: false, reason: `${efield}.facts.issued_count 不是整数` }
           }
-          if (rawEvidence.missing_reason !== undefined) {
-            return { ok: false, reason: `${efield} 同时包含事实和缺证原因，表格无法无损表示` }
+          if (rawEvidence.missing_reason !== undefined || missingTarget !== undefined || missingFields !== undefined) {
+            return { ok: false, reason: `${efield} 同时包含事实与缺失声明，表格无法无损表示` }
           }
           row.business = {
             status: 'recorded',

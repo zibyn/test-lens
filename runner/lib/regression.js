@@ -340,7 +340,14 @@ async function runRep({
         }
         return data;
       },
-      recordEvidence({ source, facts = {}, attachmentRef = null, missingReason = null }) {
+      recordEvidence({
+        source,
+        facts = {},
+        attachmentRef = null,
+        missingReason = null,
+        missingTarget = null,
+        missingFactFields = null,
+      }) {
         const object = currentObject || pathOf(page.url());
         return addEvidence({
           source,
@@ -348,6 +355,8 @@ async function runRep({
           facts,
           attachmentRef,
           missingReason,
+          missingTarget,
+          missingFactFields,
         });
       },
       async act(action, options = {}) {
@@ -369,8 +378,10 @@ async function runRep({
           if (shotRef) {
             uiEvidence.attachment_ref = shotRef;
             uiEvidence.missing_reason = null;
+            delete uiEvidence.missing_target;
           } else if (options.screenshotRef && !uiEvidence.attachment_ref) {
             uiEvidence.missing_reason = "截图不可用";
+            uiEvidence.missing_target = "attachment";
           }
         }
         steps.push({

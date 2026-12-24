@@ -578,6 +578,55 @@ test("test_deterministic_exploration_separates_agent_claims_and_missing_evidence
   assert(gap && gap.statement.includes("审计接口超时"), "带 missing_reason 的条目只应归入证据缺口");
 });
 
+test("test_optional_attachment_missing_keeps_valid_facts", async () => {
+  const input = JSON.parse(await readFile(HEALTH_SAMPLE, "utf8"));
+  input.evidence.push({
+    source: "ui",
+    step: 4,
+    object: "/",
+    observed_at_ms: 1760000003000,
+    facts: { action: "read", path: "/", target: "Redis", text: "正常" },
+    attachment_ref: null,
+    missing_reason: "截图不可用",
+    missing_target: "attachment",
+  });
+  const output = await analyzeInput(input, { env: { PATH: "" } });
+  const ref = "exploration:exp_fixture_health:step:4";
+  assert(
+    output.sections.confirmed_phenomena.some((item) => item.refs.includes(ref)),
+    "可选附件缺失不应把有效事实排除在已确认现象之外",
+  );
+  const gap = output.sections.evidence_gaps.find((item) => item.refs.includes(ref));
+  assert(gap && gap.statement.includes("截图不可用"), "可选附件缺失仍应出现在附件诊断中");
+  assert.equal(output.evidence_scope.missing_count, 0);
+  assert.equal(output.evidence_scope.attachment_missing_count, 1);
+});
+
+test("test_declared_fact_missing_is_not_confirmed", async () => {
+  const input = JSON.parse(await readFile(HEALTH_SAMPLE, "utf8"));
+  input.evidence.push({
+    source: "ui",
+    step: 4,
+    object: "/",
+    observed_at_ms: 1760000003000,
+    facts: { action: "audit_query" },
+    attachment_ref: null,
+    missing_reason: "业务记录未返回",
+    missing_target: "fact",
+    missing_fact_fields: ["issued_count"],
+  });
+  const output = await analyzeInput(input, { env: { PATH: "" } });
+  const ref = "exploration:exp_fixture_health:step:4";
+  assert(
+    !output.sections.confirmed_phenomena.some((item) => item.refs.includes(ref)),
+    "声明缺失必要事实的条目不得作为已确认现象",
+  );
+  const gap = output.sections.evidence_gaps.find((item) => item.refs.includes(ref));
+  assert(gap && gap.statement.includes("业务记录未返回"), "事实缺失应归入证据缺口");
+  assert.equal(output.evidence_scope.missing_count, 1);
+  assert.equal(output.evidence_scope.attachment_missing_count, 0);
+});
+
 test("test_model_timeout_keeps_deterministic_report", async () => {
   await withTempDir(async (dir) => {
     const script = path.join(dir, "slow-model.mjs");
