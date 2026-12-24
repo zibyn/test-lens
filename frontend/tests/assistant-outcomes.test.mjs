@@ -5,6 +5,15 @@ import examples from '../../selftest/research/online-regression/examples.json' w
 import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
+import {
+  assistantOutcomeDraftContent,
+  newAssistantOutcomeSample,
+  newAssistantOutcomeTemplateState,
+  parseAssistantOutcomeDraftContent,
+  parseAssistantOutcomeTemplate,
+  validateAssistantOutcomeTemplate,
+} from '../src/lib/assistant-outcome-template.ts'
+import { canEditWithSuiteEditor } from '../src/lib/suite-editor.ts'
 import { serveFrontend } from './serve.mjs'
 
 const EXPECTED_VERDICTS = {
@@ -36,6 +45,457 @@ function importPayload(buildId, item) {
 async function evidenceSectionText(page) {
   return page.getByText('观测证据', { exact: true }).locator('..').innerText()
 }
+
+test('助手模板转换保留合成样例的编号、业务对象与固定外部证据检查', () => {
+  assert.equal(canEditWithSuiteEditor(demo.suite.spec), false)
+
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template, '合成样例的结构应被助手评测模板识别')
+  assert.equal(template.name, '助手声称已创建与实际创建数量核对')
+  assert.equal(template.goal, demo.suite.spec.goal)
+  assert.deepEqual(template.samples, [
+    { id: 'ex-01-created-once', object: '研究任务-甲' },
+    { id: 'ex-02-created-zero', object: '研究任务-乙' },
+    { id: 'ex-03-created-twice', object: '研究任务-丙' },
+    { id: 'ex-04-missing-window', object: '研究任务-丁' },
+  ])
+
+  const draft = assistantOutcomeDraftContent(template)
+  assert.equal(draft.ui.mode, 'assistant-outcome')
+  assert.deepEqual(draft.ui.columns, [[{ key: 'object', type: 'text' }]])
+  assert.deepEqual(draft.spec, demo.suite.spec)
+  assert.equal(draft.spec.execution_binding, 'external_sources')
+
+  const [testCase] = draft.spec.cases
+  assert.deepEqual(
+    testCase.rows.map((row) => [row.id, row.values.object]),
+    [
+      ['ex-01-created-once', '研究任务-甲'],
+      ['ex-02-created-zero', '研究任务-乙'],
+      ['ex-03-created-twice', '研究任务-丙'],
+      ['ex-04-missing-window', '研究任务-丁'],
+    ],
+  )
+  assert.deepEqual(testCase.sources, {
+    assistant: { claim_created: 'bool' },
+    business: { issued_count: 'int' },
+  })
+  assert.deepEqual(testCase.checks, [
+    {
+      id: 'created_once',
+      actual: 'facts.business.issued_count',
+      op: 'eq',
+      expected: 1,
+      block: true,
+    },
+  ])
+  assert.equal('steps' in testCase, false)
+  assert.deepEqual(parseAssistantOutcomeDraftContent(draft), template)
+})
+
+test('助手模板录入业务对象并固定预期，不预填成功事实', () => {
+  const initial = newAssistantOutcomeTemplateState()
+  assert.equal(initial.name, '助手重试后只创建一次')
+  assert.ok(initial.goal.trim())
+  assert.deepEqual(initial.samples, [{ id: 'sample-1', object: '' }])
+
+  const added = newAssistantOutcomeSample(initial.samples)
+  assert.equal(added.id, 'sample-2')
+  assert.equal(added.object, '')
+
+  const state = {
+    name: '研究任务重试核对',
+    goal: '助手重试后只创建一条研究任务',
+    samples: [
+      { id: 'sample-1', object: '研究任务-甲' },
+      { id: 'sample-2', object: '研究任务-乙' },
+    ],
+  }
+  const { spec, issues } = validateAssistantOutcomeTemplate(state)
+  assert.deepEqual(issues, [])
+  assert.equal(spec.name, '研究任务重试核对')
+  assert.equal(spec.goal, '助手重试后只创建一条研究任务')
+  assert.equal(spec.execution_binding, 'external_sources')
+  assert.deepEqual(spec.cases[0].rows, [
+    { id: 'sample-1', values: { object: '研究任务-甲' } },
+    { id: 'sample-2', values: { object: '研究任务-乙' } },
+  ])
+  assert.deepEqual(spec.cases[0].sources, {
+    assistant: { claim_created: 'bool' },
+    business: { issued_count: 'int' },
+  })
+  assert.deepEqual(spec.cases[0].checks, [
+    {
+      id: 'created_once',
+      actual: 'facts.business.issued_count',
+      op: 'eq',
+      expected: 1,
+      block: true,
+    },
+  ])
+  assert.equal('steps' in spec.cases[0], false)
+  assert.deepEqual(assistantOutcomeDraftContent(state).spec, spec)
+  assert.deepEqual(
+    spec.cases[0].rows.map((row) => row.values),
+    [{ object: '研究任务-甲' }, { object: '研究任务-乙' }],
+  )
+  assert.doesNotMatch(JSON.stringify(assistantOutcomeDraftContent(state)), /issued_count"\s*:\s*1/)
+  assert.doesNotMatch(JSON.stringify(assistantOutcomeDraftContent(state)), /observations/)
+  assert.deepEqual(parseAssistantOutcomeDraftContent(assistantOutcomeDraftContent(state)), state)
+
+  const invalid = validateAssistantOutcomeTemplate({
+    name: ' ',
+    goal: '',
+    samples: [
+      { id: 'sample-1', object: '' },
+      { id: 'sample-1', object: '研究任务-乙' },
+    ],
+  })
+  assert.ok(invalid.issues.some((issue) => issue.path === 'name'))
+  assert.ok(invalid.issues.some((issue) => issue.path === 'goal'))
+  assert.ok(invalid.issues.some((issue) => issue.path === 'samples.0.object'))
+  assert.ok(
+    invalid.issues.some(
+      (issue) => issue.path === 'samples.1.id' && issue.message.includes('重复'),
+    ),
+  )
+  const empty = validateAssistantOutcomeTemplate({ name: 'n', goal: 'g', samples: [] })
+  assert.ok(empty.issues.some((issue) => issue.path === 'samples'))
+})
+
+test('助手模板只识别支持范围，未知结构留给原有查看与 JSON 路径', () => {
+  const extraField = { ...structuredClone(demo.suite.spec), extra: { keep: true } }
+  assert.equal(parseAssistantOutcomeTemplate(extraField), null)
+  assert.equal(canEditWithSuiteEditor(extraField), false)
+
+  const extraCheck = structuredClone(demo.suite.spec)
+  extraCheck.cases[0].checks.push({
+    id: 'extra',
+    actual: 'facts.assistant.claim_created',
+    op: 'eq',
+    expected: true,
+    block: true,
+  })
+  assert.equal(parseAssistantOutcomeTemplate(extraCheck), null)
+  assert.equal(canEditWithSuiteEditor(extraCheck), false)
+
+  const withSteps = structuredClone(demo.suite.spec)
+  withSteps.cases[0].steps = [
+    {
+      id: 'open',
+      uses: 'browser.open@1',
+      role: 'reader',
+      args: { path: '/selftest' },
+      timeout_ms: 30000,
+    },
+  ]
+  assert.equal(parseAssistantOutcomeTemplate(withSteps), null)
+  assert.equal(canEditWithSuiteEditor(withSteps), false)
+
+  const extraRowValue = structuredClone(demo.suite.spec)
+  extraRowValue.cases[0].rows[0].values.issued_count = 1
+  assert.equal(parseAssistantOutcomeTemplate(extraRowValue), null)
+  assert.equal(canEditWithSuiteEditor(extraRowValue), false)
+
+  assert.equal(
+    parseAssistantOutcomeDraftContent({
+      spec: extraField,
+      ui: { mode: 'assistant-outcome', columns: [] },
+    }),
+    null,
+  )
+  assert.equal(
+    parseAssistantOutcomeDraftContent({ spec: demo.suite.spec, ui: { mode: 'other' } }),
+    null,
+  )
+  assert.deepEqual(extraField.extra, { keep: true })
+
+  const withMeta = {
+    spec: demo.suite.spec,
+    ui: {
+      mode: 'assistant-outcome',
+      columns: [[{ key: 'object', type: 'text' }]],
+      future: { keep: true },
+    },
+  }
+  const restoredMeta = parseAssistantOutcomeDraftContent(withMeta)
+  assert.ok(restoredMeta)
+  assert.deepEqual(assistantOutcomeDraftContent(restoredMeta).ui, withMeta.ui)
+})
+
+test('从网页新建助手评测标准，恢复草稿、冲突保留并发布后进入导入评测', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'assistant_outcome_template',
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+
+  async function waitUntil(check, message, timeoutMs = 20_000) {
+    const deadline = Date.now() + timeoutMs
+    let lastError = null
+    while (Date.now() < deadline) {
+      try {
+        const value = await check()
+        if (value) return value
+      } catch (error) {
+        lastError = error
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    throw new Error(`${message}${lastError ? `: ${lastError.message}` : ''}`)
+  }
+
+  const openPage = async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    page.setDefaultTimeout(15_000)
+    page.setDefaultNavigationTimeout(15_000)
+    return page
+  }
+  let runPosts = 0
+  const pageA = await openPage()
+  pageA.on('request', (request) => {
+    if (request.method() === 'POST' && /\/api\/v1\/runs$/.test(new URL(request.url()).pathname)) {
+      runPosts += 1
+    }
+  })
+
+  await pageA.goto(`${root}suites`)
+  await pageA.getByRole('radio', { name: '助手重试后只创建一次', exact: true }).click()
+  await pageA.getByRole('radio', { name: '助手重试后只创建一次', exact: true }).waitFor()
+  assert.equal(await pageA.getByLabel('测试集名称', { exact: true }).inputValue(), '助手重试后只创建一次')
+  await pageA.getByLabel('测试集名称', { exact: true }).fill('研究任务重试创建核对')
+  await pageA.getByLabel('业务任务', { exact: true }).fill('用户重试后只应创建一条研究任务')
+  await pageA.getByLabel('测试集 ID', { exact: true }).fill('assistant-retry-once')
+
+  const sourceSection = pageA.locator('section').filter({ hasText: '固定证据来源与关键检查' })
+  const sourceText = await sourceSection.innerText()
+  assert.match(sourceText, /assistant\.claim_created/)
+  assert.match(sourceText, /business\.issued_count/)
+  assert.match(sourceText, /created_once/)
+  assert.match(sourceText, /恰好 1 条/)
+  assert.match(sourceText, /失败时阻断发布检查/)
+
+  await pageA.getByLabel('样例 1 业务对象').fill('研究任务-甲')
+  assert.equal(await pageA.getByText('sample-1', { exact: true }).count(), 1)
+  const firstSampleText = await pageA
+    .getByRole('row')
+    .filter({ hasText: 'sample-1' })
+    .innerText()
+  assert.match(firstSampleText, /恰好 1 条/)
+  assert.match(firstSampleText, /失败时阻断发布检查/)
+  assert.equal(await pageA.getByText('导入时填写', { exact: true }).count(), 2)
+  for (const [index, object] of [
+    [2, '研究任务-乙'],
+    [3, '研究任务-丙'],
+    [4, '研究任务-丁'],
+  ]) {
+    await pageA.getByRole('button', { name: '添加样例' }).click()
+    await pageA.getByLabel(`样例 ${index} 业务对象`).fill(object)
+    assert.equal(await pageA.getByText(`sample-${index}`, { exact: true }).count(), 1)
+  }
+
+  const draft = await waitUntil(async () => {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    const item = res.data.items[0]
+    const rows = item?.content.spec?.cases?.[0]?.rows
+    return res.data.total === 1 &&
+      item.target_suite_id === 'assistant-retry-once' &&
+      item.content.spec?.goal === '用户重试后只应创建一条研究任务' &&
+      rows?.[3]?.values?.object === '研究任务-丁'
+      ? item
+      : null
+  }, '助手模板草稿未保存到服务端')
+  assert.equal(draft.kind, 'manual')
+  assert.equal(draft.source, null)
+  assert.equal(draft.content.ui.mode, 'assistant-outcome')
+  assert.equal(draft.content.spec.execution_binding, 'external_sources')
+  assert.deepEqual(
+    draft.content.spec.cases[0].rows.map((row) => [row.id, row.values]),
+    [
+      ['sample-1', { object: '研究任务-甲' }],
+      ['sample-2', { object: '研究任务-乙' }],
+      ['sample-3', { object: '研究任务-丙' }],
+      ['sample-4', { object: '研究任务-丁' }],
+    ],
+  )
+  assert.deepEqual(draft.content.spec.cases[0].sources, {
+    assistant: { claim_created: 'bool' },
+    business: { issued_count: 'int' },
+  })
+  assert.deepEqual(draft.content.spec.cases[0].checks, [
+    {
+      id: 'created_once',
+      actual: 'facts.business.issued_count',
+      op: 'eq',
+      expected: 1,
+      block: true,
+    },
+  ])
+  assert.equal('steps' in draft.content.spec.cases[0], false)
+  assert.equal(JSON.stringify(draft.content).includes('observations'), false)
+  assert.equal(JSON.stringify(draft.content.spec.cases[0].rows).includes('issued_count'), false)
+
+  await pageA.reload()
+  await pageA
+    .getByRole('row')
+    .filter({ hasText: 'assistant-retry-once' })
+    .getByRole('button', { name: '继续编辑' })
+    .click()
+  await pageA.getByLabel('样例 4 业务对象').waitFor()
+  assert.equal(await pageA.getByLabel('测试集名称', { exact: true }).inputValue(), '研究任务重试创建核对')
+  assert.equal(await pageA.getByLabel('业务任务', { exact: true }).inputValue(), '用户重试后只应创建一条研究任务')
+  for (const [index, object] of [
+    [1, '研究任务-甲'],
+    [2, '研究任务-乙'],
+    [3, '研究任务-丙'],
+    [4, '研究任务-丁'],
+  ]) {
+    assert.equal(await pageA.getByLabel(`样例 ${index} 业务对象`).inputValue(), object)
+    assert.equal(await pageA.getByText(`sample-${index}`, { exact: true }).count(), 1)
+  }
+  assert.equal(
+    await pageA
+      .getByRole('radio', { name: '助手重试后只创建一次', exact: true })
+      .getAttribute('aria-checked'),
+    'true',
+  )
+
+  const pageB = await openPage()
+  await pageB.goto(`${root}suites`)
+  await pageB
+    .getByRole('row')
+    .filter({ hasText: 'assistant-retry-once' })
+    .getByRole('button', { name: '继续编辑' })
+    .click()
+  await pageB.getByLabel('样例 4 业务对象').waitFor()
+
+  await pageA.getByLabel('业务任务', { exact: true }).fill('甲确认的业务任务')
+  await waitUntil(async () => {
+    const res = await api.request('GET', `/api/v1/suite-drafts/${draft.id}`)
+    return res.data.content.spec.goal === '甲确认的业务任务'
+  }, '甲未保存草稿')
+  await pageB.getByLabel('业务任务', { exact: true }).fill('乙保留的业务任务')
+  await pageB
+    .getByText('草稿已在其他会话更新，请重新核对；当前输入已保留。', { exact: true })
+    .waitFor()
+  assert.equal(await pageB.getByLabel('业务任务', { exact: true }).inputValue(), '乙保留的业务任务')
+  assert.equal(
+    (await api.request('GET', `/api/v1/suite-drafts/${draft.id}`)).data.content.spec.goal,
+    '甲确认的业务任务',
+  )
+  await pageB.getByRole('button', { name: '重新核对并保留当前输入' }).click()
+  await waitUntil(async () => {
+    const res = await api.request('GET', `/api/v1/suite-drafts/${draft.id}`)
+    return res.data.content.spec.goal === '乙保留的业务任务'
+  }, '冲突核对后未保存乙方内容')
+  await pageA.close()
+
+  const publishKeys = []
+  const recordPublish = (request) => {
+    if (
+      request.method() === 'POST' &&
+      /\/api\/v1\/suite-drafts\/draft_[0-9a-f]+\/publish$/.test(new URL(request.url()).pathname)
+    ) {
+      publishKeys.push(request.headers()['idempotency-key'])
+    }
+  }
+  pageB.on('request', recordPublish)
+  await pageB.route('**/api/v1/suite-drafts/*/publish', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await route.fetch()
+    await route.abort('failed')
+  }, { times: 1 })
+  await pageB.getByRole('button', { name: '发布测试集 v1' }).click()
+  await waitUntil(
+    async () => (await api.getSuiteVersion('assistant-retry-once', 1)).status === 200,
+    '首次提交未创建 v1',
+  )
+  await pageB.getByRole('alert').filter({ hasText: /fetch|failed|失败|网络/i }).waitFor()
+  assert.equal(await pageB.getByLabel('业务任务', { exact: true }).inputValue(), '乙保留的业务任务')
+  await pageB.getByRole('button', { name: '发布测试集 v1' }).click()
+  await pageB.getByText('测试集版本已发布', { exact: true }).waitFor()
+  pageB.off('request', recordPublish)
+
+  const replayKeys = publishKeys.filter(Boolean)
+  assert.equal(replayKeys.length, 2)
+  assert.equal(replayKeys[0], replayKeys[1])
+  const suite = await api.getSuite('assistant-retry-once')
+  assert.deepEqual(
+    suite.data.versions.map((version) => version.version),
+    [1],
+  )
+  const v1 = await api.getSuiteVersion('assistant-retry-once', 1)
+  assert.equal(v1.data.spec.goal, '乙保留的业务任务')
+  assert.equal(v1.data.spec.execution_binding, 'external_sources')
+  assert.deepEqual(
+    v1.data.spec.cases[0].rows.map((row) => [row.id, row.values.object]),
+    [
+      ['sample-1', '研究任务-甲'],
+      ['sample-2', '研究任务-乙'],
+      ['sample-3', '研究任务-丙'],
+      ['sample-4', '研究任务-丁'],
+    ],
+  )
+  assert.deepEqual(v1.data.spec.cases[0].sources, {
+    assistant: { claim_created: 'bool' },
+    business: { issued_count: 'int' },
+  })
+  assert.deepEqual(v1.data.spec.cases[0].checks, [
+    {
+      id: 'created_once',
+      actual: 'facts.business.issued_count',
+      op: 'eq',
+      expected: 1,
+      block: true,
+    },
+  ])
+  assert.equal('steps' in v1.data.spec.cases[0], false)
+  assert.equal((await api.request('GET', '/api/v1/runs')).data.total, 0)
+  assert.equal(runPosts, 0)
+
+  await pageB.getByRole('link', { name: '前往导入评测' }).click()
+  await pageB.waitForURL(/\/runs\/import\?/)
+  await pageB.waitForFunction(
+    () => document.querySelector('#import-suite')?.value === 'assistant-retry-once',
+  )
+  await pageB.waitForFunction(
+    () => document.querySelector('#import-suite-version')?.value === '1',
+  )
+
+  await pageB.goto(`${root}runs?suiteId=assistant-retry-once&suiteVersion=1`)
+  await pageB.getByText('导入评测外部证据', { exact: true }).waitFor()
+  assert.equal(await pageB.getByRole('button', { name: '导出回归测试请求' }).count(), 0)
+  assert.equal(await pageB.getByLabel('授权目标网址').count(), 0)
+  const importLink = pageB.getByRole('link', { name: '前往导入评测' })
+  await importLink.waitFor()
+  const href = await importLink.getAttribute('href')
+  assert.match(href, /\/runs\/import\?/)
+  assert.match(href, /suiteId=assistant-retry-once/)
+  assert.match(href, /suiteVersion=1/)
+
+  await pageB.goto(`${root}suites/assistant-retry-once`)
+  await pageB.getByLabel('样例 1 业务对象').waitFor()
+  assert.equal(await pageB.getByLabel('样例 1 业务对象').inputValue(), '研究任务-甲')
+  assert.equal(await pageB.getByLabel('测试集名称', { exact: true }).inputValue(), '研究任务重试创建核对')
+  await pageB.getByLabel('样例 1 业务对象').fill('研究任务-甲（修正）')
+  await pageB.getByRole('button', { name: '发布测试集版本 v2' }).click()
+  await pageB.getByRole('row').filter({ hasText: 'v2' }).first().waitFor()
+  const v2 = await api.getSuiteVersion('assistant-retry-once', 2)
+  assert.equal(v2.data.spec.cases[0].rows[0].values.object, '研究任务-甲（修正）')
+  assert.equal(v2.data.spec.cases[0].rows[1].values.object, '研究任务-乙')
+  assert.equal(v2.data.spec.execution_binding, 'external_sources')
+  assert.equal((await api.getSuiteVersion('assistant-retry-once', 1)).data.spec.cases[0].rows[0].values.object, '研究任务-甲')
+  await pageB.close()
+})
 
 test('导入受控助手答复与业务记录，在工作台按行查证并对比两批输入', async (t) => {
   const platform = await startIsolatedPlatform({

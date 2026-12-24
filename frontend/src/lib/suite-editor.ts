@@ -1,7 +1,7 @@
 import type { components } from '@/api/schema'
 import type { SuiteDefinition } from '@/lib/exploration'
-import { browserHealthTemplateSpec } from '@/lib/browser-health-template'
-import { checklistSpec, newChecklistTemplateState } from '@/lib/checklist-template'
+import { browserHealthTemplateSpec } from './browser-health-template.ts'
+import { checklistSpec, newChecklistTemplateState } from './checklist-template.ts'
 
 export type DraftSuiteDefinition = SuiteDefinition
 
@@ -571,7 +571,9 @@ function containsUnsupportedRef(value: unknown): boolean {
 }
 
 export function canEditWithSuiteEditor(spec: SuiteDefinition): boolean {
+  if (!spec || typeof spec !== 'object') return false
   if (spec.execution_binding === 'external_sources') return false
+  if (!Array.isArray(spec.cases) || spec.cases.length === 0) return false
   for (const testCase of spec.cases) {
     if (testCase.sources && Object.keys(testCase.sources).length > 0) return false
     const steps = testCase.steps ?? []
@@ -1022,7 +1024,7 @@ export function validateSuiteEditor(state: SuiteEditorState): {
 
 export interface ManualDraftPayload {
   spec: DraftSuiteDefinition
-  ui: { columns: EditorColumn[][] }
+  ui: { columns: EditorColumn[][]; mode?: 'suite-editor' | 'assistant-outcome' }
 }
 
 export function editorStateToDraftContent(state: SuiteEditorState): ManualDraftPayload {
@@ -1030,6 +1032,7 @@ export function editorStateToDraftContent(state: SuiteEditorState): ManualDraftP
   return {
     spec,
     ui: {
+      mode: 'suite-editor',
       columns: state.cases.map((caseItem) =>
         caseItem.columns.map((column) => ({ key: column.key, type: column.type })),
       ),

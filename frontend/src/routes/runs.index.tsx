@@ -43,6 +43,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { parseAssistantOutcomeTemplate } from '@/lib/assistant-outcome-template'
 import {
   parseBrowserHealthTemplate,
   suiteRequiresBrowser,
@@ -504,6 +505,10 @@ function RunsWorkspace({
     () => (selectedSpec ? parseBrowserHealthTemplate(selectedSpec.spec) : null),
     [selectedSpec],
   )
+  const assistantTemplate = useMemo(
+    () => (selectedSpec ? parseAssistantOutcomeTemplate(selectedSpec.spec) : null),
+    [selectedSpec],
+  )
   const requiredAdapter = requiresCatalog ? 'catalog' : requiresBrowser ? 'browser' : null
   const environmentResolution = resolveEnvironmentSelection({
     selectedId: environmentId,
@@ -651,7 +656,7 @@ function RunsWorkspace({
   })
 
   const targetSummary = summarizeRunTarget({
-    mode: external && !mixed ? 'export' : 'live',
+    mode: external && !mixed ? (assistantTemplate ? 'imported' : 'export') : 'live',
     environment: effectiveEnvironment,
     browserTargets: browserTargetsQuery.data?.items,
     browserTargetsPending: browserTargetsQuery.isPending && requiresBrowser,
@@ -938,11 +943,13 @@ function RunsWorkspace({
       repeats: repeatsNumber,
     }
     if (external && selection.kind !== 'failed') {
-      regression.exportRequest(
-        event.currentTarget,
-        { ...task, selection },
-        `regression-${selectedSpec.id}-v${selectedSpec.version}.json`,
-      )
+      if (!assistantTemplate) {
+        regression.exportRequest(
+          event.currentTarget,
+          { ...task, selection },
+          `regression-${selectedSpec.id}-v${selectedSpec.version}.json`,
+        )
+      }
       return
     }
     const body: LiveRunRequest = { ...task, environment_id: effectiveEnvironmentId, selection }
@@ -1016,12 +1023,18 @@ function RunsWorkspace({
       <Card className={search.view === 'history' ? 'hidden' : undefined}>
         <CardHeader>
           <CardTitle>
-            {!selectedSpec || mixed || !external ? '开始测试' : '导出回归测试请求'}
+            {assistantTemplate && selectedSpec
+              ? '导入评测外部证据'
+              : !selectedSpec || mixed || !external
+                ? '开始测试'
+                : '导出回归测试请求'}
           </CardTitle>
           <CardDescription>
-            {external && !mixed
-              ? '外部事实用例由项目脚本执行。请确认目标和授权范围，导出回归测试请求后在项目内运行。'
-              : '选择被测对象、被测版本和测试集版本，设置样例范围与重复次数。'}
+            {assistantTemplate && selectedSpec
+              ? '此测试集版本使用“助手重试后只创建一次”标准，由导入评测填写助手答复与独立业务记录；不会启动浏览器脚本或调用模型。'
+              : external && !mixed
+                ? '外部事实用例由项目脚本执行。请确认目标和授权范围，导出回归测试请求后在项目内运行。'
+                : '选择被测对象、被测版本和测试集版本，设置样例范围与重复次数。'}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -1779,6 +1792,27 @@ function RunsWorkspace({
             )}
             {mixed ? (
               <ErrorAlert>平台执行步骤和外部证据用例需分开运行。请用“指定样例”选择同一类用例。</ErrorAlert>
+            ) : external && assistantTemplate ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-muted-foreground">
+                  此测试集版本使用外部证据来源，请前往导入评测逐样例填写观测记录；不通过项目回归脚本执行。
+                </p>
+                <div>
+                  <Button asChild>
+                    <Link
+                      to="/runs/import"
+                      search={{
+                        suiteId: effectiveSuiteId,
+                        suiteVersion: Number(effectiveSuiteVersion),
+                        ...(effectiveSystemId ? { systemId: effectiveSystemId } : {}),
+                        ...(effectiveBuildId ? { buildId: effectiveBuildId } : {}),
+                      }}
+                    >
+                      前往导入评测
+                    </Link>
+                  </Button>
+                </div>
+              </div>
             ) : external ? regression.fields : selectedSpec && (
               <div>
                 <Button type="submit" disabled={createRun.isPending}>
