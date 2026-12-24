@@ -190,7 +190,7 @@ export async function startIsolatedPlatform({
           ...baseEnv,
           BROWSER_TARGETS: "",
           BROWSER_LOGIN_CREDENTIALS: "",
-          CATALOG_TARGETS: "",
+          CATALOG_TARGETS: env.CATALOG_TARGETS ?? "",
           HOSTED_BROWSER_ENABLED: "false",
           EXPLORATION_MODEL_BASE_URL: "",
           EXPLORATION_MODEL_NAME: "",
