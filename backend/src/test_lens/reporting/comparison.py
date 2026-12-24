@@ -332,7 +332,7 @@ def _evidence_sources(
             if (row_facts and not missing_fields) or (set(missing_fields) & set(row_facts)):
                 conflict = True
         else:
-            if row_facts and (reason or missing_fields):
+            if row_facts and reason and not missing_fields:
                 conflict = True
             if set(missing_fields) & set(row_facts):
                 conflict = True

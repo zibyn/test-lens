@@ -1675,6 +1675,148 @@ async def test_partial_observation_declares_missing_fact_and_keeps_zero_and_fail
     assert gate["decision"] == "BLOCKED"
 
 
+async def test_missing_fact_fields_without_target_keeps_independent_failure_in_comparison(
+    client: AsyncClient,
+) -> None:
+    await create_system(client, "partial-no-target")
+    baseline_build = await create_build(client, "partial-no-target", "v1")
+    candidate_build = await create_build(client, "partial-no-target", "v2")
+    spec = {
+        "name": "无缺失对象声明",
+        "cases": [
+            {
+                "id": "partial",
+                "name": "无缺失对象声明",
+                "rows": [
+                    {"id": "gap-pass", "values": {"object": "obj", "count": 1, "note": "ok"}},
+                    {"id": "gap-fail", "values": {"object": "obj", "count": 1, "note": "ok"}},
+                ],
+                "sources": {"business": {"count": "int", "note": "str"}},
+                "checks": [
+                    {
+                        "id": "count_matches",
+                        "actual": "facts.business.count",
+                        "op": "eq",
+                        "expected": {"$": "row.count"},
+                        "block": True,
+                    },
+                    {
+                        "id": "note_matches",
+                        "actual": "facts.business.note",
+                        "op": "eq",
+                        "expected": {"$": "row.note"},
+                        "block": True,
+                    },
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "partial-no-target", spec)
+
+    async def import_run(
+        build_id: str, label: str, observations: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        response = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "partial-no-target",
+                "build_id": build_id,
+                "suite": {"id": "partial-no-target", "version": 1},
+                "repeats": 1,
+                "selection": {"kind": "all"},
+                "source_label": label,
+                "observations": observations,
+            },
+            headers={"Idempotency-Key": f"partial-no-target-{label}"},
+        )
+        assert response.status_code == 202, response.text
+        return response.json()
+
+    baseline = await import_run(
+        baseline_build["id"],
+        "baseline",
+        [
+            {
+                "case_id": "partial",
+                "row_id": row_id,
+                "rep": 1,
+                "source_id": f"baseline-{row_id}",
+                "evidence": [
+                    {
+                        "source": "business",
+                        "step": 1,
+                        "object": "obj",
+                        "observed_at_ms": 1760000700000,
+                        "facts": {"count": 1, "note": "ok"},
+                    }
+                ],
+            }
+            for row_id in ("gap-pass", "gap-fail")
+        ],
+    )
+    candidate = await import_run(
+        candidate_build["id"],
+        "candidate",
+        [
+            {
+                "case_id": "partial",
+                "row_id": row_id,
+                "rep": 1,
+                "source_id": f"candidate-{row_id}",
+                "evidence": [
+                    {
+                        "source": "business",
+                        "step": 1,
+                        "object": "obj",
+                        "observed_at_ms": 1760000700000,
+                        "facts": {"note": note},
+                        "missing_fact_fields": ["count"],
+                        "missing_reason": "业务记录未返回创建数量",
+                    }
+                ],
+            }
+            for row_id, note in (("gap-pass", "ok"), ("gap-fail", "bad"))
+        ],
+    )
+
+    candidate_trials = {
+        trial["row_id"]: trial
+        for trial in (await client.get(f"/api/v1/runs/{candidate['id']}/trials")).json()["items"]
+    }
+    for row_id, note_status in (("gap-pass", "PASS"), ("gap-fail", "FAIL")):
+        detail = (await client.get(f"/api/v1/trials/{candidate_trials[row_id]['id']}")).json()
+        checks = {check["id"]: check for check in detail["result"]["checks"]}
+        assert checks["count_matches"]["status"] == "UNKNOWN"
+        assert checks["count_matches"]["reason"] == "MISSING_FACT"
+        assert checks["note_matches"]["status"] == note_status
+    assert candidate_trials["gap-pass"]["verdict"] == "UNKNOWN"
+    assert candidate_trials["gap-fail"]["verdict"] == "FAIL"
+
+    compared = await client.post(
+        f"/api/v1/runs/{candidate['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    body = compared.json()
+    assert body["sealed_decision"]["decision"] == "BLOCKED"
+    assert body["comparison_decision"]["decision"] == "BLOCKED"
+    assert [
+        (
+            entry["side"],
+            entry["row_id"],
+            entry["check_id"],
+            entry["status"],
+            entry["reason"],
+            entry["blocking"],
+        )
+        for entry in body["comparison"]["rule_evidence"]
+    ] == [
+        ("candidate", "gap-fail", "count_matches", "UNKNOWN", "MISSING_FACT", True),
+        ("candidate", "gap-fail", "note_matches", "FAIL", "ASSERTION_FAILED", True),
+        ("candidate", "gap-pass", "count_matches", "UNKNOWN", "MISSING_FACT", True),
+    ]
+
+
 async def test_optional_attachment_missing_preserves_facts_and_contradiction_is_rejected(
     client: AsyncClient,
 ) -> None:
