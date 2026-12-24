@@ -18,7 +18,13 @@ from typing import Any
 import pytest
 import uvicorn
 import websockets
-from conftest import create_build, create_environment, create_system, save_suite
+from conftest import (
+    create_build,
+    create_environment,
+    create_system,
+    save_suite,
+    seed_browser_targets,
+)
 from httpx import AsyncClient
 from sqlalchemy import text
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -262,7 +268,7 @@ async def stream_server() -> Any:
             await asyncio.wait_for(task, timeout=5)
 
 
-def _configure_target(
+async def _configure_target(
     monkeypatch: pytest.MonkeyPatch,
     *,
     site_origin: str,
@@ -281,7 +287,7 @@ def _configure_target(
     }
     if build_id is not None:
         target["build_id"] = build_id
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
 
 async def _seed_browser(
@@ -300,7 +306,7 @@ async def _seed_browser(
         {"target_id": "health"},
     )
     await save_suite(client, "health-check", ONLINE_SUITE)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site_origin,
         build_id=build["id"],
@@ -487,7 +493,7 @@ async def test_reconfigured_run_browser_session_reference_stays_valid(
     try:
         ref = await client.get(f"/api/v1/runs/{started['run_id']}/browser-session")
         assert ref.status_code == 200, ref.text
-        _configure_target(
+        await _configure_target(
             monkeypatch,
             site_origin=site.origin,
             build_id=started["build_id"],
@@ -515,7 +521,7 @@ async def test_unrelated_target_change_keeps_stream(
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
             await _receive_until(ws, lambda message, _all: message.get("type") == "frame", 6)
             # 改站点名称或增加其他授权用户不应中断正在执行的画面。
-            _configure_target(
+            await _configure_target(
                 monkeypatch,
                 site_origin=site.origin,
                 build_id=started["build_id"],
@@ -533,7 +539,7 @@ async def test_unrelated_target_change_keeps_stream(
                 message = json.loads(raw)
                 assert message.get("type") != "error", message
             assert not started["task"].done(), "站点无关配置变化不应终止任务"
-            _configure_target(
+            await _configure_target(
                 monkeypatch,
                 site_origin=site.origin,
                 build_id=started["build_id"],

@@ -47,8 +47,8 @@ from test_lens.execution.schemas import (
     TrialDetail,
     TrialList,
 )
+from test_lens.identity import target_service
 from test_lens.identity.principal import Principal
-from test_lens.identity.targets import TargetConfigError, parse_targets
 from test_lens.reporting.comparison import compare_conditions
 from test_lens.reporting.models import ReportModel
 from test_lens.shared import storage
@@ -589,11 +589,9 @@ async def _insert_run_and_trials(
 
 async def _resolve_browser_target(build: BuildSnapshot, config: dict[str, Any]) -> dict[str, Any]:
     target_id = config.get("target_id") if isinstance(config, dict) else None
-    try:
-        targets = parse_targets(settings.browser_targets)
-    except TargetConfigError as exc:
-        raise ApiError(503, "CONFIGURATION_ERROR", "站点配置无效", "environment_id") from exc
-    target = next((item for item in targets if item.id == target_id), None)
+    target = (
+        await target_service.get_target_config(target_id) if isinstance(target_id, str) else None
+    )
     if target is None:
         raise ApiError(422, "TARGET_NOT_CONFIGURED", "浏览器环境关联的站点未配置", "environment_id")
     if (target.system_id is not None and build.system_id != target.system_id) or (

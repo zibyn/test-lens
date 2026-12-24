@@ -12,7 +12,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import create_build, create_environment, create_system, fixture, save_suite
+from conftest import (
+    create_build,
+    create_environment,
+    create_system,
+    fixture,
+    save_suite,
+    seed_browser_targets,
+)
 from httpx import AsyncClient
 from pydantic import ValidationError
 
@@ -189,7 +196,7 @@ def fake_executor(monkeypatch: pytest.MonkeyPatch) -> Any:
     executor.close()
 
 
-def _configure_target(monkeypatch: pytest.MonkeyPatch, *, build_id: str | None) -> None:
+async def _configure_target(monkeypatch: pytest.MonkeyPatch, *, build_id: str | None) -> None:
     target: dict[str, Any] = {
         "id": "health",
         "name": "见微健康检查",
@@ -201,7 +208,7 @@ def _configure_target(monkeypatch: pytest.MonkeyPatch, *, build_id: str | None) 
     }
     if build_id is not None:
         target["build_id"] = build_id
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
 
 async def _seed_browser(
@@ -210,10 +217,10 @@ async def _seed_browser(
     *,
     suite: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    _configure_target(monkeypatch, build_id=None)
+    await _configure_target(monkeypatch, build_id=None)
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1", "abcdef1")
-    _configure_target(monkeypatch, build_id=build["id"])
+    await _configure_target(monkeypatch, build_id=build["id"])
     await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
     await save_suite(client, "health-check", suite or ONLINE_SUITE)
     return build

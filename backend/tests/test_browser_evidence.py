@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import create_build, create_environment, create_system, save_suite
+from conftest import (
+    create_build,
+    create_environment,
+    create_system,
+    save_suite,
+    seed_browser_targets,
+)
 from httpx import AsyncClient
 from sqlalchemy import select
 
@@ -273,11 +279,11 @@ async def _login(factory: Any, username: str, password: str) -> AsyncClient:
     return http
 
 
-def _configure_targets(
+async def _configure_targets(
     monkeypatch: pytest.MonkeyPatch,
     targets: list[dict[str, Any]],
 ) -> None:
-    monkeypatch.setattr(settings, "browser_targets", json.dumps(targets, ensure_ascii=False))
+    await seed_browser_targets(targets)
 
 
 async def _seed(
@@ -307,7 +313,7 @@ async def _seed(
         target["capture"] = capture
         if suite == LOGIN_SUITE:
             target["entry_url"] = f"{site_origin}/evidence-login"
-    _configure_targets(monkeypatch, [target])
+    await _configure_targets(monkeypatch, [target])
     return build
 
 
@@ -479,7 +485,7 @@ async def test_missing_or_corrupt_screenshot(
         assert "未配置" in entry["missing_reason"]
 
     # Sensitive/login page: never store the frame even when a capture region exists.
-    _configure_targets(
+    await _configure_targets(
         monkeypatch,
         [
             {
@@ -532,7 +538,7 @@ async def test_missing_or_corrupt_screenshot(
     await create_environment(
         client, "browser-capture", "截图浏览器", "browser", {"target_id": "evidence-capture"}
     )
-    _configure_targets(
+    await _configure_targets(
         monkeypatch,
         [
             {
@@ -594,7 +600,7 @@ async def test_browser_auto_login_runs_regression_steps(
 ) -> None:
     site = target_sites("normal")
     build = await _seed(client, monkeypatch, site_origin=site.origin)
-    _configure_targets(
+    await _configure_targets(
         monkeypatch,
         [
             {

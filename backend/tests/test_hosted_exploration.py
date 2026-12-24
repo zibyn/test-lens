@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 import uvicorn
 import websockets
+from conftest import seed_browser_targets
 from history_samples import seed_history_sample
 from httpx import AsyncClient
 
@@ -27,7 +28,7 @@ REQUEST_BODY: dict[str, Any] = {
 }
 
 
-def _configure_target(monkeypatch: pytest.MonkeyPatch) -> None:
+async def _configure_target(monkeypatch: pytest.MonkeyPatch) -> None:
     target = {
         "id": "example",
         "name": "示例站点",
@@ -36,7 +37,7 @@ def _configure_target(monkeypatch: pytest.MonkeyPatch) -> None:
         "dependency_origins": [],
         "login_mode": "none",
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
 
 async def _save_request(
@@ -57,7 +58,7 @@ async def test_save_does_not_schedule(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _configure_target(monkeypatch)
+    await _configure_target(monkeypatch)
     from test_lens import tasks
 
     scheduled: list[str] = []
@@ -91,7 +92,7 @@ async def test_start_is_idempotent_and_historical_result_blocks_dispatch(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _configure_target(monkeypatch)
+    await _configure_target(monkeypatch)
     request_a = await _save_request(client, "mutex-request-a")
 
     first = await client.post(f"/api/v1/exploration-requests/{request_a['id']}/start")
@@ -182,7 +183,7 @@ async def test_start_retry_keeps_single_execution(
     from test_lens.execution.heartbeat import HEARTBEAT_KEY
     from test_lens.shared.clock import now_ms
 
-    _configure_target(monkeypatch)
+    await _configure_target(monkeypatch)
     scheduled: list[str] = []
 
     async def fake_kiq(request_id: str) -> None:
@@ -241,7 +242,7 @@ async def test_cancel_and_reject_stale_result(
     )
     from test_lens.shared.clock import now_ms
 
-    _configure_target(monkeypatch)
+    await _configure_target(monkeypatch)
     # 尚未开始的请求取消返回 409；排队取消落库为已停止且不访问目标。
     unscheduled = await _save_request(client, "cancel-unscheduled")
     not_started = await client.post(f"/api/v1/exploration-requests/{unscheduled['id']}/cancel")
@@ -365,7 +366,7 @@ async def test_manual_interaction_requires_pausing_execution(
     )
     from test_lens.shared.clock import now_ms
 
-    _configure_target(monkeypatch)
+    await _configure_target(monkeypatch)
     saved = await _save_request(client, "manual-interaction-pausing-only")
     await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
     lease = await claim_next_exploration(
@@ -1055,7 +1056,7 @@ def health_site() -> Any:
     site.close()
 
 
-def _configure_site(
+async def _configure_site(
     monkeypatch: pytest.MonkeyPatch,
     *,
     site_origin: str,
@@ -1078,7 +1079,7 @@ def _configure_site(
         target["reset_url"] = reset_url
     if cleanup_url is not None:
         target["cleanup_url"] = cleanup_url
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
 
 async def _login(factory: Any, username: str, password: str) -> Any:
@@ -1109,7 +1110,7 @@ async def test_exploration_evidence_owner(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -1229,7 +1230,7 @@ async def test_exploration_report_links_model_findings_to_real_steps(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -1321,7 +1322,7 @@ async def test_action_only_findings_are_unverified(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "main", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -1435,7 +1436,7 @@ async def test_report_deduplicates_attachment_gaps(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "main", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -1596,7 +1597,7 @@ async def test_read_value_survives_missing_capture(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         entry_path="/feedback",
@@ -1686,7 +1687,7 @@ async def test_read_value_survives_missing_capture(
     assert any("仅有操作记录" in item for item in unverified)
 
     # 正确采集区域下真实截图可核对；超过保留期限后不得继续冒充可用截图。
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -1906,7 +1907,7 @@ async def test_dispatched_lease_reclaim_marks_unknown_without_replay(
     )
     from test_lens.shared.clock import now_ms
 
-    _configure_target(monkeypatch)
+    await _configure_target(monkeypatch)
     saved = await _save_request(client, "lease-reclaim-unknown")
     started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
     assert started.status_code == 202, started.text
@@ -1945,7 +1946,7 @@ async def test_hosted_exploration_reset_and_cleanup_hooks(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -2011,7 +2012,7 @@ async def test_hosted_exploration_reset_failure_and_cleanup_failure(
     async def run_once(
         key: str, reset_url: str, cleanup_url: str
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-        _configure_site(
+        await _configure_site(
             monkeypatch,
             site_origin=health_site.origin,
             capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -2106,7 +2107,7 @@ async def test_hosted_exploration_timeout_calls_cleanup_hook(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -2172,7 +2173,7 @@ async def test_hosted_exploration_executor_lost_calls_cleanup_hook(
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
     monkeypatch.setattr(settings, "heartbeat_ms", 300)
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -2274,7 +2275,7 @@ async def test_hosted_exploration_fill_and_press_form(
         "login_mode": "none",
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     calls = ["fill_title", "fill_secret", "press", "finish"]
 
@@ -2391,7 +2392,7 @@ async def test_autonomous_submit_once_without_approval(
         "login_mode": "none",
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     calls = ["fill_title", "select_city", "submit", "finish"]
     prompts: list[dict[str, Any]] = []
@@ -2519,7 +2520,7 @@ async def test_login_after_submit_does_not_resend(
         },
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     calls = ["fill", "submit"]
 
@@ -2659,7 +2660,7 @@ async def test_hosted_exploration_sensitive_snapshot_raw_executor_value_redacted
         "login_mode": "none",
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     original_execute = HostedExecutorClient.execute
 
@@ -2768,7 +2769,7 @@ async def test_hosted_exploration_select_check_hover_wait(
         "login_mode": "none",
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     calls = [
         "select_invalid",
@@ -2946,7 +2947,7 @@ async def test_model_not_configured_and_executor_offline(
     from test_lens.exploration.runner import process_exploration_lease
     from test_lens.shared.clock import now_ms
 
-    _configure_target(monkeypatch)
+    await _configure_target(monkeypatch)
     monkeypatch.setattr(settings, "exploration_model_base_url", "")
     monkeypatch.setattr(settings, "exploration_model_name", "")
     monkeypatch.setattr(settings, "exploration_model_api_key", "")
@@ -3018,7 +3019,7 @@ async def test_model_failure_hints_and_site_unreachable(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -3076,7 +3077,7 @@ async def test_model_failure_hints_and_site_unreachable(
         "dependency_origins": [],
         "login_mode": "none",
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     model_server.responder = _stub_model_responder
     unreachable = await _save_request(
         client,
@@ -3201,7 +3202,7 @@ async def test_model_redirect_not_followed(
         )
         monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
         monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-        _configure_site(
+        await _configure_site(
             monkeypatch,
             site_origin=health_site.origin,
             capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -3259,7 +3260,7 @@ async def test_login_page_stops_hosted_capture(
         "login_mode": "manual",
         "capture": {"region": "main", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     saved = await _save_request(
         client,
         "login-hosted-capture",
@@ -3347,7 +3348,7 @@ async def test_hosted_exploration_auto_login(
         },
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     def responder(body: dict[str, Any]) -> str:
         prompt = body["messages"][-1]["content"]
@@ -3510,7 +3511,7 @@ async def test_hosted_exploration_auto_login_credential_missing_keeps_gap(
         },
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     saved = await _save_request(
         client,
         "auto-login-missing-credential-001",
@@ -3572,7 +3573,7 @@ async def test_auto_login_landing_missing_replaces_stale_action_screenshot(
     )
     origin = "http://fake.test"
     target = _auto_login_target(origin, "auto-login-stale-shot")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     fake = _FakeExplorationExecutor()
     monkeypatch.setattr(settings, "browser_executor_url", fake.url)
     monkeypatch.setattr(settings, "browser_executor_token", fake.token)
@@ -3692,7 +3693,7 @@ async def test_auto_login_landing_evidence_after_ask_user_without_pending_action
     )
     origin = "http://fake.test"
     target = _auto_login_target(origin, "auto-login-ask-user")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     fake = _FakeExplorationExecutor()
     monkeypatch.setattr(settings, "browser_executor_url", fake.url)
     monkeypatch.setattr(settings, "browser_executor_token", fake.token)
@@ -3910,7 +3911,7 @@ async def test_sensitive_page_stop_copy_with_login_policy(
             "sensitive_page_selectors": ["#secret"],
         },
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     saved = await _save_request(
         client,
         "sensitive-page-login-policy",
@@ -3965,7 +3966,7 @@ async def test_cancel_running_worker_and_active_session(
         monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
         monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
         monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-        _configure_site(
+        await _configure_site(
             monkeypatch,
             site_origin=site.origin,
             capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -4077,7 +4078,7 @@ async def test_supervisor_claims_exploration(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
@@ -4156,7 +4157,7 @@ async def test_exploration_login_precheck_retries_unfinished_action(
         },
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     fake = _FakeExplorationExecutor()
     monkeypatch.setattr(settings, "browser_executor_url", fake.url)
     monkeypatch.setattr(settings, "browser_executor_token", fake.token)
@@ -4274,7 +4275,7 @@ async def test_login_precheck_requires_target_still_matches(
         },
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     fake = _FakeExplorationExecutor()
     fake.observe_sequence = [
         None,
@@ -4393,7 +4394,7 @@ async def test_unknown_action_is_bounded_by_model_budget(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(monkeypatch, site_origin=health_site.origin)
+    await _configure_site(monkeypatch, site_origin=health_site.origin)
     model_server.responder = lambda _body: json.dumps(
         {"action": "execute_script", "script": "document.cookie"}
     )
@@ -4464,7 +4465,7 @@ async def test_out_of_scope_navigation_stops_before_request(
         monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
         monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
         monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-        _configure_site(monkeypatch, site_origin=health_site.origin)
+        await _configure_site(monkeypatch, site_origin=health_site.origin)
         model_server.responder = lambda _body: json.dumps(
             {"action": "navigate", "url": f"{outside_origin}/escaped"}
         )
@@ -4557,7 +4558,7 @@ async def test_dependency_origin_only_allows_resources_not_pages(
             "login_mode": "none",
             "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
         }
-        monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+        await seed_browser_targets([target])
 
         def finish_responder(body: dict[str, Any]) -> str:
             return json.dumps(
@@ -4632,6 +4633,7 @@ async def test_site_revocation_after_observe_stops_before_model(
     from test_lens.execution.adapters.browser import HostedExecutorClient
     from test_lens.exploration.execution import claim_next_exploration
     from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.identity import target_service
     from test_lens.shared.clock import now_ms
 
     monkeypatch.setattr(settings, "browser_executor_url", browser_executor["url"])
@@ -4639,13 +4641,14 @@ async def test_site_revocation_after_observe_stops_before_model(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         capture={"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     )
     original_observe = HostedExecutorClient.observe
     revoked = {"done": False}
+    loop = asyncio.get_running_loop()
 
     def observe_then_revoke(
         self: HostedExecutorClient, session_id: str, payload: dict[str, Any]
@@ -4653,7 +4656,9 @@ async def test_site_revocation_after_observe_stops_before_model(
         data = original_observe(self, session_id, payload)
         if not revoked["done"]:
             revoked["done"] = True
-            monkeypatch.setattr(settings, "browser_targets", "[]")
+            asyncio.run_coroutine_threadsafe(
+                target_service.delete_target_config("health"), loop
+            ).result(timeout=5)
         return data
 
     monkeypatch.setattr(HostedExecutorClient, "observe", observe_then_revoke)
@@ -4701,7 +4706,7 @@ async def test_read_feedback_survives_navigation(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         entry_path="/",
@@ -4832,7 +4837,7 @@ async def test_repeated_cycle_stops_without_duplicate_effect(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         entry_path="/",
@@ -4929,7 +4934,7 @@ async def test_changed_control_counts_as_progress(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         entry_path="/",
@@ -5038,7 +5043,7 @@ async def test_stale_index_and_unexecuted_observation_failure_are_corrected(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         entry_path="/",
@@ -5179,7 +5184,7 @@ async def test_uncertain_write_stops_immediately_without_resend(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    _configure_site(
+    await _configure_site(
         monkeypatch,
         site_origin=health_site.origin,
         entry_path="/",
@@ -5278,7 +5283,7 @@ async def test_uncertain_write_stops_without_replay(
         "login_mode": "none",
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     original_execute = HostedExecutorClient.execute
 
@@ -5370,7 +5375,7 @@ async def test_late_or_conflicting_reply_cannot_resume(
         "login_mode": "none",
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     async def start_question(
         key: str, replies: list[dict[str, Any]] | None = None
@@ -5627,7 +5632,7 @@ async def test_clarification_never_collects_login_input(
         },
         "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     fake = _FakeExplorationExecutor()
     fake.observe_sequence = [
         None,

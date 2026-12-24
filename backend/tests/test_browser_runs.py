@@ -17,7 +17,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import create_build, create_environment, create_system, save_suite
+from conftest import (
+    create_build,
+    create_environment,
+    create_system,
+    save_suite,
+    seed_browser_targets,
+)
 from httpx import AsyncClient
 
 from test_lens.config import settings
@@ -220,7 +226,7 @@ def browser_runtime(
     return browser_executor
 
 
-def _configure_target(
+async def _configure_target(
     monkeypatch: pytest.MonkeyPatch,
     *,
     site_origin: str,
@@ -246,7 +252,7 @@ def _configure_target(
         target["reset_url"] = reset_url
     if cleanup_url is not None:
         target["cleanup_url"] = cleanup_url
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
 
 async def _seed_browser(
@@ -265,7 +271,7 @@ async def _seed_browser(
         {"target_id": "health"},
     )
     await save_suite(client, "health-check", ONLINE_SUITE)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site_origin,
         build_id=build["id"],
@@ -499,7 +505,7 @@ async def test_browser_target_guards(
         body["system_id"] = "test-lens"
         return body
 
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin="http://127.0.0.1:9",
         build_id="bld_other",
@@ -513,7 +519,7 @@ async def test_browser_target_guards(
     assert mismatch.json()["code"] == "BUILD_TARGET_MISMATCH"
     assert mismatch.json()["field"] == "build_id"
 
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin="http://127.0.0.1:9",
         build_id=build["id"],
@@ -538,7 +544,7 @@ async def test_browser_ready_check_does_not_block_event_loop(
     build = await create_build(client, "test-lens", "v1")
     await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
     await save_suite(client, "health-check", ONLINE_SUITE)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin="http://127.0.0.1:9",
         build_id=build["id"],
@@ -617,7 +623,7 @@ async def test_live_browser_policy_freeze_blocks_comparison(
     first_id = first.json()["id"]
     await drain_run(first_id)
 
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -650,7 +656,7 @@ async def test_live_browser_hook_policy_freeze_blocks_comparison(
 ) -> None:
     site = target_sites("normal")
     build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -666,7 +672,7 @@ async def test_live_browser_hook_policy_freeze_blocks_comparison(
     first_id = first.json()["id"]
     await drain_run(first_id)
 
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],

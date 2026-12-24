@@ -1033,7 +1033,7 @@ async def create_request(
             "授权来源必须包含目标网址的来源",
             "authorized_origins",
         )
-    target_id = identity_service.resolve_target(
+    target_id = await identity_service.resolve_target(
         url=payload.url,
         authorized_origins=payload.authorized_origins,
         target_id=payload.target_id,
