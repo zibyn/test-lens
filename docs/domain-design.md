@@ -19,7 +19,7 @@
 | 发生了什么 | 应该做什么 | 保留什么 |
 | --- | --- | --- |
 | 助手换了模型或提示词，团队将其作为新版交付 | 在同一被测对象下登记新被测版本，记录本次变更 | 固定原测试集版本。当前模型和提示词元数据需由接入方追踪 |
-| 沿用同一版产品，修改了输入、步骤或验收条件 | 发布新测试集版本 | 旧标准和旧报告保留。需要比较时，两版产品都用新标准重测 |
+| 沿用同一版产品，修改了输入、步骤或检查项 | 发布新测试集版本 | 旧标准和旧报告保留。需要比较时，两版产品都用新标准重测 |
 | 只改了授权网址、凭据或可访问范围 | 修改测试接入配置，并重新校验授权 | 不替换历史记录。执行条件可能变化，先确认是否可比 |
 | 改版后重新测，或修复后只测原失败样例 | 创建新测试运行，复验时关联原问题 | 原运行及其报告只读 |
 | 提交响应丢失，或后台重新领取未派发的工作 | 先查原记录，按原请求标识恢复。后台领取仍属于原样例测试 | 不增加运行、覆盖样例或计划次数。已派发且效果未知的写操作不能盲目重放 |
@@ -123,7 +123,7 @@ flowchart TD
 | 测试接入 | `environments`、`catalog_targets`、`browser_targets`、`browser_login_credentials`、`browser_login_sessions` | `/environments`、`/catalog-targets`、`/browser-targets`、`/browser-login-credentials`、`/browser-sessions` | 分散在 catalog、[站点配置](../backend/src/test_lens/identity/target_service.py)、execution 和[临时控制](../backend/src/test_lens/browser_handoff.py) |
 | 探索与复核 | `exploration_requests`、`exploration_executions`、`explorations`、`exploration_reviews`、`exploration_interactions`、`exploration_browser_sessions`、`exploration_artifacts` | `/exploration-requests`、`/explorations` | [exploration](../backend/src/test_lens/exploration) |
 | 测试设计 | `suites`、`suite_drafts`、`suite_versions` | `/suites`、`/suite-drafts` | [suites](../backend/src/test_lens/suites) 的定义校验、草稿和版本发布 |
-| 测试执行 | `runs`、`trials`、`attempts`、`browser_sessions`、`artifacts` | `/runs`、`/runs/import`、`/trials` | [execution](../backend/src/test_lens/execution) 和[运行计划编译](../backend/src/test_lens/suites/compiler.py) |
+| 测试执行 | `runs`、`trials`、`attempts`、`browser_sessions`、`artifacts` | `/runs`、`/runs/import`、`/trials` | [execution](../backend/src/test_lens/execution)：[运行计划编译](../backend/src/test_lens/execution/plan.py)、[执行与封存服务](../backend/src/test_lens/execution/service.py) |
 | 结果判定 | `observations`、`trial_results`、`summaries` | `/runs/{run_id}/summary` | [evaluation](../backend/src/test_lens/evaluation) |
 | 报告与发布检查 | `reports`、`comparisons` | `/runs/{run_id}/reports`、`/runs/{run_id}/comparisons`、`/runs/{run_id}/gate-decision` | [reporting](../backend/src/test_lens/reporting) 中的报告、比较与策略 |
 | 问题与复验 | `findings`、`finding_retests` | `/findings` | [reporting/findings.py](../backend/src/test_lens/reporting/findings.py) |
@@ -137,9 +137,9 @@ flowchart TD
 | 操作 | 当前交叉点 | 目标约定与不能破坏的行为 |
 | --- | --- | --- |
 | 从探索发布标准 | [测试集服务](../backend/src/test_lens/suites/service.py)直接查探索和复核表 | 探索与复核提供有效的确认记录与允许回放的动作。测试设计校验预期、草稿修订和发布版本。来源过期时禁止发布，原草稿可查 |
-| 编排测试运行 | [编译器](../backend/src/test_lens/suites/compiler.py)同时校验用例和本次范围 | 定义及步骤参数校验归测试设计。执行前校验版本、环境能力、样例选择和重复数归测试执行。复用同一份操作定义，编译和判定保持纯函数 |
+| 编排测试运行 | [测试设计校验](../backend/src/test_lens/suites/validation.py)校验用例定义，[运行计划编译](../backend/src/test_lens/execution/plan.py)组合本次选择、父运行和环境能力 | 定义及步骤参数校验归测试设计。执行前校验版本、环境能力、样例选择和重复数归测试执行。执行侧复用测试设计返回的唯一校验结果，不复制操作注册表；编译和判定保持纯函数 |
 | 观测导入 | [导入路由](../backend/src/test_lens/evaluation/api.py)调用[创建导入运行](../backend/src/test_lens/execution/service.py) | 测试执行负责一次提交和运行编号，结果判定负责证据格式、对象匹配与计算。无效证据整体拒绝，有效数据中漏掉的计划项保留为未知。运行、结果和报告同事务提交 |
-| 结束运行 | [报告服务](../backend/src/test_lens/reporting/service.py)协调汇总、写报告、设置运行终态 | 测试执行检查计划完成、未结束的尝试和取消状态，结果判定提供汇总，报告与发布检查保存报告及单次结论。三方共用封存事务，不能先显示已结束再补报告 |
+| 结束运行 | [执行服务](../backend/src/test_lens/execution/service.py)协调封存事务 | 测试执行检查计划完成、未结束的尝试和取消状态，结果判定提供汇总，报告与发布检查渲染报告及单次结论并写入报告记录。执行服务在同一事务中写入汇总、报告并把运行置为终态，不能先显示已结束再补报告 |
 | 比较与复验 | [比较条件](../backend/src/test_lens/reporting/comparison.py)同时用于对照运行筛选和复验 | 报告与发布检查维护一份可比条件定义。问题与复验明确允许样例范围不同，另查目标样例是否在内。创建复验关联不修改原报告 |
 
 **技术边界**　保留现有数据库约束、权限、幂等和附件保留策略。后台调度只负责领取工作并提交事实。任务队列只唤醒执行，不能作为运行成功的依据。前端、下载报告和命令行应使用同一术语与服务端结论。可共享证据格式和编号类型，避免在通用工具里复制业务规则。

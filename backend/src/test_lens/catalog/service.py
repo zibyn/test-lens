@@ -54,7 +54,7 @@ class EnvironmentSnapshot:
 async def load_system_snapshot(session: AsyncSession, system_id: str) -> SystemSnapshot:
     row = await session.get(SystemModel, system_id)
     if row is None:
-        raise ApiError(422, "INVALID_REFERENCE", f"被测系统不存在: {system_id}", "system_id")
+        raise ApiError(422, "INVALID_REFERENCE", f"被测对象不存在: {system_id}", "system_id")
     return SystemSnapshot(id=row.id, name=row.name, description=row.description)
 
 
@@ -63,9 +63,9 @@ async def load_build_snapshot(
 ) -> BuildSnapshot:
     row = await session.get(BuildModel, build_id)
     if row is None:
-        raise ApiError(422, "INVALID_REFERENCE", f"构建版本不存在: {build_id}", "build_id")
+        raise ApiError(422, "INVALID_REFERENCE", f"被测版本不存在: {build_id}", "build_id")
     if row.system_id != system_id:
-        raise ApiError(422, "INVALID_REFERENCE", "构建版本不属于该被测系统", "build_id")
+        raise ApiError(422, "INVALID_REFERENCE", "被测版本不属于该被测对象", "build_id")
     return BuildSnapshot(
         id=row.id,
         system_id=row.system_id,
@@ -168,7 +168,7 @@ async def get_system(system_id: str) -> SystemSchema:
     async with async_session_factory() as session:
         row = await session.get(SystemModel, system_id)
     if row is None:
-        raise ApiError(404, "NOT_FOUND", "被测系统不存在")
+        raise ApiError(404, "NOT_FOUND", "被测对象不存在")
     return _system(row)
 
 
@@ -184,7 +184,7 @@ async def update_system(system_id: str, payload: SystemPatch) -> SystemSchema:
                     )
                 ).scalar_one_or_none()
                 if row is None:
-                    raise ApiError(404, "NOT_FOUND", "被测系统不存在")
+                    raise ApiError(404, "NOT_FOUND", "被测对象不存在")
                 if "name" in changes:
                     row.name = changes["name"]
                 if "description" in changes:
@@ -201,7 +201,7 @@ async def list_builds(system_id: str, offset: int, limit: int) -> BuildList:
     async with async_session_factory() as session:
         system = await session.get(SystemModel, system_id)
         if system is None:
-            raise ApiError(404, "NOT_FOUND", "被测系统不存在")
+            raise ApiError(404, "NOT_FOUND", "被测对象不存在")
         total = await session.scalar(
             select(func.count()).select_from(BuildModel).where(BuildModel.system_id == system_id)
         )
@@ -228,7 +228,7 @@ async def create_build(system_id: str, payload: BuildCreate) -> Build:
                 await set_lock_timeout(session)
                 system = await session.get(SystemModel, system_id)
                 if system is None:
-                    raise ApiError(404, "NOT_FOUND", "被测系统不存在")
+                    raise ApiError(404, "NOT_FOUND", "被测对象不存在")
                 session.add(
                     BuildModel(
                         id=build_id,
@@ -240,7 +240,7 @@ async def create_build(system_id: str, payload: BuildCreate) -> Build:
                 )
                 await session.flush()
     except IntegrityError as exc:
-        raise ApiError(409, "BUILD_EXISTS", "该构建版本已登记", "build") from exc
+        raise ApiError(409, "BUILD_EXISTS", "该被测版本已登记", "build") from exc
     except DBAPIError as exc:
         if is_lock_error(exc):
             raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc

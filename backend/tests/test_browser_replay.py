@@ -441,7 +441,7 @@ async def test_replay_requires_confirmed_expected_value(client: AsyncClient) -> 
     assert rejected.status_code == 422, rejected.text
     assert rejected.json()["code"] == "VALIDATION_ERROR"
     assert rejected.json()["field"] == "content.checks"
-    assert "第 1 项验收条件" in rejected.json()["message"]
+    assert "第 1 项检查项" in rejected.json()["message"]
     assert "观察值" in rejected.json()["message"]
     assert (await client.get("/api/v1/suites/replay-expected")).status_code == 404
     assert (await client.get(f"/api/v1/suite-drafts/{draft['id']}")).json()["published"] is None

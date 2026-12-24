@@ -183,7 +183,7 @@ def _checklist_spec(name: str) -> dict[str, Any]:
         "cases": [
             {
                 "id": "history",
-                "name": "按编号核对构建历史",
+                "name": "按编号核对被测版本历史",
                 "rows": [
                     {
                         "id": "sample-1",

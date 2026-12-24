@@ -17,7 +17,7 @@ from conftest import (
 from history_samples import seed_history_sample
 from httpx import AsyncClient
 from redis.asyncio import Redis
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 from test_lens.config import settings
@@ -1689,6 +1689,29 @@ async def test_run_list_outcomes_unknown_checks_beyond_first_page(client: AsyncC
     assert listed[one_missing]["outcome"]["unknown"] == 1
     assert listed[two_missing]["outcome"]["unknown_checks"] == 2
     assert listed[two_missing]["outcome"]["unknown"] == 2
+
+    async def capture_run_list(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        statements: list[str] = []
+
+        def record(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+            statements.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", record)
+        try:
+            response = await client.get("/api/v1/runs", params=params)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", record)
+        assert response.status_code == 200, response.text
+        return len(statements), response.json()
+
+    single_queries, single_page = await capture_run_list({"limit": 1, "offset": 0})
+    multi_queries, multi_page = await capture_run_list({"limit": 10})
+    assert len(single_page["items"]) == 1
+    assert {item["id"] for item in multi_page["items"]} == {one_missing, two_missing}
+    assert multi_queries <= single_queries, (
+        f"列出 2 条运行发出 {multi_queries} 条 SQL，超过列出 1 条运行的 "
+        f"{single_queries} 条：unknown_checks 聚合不应逐运行查询"
+    )
     summaries = {
         run_id: (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
         for run_id in (one_missing, two_missing)

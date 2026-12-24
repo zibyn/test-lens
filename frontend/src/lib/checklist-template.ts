@@ -6,6 +6,7 @@ export const CHECKLIST_TEMPLATE_NAME = '按编号找回已登记被测版本'
 export const CHECKLIST_TEMPLATE_GOAL = '确认已登记的被测版本记录仍能按被测对象与编号取回且版本一致'
 export const CHECKLIST_CASE_ID = 'history'
 export const CHECKLIST_CASE_NAME = '按编号核对被测版本历史'
+const LEGACY_CHECKLIST_CASE_NAMES = ['按编号核对构建历史']
 export const CHECKLIST_LOOKUP_STEP_ID = 'lookup'
 export const CHECKLIST_LOOKUP_USES = 'catalog.lookup@1'
 export const CHECKLIST_LOOKUP_TIMEOUT_MS = 10_000
@@ -115,7 +116,8 @@ function parseChecklistSpec(spec: unknown): ChecklistTemplateState | null {
     !isObject(testCase) ||
     !hasOnlyKeys(testCase, ['id', 'name', 'rows', 'steps', 'checks']) ||
     testCase.id !== CHECKLIST_CASE_ID ||
-    testCase.name !== CHECKLIST_CASE_NAME ||
+    typeof testCase.name !== 'string' ||
+    (testCase.name !== CHECKLIST_CASE_NAME && !LEGACY_CHECKLIST_CASE_NAMES.includes(testCase.name)) ||
     !Array.isArray(testCase.rows) ||
     testCase.rows.length === 0 ||
     !Array.isArray(testCase.steps) ||

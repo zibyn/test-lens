@@ -55,7 +55,7 @@ from test_lens.suites.schemas import (
 from test_lens.suites.validation import validate_suite
 
 CHECKLIST_CASE_ID = "history"
-CHECKLIST_CASE_NAME = "按编号核对构建历史"
+CHECKLIST_CASE_NAME = "按编号核对被测版本历史"
 CHECKLIST_LOOKUP_STEP_ID = "lookup"
 CHECKLIST_LOOKUP_USES = "catalog.lookup@1"
 CHECKLIST_LOOKUP_TIMEOUT_MS = 10_000
@@ -288,14 +288,14 @@ def _compile_checklist_draft(
     for index, sample in enumerate(content.samples):
         row_id = sample.id.strip()
         if not row_id:
-            raise _invalid(f"content.samples[{index}].id", "请填写样例行 ID")
+            raise _invalid(f"content.samples[{index}].id", "请填写样例 ID")
         if re.fullmatch(ID_PATTERN, row_id) is None:
             raise _invalid(
                 f"content.samples[{index}].id",
-                "样例行 ID 需以字母开头，仅包含字母、数字、下划线或短横线",
+                "样例 ID 需以字母开头，仅包含字母、数字、下划线或短横线",
             )
         if row_id in seen:
-            raise _invalid(f"content.samples[{index}].id", f"重复的行 ID：{row_id}")
+            raise _invalid(f"content.samples[{index}].id", f"重复的样例 ID：{row_id}")
         seen.add(row_id)
         system_id = sample.systemId.strip()
         if not system_id:
@@ -432,7 +432,7 @@ def _compile_discovery_rows(
         if re.fullmatch(ID_PATTERN, row_id) is None:
             raise _invalid("content.rows", f"第 {row_index + 1} 行 ID 无效")
         if row_id in seen_row_ids:
-            raise _invalid("content.rows", f"重复的行 ID：{row_id}")
+            raise _invalid("content.rows", f"重复的样例 ID：{row_id}")
         seen_row_ids.add(row_id)
         if require_fields and not row.fields:
             raise _invalid("content.rows", f"第 {row_index + 1} 行至少填写一个输入字段")
@@ -453,17 +453,17 @@ def _compile_discovery_rows(
 
 def _validate_discovery_check_ids(content: DiscoveryDraftContent) -> None:
     if not content.checks:
-        raise _invalid("content.checks", "至少需要一项验收条件")
+        raise _invalid("content.checks", "至少需要一项检查项")
     check_ids: set[str] = set()
     for check_index, check in enumerate(content.checks):
         check_id = check.id.strip()
         if re.fullmatch(ID_PATTERN, check_id) is None or check_id.startswith("sys_"):
             raise _invalid(
                 "content.checks",
-                f"第 {check_index + 1} 项验收条件 ID 无效（不能以 sys_ 开头）",
+                f"第 {check_index + 1} 项检查项 ID 无效（不能以 sys_ 开头）",
             )
         if check_id in check_ids:
-            raise _invalid("content.checks", f"重复的验收条件 ID：{check_id}")
+            raise _invalid("content.checks", f"重复的检查项 ID：{check_id}")
         check_ids.add(check_id)
 
 
@@ -494,7 +494,7 @@ def _parse_discovery_check_expected(
     if check.expectedMode == "row":
         key = check.expectedRowKey.strip()
         if not key or key not in row_keys:
-            raise _invalid("content.checks", f"第 {check_index + 1} 项验收条件需选择输入列")
+            raise _invalid("content.checks", f"第 {check_index + 1} 项检查项需选择输入列")
         return {"$": f"row.{key}"}
     expected = _parse_discovery_literal(
         check.expectedType,
@@ -504,7 +504,7 @@ def _parse_discovery_check_expected(
     if check.op in ("gte", "lte") and type(expected) is not int:
         raise _invalid(
             "content.checks",
-            f"第 {check_index + 1} 项验收条件使用 {check.op} 时预期应为整数",
+            f"第 {check_index + 1} 项检查项使用 {check.op} 时预期应为整数",
         )
     return expected
 
@@ -567,9 +567,7 @@ def _compile_external_discovery_draft(
     for check_index, check in enumerate(content.checks):
         check_id = check.id.strip()
         if check.actual not in fact_options:
-            raise _invalid(
-                "content.checks", f"第 {check_index + 1} 项验收条件需选择已声明的事实字段"
-            )
+            raise _invalid("content.checks", f"第 {check_index + 1} 项检查项需选择已声明的事实字段")
         expected = _parse_discovery_check_expected(check, check_index, built_rows, row_keys)
         built_checks.append(
             {
@@ -942,14 +940,14 @@ def _compile_steps_discovery_draft(
         ):
             raise _invalid(
                 "content.checks",
-                f"第 {check_index + 1} 项验收条件必须读取已确认的文本读取步骤",
+                f"第 {check_index + 1} 项检查项必须读取已确认的文本读取步骤",
             )
         if check.op != "eq":
-            raise _invalid("content.checks", f"第 {check_index + 1} 项验收条件只支持等于")
+            raise _invalid("content.checks", f"第 {check_index + 1} 项检查项只支持等于")
         if check.expectedMode == "row":
             key = check.expectedRowKey.strip()
             if not key:
-                raise _invalid("content.checks", f"第 {check_index + 1} 项验收条件需选择输入列")
+                raise _invalid("content.checks", f"第 {check_index + 1} 项检查项需选择输入列")
             for row_index, row in enumerate(built_rows):
                 if key not in row["values"]:
                     raise _invalid(
@@ -967,7 +965,7 @@ def _compile_steps_discovery_draft(
             if check.expectedType != "text":
                 raise _invalid(
                     "content.checks",
-                    f"第 {check_index + 1} 项验收条件的期望必须是文本",
+                    f"第 {check_index + 1} 项检查项的期望必须是文本",
                 )
             expected = _parse_discovery_literal(
                 "text",
@@ -977,7 +975,7 @@ def _compile_steps_discovery_draft(
             if not expected.strip():
                 raise _invalid(
                     "content.checks",
-                    f"第 {check_index + 1} 项验收条件缺少独立期望值，观察值不能自动充当期望",
+                    f"第 {check_index + 1} 项检查项缺少独立期望值，观察值不能自动充当期望",
                 )
         built_checks.append(
             {

@@ -233,7 +233,7 @@ async def require_confirmed_source(session: Any, exploration_id: str, review_id:
         raise ApiError(
             409,
             "REVIEW_NOT_CONFIRMED",
-            "只有最新的确认复核才能生成任务版本",
+            "只有最新的确认复核才能生成测试集版本",
             "source.review_id",
         )
 

@@ -4,7 +4,37 @@ import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
 import onlineSuite from '../../selftest/online-suite.json' with { type: 'json' }
+import { checklistSpec, parseChecklistTemplate } from '../src/lib/checklist-template.ts'
 import { serveFrontend } from './serve.mjs'
+
+test('清单模板解析接受当前与旧版用例名，并拒绝未知结构', () => {
+  const state = {
+    name: '按编号找回已登记被测版本',
+    goal: '确认已登记的被测版本记录仍能按被测对象与编号取回且版本一致',
+    samples: [
+      {
+        id: 'sample-1',
+        systemId: 'sample-system',
+        buildId: 'bld_sample',
+        expectedBuild: 'v1',
+      },
+    ],
+  }
+  const current = checklistSpec(state)
+  assert.deepEqual(parseChecklistTemplate(current), state)
+
+  const legacy = structuredClone(current)
+  legacy.cases[0].name = '按编号核对构建历史'
+  assert.deepEqual(parseChecklistTemplate(legacy), state)
+
+  const unknown = structuredClone(current)
+  unknown.cases[0].name = '其他用例名'
+  assert.equal(parseChecklistTemplate(unknown), null)
+
+  const badStructure = structuredClone(legacy)
+  badStructure.cases[0].checks[0].block = false
+  assert.equal(parseChecklistTemplate(badStructure), null)
+})
 
 test('参考模板可替换，用例、步骤和检查项可完整编辑并增删用例', async (t) => {
   const platform = await startIsolatedPlatform({ label: 'suite_editor' })

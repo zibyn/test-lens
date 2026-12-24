@@ -127,7 +127,7 @@ export function AssistantOutcomeTemplateEditor({
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h3 className="text-sm font-medium">业务对象与样例行</h3>
+            <h3 className="text-sm font-medium">业务对象与样例</h3>
             <p className="text-xs text-muted-foreground">
               每行填写一个具体业务对象。样例编号自动生成并保持稳定；助手是否声称创建和业务创建数量在导入评测时填写，模板不会预填成功事实。
             </p>

@@ -142,7 +142,7 @@ def compile_plan(
             if pair not in all_row_set:
                 _fail(
                     "INVALID_REFERENCE",
-                    f"selection 引用了不存在的用例行: {pair[0]}/{pair[1]}",
+                    f"selection 引用了不存在的样例: {pair[0]}/{pair[1]}",
                     "selection.pairs",
                 )
             wanted.add(pair)
@@ -167,7 +167,7 @@ def compile_plan(
         if parent_info.state != "FINISHED":
             _fail("INVALID_REFERENCE", "父运行尚未完成", "selection.parent_run_id")
         if parent_info.system_id != system.id:
-            _fail("VALIDATION_ERROR", "parent 必须属于同一被测系统", "selection.parent_run_id")
+            _fail("VALIDATION_ERROR", "parent 必须属于同一被测对象", "selection.parent_run_id")
         if parent_info.suite_id != suite.id or parent_info.suite_version != suite.version:
             _fail("VALIDATION_ERROR", "parent 必须属于同一测试集版本", "selection.parent_run_id")
         if parent_info.source_kind != source.kind:
@@ -183,9 +183,9 @@ def compile_plan(
 
     expected = len(selected_pairs) * repeats
     if expected == 0:
-        _fail("EMPTY_SCOPE", "运行范围为 0 条试验", "selection")
+        _fail("EMPTY_SCOPE", "运行范围为 0 次样例测试", "selection")
     if expected > 1000:
-        _fail("LIMIT_EXCEEDED", "单批试验数不能超过 1000", "repeats")
+        _fail("LIMIT_EXCEEDED", "单次运行计划不能超过 1000 次样例测试", "repeats")
 
     planned: list[PlannedTrial] = []
     for case_id, row_id in selected_pairs:
