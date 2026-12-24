@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import create_build, create_environment, create_system, save_suite
+from conftest import (
+    create_build,
+    create_environment,
+    create_system,
+    save_suite,
+    seed_browser_targets,
+)
 from httpx import AsyncClient
 from sqlalchemy import text
 
@@ -231,7 +237,7 @@ def browser_runtime(
     return browser_executor
 
 
-def _configure_target(
+async def _configure_target(
     monkeypatch: pytest.MonkeyPatch,
     *,
     site_origin: str,
@@ -256,7 +262,7 @@ def _configure_target(
         target["reset_url"] = reset_url
     if cleanup_url is not None:
         target["cleanup_url"] = cleanup_url
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
 
 async def _seed_browser(
@@ -275,7 +281,7 @@ async def _seed_browser(
         {"target_id": "health"},
     )
     await save_suite(client, "health-check", ONLINE_SUITE)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site_origin,
         build_id=build["id"],
@@ -661,7 +667,7 @@ async def test_reset_before_target_and_cleanup_after_trial(
 ) -> None:
     site = target_sites("normal")
     build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -714,7 +720,7 @@ async def test_reset_failure_skips_target_and_records_reason(
 ) -> None:
     site = target_sites("normal")
     build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -766,7 +772,7 @@ async def test_cleanup_failure_keeps_trial_conclusion(
 ) -> None:
     site = target_sites("normal")
     build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -809,7 +815,7 @@ async def test_cancel_calls_cleanup_hook(
 ) -> None:
     site = target_sites("slow")
     build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -864,7 +870,7 @@ async def test_timeout_calls_cleanup_hook(
 ) -> None:
     site = target_sites("watch")
     build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -907,7 +913,7 @@ async def test_executor_lost_calls_cleanup_hook(
 ) -> None:
     site = target_sites("slow")
     build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -975,7 +981,7 @@ async def test_hooks_are_frozen_in_run_snapshot(
 ) -> None:
     site = target_sites("normal")
     build = await _seed_browser(client, monkeypatch, site_origin=site.origin)
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],
@@ -989,7 +995,7 @@ async def test_hooks_are_frozen_in_run_snapshot(
     )
     assert created.status_code == 202, created.text
     run_id = created.json()["id"]
-    _configure_target(
+    await _configure_target(
         monkeypatch,
         site_origin=site.origin,
         build_id=build["id"],

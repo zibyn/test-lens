@@ -1,9 +1,7 @@
-import json
 from typing import Any
 
 from httpx import AsyncClient
 
-from test_lens.config import settings
 from test_lens.identity import service as identity_service
 
 
@@ -190,7 +188,7 @@ async def test_create_duplicate_and_missing_get(client_factory) -> None:
 
 
 async def test_non_admin_forbidden_and_summary_stays_readable(
-    client_factory, anonymous_client: AsyncClient, monkeypatch
+    client_factory, anonymous_client: AsyncClient
 ) -> None:
     await identity_service.create_user("root", "root-password-1", "usr_root", is_admin=True)
     await identity_service.create_user("alice", "alice-password-1", "usr_alice")
@@ -219,24 +217,15 @@ async def test_non_admin_forbidden_and_summary_stays_readable(
     assert anonymous.status_code == 401, anonymous.text
     assert anonymous.json()["code"] == "UNAUTHENTICATED"
 
-    old_targets = [
-        {
-            "id": "legacy-site",
-            "name": "旧配置站点",
-            "entry_url": "https://legacy.example/",
-            "login_mode": "none",
-        }
-    ]
-    monkeypatch.setattr(settings, "browser_targets", json.dumps(old_targets))
     summary = await alice.get("/api/v1/browser-targets")
     assert summary.status_code == 200, summary.text
     assert summary.json() == {
         "items": [
             {
-                "id": "legacy-site",
-                "name": "旧配置站点",
-                "entry_url": "https://legacy.example/",
-                "login_mode": "none",
+                "id": "site-auto",
+                "name": "自动登录站点",
+                "entry_url": "https://example.org/app",
+                "login_mode": "auto",
             }
         ],
         "total": 1,

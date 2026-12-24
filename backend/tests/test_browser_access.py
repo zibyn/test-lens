@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from conftest import seed_browser_targets
 from history_samples import seed_history_sample
 from httpx import AsyncClient
 
@@ -180,7 +181,7 @@ async def _login(factory, username: str, password: str) -> AsyncClient:
 
 
 async def test_target_selection(
-    anonymous_client: AsyncClient, client_factory, tmp_path: Path, monkeypatch
+    anonymous_client: AsyncClient, client_factory, tmp_path: Path
 ) -> None:
     create_user(tmp_path, "alice", "alice-password-1", "usr_alice")
     create_user(tmp_path, "bob", "bob-password-1", "usr_bob")
@@ -200,30 +201,29 @@ async def test_target_selection(
             "login_mode": "manual",
         },
     ]
-    monkeypatch.setattr(settings, "browser_targets", json.dumps(targets))
+    await seed_browser_targets(targets)
 
     alice = await _login(client_factory, "alice", "alice-password-1")
     bob = await _login(client_factory, "bob", "bob-password-1")
 
     listed = await alice.get("/api/v1/browser-targets")
     assert listed.status_code == 200, listed.text
-    assert listed.json() == {
-        "items": [
-            {
-                "id": "site-a",
-                "name": "站点甲",
-                "entry_url": "http://127.0.0.1:4999/app/",
-                "login_mode": "none",
-            },
-            {
-                "id": "site-b",
-                "name": "站点乙",
-                "entry_url": "https://bob.example/",
-                "login_mode": "manual",
-            },
-        ],
-        "total": 2,
-    }
+    body = listed.json()
+    assert body["total"] == 2
+    assert sorted(body["items"], key=lambda item: item["id"]) == [
+        {
+            "id": "site-a",
+            "name": "站点甲",
+            "entry_url": "http://127.0.0.1:4999/app/",
+            "login_mode": "none",
+        },
+        {
+            "id": "site-b",
+            "name": "站点乙",
+            "entry_url": "https://bob.example/",
+            "login_mode": "manual",
+        },
+    ]
     assert "4998" not in listed.text
     bob_listed = await bob.get("/api/v1/browser-targets")
     assert bob_listed.json() == listed.json()
@@ -574,7 +574,7 @@ async def test_identity_boundaries(
         assert result.returncode != 0
         assert "another-password" not in result.stdout + result.stderr
 
-    # 启用服务端浏览器时必须启用身份校验并配置站点。
+    # 启用服务端浏览器时必须启用身份校验；站点表为空只记录告警。
     from test_lens.main import validate_runtime_configuration
 
     monkeypatch.setattr(settings, "hosted_browser_enabled", True)
@@ -582,25 +582,19 @@ async def test_identity_boundaries(
     import pytest
 
     with pytest.raises(RuntimeError):
-        validate_runtime_configuration()
+        await validate_runtime_configuration()
     monkeypatch.setattr(settings, "test_lens_isolated_test_mode", False)
-    monkeypatch.setattr(settings, "browser_targets", "")
-    with pytest.raises(RuntimeError):
-        validate_runtime_configuration()
-    monkeypatch.setattr(
-        settings,
-        "browser_targets",
-        json.dumps(
-            [
-                {
-                    "id": "site-a",
-                    "name": "站点甲",
-                    "entry_url": "https://example.org/",
-                }
-            ]
-        ),
+    await validate_runtime_configuration()
+    await seed_browser_targets(
+        [
+            {
+                "id": "site-a",
+                "name": "站点甲",
+                "entry_url": "https://example.org/",
+            }
+        ]
     )
-    validate_runtime_configuration()
+    await validate_runtime_configuration()
 
 
 async def test_cli_token_file(anonymous_client: AsyncClient, tmp_path: Path) -> None:

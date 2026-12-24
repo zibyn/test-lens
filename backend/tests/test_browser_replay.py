@@ -14,7 +14,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import create_build, create_environment, create_system, save_suite
+from conftest import (
+    create_build,
+    create_environment,
+    create_system,
+    save_suite,
+    seed_browser_targets,
+)
 from history_samples import seed_history_sample
 from httpx import AsyncClient
 
@@ -1448,7 +1454,7 @@ def replay_runtime(browser_executor: dict[str, Any], monkeypatch: pytest.MonkeyP
     return browser_executor
 
 
-def _configure_replay_target(
+async def _configure_replay_target(
     monkeypatch: pytest.MonkeyPatch,
     site_origin: str,
     *,
@@ -1469,7 +1475,7 @@ def _configure_replay_target(
             "sensitive_page_selectors": [],
         },
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
 
 def _replay_suite(*, rows: int = 1, name: str = "回放健康检查") -> dict[str, Any]:
@@ -1563,7 +1569,7 @@ async def _seed_replay(
     }
     await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
     await save_suite(client, "replay-health", _replay_suite(rows=rows))
-    _configure_replay_target(monkeypatch, site_origin)
+    await _configure_replay_target(monkeypatch, site_origin)
     return {label: item["id"] for label, item in builds.items()}
 
 
@@ -1702,7 +1708,7 @@ async def test_replay_comparison_conditions(
     assert "executor_version" in executor_mismatch.json()["message"]
 
     # A key target policy change is not comparable.
-    _configure_replay_target(monkeypatch, replay_site.origin, capture_region="#health-checks")
+    await _configure_replay_target(monkeypatch, replay_site.origin, capture_region="#health-checks")
     policy_run = await _start_replay_run(client, builds["v2"], "replay-compare-policy-01")
     policy_state, policy_trials = await _run_trials(client, policy_run["id"])
     assert policy_state["state"] == "FINISHED"
@@ -1726,7 +1732,7 @@ async def test_replay_fill_press_runtime(
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
     await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
-    _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/form")
+    await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/form")
     suite = {
         "name": "填写与按键回放",
         "goal": "填写标题并提交表单",
@@ -1843,7 +1849,7 @@ async def test_replay_select_check_hover_wait_runtime(
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
     await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
-    _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
+    await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
     suite = {
         "name": "选择、勾选、悬停与等待回放",
         "goal": "操作控件并等待异步页面",
@@ -2049,7 +2055,7 @@ async def test_replay_skips_write_steps_after_previous_error(
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
     await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
-    _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/form")
+    await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/form")
     suite = {
         "name": "错误后跳过写步骤",
         "goal": "前一步失败后不填写也不提交",
@@ -2159,7 +2165,7 @@ async def test_replay_skips_new_write_actions_after_error(
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
     await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
-    _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
+    await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
     suite = {
         "name": "控件步骤副作用保护",
         "goal": "错误后跳过选择与勾选，仍执行观察动作",
@@ -2291,7 +2297,7 @@ async def test_replay_wait_timeout_records_operation(
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
     await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
-    _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
+    await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
     suite = {
         "name": "等待超时",
         "goal": "等待不存在的站内路径",
