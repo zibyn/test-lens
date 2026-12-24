@@ -14,7 +14,13 @@ import type { components } from '@/api/schema'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { EvidenceMediaList } from '@/components/evidence-media'
-import { FindingCreateForm, FindingPanel } from '@/components/finding-panel'
+import {
+  FindingCreateForm,
+  FindingPanel,
+  clearAssociationFailure,
+  ensureRetestAssociation,
+  readAssociationFailure,
+} from '@/components/finding-panel'
 import { BrowserLivePanel } from '@/components/live-view'
 import { PageHeader } from '@/components/page-header'
 import { RetestRequest } from '@/components/retest-request'
@@ -250,6 +256,38 @@ function RunDetailPage({ runId }: { runId: string }) {
     enabled: Boolean(search.associateFailed && search.findingId),
     retry: false,
   })
+  const linkedRetest = associateFinding.data?.retests.find((retest) => retest.run_id === runId)
+  const [associationError, setAssociationError] = useState<string | null>(() =>
+    search.associateFailed && search.findingId
+      ? readAssociationFailure(search.findingId, runId)
+      : null,
+  )
+  const retryAssociation = useMutation({
+    mutationFn: async () => {
+      if (!search.findingId) throw new Error('缺少测试问题编号，无法重试关联')
+      return ensureRetestAssociation(search.findingId, runId)
+    },
+    onSuccess: ({ finding }) => {
+      if (search.findingId) clearAssociationFailure(search.findingId, runId)
+      setAssociationError(null)
+      void queryClient.invalidateQueries({ queryKey: ['findings'] })
+      void queryClient.invalidateQueries({ queryKey: ['runs'] })
+      void navigate({
+        to: '/runs/$runId',
+        params: { runId: finding.origin.run_id },
+        search: {},
+      })
+    },
+    onError: (error) => {
+      setAssociationError(formatApiError(error))
+    },
+  })
+
+  useEffect(() => {
+    if (search.associateFailed && search.findingId && linkedRetest) {
+      clearAssociationFailure(search.findingId, runId)
+    }
+  }, [linkedRetest, runId, search.associateFailed, search.findingId])
 
   const run = runQuery.data
   const active = run !== undefined && isActive(run.state)
@@ -427,21 +465,64 @@ function RunDetailPage({ runId }: { runId: string }) {
         }
       />
 
-      {search.associateFailed && (
+      {search.associateFailed && associateFinding.isPending && (
+        <LoadingState label="核对测试问题关联状态…" />
+      )}
+      {search.associateFailed && associateFinding.isError && (
         <ErrorAlert
           action={
-            associateFinding.data ? (
-              <Button variant="outline" size="sm" asChild>
-                <Link to="/runs/$runId" params={{ runId: associateFinding.data.origin.run_id }}>
-                  返回原运行手动关联
-                </Link>
-              </Button>
-            ) : undefined
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void associateFinding.refetch()}
+            >
+              重试读取
+            </Button>
           }
         >
-          新运行已创建，但自动关联到测试问题失败，本次运行状态不受影响。请返回原运行的测试问题面板，用“关联复测运行”手动关联本次运行，无需重新创建。
-          {associateFinding.isError &&
-            `（测试问题信息加载失败：${formatApiError(associateFinding.error)}）`}
+          核对测试问题关联状态失败：{formatApiError(associateFinding.error)}。不会重新创建运行。
+        </ErrorAlert>
+      )}
+      {search.associateFailed && associateFinding.data && linkedRetest && (
+        <Alert>
+          <AlertTitle>该运行已关联到测试问题</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              已确认测试问题“{associateFinding.data.title}”与本次运行的关系，不会重复创建运行或关系。
+            </span>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/runs/$runId" params={{ runId: associateFinding.data.origin.run_id }}>
+                返回原问题
+              </Link>
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      {search.associateFailed && associateFinding.data && !linkedRetest && (
+        <ErrorAlert
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={retryAssociation.isPending}
+                onClick={() => retryAssociation.mutate()}
+              >
+                {retryAssociation.isPending && <Spinner data-icon="inline-start" />}
+                重试关联
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/runs/$runId" params={{ runId: associateFinding.data.origin.run_id }}>
+                  返回原问题
+                </Link>
+              </Button>
+            </div>
+          }
+        >
+          新运行已创建，但自动关联到测试问题失败，本次运行状态不受影响。只重试关联，不会重新创建运行。
+          {associationError ? ` 原因：${associationError}` : ''}
         </ErrorAlert>
       )}
       {cancelRun.isError && (

@@ -25,9 +25,11 @@ import { formatMs, shortId } from '@/lib/format'
 import {
   checkStatusMeta,
   decisionMeta,
+  resolveOptionSelection,
   selectionKindLabels,
   verdictMeta,
   type BadgeMeta,
+  type OptionResolution,
 } from '@/lib/run-status'
 
 type Run = components['schemas']['Run']
@@ -35,6 +37,305 @@ type Finding = components['schemas']['Finding']
 type FindingState = components['schemas']['FindingState']
 type FindingOrigin = components['schemas']['FindingOrigin']
 type FindingRetest = components['schemas']['FindingRetest']
+
+export type RetestSource = 'live' | 'imported'
+export type RetestScope = 'selected' | 'all'
+
+export interface RetestSearchParams {
+  systemId?: string
+  buildId?: string
+  suiteId?: string
+  suiteVersion?: number
+  repeats?: number
+  caseId?: string
+  rowId?: string
+}
+
+const SOURCE_LABELS: Record<RetestSource, string> = {
+  live: '平台执行',
+  imported: '导入评测',
+}
+
+function conditionRows(conditions: Record<string, unknown>): Array<{ caseId: string; rowId: string }> | null {
+  const rows = conditions.rows
+  if (!Array.isArray(rows)) return null
+  const parsed: Array<{ caseId: string; rowId: string }> = []
+  for (const item of rows) {
+    if (Array.isArray(item)) {
+      if (typeof item[0] !== 'string' || typeof item[1] !== 'string') return null
+      parsed.push({ caseId: item[0], rowId: item[1] })
+      continue
+    }
+    if (item === null || typeof item !== 'object') return null
+    const record = item as Record<string, unknown>
+    if (typeof record.case_id !== 'string' || typeof record.row_id !== 'string') return null
+    parsed.push({ caseId: record.case_id, rowId: record.row_id })
+  }
+  return parsed
+}
+
+export function validateRetestPrefill(
+  finding: Finding,
+  options: { source: RetestSource; scope: RetestScope | undefined; search?: RetestSearchParams },
+): string | null {
+  const origin = finding.origin
+  if (!origin || !origin.run_id) return '未取得原问题记录，请返回重新选择。'
+  if (!options.scope) return '缺少有效的复测范围，请从原问题重新发起预填。'
+  if (origin.source !== options.source) {
+    return `原运行来源是${SOURCE_LABELS[origin.source]}，不能在${SOURCE_LABELS[options.source]}页面预填复测。`
+  }
+  const requiredOrigin: Array<[string, unknown]> = [
+    ['被测对象', origin.system_id],
+    ['被测版本', origin.build_id],
+    ['测试集', origin.suite_id],
+    ['测试集版本', origin.suite_version],
+    ['目标样例用例', origin.case_id],
+    ['目标样例', origin.row_id],
+  ]
+  const missingOrigin = requiredOrigin.filter(([, value]) => !value).map(([label]) => label)
+  if (!Number.isInteger(origin.repeats) || origin.repeats < 1 || origin.repeats > 10) {
+    missingOrigin.push('重复次数')
+  }
+  if (missingOrigin.length > 0) {
+    return `原问题缺少有效的原测试条件：${missingOrigin.join('、')}。请返回重新选择。`
+  }
+  const conditions = origin.conditions
+  if (!conditions || typeof conditions !== 'object') {
+    return '原问题缺少有效的原测试条件，无法核对预填信息。请返回重新选择。'
+  }
+  const missingKeys = [
+    'system_id',
+    'suite_id',
+    'suite_version',
+    'source_kind',
+    'repeats',
+    'rows',
+    'device',
+    'data_seed',
+    'environment_adapter',
+  ].filter((key) => !Object.hasOwn(conditions, key))
+  if (missingKeys.length > 0) {
+    return `原问题缺少有效的原测试条件（${missingKeys.join('、')}），无法预填。请返回重新选择。`
+  }
+  const rows = conditionRows(conditions)
+  if (rows === null || rows.length === 0) {
+    return '原问题缺少有效的原测试样例范围，无法预填。请返回重新选择。'
+  }
+  const device = conditions.device
+  if (device !== null && typeof device !== 'string') {
+    return '原问题原条件中的设备无效，无法预填。请返回重新选择。'
+  }
+  const seed = conditions.data_seed
+  if (seed !== null && typeof seed !== 'string' && typeof seed !== 'number') {
+    return '原问题原条件中的数据种子无效，无法预填。请返回重新选择。'
+  }
+  if (conditions.environment_adapter !== null && typeof conditions.environment_adapter !== 'string') {
+    return '原问题原条件中的运行环境无效，无法预填。请返回重新选择。'
+  }
+  if (origin.source === 'live' && typeof conditions.environment_adapter !== 'string') {
+    return '原问题缺少有效的运行环境条件，无法预填。请返回重新选择。'
+  }
+  const conditionMismatches: string[] = []
+  if (conditions.system_id !== origin.system_id) conditionMismatches.push('被测对象')
+  if (conditions.suite_id !== origin.suite_id) conditionMismatches.push('测试集')
+  if (conditions.suite_version !== origin.suite_version) conditionMismatches.push('测试集版本')
+  if (conditions.source_kind !== origin.source) conditionMismatches.push('来源')
+  if (conditions.repeats !== origin.repeats) conditionMismatches.push('重复次数')
+  if (conditionMismatches.length > 0) {
+    return `原问题记录与原运行条件不一致（${conditionMismatches.join('、')}），请返回重新选择。`
+  }
+  const targetIncluded = rows.some(
+    (row) => row.caseId === origin.case_id && row.rowId === origin.row_id,
+  )
+  if (options.scope === 'selected' && !targetIncluded) {
+    return '原问题记录的目标样例不在原测试条件范围内，请返回重新选择。'
+  }
+  const search = options.search
+  const searchMismatches: string[] = []
+  if (search?.systemId !== undefined && search.systemId !== origin.system_id) searchMismatches.push('被测对象')
+  if (search?.buildId !== undefined && search.buildId !== origin.build_id) searchMismatches.push('原被测版本')
+  if (search?.suiteId !== undefined && search.suiteId !== origin.suite_id) searchMismatches.push('测试集')
+  if (search?.suiteVersion !== undefined && search.suiteVersion !== origin.suite_version) {
+    searchMismatches.push('测试集版本')
+  }
+  if (search?.repeats !== undefined && search.repeats !== origin.repeats) searchMismatches.push('重复次数')
+  if (search?.caseId !== undefined && search.caseId !== origin.case_id) searchMismatches.push('目标样例用例')
+  if (search?.rowId !== undefined && search.rowId !== origin.row_id) searchMismatches.push('目标样例')
+  if (searchMismatches.length > 0) {
+    return `预填参数与服务器原问题条件不一致（${searchMismatches.join('、')}），请返回重新选择。`
+  }
+  return null
+}
+
+export function verifiedFixBuildIds(finding: Finding): string[] {
+  const originBuildId = finding.origin.build_id
+  const ids: string[] = []
+  for (const retest of finding.retests) {
+    if (retest.state !== 'PARTIAL_NOT_REPRODUCED') continue
+    if (retest.build_id === originBuildId) continue
+    if (!ids.includes(retest.build_id)) ids.push(retest.build_id)
+  }
+  return ids
+}
+
+export function originalBuildLabel(finding: Finding): string {
+  const origin = finding.origin
+  return `${origin.build}（${origin.build_id}）`
+}
+
+export interface BuildOption {
+  id: string
+  build: string
+  commit: string | null
+}
+
+export interface PrefillBuildResolution {
+  resolution: OptionResolution<BuildOption>
+  prompt: string | null
+}
+
+export function resolvePrefillBuild(input: {
+  selectedId: string
+  items: BuildOption[]
+  total: number | null | undefined
+  pending: boolean
+  error: boolean
+  originBuildId: string
+  verifiedFixIds: string[]
+}): PrefillBuildResolution {
+  const { selectedId, items, total, pending, error, originBuildId, verifiedFixIds } = input
+  const base = {
+    selectedId,
+    total: total ?? items.length,
+    optionsIncomplete: (total ?? items.length) > items.length,
+  }
+  const make = (
+    status: OptionResolution<BuildOption>['status'],
+    value: string,
+    item: BuildOption | null,
+  ): OptionResolution<BuildOption> => ({ ...base, status, value, item })
+  if (error) {
+    return {
+      resolution: make('invalid', '', null),
+      prompt: '读取被测版本列表失败，请重查后再提交。',
+    }
+  }
+  if (pending) {
+    return { resolution: make('pending', selectedId, null), prompt: null }
+  }
+  if (selectedId !== '') {
+    const resolved = resolveOptionSelection({
+      selectedId,
+      items,
+      total,
+      pending: false,
+      allowDefault: false,
+    })
+    if (resolved.status === 'valid' || resolved.status === 'incomplete') {
+      return { resolution: resolved, prompt: null }
+    }
+    if (verifiedFixIds.includes(selectedId)) {
+      return {
+        resolution: resolved,
+        prompt: `已验证修复版本 ${selectedId} 已不可选，请重新选择被测版本。`,
+      }
+    }
+    return { resolution: resolved, prompt: '所选被测版本已失效或不属于当前被测对象，请重新选择。' }
+  }
+  if (verifiedFixIds.length > 1) {
+    return {
+      resolution: make('empty', '', null),
+      prompt: `存在多个已验证修复版本（${verifiedFixIds.join('、')}），无法自动区分，请明确选择被测版本。`,
+    }
+  }
+  if (verifiedFixIds.length === 1) {
+    const [verifiedId] = verifiedFixIds
+    const resolved = resolveOptionSelection({
+      selectedId: verifiedId,
+      items,
+      total,
+      pending: false,
+      allowDefault: false,
+    })
+    return resolved.status === 'valid'
+      ? { resolution: resolved, prompt: null }
+      : {
+          resolution: resolved,
+          prompt: `已验证修复版本 ${verifiedId} 已不可选，请重新选择被测版本。`,
+        }
+  }
+  const candidates = items.filter((item) => item.id !== originBuildId)
+  if (candidates.length > 1) {
+    return {
+      resolution: make('empty', '', null),
+      prompt: `存在多个修复候选版本（${candidates.map((item) => item.build).join('、')}），无法自动区分，请明确选择原被测版本复现或修复候选版本。`,
+    }
+  }
+  if (candidates.length === 1) {
+    return { resolution: make('defaulted', candidates[0].id, candidates[0]), prompt: null }
+  }
+  const originItem = items.find((item) => item.id === originBuildId) ?? null
+  if (originItem) {
+    return { resolution: make('defaulted', originItem.id, originItem), prompt: null }
+  }
+  if (items.length > 0) {
+    return { resolution: make('defaulted', items[0].id, items[0]), prompt: null }
+  }
+  return {
+    resolution: make('empty', '', null),
+    prompt: '当前被测对象还没有登记被测版本，请先登记被测版本。',
+  }
+}
+
+export function buildOptionText(
+  item: BuildOption,
+  finding: Finding | null,
+  verifiedFixIds: string[],
+): string {
+  const base = `${item.build}${item.commit ? `（${item.commit}）` : ''}`
+  if (!finding) return base
+  if (item.id === finding.origin.build_id) return `${base} · 原被测版本（原版复现）`
+  if (verifiedFixIds.includes(item.id)) return `${base} · 已验证修复版本`
+  return `${base} · 修复候选版本`
+}
+
+const associationFailures = new Map<string, string>()
+
+function associationKey(findingId: string, runId: string): string {
+  return `${findingId}:${runId}`
+}
+
+export function rememberAssociationFailure(findingId: string, runId: string, error: unknown): void {
+  associationFailures.set(associationKey(findingId, runId), formatApiError(error))
+}
+
+export function readAssociationFailure(findingId: string, runId: string): string | null {
+  return associationFailures.get(associationKey(findingId, runId)) ?? null
+}
+
+export function clearAssociationFailure(findingId: string, runId: string): void {
+  associationFailures.delete(associationKey(findingId, runId))
+}
+
+export async function ensureRetestAssociation(
+  findingId: string,
+  runId: string,
+): Promise<{ finding: Finding; retest: FindingRetest; alreadyLinked: boolean }> {
+  const finding = await unwrap(
+    await api.GET('/api/v1/findings/{finding_id}', {
+      params: { path: { finding_id: findingId } },
+    }),
+  )
+  const existing = finding.retests.find((retest) => retest.run_id === runId)
+  if (existing) return { finding, retest: existing, alreadyLinked: true }
+  const retest = await unwrap(
+    await api.POST('/api/v1/findings/{finding_id}/retests', {
+      params: { path: { finding_id: findingId } },
+      body: { run_id: runId },
+    }),
+  )
+  return { finding, retest, alreadyLinked: false }
+}
 
 const findingStateMeta: Record<FindingState, BadgeMeta> = {
   OPEN: { label: '待复验', variant: 'secondary' },
@@ -275,21 +576,8 @@ function FindingCard({ finding }: { finding: Finding }) {
     associate.mutate()
   }
 
-  const prefillBase = {
-    findingId: finding.id,
-    systemId: origin.system_id,
-    buildId: origin.build_id,
-    suiteId: origin.suite_id,
-    suiteVersion: origin.suite_version,
-    repeats: origin.repeats,
-  }
-  const localSearch = {
-    ...prefillBase,
-    selectionKind: 'selected' as const,
-    caseId: origin.case_id,
-    rowId: origin.row_id,
-  }
-  const fullSearch = { ...prefillBase, selectionKind: 'all' as const }
+  const localSearch = { findingId: finding.id, selectionKind: 'selected' as const }
+  const fullSearch = { findingId: finding.id, selectionKind: 'all' as const }
   const retestTarget = origin.source === 'imported' ? '/runs/import' : '/runs'
 
   return (

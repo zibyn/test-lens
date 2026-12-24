@@ -1,9 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import {
+  buildOptionText,
+  ensureRetestAssociation,
+  originalBuildLabel,
+  rememberAssociationFailure,
+  resolvePrefillBuild,
+  validateRetestPrefill,
+  verifiedFixBuildIds,
+  type BuildOption,
+  type RetestScope,
+} from '@/components/finding-panel'
 import { PageHeader } from '@/components/page-header'
 import { useRegressionExport } from '@/components/regression-request'
 import { RunLink } from '@/components/run-link'
@@ -201,26 +212,155 @@ function selectionHint(kind: SelectionKind): string {
   return '复测失败样例只取原运行中失败过的样例（只出现无法判定的样例不入选），沿用重复次数。'
 }
 
+function PrefillGatePage({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="运行"
+        description="开始测试或导出回归测试请求，查看执行进度、样例测试明细与单次报告。"
+      />
+      {children}
+    </div>
+  )
+}
+
+function RunsPrefillGate({ search }: { search: RunSearch }) {
+  const findingQuery = useQuery({
+    queryKey: ['findings', 'prefill', search.findingId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/findings/{finding_id}', {
+          params: { path: { finding_id: search.findingId ?? '' } },
+        }),
+      ),
+    enabled: Boolean(search.findingId),
+    retry: false,
+  })
+  if (findingQuery.isPending) {
+    return (
+      <PrefillGatePage>
+        <LoadingState label="读取原问题预填条件…" />
+      </PrefillGatePage>
+    )
+  }
+  if (findingQuery.isError) {
+    return (
+      <PrefillGatePage>
+        <ErrorAlert
+          action={
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/runs">重新选择</Link>
+            </Button>
+          }
+        >
+          未取得原问题记录：{formatApiError(findingQuery.error)}。不会使用默认条件预填，请返回重新选择。
+        </ErrorAlert>
+      </PrefillGatePage>
+    )
+  }
+  const finding = findingQuery.data
+  const scope: RetestScope | undefined =
+    search.selectionKind === 'all'
+      ? 'all'
+      : search.selectionKind === 'selected'
+        ? 'selected'
+        : undefined
+  const issue = validateRetestPrefill(finding, { source: 'live', scope, search })
+  if (issue) {
+    return (
+      <PrefillGatePage>
+        <ErrorAlert
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/runs/$runId" params={{ runId: finding.origin.run_id }}>
+                  返回原运行
+                </Link>
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/runs">重新选择</Link>
+              </Button>
+            </div>
+          }
+        >
+          {issue}
+        </ErrorAlert>
+      </PrefillGatePage>
+    )
+  }
+  return (
+    <RunsWorkspace
+      key={`finding:${finding.id}:${scope}`}
+      search={search}
+      finding={finding}
+      prefillScope={scope ?? 'all'}
+    />
+  )
+}
+
 function RunsPage() {
+  const search = Route.useSearch()
+  if (search.findingId) return <RunsPrefillGate search={search} />
+  return <RunsWorkspace key="plain" search={search} finding={null} prefillScope={null} />
+}
+
+function RunsWorkspace({
+  search,
+  finding,
+  prefillScope,
+}: {
+  search: RunSearch
+  finding: components['schemas']['Finding'] | null
+  prefillScope: RetestScope | null
+}) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const search = Route.useSearch()
   const regression = useRegressionExport('导出回归测试请求')
+  const origin = finding?.origin
+  const activeFindingId = finding?.id ?? null
+  const initialVerifiedFixIds = finding ? verifiedFixBuildIds(finding) : []
+  const initialConditions = origin?.conditions
 
-  const [systemId, setSystemId] = useState(search.systemId ?? '')
-  const [buildId, setBuildId] = useState(search.buildId ?? '')
+  const [systemId, setSystemId] = useState(
+    finding ? finding.origin.system_id : (search.systemId ?? ''),
+  )
+  const [buildId, setBuildId] = useState(
+    finding
+      ? initialVerifiedFixIds.length === 1
+        ? initialVerifiedFixIds[0]
+        : ''
+      : (search.buildId ?? ''),
+  )
   const [environmentId, setEnvironmentId] = useState('')
-  const [suiteId, setSuiteId] = useState(search.suiteId ?? '')
-  const [suiteVersion, setSuiteVersion] = useState(String(search.suiteVersion ?? ''))
-  const [repeats, setRepeats] = useState(search.repeats ? String(search.repeats) : '1')
+  const [suiteId, setSuiteId] = useState(
+    finding ? finding.origin.suite_id : (search.suiteId ?? ''),
+  )
+  const [suiteVersion, setSuiteVersion] = useState(
+    finding ? String(finding.origin.suite_version) : String(search.suiteVersion ?? ''),
+  )
+  const [repeats, setRepeats] = useState(
+    finding ? String(finding.origin.repeats) : search.repeats ? String(search.repeats) : '1',
+  )
   const [selectionKind, setSelectionKind] = useState<SelectionKind>(
-    search.selectionKind ?? 'all',
+    finding ? (prefillScope ?? 'all') : (search.selectionKind ?? 'all'),
   )
   const [selectionKeys, setSelectionKeys] = useState<string[]>(
-    search.selectionKind === 'selected' && search.caseId && search.rowId
-      ? [`${search.caseId}/${search.rowId}`]
-      : [],
+    finding
+      ? finding.origin.source === 'live' && prefillScope === 'selected'
+        ? [`${finding.origin.case_id}/${finding.origin.row_id}`]
+        : []
+      : search.selectionKind === 'selected' && search.caseId && search.rowId
+        ? [`${search.caseId}/${search.rowId}`]
+        : [],
   )
+  const initialDevice =
+    finding && typeof initialConditions?.device === 'string' ? initialConditions.device : ''
+  const initialSeedRaw = finding ? initialConditions?.data_seed : null
+  const [device, setDevice] = useState(initialDevice)
+  const [dataSeed, setDataSeed] = useState(
+    initialSeedRaw === null || initialSeedRaw === undefined ? '' : String(initialSeedRaw),
+  )
+  const seedNumeric = typeof initialSeedRaw === 'number'
   const [parentRunId, setParentRunId] = useState('')
   const [ignoreInvalidSuite, setIgnoreInvalidSuite] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RunField, string>>>({})
@@ -290,13 +430,29 @@ function RunsPage() {
       ),
     enabled: effectiveSystemId !== '',
   })
-  const builds = buildsQuery.data?.items ?? []
-  const buildResolution = resolveOptionSelection({
-    selectedId: buildId,
-    items: builds,
-    total: buildsQuery.data?.total,
-    pending: effectiveSystemId !== '' && buildsQuery.isPending,
-  })
+  const builds: BuildOption[] = buildsQuery.data?.items ?? []
+  const verifiedFixIds = finding ? verifiedFixBuildIds(finding) : []
+  const buildResolutionState = finding
+    ? resolvePrefillBuild({
+        selectedId: buildId,
+        items: builds,
+        total: buildsQuery.data?.total,
+        pending: effectiveSystemId !== '' && buildsQuery.isPending,
+        error: buildsQuery.isError,
+        originBuildId: finding.origin.build_id,
+        verifiedFixIds,
+      })
+    : {
+        resolution: resolveOptionSelection({
+          selectedId: buildId,
+          items: builds,
+          total: buildsQuery.data?.total,
+          pending: effectiveSystemId !== '' && buildsQuery.isPending,
+        }),
+        prompt: null,
+      }
+  const buildResolution = buildResolutionState.resolution
+  const buildPrompt = buildResolutionState.prompt
   const effectiveBuildId = buildResolution.value
   const effectiveBuild = buildResolution.item
 
@@ -397,18 +553,6 @@ function RunsPage() {
     : suiteRows
   const external = selectionKind !== 'failed' && selectedRows.some((row) => row.external)
   const mixed = external && selectedRows.some((row) => !row.external)
-
-  const prefillFinding = useQuery({
-    queryKey: ['findings', 'prefill', search.findingId],
-    queryFn: async () =>
-      unwrap(
-        await api.GET('/api/v1/findings/{finding_id}', {
-          params: { path: { finding_id: search.findingId ?? '' } },
-        }),
-      ),
-    enabled: Boolean(search.findingId),
-    retry: false,
-  })
 
   const runs = useQuery({
     queryKey: ['runs', { offset, state: stateFilter }],
@@ -515,7 +659,7 @@ function RunsPage() {
     catalogQuerySystems,
   })
 
-  const readinessIssues = runReadinessIssues({
+  const rawReadinessIssues = runReadinessIssues({
     mode: targetSummary.mode,
     system: { status: systemResolution.status, systemId: effectiveSystemId },
     build: { status: buildResolution.status, systemId: effectiveSystemId },
@@ -529,6 +673,10 @@ function RunsPage() {
     environmentRequired: !external && !mixed,
     requiredAdapter,
   })
+  const readinessIssues =
+    finding && buildPrompt
+      ? rawReadinessIssues.filter((issue) => issue.field !== 'build')
+      : rawReadinessIssues
 
   const systemLabel = effectiveSystem
     ? `${effectiveSystem.name}（${effectiveSystem.id}）`
@@ -665,28 +813,24 @@ function RunsPage() {
       )
       if (!findingId) return { run, associateError: null as unknown }
       try {
-        await unwrap(
-          await api.POST('/api/v1/findings/{finding_id}/retests', {
-            params: { path: { finding_id: findingId } },
-            body: { run_id: run.id },
-          }),
-        )
+        await ensureRetestAssociation(findingId, run.id)
         return { run, associateError: null as unknown }
       } catch (error) {
+        rememberAssociationFailure(findingId, run.id, error)
         return { run, associateError: error }
       }
     },
     onSuccess: ({ run, associateError }) => {
       pendingKeyRef.current = null
       void queryClient.invalidateQueries({ queryKey: ['runs'] })
-      if (search.findingId) {
+      if (activeFindingId) {
         void queryClient.invalidateQueries({ queryKey: ['findings'] })
       }
-      if (associateError && search.findingId) {
+      if (associateError && activeFindingId) {
         void navigate({
           to: '/runs/$runId',
           params: { runId: run.id },
-          search: { associateFailed: true, findingId: search.findingId },
+          search: { associateFailed: true, findingId: activeFindingId },
         })
         return
       }
@@ -718,8 +862,8 @@ function RunsPage() {
     if (systemIssue) errors.systemId = systemIssue.message
     else if (!effectiveSystemId) errors.systemId = '请选择被测对象'
     const buildIssue = blocking('build')
-    if (buildIssue) errors.buildId = buildIssue.message
-    else if (!effectiveBuildId) errors.buildId = '请选择被测版本'
+    if (!effectiveBuildId) errors.buildId = buildPrompt ?? buildIssue?.message ?? '请选择被测版本'
+    else if (buildIssue) errors.buildId = buildPrompt ?? buildIssue.message
     const suiteIssue = blocking('suite')
     if (suiteIssue) errors.suiteId = suiteIssue.message
     else if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
@@ -802,11 +946,20 @@ function RunsPage() {
       return
     }
     const body: LiveRunRequest = { ...task, environment_id: effectiveEnvironmentId, selection }
+    const deviceValue = device.trim()
+    if (deviceValue) body.device = deviceValue
+    const seedText = dataSeed.trim()
+    if (seedText) {
+      body.data_seed =
+        (finding ? seedNumeric : /^-?\d+$/.test(seedText)) && /^-?\d+$/.test(seedText)
+          ? Number(seedText)
+          : seedText
+    }
     const bodyJson = JSON.stringify(body)
     if (!pendingKeyRef.current || pendingKeyRef.current.body !== bodyJson) {
       pendingKeyRef.current = { body: bodyJson, key: newIdempotencyKey() }
     }
-    createRun.mutate({ body, key: pendingKeyRef.current.key, findingId: search.findingId })
+    createRun.mutate({ body, key: pendingKeyRef.current.key, findingId: activeFindingId ?? undefined })
   }
 
   const runItems = runs.data?.items ?? []
@@ -834,18 +987,28 @@ function RunsPage() {
         }
       />
 
-      {search.findingId && (
+      {finding && (
         <Alert>
           <AlertTitle>从测试问题预填复测条件</AlertTitle>
           <AlertDescription>
-            {prefillFinding.data && (
-              <>
-                来源测试问题：{prefillFinding.data.title}（原运行{' '}
-                <RunLink runId={prefillFinding.data.origin.run_id} short />
-                ）。{' '}
-              </>
-            )}
-            已保留被测对象、测试集版本、目标样例、执行方式、重复次数与可比执行条件；可选用原被测版本或新登记被测版本，提交后自动关联到该测试问题。
+            来源测试问题：{finding.title}（原运行{' '}
+            <RunLink runId={finding.origin.run_id} short />
+            ）。 已保留被测对象、测试集版本、目标样例、执行方式、重复次数与可比执行条件；可选用原被测版本或新登记被测版本，提交后自动关联到该测试问题。
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              <span>原被测版本 {originalBuildLabel(finding)}</span>
+              <span>设备 {device.trim() || '未设置'}</span>
+              <span>数据种子 {dataSeed.trim() || '未设置'}</span>
+              {verifiedFixIds.length === 1 && (
+                <span>
+                  局部复测已验证修复版本{' '}
+                  {builds.find((item) => item.id === verifiedFixIds[0])?.build ?? verifiedFixIds[0]}，
+                  全量复测优先带入
+                </span>
+              )}
+              {verifiedFixIds.length > 1 && (
+                <span>存在多个已验证修复版本，请明确选择</span>
+              )}
+            </div>
           </AlertDescription>
         </Alert>
       )}
@@ -928,11 +1091,13 @@ function RunsPage() {
                 >
                   {effectiveBuildId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {buildResolution.status === 'invalid'
-                        ? `已失效：${buildId}，请重新选择`
-                        : buildsQuery.isPending && effectiveSystemId
-                          ? '加载中…'
-                          : '暂无被测版本'}
+                      {buildPrompt
+                        ? '请选择被测版本'
+                        : buildResolution.status === 'invalid'
+                          ? `已失效：${buildId}，请重新选择`
+                          : buildsQuery.isPending && effectiveSystemId
+                            ? '加载中…'
+                            : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
                   {buildResolution.status === 'incomplete' && (
@@ -949,11 +1114,21 @@ function RunsPage() {
                     )}
                   {builds.map((item) => (
                     <NativeSelectOption key={item.id} value={item.id}>
-                      {item.build}
-                      {item.commit ? `（${item.commit}）` : ''}
+                      {buildOptionText(item, finding, verifiedFixIds)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
+                {finding && (
+                  <FieldDescription>
+                    原被测版本 {originalBuildLabel(finding)}。
+                    {verifiedFixIds.length === 1
+                      ? ` 局部复测已验证修复版本 ${
+                          builds.find((item) => item.id === verifiedFixIds[0])?.build ??
+                          verifiedFixIds[0]
+                        }，全量复测将优先带入该版本。`
+                      : ''}
+                  </FieldDescription>
+                )}
                 <FieldDescription>
                   {effectiveSystemId && buildsQuery.isSuccess && builds.length === 0 ? (
                     <>
@@ -964,10 +1139,10 @@ function RunsPage() {
                       登记被测版本。
                     </>
                   ) : (
-                    '被测版本登记后不可修改。'
+                    '被测版本登记后不可修改；局部复测可选择原被测版本复现或修复版本复测。'
                   )}
                 </FieldDescription>
-                <FieldError>{fieldErrors.buildId}</FieldError>
+                <FieldError>{fieldErrors.buildId ?? buildPrompt}</FieldError>
               </Field>
 
               <Field data-invalid={fieldErrors.suiteId ? true : undefined}>
@@ -1158,6 +1333,38 @@ function RunsPage() {
                   }}
                 />
                 <FieldError>{fieldErrors.repeats}</FieldError>
+              </Field>
+
+              <Field>
+                <FieldLabel htmlFor="run-device">设备（可选）</FieldLabel>
+                <Input
+                  id="run-device"
+                  value={device}
+                  onChange={(event) => setDevice(event.target.value)}
+                  placeholder="例如：desktop"
+                  autoComplete="off"
+                />
+                <FieldDescription>
+                  {finding
+                    ? '沿用原问题的原运行设备条件；留空表示原运行未设置设备。'
+                    : '记录本次运行使用的设备条件。'}
+                </FieldDescription>
+              </Field>
+
+              <Field>
+                <FieldLabel htmlFor="run-data-seed">数据种子（可选）</FieldLabel>
+                <Input
+                  id="run-data-seed"
+                  value={dataSeed}
+                  onChange={(event) => setDataSeed(event.target.value)}
+                  placeholder="例如：seed-a"
+                  autoComplete="off"
+                />
+                <FieldDescription>
+                  {finding
+                    ? '沿用原问题的原运行数据种子；留空表示原运行未设置种子。'
+                    : '记录本次运行使用的数据种子。'}
+                </FieldDescription>
               </Field>
             </FieldGroup>
 
@@ -1530,6 +1737,14 @@ function RunsPage() {
                     <dd>
                       {scope.repeatsNumber > 0 ? `${scope.repeatsNumber} 次` : repeats || '未填写'}
                     </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">设备</dt>
+                    <dd>{device.trim() || '未设置'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">数据种子</dt>
+                    <dd>{dataSeed.trim() || '未设置'}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">样例数</dt>

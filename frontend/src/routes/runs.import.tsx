@@ -1,9 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import {
+  buildOptionText,
+  ensureRetestAssociation,
+  originalBuildLabel,
+  rememberAssociationFailure,
+  resolvePrefillBuild,
+  validateRetestPrefill,
+  verifiedFixBuildIds,
+  type BuildOption,
+  type RetestScope,
+} from '@/components/finding-panel'
 import { PageHeader } from '@/components/page-header'
 import { RunLink } from '@/components/run-link'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -141,24 +152,153 @@ function rowSummaryOf(values: Record<string, boolean | number | string | null>):
     .join(' · ')
 }
 
+function ImportPrefillGatePage({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="导入评测"
+        description="提交外部观测记录与来源标识，同步完成判定、结果汇总与单次报告。"
+      />
+      {children}
+    </div>
+  )
+}
+
+function ImportPrefillGate({ search }: { search: ImportSearch }) {
+  const findingQuery = useQuery({
+    queryKey: ['findings', 'prefill', search.findingId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/findings/{finding_id}', {
+          params: { path: { finding_id: search.findingId ?? '' } },
+        }),
+      ),
+    enabled: Boolean(search.findingId),
+    retry: false,
+  })
+  if (findingQuery.isPending) {
+    return (
+      <ImportPrefillGatePage>
+        <LoadingState label="读取原问题预填条件…" />
+      </ImportPrefillGatePage>
+    )
+  }
+  if (findingQuery.isError) {
+    return (
+      <ImportPrefillGatePage>
+        <ErrorAlert
+          action={
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/runs/import">重新选择</Link>
+            </Button>
+          }
+        >
+          未取得原问题记录：{formatApiError(findingQuery.error)}。不会使用默认条件预填，请返回重新选择。
+        </ErrorAlert>
+      </ImportPrefillGatePage>
+    )
+  }
+  const finding = findingQuery.data
+  const scope: RetestScope | undefined =
+    search.selectionKind === 'all'
+      ? 'all'
+      : search.selectionKind === 'selected'
+        ? 'selected'
+        : undefined
+  const issue = validateRetestPrefill(finding, { source: 'imported', scope, search })
+  if (issue) {
+    return (
+      <ImportPrefillGatePage>
+        <ErrorAlert
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/runs/$runId" params={{ runId: finding.origin.run_id }}>
+                  返回原运行
+                </Link>
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/runs/import">重新选择</Link>
+              </Button>
+            </div>
+          }
+        >
+          {issue}
+        </ErrorAlert>
+      </ImportPrefillGatePage>
+    )
+  }
+  return (
+    <ImportWorkspace
+      key={`finding:${finding.id}:${scope}`}
+      search={search}
+      finding={finding}
+      prefillScope={scope ?? 'all'}
+    />
+  )
+}
+
 function ImportRunPage() {
+  const search = Route.useSearch()
+  if (search.findingId) return <ImportPrefillGate search={search} />
+  return <ImportWorkspace key="plain" search={search} finding={null} prefillScope={null} />
+}
+
+function ImportWorkspace({
+  search,
+  finding,
+  prefillScope,
+}: {
+  search: ImportSearch
+  finding: components['schemas']['Finding'] | null
+  prefillScope: RetestScope | null
+}) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const search = Route.useSearch()
+  const origin = finding?.origin
+  const activeFindingId = finding?.id ?? null
+  const initialVerifiedFixIds = finding ? verifiedFixBuildIds(finding) : []
+  const initialConditions = origin?.conditions
 
-  const [systemId, setSystemId] = useState(search.systemId ?? '')
-  const [buildId, setBuildId] = useState(search.buildId ?? '')
-  const [suiteId, setSuiteId] = useState(search.suiteId ?? '')
-  const [suiteVersion, setSuiteVersion] = useState(String(search.suiteVersion ?? ''))
-  const [repeats, setRepeats] = useState(search.repeats ? String(search.repeats) : '1')
+  const [systemId, setSystemId] = useState(
+    finding ? finding.origin.system_id : (search.systemId ?? ''),
+  )
+  const [buildId, setBuildId] = useState(
+    finding
+      ? initialVerifiedFixIds.length === 1
+        ? initialVerifiedFixIds[0]
+        : ''
+      : (search.buildId ?? ''),
+  )
+  const [suiteId, setSuiteId] = useState(
+    finding ? finding.origin.suite_id : (search.suiteId ?? ''),
+  )
+  const [suiteVersion, setSuiteVersion] = useState(
+    finding ? String(finding.origin.suite_version) : String(search.suiteVersion ?? ''),
+  )
+  const [repeats, setRepeats] = useState(
+    finding ? String(finding.origin.repeats) : search.repeats ? String(search.repeats) : '1',
+  )
   const [selectionKind, setSelectionKind] = useState<SelectionKind>(
-    search.selectionKind ?? 'all',
+    finding ? (prefillScope ?? 'all') : (search.selectionKind ?? 'all'),
   )
   const [selectionKeys, setSelectionKeys] = useState<string[]>(
-    search.selectionKind === 'selected' && search.caseId && search.rowId
-      ? [`${search.caseId}/${search.rowId}`]
-      : [],
+    finding
+      ? finding.origin.source === 'imported' && prefillScope === 'selected'
+        ? [`${finding.origin.case_id}/${finding.origin.row_id}`]
+        : []
+      : search.selectionKind === 'selected' && search.caseId && search.rowId
+        ? [`${search.caseId}/${search.rowId}`]
+        : [],
   )
+  const initialDevice =
+    finding && typeof initialConditions?.device === 'string' ? initialConditions.device : ''
+  const initialSeedRaw = finding ? initialConditions?.data_seed : null
+  const [device, setDevice] = useState(initialDevice)
+  const [dataSeed, setDataSeed] = useState(
+    initialSeedRaw === null || initialSeedRaw === undefined ? '' : String(initialSeedRaw),
+  )
+  const seedNumeric = typeof initialSeedRaw === 'number'
   const [parentRunId, setParentRunId] = useState('')
   const [sourceLabel, setSourceLabel] = useState('')
   const [observationsJson, setObservationsJson] = useState('')
@@ -206,13 +346,29 @@ function ImportRunPage() {
       ),
     enabled: effectiveSystemId !== '',
   })
-  const builds = buildsQuery.data?.items ?? []
-  const buildResolution = resolveOptionSelection({
-    selectedId: buildId,
-    items: builds,
-    total: buildsQuery.data?.total,
-    pending: effectiveSystemId !== '' && buildsQuery.isPending,
-  })
+  const builds: BuildOption[] = buildsQuery.data?.items ?? []
+  const verifiedFixIds = finding ? verifiedFixBuildIds(finding) : []
+  const buildResolutionState = finding
+    ? resolvePrefillBuild({
+        selectedId: buildId,
+        items: builds,
+        total: buildsQuery.data?.total,
+        pending: effectiveSystemId !== '' && buildsQuery.isPending,
+        error: buildsQuery.isError,
+        originBuildId: finding.origin.build_id,
+        verifiedFixIds,
+      })
+    : {
+        resolution: resolveOptionSelection({
+          selectedId: buildId,
+          items: builds,
+          total: buildsQuery.data?.total,
+          pending: effectiveSystemId !== '' && buildsQuery.isPending,
+        }),
+        prompt: null,
+      }
+  const buildResolution = buildResolutionState.resolution
+  const buildPrompt = buildResolutionState.prompt
   const effectiveBuildId = buildResolution.value
   const effectiveBuild = buildResolution.item
 
@@ -259,18 +415,6 @@ function ImportRunPage() {
       })),
     )
   }, [versionSpecQuery.data])
-
-  const prefillFinding = useQuery({
-    queryKey: ['findings', 'prefill', search.findingId],
-    queryFn: async () =>
-      unwrap(
-        await api.GET('/api/v1/findings/{finding_id}', {
-          params: { path: { finding_id: search.findingId ?? '' } },
-        }),
-      ),
-    enabled: Boolean(search.findingId),
-    retry: false,
-  })
 
   const parentRunsQuery = useQuery({
     queryKey: ['runs', 'finished-options'],
@@ -343,7 +487,7 @@ function ImportRunPage() {
   const targetSummary = summarizeRunTarget({ mode: 'imported', environment: null })
   const targetSummaryText =
     '导入评测不访问运行环境；观测记录由服务端按测试集标准判定。'
-  const readinessIssues = runReadinessIssues({
+  const rawReadinessIssues = runReadinessIssues({
     mode: targetSummary.mode,
     system: { status: systemResolution.status, systemId: effectiveSystemId },
     build: { status: buildResolution.status, systemId: effectiveSystemId },
@@ -354,6 +498,10 @@ function ImportRunPage() {
     environmentRequired: false,
     requiredAdapter: null,
   })
+  const readinessIssues =
+    finding && buildPrompt
+      ? rawReadinessIssues.filter((issue) => issue.field !== 'build')
+      : rawReadinessIssues
   const systemLabel = effectiveSystem
     ? `${effectiveSystem.name}（${effectiveSystem.id}）`
     : effectiveSystemId || '未选择'
@@ -397,17 +545,45 @@ function ImportRunPage() {
   }
 
   const createImport = useMutation({
-    mutationFn: async ({ body, key }: { body: ImportRunRequest; key: string }) =>
-      unwrap(
+    mutationFn: async ({
+      body,
+      key,
+      findingId,
+    }: {
+      body: ImportRunRequest
+      key: string
+      findingId?: string
+    }) => {
+      const run = await unwrap(
         await api.POST('/api/v1/runs/import', {
           params: { header: { 'Idempotency-Key': key } },
           body,
         }),
-      ),
-    onSuccess: (run) => {
+      )
+      if (!findingId) return { run, associateError: null as unknown }
+      try {
+        await ensureRetestAssociation(findingId, run.id)
+        return { run, associateError: null as unknown }
+      } catch (error) {
+        rememberAssociationFailure(findingId, run.id, error)
+        return { run, associateError: error }
+      }
+    },
+    onSuccess: ({ run, associateError }) => {
       pendingKeyRef.current = null
       void queryClient.invalidateQueries({ queryKey: ['runs'] })
-      void navigate({ to: '/runs/$runId', params: { runId: run.id } })
+      if (activeFindingId) {
+        void queryClient.invalidateQueries({ queryKey: ['findings'] })
+      }
+      if (associateError && activeFindingId) {
+        void navigate({
+          to: '/runs/$runId',
+          params: { runId: run.id },
+          search: { associateFailed: true, findingId: activeFindingId },
+        })
+        return
+      }
+      void navigate({ to: '/runs/$runId', params: { runId: run.id }, search: {} })
     },
     onError: (error) => {
       if (isApiError(error) && error.field) {
@@ -434,8 +610,8 @@ function ImportRunPage() {
     if (systemIssue) errors.systemId = systemIssue.message
     else if (!effectiveSystemId) errors.systemId = '请选择被测对象'
     const buildIssue = blocking('build')
-    if (buildIssue) errors.buildId = buildIssue.message
-    else if (!effectiveBuildId) errors.buildId = '请选择被测版本'
+    if (!effectiveBuildId) errors.buildId = buildPrompt ?? buildIssue?.message ?? '请选择被测版本'
+    else if (buildIssue) errors.buildId = buildPrompt ?? buildIssue.message
     const suiteIssue = blocking('suite')
     if (suiteIssue) errors.suiteId = suiteIssue.message
     else if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
@@ -526,11 +702,24 @@ function ImportRunPage() {
       source_label: sourceLabel.trim(),
       observations: parsedObservations ?? [],
     }
+    const deviceValue = device.trim()
+    if (deviceValue) body.device = deviceValue
+    const seedText = dataSeed.trim()
+    if (seedText) {
+      body.data_seed =
+        (finding ? seedNumeric : /^-?\d+$/.test(seedText)) && /^-?\d+$/.test(seedText)
+          ? Number(seedText)
+          : seedText
+    }
     const bodyJson = JSON.stringify(body)
     if (!pendingKeyRef.current || pendingKeyRef.current.body !== bodyJson) {
       pendingKeyRef.current = { body: bodyJson, key: newIdempotencyKey() }
     }
-    createImport.mutate({ body, key: pendingKeyRef.current.key })
+    createImport.mutate({
+      body,
+      key: pendingKeyRef.current.key,
+      findingId: activeFindingId ?? undefined,
+    })
   }
 
   return (
@@ -545,18 +734,28 @@ function ImportRunPage() {
         }
       />
 
-      {search.findingId && (
+      {finding && (
         <Alert>
           <AlertTitle>从测试问题预填复测条件</AlertTitle>
           <AlertDescription>
-            {prefillFinding.data && (
-              <>
-                来源测试问题：{prefillFinding.data.title}（原运行{' '}
-                <RunLink runId={prefillFinding.data.origin.run_id} short />
-                ）。{' '}
-              </>
-            )}
-            已保留被测对象、测试集版本、目标样例、执行方式、重复次数与可比执行条件；请选择修复后的被测版本并提交新的真实交付观测记录。
+            来源测试问题：{finding.title}（原运行{' '}
+            <RunLink runId={finding.origin.run_id} short />
+            ）。 已保留被测对象、测试集版本、目标样例、执行方式、重复次数与可比执行条件；请提交新的真实交付观测记录，导入成功后自动关联到该测试问题。
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              <span>原被测版本 {originalBuildLabel(finding)}</span>
+              <span>设备 {device.trim() || '未设置'}</span>
+              <span>数据种子 {dataSeed.trim() || '未设置'}</span>
+              {verifiedFixIds.length === 1 && (
+                <span>
+                  局部复测已验证修复版本{' '}
+                  {builds.find((item) => item.id === verifiedFixIds[0])?.build ?? verifiedFixIds[0]}，
+                  全量复测优先带入
+                </span>
+              )}
+              {verifiedFixIds.length > 1 && (
+                <span>存在多个已验证修复版本，请明确选择</span>
+              )}
+            </div>
           </AlertDescription>
         </Alert>
       )}
@@ -630,11 +829,13 @@ function ImportRunPage() {
                 >
                   {effectiveBuildId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {buildResolution.status === 'invalid'
-                        ? `已失效：${buildId}，请重新选择`
-                        : buildsQuery.isPending && effectiveSystemId
-                          ? '加载中…'
-                          : '暂无被测版本'}
+                      {buildPrompt
+                        ? '请选择被测版本'
+                        : buildResolution.status === 'invalid'
+                          ? `已失效：${buildId}，请重新选择`
+                          : buildsQuery.isPending && effectiveSystemId
+                            ? '加载中…'
+                            : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
                   {buildResolution.status === 'incomplete' && (
@@ -651,12 +852,22 @@ function ImportRunPage() {
                     )}
                   {builds.map((item) => (
                     <NativeSelectOption key={item.id} value={item.id}>
-                      {item.build}
-                      {item.commit ? `（${item.commit}）` : ''}
+                      {buildOptionText(item, finding, verifiedFixIds)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-                <FieldError>{fieldErrors.buildId}</FieldError>
+                {finding && (
+                  <FieldDescription>
+                    原被测版本 {originalBuildLabel(finding)}。
+                    {verifiedFixIds.length === 1
+                      ? ` 局部复测已验证修复版本 ${
+                          builds.find((item) => item.id === verifiedFixIds[0])?.build ??
+                          verifiedFixIds[0]
+                        }，全量复测将优先带入该版本。`
+                      : ''}
+                  </FieldDescription>
+                )}
+                <FieldError>{fieldErrors.buildId ?? buildPrompt}</FieldError>
               </Field>
               <Field data-invalid={fieldErrors.suiteId ? true : undefined}>
                 <FieldLabel htmlFor="import-suite">测试集</FieldLabel>
@@ -765,6 +976,36 @@ function ImportRunPage() {
                   }}
                 />
                 <FieldError>{fieldErrors.repeats}</FieldError>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="import-device">设备（可选）</FieldLabel>
+                <Input
+                  id="import-device"
+                  value={device}
+                  onChange={(event) => setDevice(event.target.value)}
+                  placeholder="例如：desktop"
+                  autoComplete="off"
+                />
+                <FieldDescription>
+                  {finding
+                    ? '沿用原问题的原运行设备条件；留空表示原运行未设置设备。'
+                    : '记录本次导入评测使用的设备条件。'}
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="import-data-seed">数据种子（可选）</FieldLabel>
+                <Input
+                  id="import-data-seed"
+                  value={dataSeed}
+                  onChange={(event) => setDataSeed(event.target.value)}
+                  placeholder="例如：seed-a"
+                  autoComplete="off"
+                />
+                <FieldDescription>
+                  {finding
+                    ? '沿用原问题的原运行数据种子；留空表示原运行未设置种子。'
+                    : '记录本次导入评测使用的数据种子。'}
+                </FieldDescription>
               </Field>
               <Field data-invalid={fieldErrors.sourceLabel ? true : undefined}>
                 <FieldLabel htmlFor="import-source-label">来源标识</FieldLabel>
@@ -1028,6 +1269,14 @@ function ImportRunPage() {
                   <dd>
                     {scope.repeatsNumber > 0 ? `${scope.repeatsNumber} 次` : repeats || '未填写'}
                   </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">设备</dt>
+                  <dd>{device.trim() || '未设置'}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">数据种子</dt>
+                  <dd>{dataSeed.trim() || '未设置'}</dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">样例数</dt>
