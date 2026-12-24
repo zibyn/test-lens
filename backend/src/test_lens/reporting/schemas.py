@@ -110,6 +110,7 @@ class FindingOrigin(StrictModel):
     suite_version: int = Field(ge=1)
     source: Literal["live", "imported"]
     source_label: str | None
+    environment_id: IdStr | None = None
     repeats: int = Field(ge=1, le=10)
     conditions: dict[str, Any]
     check: FindingCheck

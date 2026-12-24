@@ -6949,6 +6949,18 @@
             ],
             "title": "Source Label"
           },
+          "environment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Id"
+          },
           "repeats": {
             "type": "integer",
             "maximum": 10.0,

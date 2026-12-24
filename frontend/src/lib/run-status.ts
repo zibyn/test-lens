@@ -86,7 +86,14 @@ export const sourceKindLabels: Record<RunSource['kind'], string> = {
   imported: '导入评测',
 }
 
-export type OptionStatus = 'empty' | 'pending' | 'valid' | 'defaulted' | 'invalid' | 'incomplete'
+export type OptionStatus =
+  | 'empty'
+  | 'pending'
+  | 'valid'
+  | 'defaulted'
+  | 'invalid'
+  | 'incomplete'
+  | 'error'
 
 export interface OptionResolution<T extends { id: string }> {
   status: OptionStatus
@@ -102,12 +109,14 @@ export function resolveOptionSelection<T extends { id: string }>(input: {
   items: T[]
   total?: number | null
   pending?: boolean
+  error?: boolean
   allowDefault?: boolean
 }): OptionResolution<T> {
-  const { selectedId, items, pending = false, allowDefault = true } = input
+  const { selectedId, items, pending = false, error = false, allowDefault = true } = input
   const total = input.total ?? items.length
   const optionsIncomplete = total > items.length
   const base = { selectedId, total, optionsIncomplete }
+  if (error) return { ...base, status: 'error', value: selectedId, item: null }
   if (selectedId !== '') {
     const found = items.find((item) => item.id === selectedId) ?? null
     if (found) return { ...base, status: 'valid', value: found.id, item: found }
@@ -131,21 +140,69 @@ export interface EnvironmentLike {
   config: Record<string, unknown>
 }
 
+function stableValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableValue).join(',')}]`
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableValue(record[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+function environmentPolicyConfig(config: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(config).filter(
+      ([key]) => key !== 'device' && key !== 'data_seed' && key !== 'seed',
+    ),
+  )
+}
+
+export function environmentConfigMatchesPolicy(
+  config: Record<string, unknown>,
+  expectedPolicy: Record<string, unknown>,
+): boolean {
+  return stableValue(environmentPolicyConfig(config)) === stableValue(expectedPolicy)
+}
+
 export function resolveEnvironmentSelection(input: {
   selectedId: string
   environments: EnvironmentLike[]
   total?: number | null
   pending?: boolean
+  error?: boolean
   requiredAdapter: string | null
+  expectedAdapter?: string | null
+  expectedPolicy?: Record<string, unknown> | null
+  allowDefault?: boolean
 }): OptionResolution<EnvironmentLike> & { incompatible: boolean } {
-  const { selectedId, environments, pending = false, requiredAdapter } = input
+  const {
+    selectedId,
+    environments,
+    pending = false,
+    error = false,
+    requiredAdapter,
+    expectedAdapter = null,
+    expectedPolicy = null,
+    allowDefault = true,
+  } = input
   const total = input.total ?? environments.length
   const optionsIncomplete = total > environments.length
   const base = { selectedId, total, optionsIncomplete }
+  const adapterMatches = (environment: EnvironmentLike) =>
+    (!requiredAdapter || environment.adapter === requiredAdapter) &&
+    (!expectedAdapter || environment.adapter === expectedAdapter) &&
+    (expectedPolicy === null ||
+      environmentConfigMatchesPolicy(environment.config, expectedPolicy))
+  if (error) {
+    return { ...base, status: 'error', value: selectedId, item: null, incompatible: false }
+  }
   if (selectedId !== '') {
     const found = environments.find((item) => item.id === selectedId) ?? null
     if (found) {
-      if (requiredAdapter && found.adapter !== requiredAdapter) {
+      if (!adapterMatches(found)) {
         return {
           ...base,
           status: 'invalid',
@@ -177,9 +234,8 @@ export function resolveEnvironmentSelection(input: {
     return { ...base, status: 'invalid', value: '', item: null, incompatible: false }
   }
   if (pending) return { ...base, status: 'pending', value: '', item: null, incompatible: false }
-  const compatible = environments.filter(
-    (item) => !requiredAdapter || item.adapter === requiredAdapter,
-  )
+  if (!allowDefault) return { ...base, status: 'empty', value: '', item: null, incompatible: false }
+  const compatible = environments.filter(adapterMatches)
   if (compatible.length > 0) {
     return {
       ...base,
@@ -190,6 +246,143 @@ export function resolveEnvironmentSelection(input: {
     }
   }
   return { ...base, status: 'empty', value: '', item: null, incompatible: false }
+}
+
+export interface BuildOption {
+  id: string
+  build: string
+  commit: string | null
+}
+
+export interface PrefillBuildResolution {
+  resolution: OptionResolution<BuildOption>
+  prompt: string | null
+}
+
+export function resolvePrefillBuild(input: {
+  selectedId: string
+  items: BuildOption[]
+  total: number | null | undefined
+  pending: boolean
+  error: boolean
+  originBuildId: string
+  verifiedFixIds: string[]
+}): PrefillBuildResolution {
+  const { selectedId, items, total, pending, error, originBuildId, verifiedFixIds } = input
+  const base = {
+    selectedId,
+    total: total ?? items.length,
+    optionsIncomplete: (total ?? items.length) > items.length,
+  }
+  const make = (
+    status: OptionResolution<BuildOption>['status'],
+    value: string,
+    item: BuildOption | null,
+  ): OptionResolution<BuildOption> => ({ ...base, status, value, item })
+  if (error) {
+    return {
+      resolution: make('error', selectedId, null),
+      prompt: '读取被测版本列表失败，请重查后再提交。',
+    }
+  }
+  if (pending) {
+    return { resolution: make('pending', selectedId, null), prompt: null }
+  }
+  if (selectedId !== '') {
+    const resolved = resolveOptionSelection({
+      selectedId,
+      items,
+      total,
+      pending: false,
+      allowDefault: false,
+    })
+    if (resolved.status === 'valid') {
+      return { resolution: resolved, prompt: null }
+    }
+    if (resolved.status === 'incomplete') {
+      const label = verifiedFixIds.includes(selectedId)
+        ? `已验证修复版本 ${selectedId}`
+        : `所选被测版本 ${selectedId}`
+      return {
+        resolution: resolved,
+        prompt: `${label} 尚未加载到当前分页选项中，无法确认是否仍可用，请确认或重新选择被测版本。`,
+      }
+    }
+    if (verifiedFixIds.includes(selectedId)) {
+      return {
+        resolution: resolved,
+        prompt: `已验证修复版本 ${selectedId} 已不可选，请重新选择被测版本。`,
+      }
+    }
+    return { resolution: resolved, prompt: '所选被测版本已失效或不属于当前被测对象，请重新选择。' }
+  }
+  if (verifiedFixIds.length > 1) {
+    return {
+      resolution: make('empty', '', null),
+      prompt: `存在多个已验证修复版本（${verifiedFixIds.join('、')}），无法自动区分，请明确选择被测版本。`,
+    }
+  }
+  if (verifiedFixIds.length === 1) {
+    const [verifiedId] = verifiedFixIds
+    const resolved = resolveOptionSelection({
+      selectedId: verifiedId,
+      items,
+      total,
+      pending: false,
+      allowDefault: false,
+    })
+    if (resolved.status === 'valid') return { resolution: resolved, prompt: null }
+    if (resolved.status === 'incomplete') {
+      return {
+        resolution: resolved,
+        prompt: `已验证修复版本 ${verifiedId} 尚未加载到当前分页选项中，无法确认是否可用，请确认或重新选择被测版本。`,
+      }
+    }
+    return {
+      resolution: resolved,
+      prompt: `已验证修复版本 ${verifiedId} 已不可选，请重新选择被测版本。`,
+    }
+  }
+  const candidates = items.filter((item) => item.id !== originBuildId)
+  if (candidates.length > 1) {
+    return {
+      resolution: make('empty', '', null),
+      prompt: `存在多个修复候选版本（${candidates.map((item) => item.build).join('、')}），无法自动区分，请明确选择原被测版本复现或修复候选版本。`,
+    }
+  }
+  if (candidates.length === 1) {
+    return { resolution: make('defaulted', candidates[0].id, candidates[0]), prompt: null }
+  }
+  const originItem = items.find((item) => item.id === originBuildId) ?? null
+  if (originItem) {
+    return { resolution: make('defaulted', originItem.id, originItem), prompt: null }
+  }
+  if (items.length > 0) {
+    return { resolution: make('defaulted', items[0].id, items[0]), prompt: null }
+  }
+  return {
+    resolution: make('empty', '', null),
+    prompt: '当前被测对象还没有登记被测版本，请先登记被测版本。',
+  }
+}
+
+export function requiredAdapterForSuite(
+  spec: components['schemas']['SuiteDefinition'],
+): string | null {
+  let hasCatalog = false
+  let hasBrowser = false
+  let hasOtherStep = false
+  for (const testCase of spec.cases) {
+    for (const step of testCase.steps ?? []) {
+      if (step.uses.startsWith('catalog.')) hasCatalog = true
+      else if (step.uses.startsWith('browser.')) hasBrowser = true
+      else hasOtherStep = true
+    }
+  }
+  if (hasCatalog) return 'catalog'
+  if (hasBrowser) return 'browser'
+  if (hasOtherStep) return 'sandbox'
+  return null
 }
 
 export interface FailedTrialPair {
@@ -350,11 +543,22 @@ function optionIssue(
     missing: string
     invalid: string
     loading: string
+    failed: string
     href: string
     linkLabel: string
   },
 ): ReadinessIssue | null {
   if (status === 'valid' || status === 'defaulted') return null
+  if (status === 'error') {
+    return {
+      field,
+      kind: 'error',
+      message: labels.failed,
+      blocking: true,
+      href: labels.href,
+      linkLabel: labels.linkLabel,
+    }
+  }
   if (status === 'pending') {
     return {
       field,
@@ -416,6 +620,7 @@ export function runReadinessIssues(input: {
     missing: '缺少被测对象：还没有可选的被测对象，请先创建被测对象。',
     invalid: '所选被测对象已失效或不存在，请重新选择。',
     loading: '正在加载被测对象…',
+    failed: '读取被测对象失败，请重查后再提交。',
     href: '/systems',
     linkLabel: '前往被测对象',
   })
@@ -428,6 +633,7 @@ export function runReadinessIssues(input: {
       missing: '缺少被测版本：当前被测对象还没有登记被测版本，请先登记被测版本。',
       invalid: '所选被测版本已失效或不属于当前被测对象，请重新选择。',
       loading: '正在加载被测版本…',
+      failed: '读取被测版本失败，请重查后再提交。',
       href: buildHref,
       linkLabel: '前往被测对象',
     })
@@ -443,6 +649,7 @@ export function runReadinessIssues(input: {
     missing: '缺少测试集标准：还没有已发布的测试集，请先创建并发布测试集版本。',
     invalid: '所选测试集已失效，请重新选择。',
     loading: '正在加载测试集…',
+    failed: '读取测试集失败，请重查后再提交。',
     href: '/suites',
     linkLabel: '前往测试集',
   })
@@ -457,6 +664,7 @@ export function runReadinessIssues(input: {
       missing: '缺少测试集标准：该测试集还没有已发布版本，请先发布测试集版本。',
       invalid: '所选测试集版本已失效，请重新选择。',
       loading: '正在加载测试集版本…',
+      failed: '读取测试集版本失败，请重查后再提交。',
       href: versionHref,
       linkLabel: '前往测试集',
     })
@@ -470,12 +678,15 @@ export function runReadinessIssues(input: {
         ? '缺少运行环境：请先新增适配器为 catalog 的运行环境。'
         : adapter === 'browser'
           ? '缺少运行环境：请先新增适配器为 browser 的浏览器运行环境。'
-          : '缺少运行环境：请先新增运行环境。'
+          : adapter === 'sandbox'
+            ? '缺少运行环境：请先新增适配器为 sandbox 的运行环境。'
+            : '缺少运行环境：请先新增运行环境。'
     const envIssue = optionIssue('environment', input.environment.status, {
       subject: '运行环境',
       missing: missingEnv,
       invalid: '所选运行环境已失效或不适用于当前测试集，请重新选择。',
       loading: '正在加载运行环境…',
+      failed: '读取运行环境失败，请重查后再提交。',
       href: '/environments',
       linkLabel: '前往运行环境',
     })

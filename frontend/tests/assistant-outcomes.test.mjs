@@ -1395,6 +1395,94 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
     '2',
   )
 
+  await page
+    .getByLabel('样例 ex-04-missing-window 第 1 次 证据对象')
+    .fill('研究任务-丁（草稿）')
+  await page.getByLabel('样例 ex-04-missing-window 第 1 次 来源编号').fill('draft-ex-04')
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  await jsonField.waitFor()
+  await page.getByText(/未采集.*证据对象或来源编号.*保留/).waitFor()
+  const allJson = JSON.parse(await jsonField.inputValue())
+  const editedAll = allJson.map((obs) => {
+    if (obs.row_id !== 'ex-01-created-once') return obs
+    return {
+      ...obs,
+      evidence: obs.evidence.map((ev) =>
+        ev.source === 'business'
+          ? { ...ev, facts: { ...ev.facts, issued_count: 5 } }
+          : ev,
+      ),
+    }
+  })
+  await jsonField.fill(JSON.stringify(editedAll, null, 2))
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '5',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-04-missing-window 第 1 次 证据对象').inputValue(),
+    '研究任务-丁（草稿）',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-04-missing-window 第 1 次 来源编号').inputValue(),
+    'draft-ex-04',
+  )
+
+  await page.getByRole('radio', { name: '指定样例', exact: true }).click()
+  const ex01Box = page.getByRole('checkbox', { name: /ex-01-created-once/ })
+  if (!(await ex01Box.isChecked())) await ex01Box.click()
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-02-created-zero 第 1 次 业务创建数量').count(),
+    0,
+  )
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  const scopedJson = JSON.parse(await jsonField.inputValue())
+  assert.deepEqual(
+    scopedJson.map((obs) => obs.row_id),
+    ['ex-01-created-once'],
+  )
+  await jsonField.fill(
+    JSON.stringify(
+      scopedJson.map((obs) => ({
+        ...obs,
+        evidence: obs.evidence.map((ev) =>
+          ev.source === 'business'
+            ? { ...ev, facts: { ...ev.facts, issued_count: 7 } }
+            : ev,
+        ),
+      })),
+      null,
+      2,
+    ),
+  )
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '7',
+  )
+  await page.getByRole('radio', { name: '全量测试', exact: true }).click()
+  await page.getByLabel('样例 ex-02-created-zero 第 1 次 业务创建数量').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-02-created-zero 第 1 次 业务创建数量').inputValue(),
+    '0',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务创建数量').inputValue(),
+    '2',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-04-missing-window 第 1 次 证据对象').inputValue(),
+    '研究任务-丁（草稿）',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-04-missing-window 第 1 次 来源编号').inputValue(),
+    'draft-ex-04',
+  )
+
   const plainVersion = page.waitForResponse((response) =>
     response.url().includes('/api/v1/suites/plain-assistant/versions/1'),
   )

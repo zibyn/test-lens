@@ -25,11 +25,10 @@ import { formatMs, shortId } from '@/lib/format'
 import {
   checkStatusMeta,
   decisionMeta,
-  resolveOptionSelection,
   selectionKindLabels,
   verdictMeta,
   type BadgeMeta,
-  type OptionResolution,
+  type BuildOption,
 } from '@/lib/run-status'
 
 type Run = components['schemas']['Run']
@@ -181,110 +180,6 @@ export function verifiedFixBuildIds(finding: Finding): string[] {
 export function originalBuildLabel(finding: Finding): string {
   const origin = finding.origin
   return `${origin.build}（${origin.build_id}）`
-}
-
-export interface BuildOption {
-  id: string
-  build: string
-  commit: string | null
-}
-
-export interface PrefillBuildResolution {
-  resolution: OptionResolution<BuildOption>
-  prompt: string | null
-}
-
-export function resolvePrefillBuild(input: {
-  selectedId: string
-  items: BuildOption[]
-  total: number | null | undefined
-  pending: boolean
-  error: boolean
-  originBuildId: string
-  verifiedFixIds: string[]
-}): PrefillBuildResolution {
-  const { selectedId, items, total, pending, error, originBuildId, verifiedFixIds } = input
-  const base = {
-    selectedId,
-    total: total ?? items.length,
-    optionsIncomplete: (total ?? items.length) > items.length,
-  }
-  const make = (
-    status: OptionResolution<BuildOption>['status'],
-    value: string,
-    item: BuildOption | null,
-  ): OptionResolution<BuildOption> => ({ ...base, status, value, item })
-  if (error) {
-    return {
-      resolution: make('invalid', '', null),
-      prompt: '读取被测版本列表失败，请重查后再提交。',
-    }
-  }
-  if (pending) {
-    return { resolution: make('pending', selectedId, null), prompt: null }
-  }
-  if (selectedId !== '') {
-    const resolved = resolveOptionSelection({
-      selectedId,
-      items,
-      total,
-      pending: false,
-      allowDefault: false,
-    })
-    if (resolved.status === 'valid' || resolved.status === 'incomplete') {
-      return { resolution: resolved, prompt: null }
-    }
-    if (verifiedFixIds.includes(selectedId)) {
-      return {
-        resolution: resolved,
-        prompt: `已验证修复版本 ${selectedId} 已不可选，请重新选择被测版本。`,
-      }
-    }
-    return { resolution: resolved, prompt: '所选被测版本已失效或不属于当前被测对象，请重新选择。' }
-  }
-  if (verifiedFixIds.length > 1) {
-    return {
-      resolution: make('empty', '', null),
-      prompt: `存在多个已验证修复版本（${verifiedFixIds.join('、')}），无法自动区分，请明确选择被测版本。`,
-    }
-  }
-  if (verifiedFixIds.length === 1) {
-    const [verifiedId] = verifiedFixIds
-    const resolved = resolveOptionSelection({
-      selectedId: verifiedId,
-      items,
-      total,
-      pending: false,
-      allowDefault: false,
-    })
-    return resolved.status === 'valid'
-      ? { resolution: resolved, prompt: null }
-      : {
-          resolution: resolved,
-          prompt: `已验证修复版本 ${verifiedId} 已不可选，请重新选择被测版本。`,
-        }
-  }
-  const candidates = items.filter((item) => item.id !== originBuildId)
-  if (candidates.length > 1) {
-    return {
-      resolution: make('empty', '', null),
-      prompt: `存在多个修复候选版本（${candidates.map((item) => item.build).join('、')}），无法自动区分，请明确选择原被测版本复现或修复候选版本。`,
-    }
-  }
-  if (candidates.length === 1) {
-    return { resolution: make('defaulted', candidates[0].id, candidates[0]), prompt: null }
-  }
-  const originItem = items.find((item) => item.id === originBuildId) ?? null
-  if (originItem) {
-    return { resolution: make('defaulted', originItem.id, originItem), prompt: null }
-  }
-  if (items.length > 0) {
-    return { resolution: make('defaulted', items[0].id, items[0]), prompt: null }
-  }
-  return {
-    resolution: make('empty', '', null),
-    prompt: '当前被测对象还没有登记被测版本，请先登记被测版本。',
-  }
 }
 
 export function buildOptionText(

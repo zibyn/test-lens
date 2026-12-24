@@ -2056,6 +2056,8 @@ export interface components {
             source: "live" | "imported";
             /** Source Label */
             source_label: string | null;
+            /** Environment Id */
+            environment_id?: string | null;
             /** Repeats */
             repeats: number;
             /** Conditions */

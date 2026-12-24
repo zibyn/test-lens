@@ -9,10 +9,8 @@ import {
   ensureRetestAssociation,
   originalBuildLabel,
   rememberAssociationFailure,
-  resolvePrefillBuild,
   validateRetestPrefill,
   verifiedFixBuildIds,
-  type BuildOption,
   type RetestScope,
 } from '@/components/finding-panel'
 import { PageHeader } from '@/components/page-header'
@@ -44,14 +42,10 @@ import {
 } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { parseAssistantOutcomeTemplate } from '@/lib/assistant-outcome-template'
-import {
-  parseBrowserHealthTemplate,
-  suiteRequiresBrowser,
-} from '@/lib/browser-health-template'
+import { parseBrowserHealthTemplate } from '@/lib/browser-health-template'
 import {
   CHECKLIST_TEMPLATE_NAME,
   parseChecklistTemplate,
-  suiteRequiresCatalog,
 } from '@/lib/checklist-template'
 import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
@@ -59,13 +53,17 @@ import { isExternal } from '@/lib/regression'
 import {
   activePollInterval,
   collectFailedPairs,
+  environmentConfigMatchesPolicy,
   isActive,
+  requiredAdapterForSuite,
   resolveEnvironmentSelection,
   resolveOptionSelection,
+  resolvePrefillBuild,
   runReadinessIssues,
   runStateMeta,
   summarizeRunScope,
   summarizeRunTarget,
+  type BuildOption,
   type RunSelection,
   type RunState,
 } from '@/lib/run-status'
@@ -332,7 +330,11 @@ function RunsWorkspace({
         : ''
       : (search.buildId ?? ''),
   )
-  const [environmentId, setEnvironmentId] = useState('')
+  const [environmentId, setEnvironmentId] = useState(
+    finding && origin?.source === 'live' && typeof origin.environment_id === 'string'
+      ? origin.environment_id
+      : '',
+  )
   const [suiteId, setSuiteId] = useState(
     finding ? finding.origin.suite_id : (search.suiteId ?? ''),
   )
@@ -384,16 +386,19 @@ function RunsWorkspace({
     queryKey: ['systems'],
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/systems', { params: { query: { limit: 100 } } })),
+    retry: false,
   })
   const environments = useQuery({
     queryKey: ['environments'],
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/environments', { params: { query: { limit: 100 } } })),
+    retry: false,
   })
   const suites = useQuery({
     queryKey: ['suites'],
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/suites', { params: { query: { limit: 100 } } })),
+    retry: false,
   })
 
   const systemItems = systems.data?.items ?? []
@@ -404,6 +409,7 @@ function RunsWorkspace({
     items: systemItems,
     total: systems.data?.total,
     pending: systems.isPending,
+    error: systems.isError,
   })
   const effectiveSystemId = systemResolution.value
   const effectiveSystem = systemResolution.item
@@ -413,6 +419,7 @@ function RunsWorkspace({
     items: suites.data?.items ?? [],
     total: suites.data?.total,
     pending: suites.isPending,
+    error: suites.isError,
   })
   const suiteResolution =
     search.invalidSuite && !ignoreInvalidSuite
@@ -430,6 +437,7 @@ function RunsWorkspace({
         }),
       ),
     enabled: effectiveSystemId !== '',
+    retry: false,
   })
   const builds: BuildOption[] = buildsQuery.data?.items ?? []
   const verifiedFixIds = finding ? verifiedFixBuildIds(finding) : []
@@ -449,6 +457,7 @@ function RunsWorkspace({
           items: builds,
           total: buildsQuery.data?.total,
           pending: effectiveSystemId !== '' && buildsQuery.isPending,
+          error: buildsQuery.isError,
         }),
         prompt: null,
       }
@@ -466,6 +475,7 @@ function RunsWorkspace({
         }),
       ),
     enabled: effectiveSuiteId !== '',
+    retry: false,
   })
   const suiteVersions = suiteDetailQuery.data?.versions ?? []
   const suiteVersionItems = suiteVersions.map((item) => ({
@@ -478,6 +488,7 @@ function RunsWorkspace({
     items: suiteVersionItems,
     total: suiteVersionItems.length,
     pending: effectiveSuiteId !== '' && suiteDetailQuery.isPending,
+    error: suiteDetailQuery.isError,
   })
   const effectiveSuiteVersion = suiteVersionResolution.value
   const specVersionConfirmed =
@@ -493,14 +504,6 @@ function RunsWorkspace({
     () => (selectedSpec ? parseChecklistTemplate(selectedSpec.spec) : null),
     [selectedSpec],
   )
-  const requiresCatalog = useMemo(
-    () => (selectedSpec ? suiteRequiresCatalog(selectedSpec.spec) : false),
-    [selectedSpec],
-  )
-  const requiresBrowser = useMemo(
-    () => (selectedSpec ? suiteRequiresBrowser(selectedSpec.spec) : false),
-    [selectedSpec],
-  )
   const browserTemplate = useMemo(
     () => (selectedSpec ? parseBrowserHealthTemplate(selectedSpec.spec) : null),
     [selectedSpec],
@@ -509,22 +512,49 @@ function RunsWorkspace({
     () => (selectedSpec ? parseAssistantOutcomeTemplate(selectedSpec.spec) : null),
     [selectedSpec],
   )
-  const requiredAdapter = requiresCatalog ? 'catalog' : requiresBrowser ? 'browser' : null
+  const requiredAdapter = useMemo(
+    () => (selectedSpec ? requiredAdapterForSuite(selectedSpec.spec) : null),
+    [selectedSpec],
+  )
+  const requiresCatalog = requiredAdapter === 'catalog'
+  const requiresBrowser = requiredAdapter === 'browser'
+  const expectedAdapter =
+    finding &&
+    origin?.source === 'live' &&
+    typeof origin.conditions?.environment_adapter === 'string'
+      ? origin.conditions.environment_adapter
+      : null
+  const rawExpectedPolicy =
+    finding && origin?.source === 'live' ? origin.conditions?.execution_policy : null
+  const expectedPolicy =
+    rawExpectedPolicy !== null &&
+    typeof rawExpectedPolicy === 'object' &&
+    !Array.isArray(rawExpectedPolicy)
+      ? (rawExpectedPolicy as Record<string, unknown>)
+      : null
   const environmentResolution = resolveEnvironmentSelection({
     selectedId: environmentId,
     environments: environments.data?.items ?? [],
     total: environments.data?.total,
     pending: environments.isPending,
+    error: environments.isError,
     requiredAdapter,
+    expectedAdapter,
+    expectedPolicy,
+    allowDefault: !finding,
   })
   const effectiveEnvironmentId = environmentResolution.value
   const effectiveEnvironment = environmentResolution.item
   const compatibleEnvironments = useMemo(
     () =>
       (environments.data?.items ?? []).filter(
-        (env) => !requiredAdapter || env.adapter === requiredAdapter,
+        (env) =>
+          (!requiredAdapter || env.adapter === requiredAdapter) &&
+          (!expectedAdapter || env.adapter === expectedAdapter) &&
+          (!expectedPolicy ||
+            environmentConfigMatchesPolicy(env.config, expectedPolicy)),
       ),
-    [environments.data, requiredAdapter],
+    [environments.data, requiredAdapter, expectedAdapter, expectedPolicy],
   )
   const environmentIds = compatibleEnvironments.map((item) => item.id)
   const suiteRows = useMemo<SelectionRow[]>(() => {
@@ -558,6 +588,27 @@ function RunsWorkspace({
     : suiteRows
   const external = selectionKind !== 'failed' && selectedRows.some((row) => row.external)
   const mixed = external && selectedRows.some((row) => !row.external)
+  let environmentPrefillPrompt: string | null = null
+  if (
+    finding &&
+    origin?.source === 'live' &&
+    !external &&
+    !mixed &&
+    environmentResolution.status !== 'pending' &&
+    environmentResolution.status !== 'error'
+  ) {
+    if (environmentResolution.status === 'valid') {
+      environmentPrefillPrompt = null
+    } else if (typeof origin.environment_id !== 'string' || origin.environment_id === '') {
+      environmentPrefillPrompt = '原问题缺少原运行环境编号，无法自动带入，请显式重新选择运行环境。'
+    } else if (environmentResolution.status === 'incomplete') {
+      environmentPrefillPrompt = `原运行环境 ${origin.environment_id} 尚未加载完整，无法确认是否可用，请显式重新选择运行环境。`
+    } else if (environmentResolution.status === 'invalid') {
+      environmentPrefillPrompt = `原运行环境 ${origin.environment_id} 已失效或不适用于当前测试集，请显式重新选择运行环境。`
+    } else {
+      environmentPrefillPrompt = `原运行环境 ${origin.environment_id} 无法确认，请显式重新选择运行环境。`
+    }
+  }
 
   const runs = useQuery({
     queryKey: ['runs', { offset, state: stateFilter }],
@@ -611,10 +662,11 @@ function RunsWorkspace({
   const effectiveParentId = parentResolution.value
   const effectiveParent = parentResolution.item
 
+  const environmentIsBrowser = effectiveEnvironment?.adapter === 'browser'
   const browserTargetsQuery = useQuery({
     queryKey: ['browser-targets'],
     queryFn: async () => unwrap(await api.GET('/api/v1/browser-targets')),
-    enabled: Boolean(selectedSpec) && requiresBrowser && !external,
+    enabled: Boolean(selectedSpec) && environmentIsBrowser && !external,
   })
 
   const failedTrialsQuery = useQuery({
@@ -659,8 +711,8 @@ function RunsWorkspace({
     mode: external && !mixed ? (assistantTemplate ? 'imported' : 'export') : 'live',
     environment: effectiveEnvironment,
     browserTargets: browserTargetsQuery.data?.items,
-    browserTargetsPending: browserTargetsQuery.isPending && requiresBrowser,
-    browserTargetsUnavailable: browserTargetsQuery.isError && requiresBrowser,
+    browserTargetsPending: browserTargetsQuery.isPending && environmentIsBrowser,
+    browserTargetsUnavailable: browserTargetsQuery.isError && environmentIsBrowser,
     catalogQuerySystems,
   })
 
@@ -769,7 +821,7 @@ function RunsWorkspace({
     clearFieldError('systemId')
     clearFieldError('buildId')
     clearFieldError('parentId')
-    if (requiresBrowser && !external) void browserTargetsQuery.refetch()
+    if (environmentIsBrowser && !external) void browserTargetsQuery.refetch()
   }
 
   function handleSuiteChange(next: string) {
@@ -867,8 +919,9 @@ function RunsWorkspace({
     if (systemIssue) errors.systemId = systemIssue.message
     else if (!effectiveSystemId) errors.systemId = '请选择被测对象'
     const buildIssue = blocking('build')
-    if (!effectiveBuildId) errors.buildId = buildPrompt ?? buildIssue?.message ?? '请选择被测版本'
-    else if (buildIssue) errors.buildId = buildPrompt ?? buildIssue.message
+    if (buildPrompt) errors.buildId = buildPrompt
+    else if (!effectiveBuildId) errors.buildId = buildIssue?.message ?? '请选择被测版本'
+    else if (buildIssue) errors.buildId = buildIssue.message
     const suiteIssue = blocking('suite')
     if (suiteIssue) errors.suiteId = suiteIssue.message
     else if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
@@ -877,7 +930,8 @@ function RunsWorkspace({
     else if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
     if (!external && !mixed) {
       const envIssue = blocking('environment') ?? blocking('target')
-      if (envIssue) errors.environmentId = envIssue.message
+      if (environmentPrefillPrompt) errors.environmentId = environmentPrefillPrompt
+      else if (envIssue) errors.environmentId = envIssue.message
       else if (!effectiveEnvironmentId) {
         errors.environmentId = requiresCatalog
           ? '请选择 catalog 运行环境'
@@ -1052,13 +1106,22 @@ function RunsWorkspace({
                 >
                   {effectiveSystemId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {systemResolution.status === 'invalid'
-                        ? `已失效：${systemId}，请重新选择`
-                        : systemResolution.status === 'pending'
-                          ? '加载中…'
-                          : '暂无被测对象'}
+                      {systemResolution.status === 'error'
+                        ? '加载失败'
+                        : systemResolution.status === 'invalid'
+                          ? `已失效：${systemId}，请重新选择`
+                          : systemResolution.status === 'pending'
+                            ? '加载中…'
+                            : '暂无被测对象'}
                     </NativeSelectOption>
                   )}
+                  {systemResolution.status === 'error' &&
+                    systemId &&
+                    !systemItems.some((item) => item.id === systemId) && (
+                      <NativeSelectOption value={systemId}>
+                        {systemId}（加载失败，保留原选择）
+                      </NativeSelectOption>
+                    )}
                   {systemResolution.status === 'incomplete' && (
                     <NativeSelectOption value={systemId}>
                       {systemId}（未在已加载选项中）
@@ -1078,7 +1141,7 @@ function RunsWorkspace({
                   ))}
                 </NativeSelect>
                 <FieldDescription>
-                  {systemIds.length === 0 && !systems.isPending ? (
+                  {systems.isSuccess && systemIds.length === 0 ? (
                     <>
                       还没有被测对象，先到 <Link to="/systems">被测对象页</Link> 创建。
                     </>
@@ -1106,13 +1169,22 @@ function RunsWorkspace({
                     <NativeSelectOption value="" disabled>
                       {buildPrompt
                         ? '请选择被测版本'
-                        : buildResolution.status === 'invalid'
-                          ? `已失效：${buildId}，请重新选择`
-                          : buildsQuery.isPending && effectiveSystemId
-                            ? '加载中…'
-                            : '暂无被测版本'}
+                        : buildResolution.status === 'error'
+                          ? '加载失败'
+                          : buildResolution.status === 'invalid'
+                            ? `已失效：${buildId}，请重新选择`
+                            : buildsQuery.isPending && effectiveSystemId
+                              ? '加载中…'
+                              : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
+                  {buildResolution.status === 'error' &&
+                    buildId &&
+                    !builds.some((item) => item.id === buildId) && (
+                      <NativeSelectOption value={buildId}>
+                        {buildId}（加载失败，保留原选择）
+                      </NativeSelectOption>
+                    )}
                   {buildResolution.status === 'incomplete' && (
                     <NativeSelectOption value={buildId}>
                       {buildId}（未在已加载选项中）
@@ -1168,6 +1240,13 @@ function RunsWorkspace({
                   aria-invalid={fieldErrors.suiteId ? true : undefined}
                   onChange={(event) => handleSuiteChange(event.target.value)}
                 >
+                  {suiteResolution.status === 'error' &&
+                    suiteId &&
+                    !(suites.data?.items ?? []).some((item) => item.id === suiteId) && (
+                      <NativeSelectOption value={suiteId}>
+                        {suiteId}（加载失败，保留原选择）
+                      </NativeSelectOption>
+                    )}
                   {suiteResolution.status === 'incomplete' && (
                     <NativeSelectOption value={suiteId}>
                       {suiteId}（未在已加载选项中）
@@ -1182,13 +1261,15 @@ function RunsWorkspace({
                     )}
                   {!effectiveSuiteId && (
                     <NativeSelectOption value="" disabled>
-                      {suiteResolution.status === 'invalid'
-                        ? `已失效：${suiteId || '链接中的测试集'}，请重新选择`
-                        : suites.isPending
-                          ? '加载中…'
-                          : suiteIds.length
-                            ? '请选择测试集'
-                            : '暂无测试集'}
+                      {suiteResolution.status === 'error'
+                        ? '加载失败'
+                        : suiteResolution.status === 'invalid'
+                          ? `已失效：${suiteId || '链接中的测试集'}，请重新选择`
+                          : suites.isPending
+                            ? '加载中…'
+                            : suiteIds.length
+                              ? '请选择测试集'
+                              : '暂无测试集'}
                     </NativeSelectOption>
                   )}
                   {suites.data?.items.map((suite) => (
@@ -1198,7 +1279,7 @@ function RunsWorkspace({
                   ))}
                 </NativeSelect>
                 <FieldDescription>
-                  {suiteIds.length === 0 && !suites.isPending ? (
+                  {suites.isSuccess && suiteIds.length === 0 ? (
                     <>
                       还没有测试集，先到 <Link to="/suites">测试集页</Link> 创建。
                     </>
@@ -1221,13 +1302,22 @@ function RunsWorkspace({
                 >
                   {!effectiveSuiteVersion && (
                     <NativeSelectOption value="" disabled>
-                      {suiteVersionResolution.status === 'invalid'
-                        ? `已失效：v${suiteVersion}，请重新选择`
-                        : suiteDetailQuery.isPending && effectiveSuiteId
-                          ? '加载中…'
-                          : '暂无版本'}
+                      {suiteVersionResolution.status === 'error'
+                        ? '加载失败'
+                        : suiteVersionResolution.status === 'invalid'
+                          ? `已失效：v${suiteVersion}，请重新选择`
+                          : suiteDetailQuery.isPending && effectiveSuiteId
+                            ? '加载中…'
+                            : '暂无版本'}
                     </NativeSelectOption>
                   )}
+                  {suiteVersionResolution.status === 'error' &&
+                    suiteVersion &&
+                    !suiteVersionItems.some((item) => item.id === suiteVersion) && (
+                      <NativeSelectOption value={suiteVersion}>
+                        v{suiteVersion}（加载失败，保留原选择）
+                      </NativeSelectOption>
+                    )}
                   {suiteVersionResolution.status === 'incomplete' && (
                     <NativeSelectOption value={suiteVersion}>v{suiteVersion}（未在已加载选项中）</NativeSelectOption>
                   )}
@@ -1253,14 +1343,20 @@ function RunsWorkspace({
               </Field>
 
               {selectedSpec && !external && (
-                <Field data-invalid={fieldErrors.environmentId ? true : undefined}>
+                <Field
+                  data-invalid={
+                    fieldErrors.environmentId || environmentPrefillPrompt ? true : undefined
+                  }
+                >
                   <FieldLabel htmlFor="run-environment">运行环境</FieldLabel>
                   <NativeSelect
                     id="run-environment"
                     className="w-full"
                     value={effectiveEnvironmentId}
                     disabled={compatibleEnvironments.length === 0}
-                    aria-invalid={fieldErrors.environmentId ? true : undefined}
+                    aria-invalid={
+                      fieldErrors.environmentId || environmentPrefillPrompt ? true : undefined
+                    }
                     onChange={(event) => {
                       setEnvironmentId(event.target.value)
                       clearFieldError('environmentId')
@@ -1268,17 +1364,30 @@ function RunsWorkspace({
                   >
                     {effectiveEnvironmentId === '' && (
                       <NativeSelectOption value="" disabled>
-                        {environmentResolution.status === 'invalid'
-                          ? `已失效或不适用：${environmentId}，请重新选择`
-                          : environments.isPending
-                            ? '加载中…'
-                            : requiresCatalog
-                              ? '暂无 catalog 环境'
-                              : requiresBrowser
-                                ? '暂无浏览器环境'
-                                : '暂无运行环境'}
+                        {environmentResolution.status === 'error'
+                          ? '加载失败'
+                          : environmentResolution.status === 'invalid'
+                            ? `已失效或不适用：${environmentId}，请重新选择`
+                            : environments.isPending
+                              ? '加载中…'
+                              : finding
+                                ? '请显式选择运行环境'
+                                : requiresCatalog
+                                  ? '暂无 catalog 环境'
+                                  : requiresBrowser
+                                    ? '暂无浏览器环境'
+                                    : requiredAdapter === 'sandbox'
+                                      ? '暂无 sandbox 环境'
+                                      : '暂无运行环境'}
                       </NativeSelectOption>
                     )}
+                    {environmentResolution.status === 'error' &&
+                      environmentId &&
+                      !(environments.data?.items ?? []).some((item) => item.id === environmentId) && (
+                        <NativeSelectOption value={environmentId}>
+                          {environmentId}（加载失败，保留原选择）
+                        </NativeSelectOption>
+                      )}
                     {environmentResolution.status === 'incomplete' && (
                       <NativeSelectOption value={environmentId}>
                         {environmentId}（未在已加载选项中）
@@ -1299,7 +1408,7 @@ function RunsWorkspace({
                   </NativeSelect>
                   <FieldDescription>
                     {requiresCatalog ? (
-                      environmentIds.length === 0 && !environments.isPending ? (
+                      environmentIds.length === 0 && environments.isSuccess ? (
                         <>
                           缺少可用的 catalog 运行环境：请先到{' '}
                           <Link to="/environments">运行环境页</Link>{' '}
@@ -1309,7 +1418,7 @@ function RunsWorkspace({
                         '此清单使用 catalog 只读核验，只接受已配置的 catalog 环境。'
                       )
                     ) : requiresBrowser ? (
-                      environmentIds.length === 0 && !environments.isPending ? (
+                      environmentIds.length === 0 && environments.isSuccess ? (
                         <>
                           缺少可用的浏览器运行环境：请先到{' '}
                           <Link to="/environments">运行环境页</Link>{' '}
@@ -1318,7 +1427,17 @@ function RunsWorkspace({
                       ) : (
                         '此模板使用服务器浏览器步骤，只接受已配置的浏览器环境；模型未配置时也可执行。'
                       )
-                    ) : environmentIds.length === 0 && !environments.isPending ? (
+                    ) : requiredAdapter === 'sandbox' ? (
+                      environmentIds.length === 0 && environments.isSuccess ? (
+                        <>
+                          缺少可用的 sandbox 运行环境：请先到{' '}
+                          <Link to="/environments">运行环境页</Link>{' '}
+                          新增适配器为 sandbox 的环境。
+                        </>
+                      ) : (
+                        '此测试集使用 sandbox 步骤，只接受 sandbox 运行环境。'
+                      )
+                    ) : environmentIds.length === 0 && environments.isSuccess ? (
                       <>
                         还没有运行环境，先到 <Link to="/environments">运行环境页</Link> 创建。
                       </>
@@ -1326,7 +1445,7 @@ function RunsWorkspace({
                       '当前只有 sandbox 时保持默认环境即可。'
                     )}
                   </FieldDescription>
-                  <FieldError>{fieldErrors.environmentId}</FieldError>
+                  <FieldError>{fieldErrors.environmentId ?? environmentPrefillPrompt}</FieldError>
                 </Field>
               )}
 
@@ -1641,6 +1760,70 @@ function RunsWorkspace({
             {search.invalidSuite && !effectiveSuiteId && (
               <ErrorAlert>链接中的测试集或测试集版本无效，请重新选择。</ErrorAlert>
             )}
+            {systems.isError && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void systems.refetch()}
+                  >
+                    重查被测对象
+                  </Button>
+                }
+              >
+                被测对象列表加载失败：{formatApiError(systems.error)}。输入已保留。
+              </ErrorAlert>
+            )}
+            {suites.isError && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void suites.refetch()}
+                  >
+                    重查测试集列表
+                  </Button>
+                }
+              >
+                测试集列表加载失败：{formatApiError(suites.error)}。输入已保留。
+              </ErrorAlert>
+            )}
+            {buildsQuery.isError && effectiveSystemId && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void buildsQuery.refetch()}
+                  >
+                    重查被测版本
+                  </Button>
+                }
+              >
+                被测版本列表加载失败：{formatApiError(buildsQuery.error)}。输入已保留。
+              </ErrorAlert>
+            )}
+            {environments.isError && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void environments.refetch()}
+                  >
+                    重查运行环境
+                  </Button>
+                }
+              >
+                运行环境列表加载失败：{formatApiError(environments.error)}。输入已保留。
+              </ErrorAlert>
+            )}
             {suiteDetailQuery.isError ? (
               <ErrorAlert
                 action={
@@ -1672,19 +1855,8 @@ function RunsWorkspace({
                 {formatApiError(versionSpecQuery.error)}
               </ErrorAlert>
             )}
-            {browserTargetsQuery.isError && requiresBrowser && !external && (
-              <ErrorAlert
-                action={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void browserTargetsQuery.refetch()}
-                  >
-                    重查站点摘要
-                  </Button>
-                }
-              >
+            {browserTargetsQuery.isError && environmentIsBrowser && !external && (
+              <ErrorAlert>
                 读取授权站点摘要失败：{formatApiError(browserTargetsQuery.error)}。输入已保留。
               </ErrorAlert>
             )}
@@ -1707,6 +1879,19 @@ function RunsWorkspace({
                           <a href={issue.href} className="underline underline-offset-4">
                             {issue.linkLabel}
                           </a>
+                        </>
+                      )}
+                      {issue.field === 'target' && issue.kind === 'error' && (
+                        <>
+                          {' '}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void browserTargetsQuery.refetch()}
+                          >
+                            重查站点摘要
+                          </Button>
                         </>
                       )}
                     </AlertDescription>

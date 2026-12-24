@@ -4,6 +4,7 @@ import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
 import { serveFrontend } from './serve.mjs'
+import * as runStatus from '../src/lib/run-status.ts'
 
 const SYSTEM_ID = 'retest-app'
 const SUITE_ID = 'retest'
@@ -257,6 +258,267 @@ test('从失败建立问题，完成局部与全量复验并回看旧证据', as
   assert.deepEqual(await api.getRun(origin.id), originRunBefore)
   assert.deepEqual(await api.getGateDecision(origin.id), originGateBefore)
   assert.equal(await api.getReport(origin.id, 'analysis'), originReportBefore)
+})
+
+test('预填构建解析区分多已验证修复版本与分页不完整', () => {
+  const origin = { id: 'origin-build', build: 'v1', commit: null }
+  const other = { id: 'other-build', build: 'v2', commit: null }
+  const multiple = runStatus.resolvePrefillBuild({
+    selectedId: '',
+    items: [origin, other],
+    total: 2,
+    pending: false,
+    error: false,
+    originBuildId: origin.id,
+    verifiedFixIds: ['fix-a', 'fix-b'],
+  })
+  assert.equal(multiple.resolution.status, 'empty')
+  assert.match(multiple.prompt ?? '', /存在多个已验证修复版本/)
+  assert.match(multiple.prompt ?? '', /fix-a/)
+  assert.match(multiple.prompt ?? '', /fix-b/)
+
+  const selectedIncomplete = runStatus.resolvePrefillBuild({
+    selectedId: 'fix-later',
+    items: [origin, other],
+    total: 150,
+    pending: false,
+    error: false,
+    originBuildId: origin.id,
+    verifiedFixIds: ['fix-later'],
+  })
+  assert.equal(selectedIncomplete.resolution.status, 'incomplete')
+  assert.equal(selectedIncomplete.resolution.value, 'fix-later')
+  assert.ok(selectedIncomplete.prompt, '分页不完整时应提示尚未确认')
+  assert.doesNotMatch(selectedIncomplete.prompt, /不可选/)
+  assert.match(selectedIncomplete.prompt, /未加载|无法确认|尚未加载/)
+
+  const autoIncomplete = runStatus.resolvePrefillBuild({
+    selectedId: '',
+    items: [origin, other],
+    total: 150,
+    pending: false,
+    error: false,
+    originBuildId: origin.id,
+    verifiedFixIds: ['fix-later'],
+  })
+  assert.equal(autoIncomplete.resolution.status, 'incomplete')
+  assert.equal(autoIncomplete.resolution.value, 'fix-later')
+  assert.ok(autoIncomplete.prompt, '已验证修复版本未加载时应提示确认')
+  assert.doesNotMatch(autoIncomplete.prompt, /不可选/)
+  assert.match(autoIncomplete.prompt, /未加载|无法确认|尚未加载/)
+
+  const gone = runStatus.resolvePrefillBuild({
+    selectedId: '',
+    items: [origin, other],
+    total: 2,
+    pending: false,
+    error: false,
+    originBuildId: origin.id,
+    verifiedFixIds: ['fix-gone'],
+  })
+  assert.equal(gone.resolution.status, 'invalid')
+  assert.match(gone.prompt ?? '', /已不可选/)
+})
+
+test('平台复测预填保留原运行环境，不默认切到首项', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'finding_prefill_env',
+    worker: true,
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await api.createSystem({ id: 'env-prefill', name: '环境预填应用' })
+  const build = (await api.createBuild('env-prefill', { build: 'v1' })).data
+  await api.saveSuiteVersion('env-prefill', {
+    name: '环境预填样例',
+    cases: [
+      {
+        id: 'checks',
+        name: '固定样例',
+        rows: [{ id: 'target', values: { field: 'build', min_length: 99 } }],
+        steps: [
+          {
+            id: 'read',
+            uses: 'build.field@1',
+            role: 'reader',
+            args: { field: { $: 'row.field' } },
+            timeout_ms: 10000,
+          },
+          {
+            id: 'inspect',
+            uses: 'text.inspect@1',
+            role: 'reader',
+            args: { text: { $: 'facts.read.text' } },
+            timeout_ms: 10000,
+          },
+        ],
+        checks: [
+          {
+            id: 'length',
+            actual: 'facts.inspect.length',
+            op: 'gte',
+            expected: { $: 'row.min_length' },
+            block: true,
+          },
+        ],
+      },
+    ],
+  })
+  await api.request('POST', '/api/v1/environments', {
+    body: { id: 'env-origin', name: '原环境', adapter: 'sandbox', config: {} },
+    expect: [201],
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  await api.request('POST', '/api/v1/environments', {
+    body: { id: 'env-newer', name: '新环境', adapter: 'sandbox', config: {} },
+    expect: [201],
+  })
+  const origin = (
+    await api.request('POST', '/api/v1/runs', {
+      body: {
+        system_id: 'env-prefill',
+        build_id: build.id,
+        environment_id: 'env-origin',
+        suite: { id: 'env-prefill', version: 1 },
+        repeats: 1,
+        selection: { kind: 'all' },
+      },
+      headers: { 'Idempotency-Key': 'env-prefill-origin' },
+      expect: [202],
+    })
+  ).data
+  await waitUntil(
+    async () => (await api.getRun(origin.id)).state === 'FINISHED',
+    '隔离 Worker 未在时限内完成运行',
+  )
+  const trial = (await api.listTrials(origin.id)).items.find(
+    (item) => item.verdict === 'FAIL',
+  )
+  const finding = (
+    await api.request('POST', '/api/v1/findings', {
+      body: {
+        run_id: origin.id,
+        trial_id: trial.id,
+        check_id: 'length',
+        title: '环境预填问题',
+      },
+      expect: [201],
+    })
+  ).data
+  const prefillUrl = `${root}runs?findingId=${finding.id}&selectionKind=selected`
+
+  await page.goto(prefillUrl)
+  await page.getByText('从测试问题预填复测条件', { exact: true }).waitFor()
+  await waitUntil(
+    async () =>
+      (await page.getByLabel('运行环境', { exact: true }).locator('option').count()) >= 3,
+    '运行环境选项未加载',
+  )
+  assert.equal(
+    await page.getByLabel('运行环境', { exact: true }).inputValue(),
+    'env-origin',
+    '预填应保留原运行环境而不是默认选中首项',
+  )
+
+  let submitted = null
+  await page.route('**/api/v1/runs', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    submitted = route.request().postDataJSON()
+    await route.fulfill({
+      status: 422,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        code: 'TEST_STOP',
+        message: '测试拦截提交',
+        field: null,
+        retryable: false,
+      }),
+    })
+  })
+  await page.getByRole('button', { name: '开始测试', exact: true }).click()
+  await page.getByText('测试拦截提交', { exact: true }).waitFor()
+  assert.equal(submitted.environment_id, 'env-origin')
+  await page.unroute('**/api/v1/runs')
+
+  const findingPattern = `**/api/v1/findings/${finding.id}`
+  let tamper = null
+  await page.route(findingPattern, async (route) => {
+    if (!tamper) return route.continue()
+    const response = await route.fetch()
+    const data = await response.json()
+    if (tamper === 'missing') delete data.origin.environment_id
+    if (tamper === 'removed') data.origin.environment_id = 'removed-env'
+    if (tamper === 'adapter') data.origin.conditions.environment_adapter = 'browser'
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(data),
+    })
+  })
+
+  tamper = 'removed'
+  await page.goto(prefillUrl)
+  await page.getByText('从测试问题预填复测条件', { exact: true }).waitFor()
+  await waitUntil(
+    async () =>
+      (await page.getByLabel('运行环境', { exact: true }).locator('option').count()) >= 3,
+    '运行环境选项未加载',
+  )
+  assert.equal(await page.getByLabel('运行环境', { exact: true }).inputValue(), '')
+  await page.getByText(/removed-env.*显式重新选择运行环境/).waitFor()
+
+  tamper = 'missing'
+  await page.goto(prefillUrl)
+  await page.getByText('从测试问题预填复测条件', { exact: true }).waitFor()
+  await waitUntil(
+    async () =>
+      (await page.getByLabel('运行环境', { exact: true }).locator('option').count()) >= 3,
+    '运行环境选项未加载',
+  )
+  assert.equal(await page.getByLabel('运行环境', { exact: true }).inputValue(), '')
+  await page.getByText(/原问题缺少原运行环境编号.*显式重新选择运行环境/).waitFor()
+
+  tamper = 'adapter'
+  await page.goto(prefillUrl)
+  await page.getByText('从测试问题预填复测条件', { exact: true }).waitFor()
+  await waitUntil(
+    async () =>
+      (await page.getByLabel('运行环境', { exact: true }).locator('option').count()) >= 1,
+    '运行环境选项未加载',
+  )
+  assert.equal(await page.getByLabel('运行环境', { exact: true }).inputValue(), '')
+  await page.getByText(/原运行环境 env-origin 已失效或不适用于当前测试集/).waitFor()
+
+  tamper = 'missing'
+  await page.goto(prefillUrl)
+  await page.getByText('从测试问题预填复测条件', { exact: true }).waitFor()
+  await waitUntil(
+    async () =>
+      (await page.getByLabel('运行环境', { exact: true }).locator('option').count()) >= 1,
+    '运行环境选项未加载',
+  )
+  assert.equal(await page.getByLabel('运行环境', { exact: true }).inputValue(), '')
+  await page.getByText(/原问题缺少原运行环境编号.*显式重新选择运行环境/).waitFor()
+  await page.getByLabel('运行环境', { exact: true }).selectOption('env-newer')
+  await waitUntil(
+    async () => (await page.getByLabel('运行环境', { exact: true }).inputValue()) === 'env-newer',
+    '显式选择环境后未更新',
+  )
+  assert.equal(await page.getByText(/显式重新选择运行环境/).count(), 0)
+  await page.unroute(findingPattern)
 })
 
 test('导入来源从问题预填完成局部与全量复测并自动关联', async (t) => {
@@ -991,6 +1253,38 @@ test('预填以服务端原条件为准，缺失不匹配时说明原因并可�
     '已验证修复版本不可选时不应静默切回原失败版本',
   )
   await page.unroute(buildsPattern)
+
+  // 唯一已验证修复版本不在已加载分页中时显示未确认并阻断提交，不提示“已不可选”。
+  let incompleteImportPosts = 0
+  const countIncompleteImport = (request) => {
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v1/runs/import'
+    ) {
+      incompleteImportPosts += 1
+    }
+  }
+  page.on('request', countIncompleteImport)
+  await page.route(buildsPattern, async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.items = data.items.filter((item) => item.id !== v2.id)
+    data.total = 150
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(data),
+    })
+  })
+  await page.goto(`${root}runs/import?findingId=${finding.id}&selectionKind=all`)
+  await page.getByText(/已验证修复版本.*尚未加载到当前分页选项中/).waitFor()
+  assert.doesNotMatch(await page.locator('form').innerText(), /已不可选/)
+  await page.getByRole('button', { name: '开始导入' }).click()
+  await page.waitForTimeout(200)
+  assert.equal(incompleteImportPosts, 0)
+  assert.match(page.url(), /\/runs\/import/)
+  await page.unroute(buildsPattern)
+  page.off('request', countIncompleteImport)
 
   // 显式选择原版复现（同版本）仍可完成并关联为仍复现。
   await page.goto(`${root}runs/import?findingId=${finding.id}&selectionKind=selected`)

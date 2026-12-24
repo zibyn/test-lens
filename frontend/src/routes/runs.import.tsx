@@ -10,10 +10,8 @@ import {
   ensureRetestAssociation,
   originalBuildLabel,
   rememberAssociationFailure,
-  resolvePrefillBuild,
   validateRetestPrefill,
   verifiedFixBuildIds,
-  type BuildOption,
   type RetestScope,
 } from '@/components/finding-panel'
 import { PageHeader } from '@/components/page-header'
@@ -45,9 +43,11 @@ import { formatMs, shortId } from '@/lib/format'
 import {
   collectFailedPairs,
   resolveOptionSelection,
+  resolvePrefillBuild,
   runReadinessIssues,
   summarizeRunScope,
   summarizeRunTarget,
+  type BuildOption,
   type RunSelection,
 } from '@/lib/run-status'
 import { useSuiteVersion } from '@/lib/use-suite-version'
@@ -374,11 +374,13 @@ function ImportWorkspace({
     queryKey: ['systems'],
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/systems', { params: { query: { limit: 100 } } })),
+    retry: false,
   })
   const suites = useQuery({
     queryKey: ['suites'],
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/suites', { params: { query: { limit: 100 } } })),
+    retry: false,
   })
   const systemItems = systems.data?.items ?? []
   const systemIds = systemItems.map((item) => item.id)
@@ -388,6 +390,7 @@ function ImportWorkspace({
     items: systemItems,
     total: systems.data?.total,
     pending: systems.isPending,
+    error: systems.isError,
   })
   const effectiveSystemId = systemResolution.value
   const effectiveSystem = systemResolution.item
@@ -396,6 +399,7 @@ function ImportWorkspace({
     items: suites.data?.items ?? [],
     total: suites.data?.total,
     pending: suites.isPending,
+    error: suites.isError,
   })
   const effectiveSuiteId = suiteResolution.value
   const effectiveSuite = suiteResolution.item
@@ -409,6 +413,7 @@ function ImportWorkspace({
         }),
       ),
     enabled: effectiveSystemId !== '',
+    retry: false,
   })
   const builds: BuildOption[] = buildsQuery.data?.items ?? []
   const verifiedFixIds = finding ? verifiedFixBuildIds(finding) : []
@@ -428,6 +433,7 @@ function ImportWorkspace({
           items: builds,
           total: buildsQuery.data?.total,
           pending: effectiveSystemId !== '' && buildsQuery.isPending,
+          error: buildsQuery.isError,
         }),
         prompt: null,
       }
@@ -445,6 +451,7 @@ function ImportWorkspace({
         }),
       ),
     enabled: effectiveSuiteId !== '',
+    retry: false,
   })
   const suiteVersions = suiteDetailQuery.data?.versions ?? []
   const suiteVersionItems = suiteVersions.map((item) => ({
@@ -457,6 +464,7 @@ function ImportWorkspace({
     items: suiteVersionItems,
     total: suiteVersionItems.length,
     pending: effectiveSuiteId !== '' && suiteDetailQuery.isPending,
+    error: suiteDetailQuery.isError,
   })
   const effectiveSuiteVersion = suiteVersionResolution.value
   const specVersionConfirmed =
@@ -677,11 +685,27 @@ function ImportWorkspace({
           )
           return
         }
+        const sampleObjectById = new Map(
+          template.samples.map((sample) => [sample.id, sample.object]),
+        )
+        const hasUnsetEdits = Object.values(draftRowsByVersion[versionKey] ?? {}).some(
+          (row) =>
+            row.assistant.status === 'unset' &&
+            row.business.status === 'unset' &&
+            (row.sourceId !== '' ||
+              (sampleObjectById.has(row.rowId) &&
+                row.object !== sampleObjectById.get(row.rowId))),
+        )
         setJsonTextByVersion((prev) => ({
           ...prev,
           [versionKey]: JSON.stringify(tableConversion.observations, null, 2),
         }))
         setJsonDirtyByVersion((prev) => ({ ...prev, [versionKey]: false }))
+        if (hasUnsetEdits) {
+          setModeNotice(
+            '有未采集样例只修改了证据对象或来源编号，这些草稿仅保留在表格中，不会写入当前 JSON；切回表格可继续编辑。',
+          )
+        }
       }
       setModeByVersion((prev) => ({ ...prev, [versionKey]: 'json' }))
       return
@@ -698,7 +722,18 @@ function ImportWorkspace({
       )
       return
     }
+    const decodedKeys = new Set(decoded.rows.map((row) => observationDraftKey(row)))
+    const inScopeKeys = new Set(tableRows.map((row) => observationDraftKey(row)))
     const nextRows: Record<string, ObservationDraftRow> = {}
+    for (const [key, row] of Object.entries(draftRowsByVersion[versionKey] ?? {})) {
+      if (decodedKeys.has(key)) continue
+      if (
+        !inScopeKeys.has(key) ||
+        (row.assistant.status === 'unset' && row.business.status === 'unset')
+      ) {
+        nextRows[key] = row
+      }
+    }
     for (const row of decoded.rows) nextRows[observationDraftKey(row)] = row
     setDraftRowsByVersion((prev) => ({ ...prev, [versionKey]: nextRows }))
     setJsonDirtyByVersion((prev) => ({ ...prev, [versionKey]: false }))
@@ -786,8 +821,9 @@ function ImportWorkspace({
     if (systemIssue) errors.systemId = systemIssue.message
     else if (!effectiveSystemId) errors.systemId = '请选择被测对象'
     const buildIssue = blocking('build')
-    if (!effectiveBuildId) errors.buildId = buildPrompt ?? buildIssue?.message ?? '请选择被测版本'
-    else if (buildIssue) errors.buildId = buildPrompt ?? buildIssue.message
+    if (buildPrompt) errors.buildId = buildPrompt
+    else if (!effectiveBuildId) errors.buildId = buildIssue?.message ?? '请选择被测版本'
+    else if (buildIssue) errors.buildId = buildIssue.message
     const suiteIssue = blocking('suite')
     if (suiteIssue) errors.suiteId = suiteIssue.message
     else if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
@@ -981,13 +1017,22 @@ function ImportWorkspace({
                 >
                   {effectiveSystemId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {systemResolution.status === 'invalid'
-                        ? `已失效：${systemId}，请重新选择`
-                        : systemResolution.status === 'pending'
-                          ? '加载中…'
-                          : '暂无被测对象'}
+                      {systemResolution.status === 'error'
+                        ? '加载失败'
+                        : systemResolution.status === 'invalid'
+                          ? `已失效：${systemId}，请重新选择`
+                          : systemResolution.status === 'pending'
+                            ? '加载中…'
+                            : '暂无被测对象'}
                     </NativeSelectOption>
                   )}
+                  {systemResolution.status === 'error' &&
+                    systemId &&
+                    !systemItems.some((item) => item.id === systemId) && (
+                      <NativeSelectOption value={systemId}>
+                        {systemId}（加载失败，保留原选择）
+                      </NativeSelectOption>
+                    )}
                   {systemResolution.status === 'incomplete' && (
                     <NativeSelectOption value={systemId}>
                       {systemId}（未在已加载选项中）
@@ -1025,13 +1070,22 @@ function ImportWorkspace({
                     <NativeSelectOption value="" disabled>
                       {buildPrompt
                         ? '请选择被测版本'
-                        : buildResolution.status === 'invalid'
-                          ? `已失效：${buildId}，请重新选择`
-                          : buildsQuery.isPending && effectiveSystemId
-                            ? '加载中…'
-                            : '暂无被测版本'}
+                        : buildResolution.status === 'error'
+                          ? '加载失败'
+                          : buildResolution.status === 'invalid'
+                            ? `已失效：${buildId}，请重新选择`
+                            : buildsQuery.isPending && effectiveSystemId
+                              ? '加载中…'
+                              : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
+                  {buildResolution.status === 'error' &&
+                    buildId &&
+                    !builds.some((item) => item.id === buildId) && (
+                      <NativeSelectOption value={buildId}>
+                        {buildId}（加载失败，保留原选择）
+                      </NativeSelectOption>
+                    )}
                   {buildResolution.status === 'incomplete' && (
                     <NativeSelectOption value={buildId}>
                       {buildId}（未在已加载选项中）
@@ -1080,6 +1134,13 @@ function ImportWorkspace({
                     clearFieldError('suiteId')
                   }}
                 >
+                  {suiteResolution.status === 'error' &&
+                    suiteId &&
+                    !(suites.data?.items ?? []).some((item) => item.id === suiteId) && (
+                      <NativeSelectOption value={suiteId}>
+                        {suiteId}（加载失败，保留原选择）
+                      </NativeSelectOption>
+                    )}
                   {suiteResolution.status === 'incomplete' && (
                     <NativeSelectOption value={suiteId}>
                       {suiteId}（未在已加载选项中）
@@ -1094,13 +1155,15 @@ function ImportWorkspace({
                     )}
                   {!effectiveSuiteId && (
                     <NativeSelectOption value="" disabled>
-                      {suiteResolution.status === 'invalid'
-                        ? `已失效：${suiteId}，请重新选择`
-                        : suites.isPending
-                          ? '加载中…'
-                          : suiteIds.length
-                            ? '请选择测试集'
-                            : '暂无测试集'}
+                      {suiteResolution.status === 'error'
+                        ? '加载失败'
+                        : suiteResolution.status === 'invalid'
+                          ? `已失效：${suiteId}，请重新选择`
+                          : suites.isPending
+                            ? '加载中…'
+                            : suiteIds.length
+                              ? '请选择测试集'
+                              : '暂无测试集'}
                     </NativeSelectOption>
                   )}
                   {suites.data?.items.map((suite) => (
@@ -1129,13 +1192,22 @@ function ImportWorkspace({
                 >
                   {!effectiveSuiteVersion && (
                     <NativeSelectOption value="" disabled>
-                      {suiteVersionResolution.status === 'invalid'
-                        ? `已失效：v${suiteVersion}，请重新选择`
-                        : suiteDetailQuery.isPending && effectiveSuiteId
-                          ? '加载中…'
-                          : '暂无版本'}
+                      {suiteVersionResolution.status === 'error'
+                        ? '加载失败'
+                        : suiteVersionResolution.status === 'invalid'
+                          ? `已失效：v${suiteVersion}，请重新选择`
+                          : suiteDetailQuery.isPending && effectiveSuiteId
+                            ? '加载中…'
+                            : '暂无版本'}
                     </NativeSelectOption>
                   )}
+                  {suiteVersionResolution.status === 'error' &&
+                    suiteVersion &&
+                    !suiteVersionItems.some((item) => item.id === suiteVersion) && (
+                      <NativeSelectOption value={suiteVersion}>
+                        v{suiteVersion}（加载失败，保留原选择）
+                      </NativeSelectOption>
+                    )}
                   {suiteVersionResolution.status === 'incomplete' && (
                     <NativeSelectOption value={suiteVersion}>
                       v{suiteVersion}（未在已加载选项中）
@@ -1464,6 +1536,87 @@ function ImportWorkspace({
                 </Field>
               )}
             </section>
+
+            {systems.isError && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void systems.refetch()}
+                  >
+                    重查被测对象
+                  </Button>
+                }
+              >
+                被测对象列表加载失败：{formatApiError(systems.error)}。输入已保留。
+              </ErrorAlert>
+            )}
+            {suites.isError && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void suites.refetch()}
+                  >
+                    重查测试集列表
+                  </Button>
+                }
+              >
+                测试集列表加载失败：{formatApiError(suites.error)}。输入已保留。
+              </ErrorAlert>
+            )}
+            {buildsQuery.isError && effectiveSystemId && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void buildsQuery.refetch()}
+                  >
+                    重查被测版本
+                  </Button>
+                }
+              >
+                被测版本列表加载失败：{formatApiError(buildsQuery.error)}。输入已保留。
+              </ErrorAlert>
+            )}
+            {suiteDetailQuery.isError && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void suiteDetailQuery.refetch()}
+                  >
+                    重查测试集
+                  </Button>
+                }
+              >
+                测试集详情加载失败：{formatApiError(suiteDetailQuery.error)}。输入已保留。
+              </ErrorAlert>
+            )}
+            {versionSpecQuery.isError && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void versionSpecQuery.refetch()}
+                  >
+                    重查测试集定义
+                  </Button>
+                }
+              >
+                测试集定义加载失败：{formatApiError(versionSpecQuery.error)}。输入已保留。
+              </ErrorAlert>
+            )}
 
             {readinessIssues.length > 0 && (
               <div className="flex flex-col gap-2">

@@ -153,6 +153,106 @@ test('提交前选择解析：失效预选与未加载完整分页不悄悄切�
   assert.equal(selectedEnv.status, 'valid')
   assert.equal(selectedEnv.value, 'env-b')
   assert.equal(selectedEnv.item?.name, '环境乙')
+
+  const noDefaultEnv = runStatus.resolveEnvironmentSelection({
+    selectedId: '',
+    environments,
+    total: 3,
+    requiredAdapter: 'browser',
+    allowDefault: false,
+  })
+  assert.equal(noDefaultEnv.status, 'empty')
+  assert.equal(noDefaultEnv.value, '')
+
+  const wrongExpectedEnv = runStatus.resolveEnvironmentSelection({
+    selectedId: 'env-b',
+    environments,
+    total: 3,
+    requiredAdapter: null,
+    expectedAdapter: 'catalog',
+  })
+  assert.equal(wrongExpectedEnv.status, 'invalid')
+  assert.equal(wrongExpectedEnv.value, '')
+  assert.equal(wrongExpectedEnv.incompatible, true)
+
+  const wrongPolicyEnv = runStatus.resolveEnvironmentSelection({
+    selectedId: 'env-a',
+    environments,
+    total: 3,
+    requiredAdapter: 'browser',
+    expectedPolicy: { target_id: 'site-b' },
+  })
+  assert.equal(wrongPolicyEnv.status, 'invalid')
+  assert.equal(wrongPolicyEnv.incompatible, true)
+
+  const matchingPolicyEnv = runStatus.resolveEnvironmentSelection({
+    selectedId: 'env-a',
+    environments,
+    total: 3,
+    requiredAdapter: 'browser',
+    expectedPolicy: { target_id: 'site-a' },
+  })
+  assert.equal(matchingPolicyEnv.status, 'valid')
+  assert.equal(matchingPolicyEnv.value, 'env-a')
+
+  const failedOption = runStatus.resolveOptionSelection({
+    selectedId: 'later-page',
+    items,
+    total: 2,
+    error: true,
+  })
+  assert.equal(failedOption.status, 'error')
+  assert.equal(failedOption.value, 'later-page')
+
+  const sandboxStepSpec = {
+    name: 'sandbox',
+    cases: [
+      {
+        id: 'case',
+        name: 'case',
+        rows: [],
+        steps: [{ id: 'read', uses: 'build.field@1', role: 'reader', args: {}, timeout_ms: 1000 }],
+      },
+    ],
+  }
+  const catalogSpec = {
+    name: 'catalog',
+    cases: [
+      {
+        id: 'case',
+        name: 'case',
+        rows: [],
+        steps: [
+          { id: 'lookup', uses: 'catalog.lookup@1', role: 'reader', args: {}, timeout_ms: 1000 },
+        ],
+      },
+    ],
+  }
+  assert.equal(runStatus.requiredAdapterForSuite(sandboxStepSpec), 'sandbox')
+  assert.equal(runStatus.requiredAdapterForSuite(browserHealthTemplateSpec()), 'browser')
+  assert.equal(runStatus.requiredAdapterForSuite(catalogSpec), 'catalog')
+  assert.equal(
+    runStatus.requiredAdapterForSuite({ name: 'external', cases: [{ id: 'case', name: 'case', rows: [] }] }),
+    null,
+  )
+
+  const failedSystem = runStatus.runReadinessIssues({
+    mode: 'live',
+    system: { status: 'error', systemId: 'sys-a' },
+    build: { status: 'empty', systemId: '' },
+    suite: { status: 'valid' },
+    suiteVersion: { status: 'valid', suiteId: 'suite-1' },
+    environment: { status: 'valid', adapter: 'sandbox' },
+    target: runStatus.summarizeRunTarget({ mode: 'imported', environment: null }),
+    environmentRequired: false,
+    requiredAdapter: 'sandbox',
+  })
+  assert.deepEqual(
+    failedSystem.map((issue) => [issue.field, issue.kind]),
+    [['system', 'error']],
+  )
+  assert.match(failedSystem[0].message, /读取被测对象失败/)
+  assert.doesNotMatch(failedSystem[0].message, /缺少被测对象/)
 })
 
 test('提交前失败列表翻页读取按用例与样例去重', async () => {
@@ -1044,4 +1144,282 @@ test('混合失败与缺证分开计数并提示修复与补证，旧响应不�
     .first()
     .innerText()
   assert.doesNotMatch(oldSummaryText, /缺证检查/)
+})
+
+test('环境按测试集实际能力匹配，sandbox 不因首项浏览器环境受阻，站点读取可重查', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'run_check_adapter' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await api.createSystem({ id: 'adapter-sys', name: '能力匹配系统' })
+  await api.createBuild('adapter-sys', { build: 'v1' })
+  await api.saveSuiteVersion('sandbox-suite', {
+    name: 'Sandbox 步骤样例',
+    cases: [
+      {
+        id: 'checks',
+        name: '固定样例',
+        rows: [{ id: 'target', values: { field: 'build', min_length: 1 } }],
+        steps: [
+          {
+            id: 'read',
+            uses: 'build.field@1',
+            role: 'reader',
+            args: { field: { $: 'row.field' } },
+            timeout_ms: 10000,
+          },
+          {
+            id: 'inspect',
+            uses: 'text.inspect@1',
+            role: 'reader',
+            args: { text: { $: 'facts.read.text' } },
+            timeout_ms: 10000,
+          },
+        ],
+        checks: [
+          {
+            id: 'present',
+            actual: 'facts.inspect.present',
+            op: 'eq',
+            expected: true,
+            block: true,
+          },
+        ],
+      },
+    ],
+  })
+  await api.saveSuiteVersion('browser-suite', browserHealthTemplateSpec())
+  await api.request('POST', '/api/v1/browser-targets', {
+    body: {
+      id: 'site-a',
+      name: '站点甲',
+      entry_url: 'https://site-a.example/',
+      allowed_origins: ['https://site-a.example'],
+      login_mode: 'none',
+    },
+    expect: [201],
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  await api.request('POST', '/api/v1/environments', {
+    body: { id: 'env-browser', name: '浏览器环境', adapter: 'browser', config: { target_id: 'site-a' } },
+    expect: [201],
+  })
+
+  const preview = page.locator('section[aria-label="提交前核对"]')
+  await page.goto(`${root}runs?suiteId=sandbox-suite&suiteVersion=1`)
+  await preview.filter({ hasText: 'sandbox-suite v1' }).waitFor()
+  await waitUntil(
+    async () => (await page.getByLabel('运行环境', { exact: true }).locator('option').count()) >= 1,
+    '运行环境选项未加载',
+  )
+  assert.equal(
+    await page.getByLabel('运行环境', { exact: true }).inputValue(),
+    'sandbox',
+    'sandbox 测试集应默认选中 sandbox 环境，而不是列表首项的浏览器环境',
+  )
+  const sandboxPreview = await preview.innerText()
+  assert.match(sandboxPreview, /适配器 sandbox/)
+  assert.doesNotMatch(sandboxPreview, /无法读取授权站点摘要/)
+  assert.doesNotMatch(sandboxPreview, /已失效或未授权/)
+  assert.equal(await page.getByText(/无法读取授权站点摘要/).count(), 0)
+
+  let submitted = null
+  await page.route('**/api/v1/runs', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    submitted = route.request().postDataJSON()
+    await route.fulfill({
+      status: 422,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        code: 'TEST_STOP',
+        message: '测试拦截提交',
+        field: null,
+        retryable: false,
+      }),
+    })
+  })
+  await page.getByRole('button', { name: '开始测试', exact: true }).click()
+  await page.getByText('测试拦截提交', { exact: true }).waitFor()
+  assert.equal(submitted.environment_id, 'sandbox')
+  await page.unroute('**/api/v1/runs')
+
+  const targetsPattern = '**/api/v1/browser-targets'
+  let targetsFail = true
+  await page.route(targetsPattern, async (route) => {
+    if (targetsFail) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 'INTERNAL_ERROR',
+          message: '站点摘要暂时不可用',
+          field: null,
+          retryable: true,
+        }),
+      })
+      return
+    }
+    await route.continue()
+  })
+  await page.goto(`${root}runs?suiteId=browser-suite&suiteVersion=1`)
+  await preview.filter({ hasText: 'browser-suite v1' }).waitFor()
+  await page.getByText(/无法读取授权站点摘要/).first().waitFor()
+  const retryTargets = page.getByRole('button', { name: '重查站点摘要' }).first()
+  await retryTargets.waitFor()
+  targetsFail = false
+  await retryTargets.click()
+  await preview.filter({ hasText: /站点甲/ }).waitFor()
+  await preview.filter({ hasText: 'https://site-a.example/' }).waitFor()
+  await page.unroute(targetsPattern)
+})
+
+test('选项查询失败区分加载失败、保留输入并可重查', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'run_check_option_errors' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(20_000)
+  page.setDefaultNavigationTimeout(20_000)
+
+  await api.createSystem({ id: 'error-sys', name: '错误选项系统' })
+  const build = (await api.createBuild('error-sys', { build: 'v1' })).data
+  await api.saveSuiteVersion('error-suite', {
+    name: '错误选项样例',
+    cases: [
+      {
+        id: 'checks',
+        name: '固定样例',
+        rows: [{ id: 'target', values: { field: 'build', min_length: 1 } }],
+        steps: [
+          {
+            id: 'read',
+            uses: 'build.field@1',
+            role: 'reader',
+            args: { field: { $: 'row.field' } },
+            timeout_ms: 10000,
+          },
+        ],
+        checks: [
+          {
+            id: 'present',
+            actual: 'facts.read.text',
+            op: 'eq',
+            expected: 'v1',
+            block: true,
+          },
+        ],
+      },
+    ],
+  })
+
+  function failOnce(flag) {
+    return async (route) => {
+      if (route.request().method() === 'GET' && flag()) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'INTERNAL_ERROR',
+            message: '选项暂时不可用',
+            field: null,
+            retryable: true,
+          }),
+        })
+        return
+      }
+      await route.continue()
+    }
+  }
+
+  let systemsFail = true
+  await page.route(/\/api\/v1\/systems(?:\?|$)/, failOnce(() => systemsFail))
+  await page.goto(
+    `${root}runs?systemId=error-sys&suiteId=error-suite&suiteVersion=1&buildId=${build.id}`,
+  )
+  await page.getByText(/读取被测对象失败/).waitFor()
+  await page.getByRole('button', { name: '重查被测对象', exact: true }).waitFor()
+  assert.equal(await page.locator('#run-system').inputValue(), 'error-sys')
+  assert.equal(await page.getByText('还没有被测对象').count(), 0)
+  systemsFail = false
+  await page.getByRole('button', { name: '重查被测对象', exact: true }).click()
+  await waitUntil(
+    async () =>
+      (await page.locator('#run-system').inputValue()) === 'error-sys' &&
+      (await page.locator('#run-system option').count()) >= 1,
+    '重查被测对象后选项未恢复',
+  )
+  await page.unroute(/\/api\/v1\/systems(?:\?|$)/)
+
+  let suitesFail = true
+  await page.route(/\/api\/v1\/suites(?:\?|$)/, failOnce(() => suitesFail))
+  await page.goto(
+    `${root}runs?systemId=error-sys&suiteId=error-suite&suiteVersion=1&buildId=${build.id}`,
+  )
+  await page.getByText(/读取测试集失败/).waitFor()
+  await page.getByRole('button', { name: '重查测试集列表', exact: true }).waitFor()
+  assert.equal(await page.locator('#run-suite').inputValue(), 'error-suite')
+  suitesFail = false
+  await page.getByRole('button', { name: '重查测试集列表', exact: true }).click()
+  await waitUntil(
+    async () =>
+      (await page.locator('#run-suite').inputValue()) === 'error-suite' &&
+      (await page.locator('#run-suite option').count()) >= 1,
+    '重查测试集后选项未恢复',
+  )
+  await page.unroute(/\/api\/v1\/suites(?:\?|$)/)
+
+  let buildsFail = true
+  await page.route(/\/api\/v1\/systems\/[^/]+\/builds(?:\?|$)/, failOnce(() => buildsFail))
+  await page.goto(
+    `${root}runs?systemId=error-sys&suiteId=error-suite&suiteVersion=1&buildId=${build.id}`,
+  )
+  await page.getByText(/读取被测版本失败/).waitFor()
+  await page.getByRole('button', { name: '重查被测版本', exact: true }).waitFor()
+  assert.equal(await page.locator('#run-build').inputValue(), build.id)
+  buildsFail = false
+  await page.getByRole('button', { name: '重查被测版本', exact: true }).click()
+  await waitUntil(
+    async () =>
+      (await page.locator('#run-build').inputValue()) === build.id &&
+      (await page.locator('#run-build option').allInnerTexts()).some((text) =>
+        text.includes('v1'),
+      ),
+    '重查被测版本后选项未恢复',
+  )
+  await page.unroute(/\/api\/v1\/systems\/[^/]+\/builds(?:\?|$)/)
+
+  let environmentsFail = true
+  await page.route(/\/api\/v1\/environments(?:\?|$)/, failOnce(() => environmentsFail))
+  await page.goto(
+    `${root}runs?systemId=error-sys&buildId=${build.id}&suiteId=error-suite&suiteVersion=1`,
+  )
+  await page.locator('#run-environment').waitFor()
+  await page.getByText(/读取运行环境失败/).waitFor()
+  await page.getByRole('button', { name: '重查运行环境', exact: true }).waitFor()
+  assert.equal(await page.getByText(/缺少运行环境/).count(), 0)
+  assert.equal(await page.getByText('暂无运行环境').count(), 0)
+  await page.locator('#run-device').fill('desktop')
+  environmentsFail = false
+  await page.getByRole('button', { name: '重查运行环境', exact: true }).click()
+  await waitUntil(
+    async () =>
+      (await page.locator('#run-environment').inputValue()) === 'sandbox' &&
+      (await page.locator('#run-environment option').count()) >= 1,
+    '重查运行环境后选项未恢复',
+  )
+  assert.equal(await page.locator('#run-device').inputValue(), 'desktop')
+  await page.unroute(/\/api\/v1\/environments(?:\?|$)/)
 })
