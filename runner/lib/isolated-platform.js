@@ -8,6 +8,7 @@ import path from "node:path";
 import { redactText } from "./evidence.js";
 
 const BACKEND_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../backend");
+const TEST_APP_ENCRYPTION_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
 
 function sanitizeError(text) {
   return redactText(String(text || ""), 600)
@@ -179,11 +180,17 @@ export async function startIsolatedPlatform({
   isolatedTestMode = true,
 } = {}) {
   // Isolated test mode must not inherit local site, model or worker settings.
+  const baseEnv = {
+    ...env,
+    APP_ENCRYPTION_KEY: env.APP_ENCRYPTION_KEY || TEST_APP_ENCRYPTION_KEY,
+  };
   const isolatedEnv =
     isolatedTestMode
       ? {
-          ...env,
-          BROWSER_TARGETS: "[]",
+          ...baseEnv,
+          BROWSER_TARGETS: "",
+          BROWSER_LOGIN_CREDENTIALS: "",
+          CATALOG_TARGETS: "",
           HOSTED_BROWSER_ENABLED: "false",
           EXPLORATION_MODEL_BASE_URL: "",
           EXPLORATION_MODEL_NAME: "",
@@ -191,7 +198,7 @@ export async function startIsolatedPlatform({
           TEST_LENS_MODEL_COMMAND: "",
           TEST_LENS_WORKER_LOOP: "",
         }
-      : env;
+      : baseEnv;
   const python = path.join(BACKEND_DIR, ".venv", "bin", "python");
   const alembic = path.join(BACKEND_DIR, ".venv", "bin", "alembic");
   if (!existsSync(python) || !existsSync(alembic)) {
@@ -236,6 +243,18 @@ export async function startIsolatedPlatform({
       env: { ...isolatedEnv, DATABASE_URL: tempUrl, REDIS_URL: redisUrl },
       timeoutMs: 60_000,
     });
+    const hasLegacyConfig = [
+      isolatedEnv.BROWSER_TARGETS,
+      isolatedEnv.BROWSER_LOGIN_CREDENTIALS,
+      isolatedEnv.CATALOG_TARGETS,
+    ].some((value) => String(value ?? "").trim() !== "");
+    if (hasLegacyConfig) {
+      await runCommand(python, ["-m", "test_lens.import_config"], {
+        cwd: BACKEND_DIR,
+        env: { ...isolatedEnv, DATABASE_URL: tempUrl, REDIS_URL: redisUrl },
+        timeoutMs: 60_000,
+      });
+    }
     if (prepare) {
       await prepare({ databaseUrl: tempUrl, dbName, redisUrl });
     }

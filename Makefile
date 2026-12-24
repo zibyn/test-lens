@@ -1,4 +1,4 @@
-.PHONY: help install infra migrate dev-api dev-worker dev-web test test-ux lint typecheck openapi self-test verify-browser verify-decision verify-browser-runtime verify-online-run verify-online-exploration verify-online-view verify-online-login verify-online-replay verify-online-browser up down logs
+.PHONY: help install infra migrate import-config dev-api dev-worker dev-web test test-ux lint typecheck openapi self-test verify-browser verify-decision verify-browser-runtime verify-online-run verify-online-exploration verify-online-view verify-online-login verify-online-replay verify-online-browser up down logs
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -13,6 +13,9 @@ infra: ## 启动依赖（PostgreSQL / Redis / RustFS）
 
 migrate: ## 执行数据库迁移
 	cd backend && uv run alembic upgrade head
+
+import-config: ## 仅用于从旧环境变量一次性导入目标配置到数据库
+	cd backend && uv run python -m test_lens.import_config
 
 dev-api: ## 本地启动 API（http://localhost:8010）
 	cd backend && uv run uvicorn test_lens.main:app --reload --port 8010
