@@ -2,6 +2,7 @@ import json
 from typing import Any
 
 import pytest
+from conftest import seed_browser_targets
 from history_samples import seed_history_sample
 from httpx import AsyncClient
 from sqlalchemy import text
@@ -109,7 +110,7 @@ async def test_request_replay_reflects_finished_result_and_review(
         "dependency_origins": [],
         "login_mode": "none",
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     async def fake_kiq(request_id: str) -> None:
         return None

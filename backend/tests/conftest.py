@@ -196,15 +196,18 @@ async def save_suite(
 async def seed_browser_targets(
     targets: list[dict[str, Any]],
 ) -> list[Any]:
-    """写入授权站点种子：targets 为站点字典列表（字段同 BROWSER_TARGETS），返回写入后的模型。"""
+    """写入授权站点种子：targets 为站点字典列表，已存在同 ID 时整份替换。"""
     from test_lens.identity import target_service
 
-    return [
-        await target_service.create_target_config(
-            target_service.validate_target_payload(target)
-        )
-        for target in targets
-    ]
+    seeded = []
+    for target in targets:
+        config = target_service.validate_target_payload(target)
+        existing = await target_service.get_target_config(config.id)
+        if existing is None:
+            seeded.append(await target_service.create_target_config(config))
+        else:
+            seeded.append(await target_service.update_target_config(config.id, config))
+    return seeded
 
 
 async def seed_login_credentials(

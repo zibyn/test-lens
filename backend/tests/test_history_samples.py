@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import seed_browser_targets
 from history_samples import (
     load_test_site_record,
     require_isolated_database,
@@ -381,27 +382,23 @@ async def test_preseeded_old_review_invalidates_draft_publish(client: AsyncClien
 
 
 async def test_deployment_config_is_isolated_and_site_validation_stays(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient,
 ) -> None:
     assert settings.browser_targets == "[]"
     assert settings.hosted_browser_enabled is False
     assert settings.exploration_model_base_url == ""
     assert settings.exploration_model_api_key == ""
 
-    monkeypatch.setattr(
-        settings,
-        "browser_targets",
-        json.dumps(
-            [
-                {
-                    "id": "site-history",
-                    "name": "历史站点",
-                    "entry_url": "https://example.org/",
-                    "allowed_origins": ["https://example.org"],
-                    "login_mode": "none",
-                }
-            ]
-        ),
+    await seed_browser_targets(
+        [
+            {
+                "id": "site-history",
+                "name": "历史站点",
+                "entry_url": "https://example.org/",
+                "allowed_origins": ["https://example.org"],
+                "login_mode": "none",
+            }
+        ]
     )
     body = {
         "url": "https://example.org/systems",

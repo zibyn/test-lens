@@ -20,7 +20,13 @@ from typing import Any
 import pytest
 import uvicorn
 import websockets
-from conftest import create_build, create_environment, create_system, save_suite
+from conftest import (
+    create_build,
+    create_environment,
+    create_system,
+    save_suite,
+    seed_browser_targets,
+)
 from httpx import AsyncClient
 from sqlalchemy import text
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -31,6 +37,7 @@ from test_lens.execution.worker import process_lease
 from test_lens.exploration.execution import claim_next_exploration
 from test_lens.exploration.runner import process_exploration_lease
 from test_lens.identity import service as identity_service
+from test_lens.identity import target_service
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 
@@ -797,13 +804,7 @@ async def _seed_login_run(
         client, "browser-login", "登录浏览器", "browser", {"target_id": "login-site"}
     )
     await save_suite(client, "login-check", spec if spec is not None else _suite(tag))
-    monkeypatch.setattr(
-        settings,
-        "browser_targets",
-        json.dumps(
-            [_login_target(site_origin, account=account, workspace=workspace)], ensure_ascii=False
-        ),
-    )
+    await seed_browser_targets([_login_target(site_origin, account=account, workspace=workspace)])
     return build
 
 
@@ -1542,7 +1543,7 @@ async def test_revoked_exploration_browser_session_reference_rejected(
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
     target = _login_target(site.origin)
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     tag = f"tab-{secrets.token_hex(4)}"
     saved = await client.post(
         "/api/v1/exploration-requests",
@@ -1579,7 +1580,7 @@ async def test_revoked_exploration_browser_session_reference_rejected(
             await asyncio.sleep(0.05)
         assert ref is not None, "探索未进入等待登录"
         # 真实撤站后，已打开的浏览器会话引用不再可解析。
-        monkeypatch.setattr(settings, "browser_targets", "[]")
+        await target_service.delete_target_config("login-site")
         revoked = await client.get(f"/api/v1/exploration-requests/{request_id}/browser-session")
         assert revoked.status_code == 404, revoked.text
     finally:
@@ -1603,11 +1604,7 @@ async def test_exploration_handoff_resumes_same_tab(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_targets",
-        json.dumps([_login_target(site.origin)], ensure_ascii=False),
-    )
+    await seed_browser_targets([_login_target(site.origin)])
     tag = f"tab-{secrets.token_hex(4)}"
     saved = await client.post(
         "/api/v1/exploration-requests",
@@ -1721,11 +1718,7 @@ async def test_login_visible_in_task_list(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_targets",
-        json.dumps([_login_target(site.origin)], ensure_ascii=False),
-    )
+    await seed_browser_targets([_login_target(site.origin)])
     tag = f"tab-{secrets.token_hex(4)}"
     saved = await client.post(
         "/api/v1/exploration-requests",
@@ -1801,11 +1794,7 @@ async def test_exploration_wait_spares_active_time_without_extending_deadline(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_targets",
-        json.dumps([_login_target(site.origin)], ensure_ascii=False),
-    )
+    await seed_browser_targets([_login_target(site.origin)])
     tag = f"tab-{secrets.token_hex(4)}"
     login_path = f"/login?tag={tag}"
     calls = {"count": 0}
@@ -1969,11 +1958,7 @@ async def test_exploration_wait_timeout_releases_slot(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_targets",
-        json.dumps([_login_target(site.origin)], ensure_ascii=False),
-    )
+    await seed_browser_targets([_login_target(site.origin)])
     tag = f"tab-{secrets.token_hex(4)}"
     saved = await client.post(
         "/api/v1/exploration-requests",
@@ -2030,11 +2015,7 @@ async def test_clarification_resumes_same_session_once(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_targets",
-        json.dumps([_login_target(site.origin)], ensure_ascii=False),
-    )
+    await seed_browser_targets([_login_target(site.origin)])
     tag = f"tab-{secrets.token_hex(4)}"
     calls = {"count": 0}
 
@@ -2240,7 +2221,7 @@ async def test_manual_takeover_after_inflight_action(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
     calls = {"count": 0}
 
     def responder(state: dict[str, Any], _body: dict[str, Any]) -> str:
@@ -2428,7 +2409,7 @@ async def test_manual_takeover_then_continue_via_reply(
             },
         },
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
         time.sleep(1.2)
@@ -2544,7 +2525,7 @@ async def test_old_controller_cannot_input_after_resume(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
     calls = {"count": 0}
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
@@ -2727,7 +2708,7 @@ async def test_manual_to_login_requires_verification(
             },
         },
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
     calls = {"count": 0}
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
@@ -2936,7 +2917,7 @@ async def test_manual_login_switch_failure_stops_without_login_wait(
             },
         },
     }
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([target], ensure_ascii=False))
+    await seed_browser_targets([target])
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
         time.sleep(1.2)
@@ -3103,7 +3084,7 @@ async def test_login_revoke_during_manual_control_revokes_executor(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
         time.sleep(1.2)
@@ -3232,7 +3213,7 @@ async def test_manual_pause_continue_and_supplement_preserve_context(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
     calls = {"count": 0}
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
@@ -3357,7 +3338,7 @@ async def test_pause_does_not_replace_pending_question(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
     calls = {"count": 0}
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
@@ -3454,7 +3435,7 @@ async def test_manual_sensitive_page_without_login_policy_stops_safely(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
     calls = {"count": 0}
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
@@ -3580,7 +3561,7 @@ async def test_manual_control_disconnect_freezes_and_reconnects(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
     calls = {"count": 0}
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
@@ -3726,7 +3707,7 @@ async def test_pause_before_dispatch_enters_manual_pause(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
     model_server.responder = lambda _state, _body: json.dumps(
         {"action": "finish", "goal_reached": True, "basis": "暂停后继续完成"},
         ensure_ascii=False,
@@ -3808,7 +3789,7 @@ async def test_manual_pause_cancel_takes_priority(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
 
     def responder(_state: dict[str, Any], _body: dict[str, Any]) -> str:
         time.sleep(1.5)
@@ -3973,7 +3954,7 @@ async def test_manual_control_cancel_keeps_one_interval(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(settings, "browser_targets", json.dumps([_open_target(site.origin)]))
+    await seed_browser_targets([_open_target(site.origin)])
     calls = {"count": 0}
 
     def responder(state: dict[str, Any], _body: dict[str, Any]) -> str:

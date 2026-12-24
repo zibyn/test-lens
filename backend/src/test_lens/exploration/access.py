@@ -4,16 +4,10 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from test_lens.config import settings
 from test_lens.exploration.schemas import canonical_http_url, http_url_origin
+from test_lens.identity import target_service
 from test_lens.identity.models import UserModel
-from test_lens.identity.targets import (
-    TargetConfig,
-    TargetConfigError,
-    TargetSelectionError,
-    parse_targets,
-    select_target,
-)
+from test_lens.identity.targets import TargetConfig, TargetSelectionError, select_target
 from test_lens.shared.db import async_session_factory
 
 
@@ -43,10 +37,7 @@ async def authorize_execution_target(
         user = await session.scalar(select(UserModel).where(UserModel.id == owner_user_id))
     if user is None or user.disabled:
         raise ExplorationAccessError("USER_DISABLED", "探索发起账号不存在或已禁用", 403)
-    try:
-        targets = parse_targets(settings.browser_targets)
-    except TargetConfigError as exc:
-        raise ExplorationAccessError("CONFIGURATION_ERROR", "站点配置无效", 503) from exc
+    targets = await target_service.list_target_configs()
     if not targets:
         raise ExplorationAccessError("TARGET_NOT_CONFIGURED", "未配置授权站点", 422)
     try:

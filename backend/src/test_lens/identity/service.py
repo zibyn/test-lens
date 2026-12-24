@@ -14,15 +14,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from test_lens.config import settings
+from test_lens.identity import target_service
 from test_lens.identity.models import SessionModel, UserModel
 from test_lens.identity.principal import ISOLATED_USER_ID, Principal
 from test_lens.identity.schemas import BrowserTarget, BrowserTargetList
-from test_lens.identity.targets import (
-    TargetConfigError,
-    TargetSelectionError,
-    parse_targets,
-    select_target,
-)
+from test_lens.identity.targets import TargetSelectionError, select_target
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 from test_lens.shared.errors import ApiError
@@ -285,11 +281,8 @@ async def revoke_session(raw_token: str) -> None:
             )
 
 
-def browser_targets_for() -> BrowserTargetList:
-    try:
-        targets = parse_targets(settings.browser_targets)
-    except TargetConfigError as exc:
-        raise ApiError(503, "CONFIGURATION_ERROR", "站点配置无效") from exc
+async def browser_targets_for() -> BrowserTargetList:
+    targets = await target_service.list_target_configs()
     items = [
         BrowserTarget(
             id=target.id,
@@ -302,16 +295,13 @@ def browser_targets_for() -> BrowserTargetList:
     return BrowserTargetList(items=items, total=len(items))
 
 
-def resolve_target(
+async def resolve_target(
     *,
     url: str,
     authorized_origins: list[str],
     target_id: str | None,
 ) -> str | None:
-    try:
-        targets = parse_targets(settings.browser_targets)
-    except TargetConfigError as exc:
-        raise ApiError(503, "CONFIGURATION_ERROR", "站点配置无效") from exc
+    targets = await target_service.list_target_configs()
     try:
         target = select_target(
             targets,
