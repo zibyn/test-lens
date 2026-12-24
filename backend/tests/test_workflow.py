@@ -658,6 +658,129 @@ async def test_concurrent_same_key_creates_one_run(client: AsyncClient) -> None:
     trial_list = (await client.get(f"/api/v1/runs/{first.json()['id']}/trials")).json()["items"]
     assert len(trial_list) == 3
 
+    conflict = await client.post(
+        "/api/v1/runs",
+        json={**payload, "repeats": 2},
+        headers={"Idempotency-Key": key},
+    )
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["code"] == "IDEMPOTENCY_CONFLICT"
+    assert (await client.get("/api/v1/runs")).json()["total"] == 1
+    assert len((await client.get(f"/api/v1/runs/{first.json()['id']}/trials")).json()["items"]) == 3
+
+
+async def test_partial_observations_summary_and_selected_all_scope(client: AsyncClient) -> None:
+    await create_system(client, "scope-system")
+    build = await create_build(client, "scope-system", "v1")
+    spec = {
+        "name": "范围与缺记录汇总",
+        "cases": [
+            {
+                "id": "scope",
+                "name": "范围与缺记录汇总",
+                "rows": [
+                    {"id": "row-a", "values": {"note": "a"}},
+                    {"id": "row-b", "values": {"note": "b"}},
+                ],
+                "sources": {"audit": {"count": "int"}},
+                "checks": [
+                    {
+                        "id": "no_issue",
+                        "actual": "facts.audit.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "scope", spec)
+
+    def observations(label: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "case_id": "scope",
+                "row_id": row_id,
+                "rep": rep,
+                "source_id": f"{label}-{row_id}-{rep}",
+                "evidence": [_evidence("audit", 1, f"object-{row_id}-{rep}", 0)],
+            }
+            for row_id in ("row-a", "row-b")
+            for rep in (1, 2)
+        ]
+
+    async def import_scope(
+        selected: list[dict[str, Any]], selection: dict[str, Any], key: str
+    ) -> dict[str, Any]:
+        response = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "scope-system",
+                "build_id": build["id"],
+                "suite": {"id": "scope", "version": 1},
+                "repeats": 2,
+                "selection": selection,
+                "source_label": key,
+                "observations": selected,
+            },
+            headers={"Idempotency-Key": key},
+        )
+        assert response.status_code == 202, response.text
+        return response.json()
+
+    partial = await import_scope(observations("partial")[:1], {"kind": "all"}, "scope-partial-01")
+    assert partial["expected"] == 4
+    assert partial["settled"] == 4
+    summary = (await client.get(f"/api/v1/runs/{partial['id']}/summary")).json()
+    assert summary["totals"] == {
+        "planned": 4,
+        "passed": 1,
+        "failed": 0,
+        "unknown": 3,
+        "blocked": 0,
+        "stable": 0,
+        "rows": 2,
+    }
+    trials = (await client.get(f"/api/v1/runs/{partial['id']}/trials")).json()["items"]
+    assert {(trial["row_id"], trial["rep"]): trial["verdict"] for trial in trials} == {
+        ("row-a", 1): "PASS",
+        ("row-a", 2): "UNKNOWN",
+        ("row-b", 1): "UNKNOWN",
+        ("row-b", 2): "UNKNOWN",
+    }
+    assert (await client.get(f"/api/v1/runs/{partial['id']}/gate-decision")).json()[
+        "decision"
+    ] == "INCOMPLETE"
+
+    full = await import_scope(observations("full"), {"kind": "all"}, "scope-full-01")
+    selected_pairs = [
+        {"case_id": "scope", "row_id": "row-a"},
+        {"case_id": "scope", "row_id": "row-b"},
+    ]
+    selected_all = await import_scope(
+        observations("selected"),
+        {"kind": "selected", "pairs": selected_pairs},
+        "scope-selected-all-01",
+    )
+    assert selected_all["expected"] == 4
+    assert selected_all["selection"] == {"kind": "selected", "pairs": selected_pairs}
+    assert (await client.get(f"/api/v1/runs/{selected_all['id']}/gate-decision")).json()[
+        "decision"
+    ] == "CLEAR"
+
+    compared = await client.post(
+        f"/api/v1/runs/{selected_all['id']}/comparisons",
+        json={"basis_run_id": full["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    body = compared.json()
+    assert body["sealed_decision"]["decision"] == "CLEAR"
+    assert body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert body["gate_decision"]["decision"] == "INCOMPLETE"
+    analysis = await client.get(f"/api/v1/runs/{selected_all['id']}/reports/analysis")
+    assert "指定样例即使选全也属于局部范围" in analysis.text
+
 
 @pytest.mark.parametrize(
     ("notes", "reasons", "expected"),

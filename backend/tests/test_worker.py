@@ -146,6 +146,17 @@ async def test_claim_exclusivity_expiry_and_late_commit(client: AsyncClient) -> 
     assert detail["attempts"][0]["state"] == "EXPIRED"
     assert detail["attempts"][1]["state"] == "COMPLETED"
 
+    # Retrying the same trial adds an attempt, not a planned sample.
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert (run["expected"], run["settled"]) == (1, 1)
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert len(trials) == 1
+    assert await seal_run(run_id, now_ms()) is True
+    summary = (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
+    assert summary["totals"]["planned"] == 1
+    assert summary["totals"]["unknown"] == 1
+    assert summary["totals"]["passed"] == 0
+
 
 async def test_dispatched_expiry_never_reruns_and_undispatched_retries_once(
     client: AsyncClient,

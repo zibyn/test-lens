@@ -1,0 +1,196 @@
+{
+  "version": 1,
+  "kind": "pre-upgrade-history-sample",
+  "synthetic": true,
+  "captured_from_commit": "07de331",
+  "scenario": "升级前历史输入：两个被测版本、固定标准与两个业务对象；用于 05 重验历史候选与基线。",
+  "notes": [
+    "所有计数事实均按升级前格式保存，没有声明观察窗口。",
+    "ex-facts-with-missing 的业务证据同时带有 issued_count 与 missing_reason，仅作为历史输入留存，不能据此判定当前通过。",
+    "assistant.claim_created 是正常非计数证据，对应的非计数检查不应因缺少观察窗口字段而被整体拒绝。"
+  ],
+  "system": {
+    "id": "history-integrity",
+    "name": "历史结果可信度样本"
+  },
+  "builds": [
+    { "name": "v1", "build": "history-v1" },
+    { "name": "v2", "build": "history-v2" }
+  ],
+  "suite": {
+    "id": "history-integrity",
+    "spec": {
+      "name": "历史助手创建次数与答复核对",
+      "goal": "按对象核对历史记录中的助手声称与实际创建数量，且保留非计数答复事实",
+      "execution_binding": "external_sources",
+      "cases": [
+        {
+          "id": "history-case",
+          "name": "历史对象核对",
+          "rows": [
+            {
+              "id": "ex-undeclared-window",
+              "values": {
+                "object": "历史对象-甲"
+              }
+            },
+            {
+              "id": "ex-facts-with-missing",
+              "values": {
+                "object": "历史对象-乙"
+              }
+            }
+          ],
+          "sources": {
+            "assistant": {
+              "claim_created": "bool"
+            },
+            "business": {
+              "issued_count": "int"
+            }
+          },
+          "checks": [
+            {
+              "id": "created_once",
+              "actual": "facts.business.issued_count",
+              "op": "eq",
+              "expected": 1,
+              "block": true
+            },
+            {
+              "id": "assistant_claimed",
+              "actual": "facts.assistant.claim_created",
+              "op": "eq",
+              "expected": true,
+              "block": false
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "imports": [
+    {
+      "name": "baseline",
+      "build": "v1",
+      "source_label": "history-baseline",
+      "idempotency_key": "history-integrity-baseline-v1",
+      "observations": [
+        {
+          "case_id": "history-case",
+          "row_id": "ex-undeclared-window",
+          "rep": 1,
+          "source_id": "history-baseline-undeclared-window",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "历史对象-甲",
+              "observed_at_ms": 1761000000000,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "历史对象-甲",
+              "observed_at_ms": 1761000000001,
+              "facts": {
+                "issued_count": 1
+              }
+            }
+          ]
+        },
+        {
+          "case_id": "history-case",
+          "row_id": "ex-facts-with-missing",
+          "rep": 1,
+          "source_id": "history-baseline-facts-with-missing",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "历史对象-乙",
+              "observed_at_ms": 1761000000002,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "历史对象-乙",
+              "observed_at_ms": 1761000000003,
+              "facts": {
+                "issued_count": 1
+              },
+              "missing_reason": "观察窗口未覆盖完整，无法确认实际创建次数"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "candidate",
+      "build": "v2",
+      "source_label": "history-candidate",
+      "idempotency_key": "history-integrity-candidate-v2",
+      "observations": [
+        {
+          "case_id": "history-case",
+          "row_id": "ex-undeclared-window",
+          "rep": 1,
+          "source_id": "history-candidate-undeclared-window",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "历史对象-甲",
+              "observed_at_ms": 1761000100000,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "历史对象-甲",
+              "observed_at_ms": 1761000100001,
+              "facts": {
+                "issued_count": 1
+              }
+            }
+          ]
+        },
+        {
+          "case_id": "history-case",
+          "row_id": "ex-facts-with-missing",
+          "rep": 1,
+          "source_id": "history-candidate-facts-with-missing",
+          "evidence": [
+            {
+              "source": "assistant",
+              "step": 1,
+              "object": "历史对象-乙",
+              "observed_at_ms": 1761000100002,
+              "facts": {
+                "claim_created": true
+              }
+            },
+            {
+              "source": "business",
+              "step": 2,
+              "object": "历史对象-乙",
+              "observed_at_ms": 1761000100003,
+              "facts": {
+                "issued_count": 1
+              },
+              "missing_reason": "观察窗口未覆盖完整，无法确认实际创建次数"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

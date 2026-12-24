@@ -754,6 +754,69 @@ async def test_full_retest_preserves_reports(client: AsyncClient) -> None:
     assert await _snapshot_run(client, full_fix["id"]) == full_before
 
 
+async def test_same_sealed_pair_compare_finding_and_retest_preserve_report_bytes(
+    client: AsyncClient,
+) -> None:
+    builds = await _seed_finding_suite(client)
+    origin = await _import_run(
+        client,
+        builds["v1"]["id"],
+        "origin-baseline",
+        "finding-bytes-origin-01",
+        observations=_row_observations("origin", [1, 1], [0, 0]),
+    )
+    origin_trials = await _trials(client, origin["id"])
+    target_trial = next(
+        trial for trial in origin_trials if trial["row_id"] == "target" and trial["rep"] == 1
+    )
+    created = await client.post(
+        "/api/v1/findings",
+        json={
+            "run_id": origin["id"],
+            "trial_id": target_trial["id"],
+            "check_id": "count_matches",
+            "title": "同一对封存运行的报告字节不变",
+        },
+    )
+    assert created.status_code == 201, created.text
+    finding = created.json()
+    await asyncio.sleep(0.01)
+
+    fixed = await _import_run(
+        client,
+        builds["v2"]["id"],
+        "fixed-full",
+        "finding-bytes-fixed-01",
+        observations=_row_observations("fixed", [0, 0], [0, 0]),
+    )
+
+    async def report_bytes(run_id: str) -> dict[str, bytes]:
+        return {
+            kind: (await client.get(f"/api/v1/runs/{run_id}/reports/{kind}")).content
+            for kind in ("test", "analysis")
+        }
+
+    origin_before = await report_bytes(origin["id"])
+    fixed_before = await report_bytes(fixed["id"])
+
+    compared = await client.post(
+        f"/api/v1/runs/{fixed['id']}/comparisons",
+        json={"basis_run_id": origin["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    assert compared.json()["sealed_decision"]["decision"] == "CLEAR"
+    assert compared.json()["comparison_decision"]["decision"] == "CLEAR"
+    assert await report_bytes(origin["id"]) == origin_before
+    assert await report_bytes(fixed["id"]) == fixed_before
+
+    retest = await _associate(client, finding["id"], fixed["id"], key="finding-bytes-retest-01")
+    assert retest.status_code == 201, retest.text
+    assert retest.json()["state"] == "FULL_VERIFIED"
+    assert retest.json()["scope"] == "all"
+    assert await report_bytes(origin["id"]) == origin_before
+    assert await report_bytes(fixed["id"]) == fixed_before
+
+
 async def test_retest_idempotency_key_scoped_to_finding(client: AsyncClient) -> None:
     builds = await _seed_finding_suite(client)
     origin = await _import_run(
