@@ -2,13 +2,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, createRootRoute, useNavigate, useRouterState } from '@tanstack/react-router'
 import { LogOutIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { api, clearClientSession, formatApiError, setCsrfToken, unwrap } from '@/api/client'
-import type { components } from '@/api/schema'
+import { api, clearClientSession, formatApiError } from '@/api/client'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-
-type Session = components['schemas']['Session']
+import {
+  sessionQueryKey,
+  sessionQueryOptions,
+  type Session,
+} from '@/lib/session'
 
 const navBase =
   'text-sm transition-colors rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
@@ -22,25 +24,13 @@ function RootLayout() {
   const [loggingOut, setLoggingOut] = useState(false)
 
   const sessionQuery = useQuery({
-    queryKey: ['session'],
-    queryFn: async () => {
-      const result = await api.GET('/api/v1/session')
-      if (result.response.status === 401) {
-        setCsrfToken(null)
-        return null
-      }
-      const session = await unwrap(result)
-      setCsrfToken(session.csrf_token ?? null)
-      return session
-    },
-    retry: false,
-    staleTime: 30_000,
+    ...sessionQueryOptions,
     enabled: pathname !== '/selftest',
   })
 
   useEffect(() => {
     function handleSessionEnded() {
-      queryClient.setQueryData<Session | null>(['session'], null)
+      queryClient.setQueryData<Session | null>(sessionQueryKey, null)
     }
     window.addEventListener('test-lens:session-ended', handleSessionEnded)
     return () => window.removeEventListener('test-lens:session-ended', handleSessionEnded)
@@ -63,7 +53,7 @@ function RootLayout() {
     } finally {
       clearClientSession()
       queryClient.clear()
-      queryClient.setQueryData<Session | null>(['session'], null)
+      queryClient.setQueryData<Session | null>(sessionQueryKey, null)
       setLoggingOut(false)
       await navigate({ to: '/login' })
     }

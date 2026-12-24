@@ -2,7 +2,6 @@ import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useState, type FormEvent } from 'react'
 import { api, clearClientSession, formatApiError, setCsrfToken, unwrap } from '@/api/client'
-import type { components } from '@/api/schema'
 import { ErrorAlert } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
@@ -10,8 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-
-type Session = components['schemas']['Session']
+import { sessionQueryKey, type Session } from '@/lib/session'
 
 export const Route = createFileRoute('/login')({ component: LoginPage })
 
@@ -44,7 +42,7 @@ function LoginPage() {
       clearClientSession()
       setCsrfToken(session.csrf_token ?? null)
       queryClient.clear()
-      queryClient.setQueryData<Session | null>(['session'], session)
+      queryClient.setQueryData<Session | null>(sessionQueryKey, session)
       setPassword('')
       await navigate({ to: '/' })
     } catch (error) {

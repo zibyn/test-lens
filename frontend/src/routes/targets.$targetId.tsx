@@ -6,6 +6,7 @@ import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { TargetForm } from '@/components/target-form'
 import { Button } from '@/components/ui/button'
+import { useSession } from '@/lib/session'
 
 type TargetConfig = components['schemas']['TargetConfig']
 
@@ -15,12 +16,7 @@ function EditTargetPage() {
   const { targetId } = Route.useParams()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const sessionQuery = useQuery({
-    queryKey: ['session'],
-    queryFn: async () => unwrap(await api.GET('/api/v1/session')),
-    retry: false,
-    staleTime: 30_000,
-  })
+  const sessionQuery = useSession()
   const isAdmin = sessionQuery.data?.user.is_admin === true
   const targetQuery = useQuery({
     queryKey: ['browser-targets', targetId],

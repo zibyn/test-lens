@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
@@ -6,6 +6,7 @@ import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { TargetForm } from '@/components/target-form'
 import { Button } from '@/components/ui/button'
+import { useSession } from '@/lib/session'
 
 type TargetConfig = components['schemas']['TargetConfig']
 
@@ -14,12 +15,7 @@ export const Route = createFileRoute('/targets/new')({ component: NewTargetPage 
 function NewTargetPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const sessionQuery = useQuery({
-    queryKey: ['session'],
-    queryFn: async () => unwrap(await api.GET('/api/v1/session')),
-    retry: false,
-    staleTime: 30_000,
-  })
+  const sessionQuery = useSession()
   const isAdmin = sessionQuery.data?.user.is_admin === true
   const createTarget = useMutation({
     mutationFn: async (body: TargetConfig) =>
