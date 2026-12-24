@@ -2,6 +2,8 @@ import asyncio
 import copy
 import hashlib
 import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -21,8 +23,41 @@ from sqlalchemy.exc import DBAPIError
 from test_lens.config import settings
 from test_lens.execution.heartbeat import HEARTBEAT_KEY
 from test_lens.execution.worker import drain_run
-from test_lens.shared.db import engine
+from test_lens.shared.db import async_session_factory, engine
 from test_lens.suites.registry import registry
+
+
+@asynccontextmanager
+async def _reject_report_inserts() -> AsyncGenerator[None]:
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                CREATE OR REPLACE FUNCTION test_lens_reject_reports()
+                RETURNS trigger AS $$
+                BEGIN
+                    RAISE EXCEPTION 'injected report write failure';
+                END;
+                $$ LANGUAGE plpgsql
+                """
+            )
+        )
+        await conn.execute(text("DROP TRIGGER IF EXISTS test_lens_reject_reports ON reports"))
+        await conn.execute(
+            text(
+                """
+                CREATE TRIGGER test_lens_reject_reports
+                BEFORE INSERT ON reports
+                FOR EACH ROW EXECUTE FUNCTION test_lens_reject_reports()
+                """
+            )
+        )
+    try:
+        yield
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(text("DROP TRIGGER IF EXISTS test_lens_reject_reports ON reports"))
+            await conn.execute(text("DROP FUNCTION IF EXISTS test_lens_reject_reports()"))
 
 
 async def _seed_metadata(client: AsyncClient) -> dict[str, Any]:
@@ -545,6 +580,64 @@ async def test_import_repeats_scores_and_missing_records(client: AsyncClient) ->
         "/api/v1/runs/import", json=dup_source, headers={"Idempotency-Key": "score-dup-source"}
     )
     assert res.status_code == 422
+
+
+async def test_import_rolls_back_and_recovers_when_report_save_fails(
+    client: AsyncClient,
+) -> None:
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
+    await save_suite(client, "scores", fixture("score-suite"))
+    counts = {
+        ("a", 1): 0,
+        ("a", 2): 0,
+        ("a", 3): 0,
+        ("b", 1): 1,
+        ("b", 2): 1,
+        ("b", 3): 0,
+        ("c", 1): 0,
+        ("c", 2): 1,
+        ("c", 3): 1,
+    }
+    payload = _import_payload(build["id"], "ci-v1", _score_observations(counts, "v1"))
+    key = "score-import-report-fail"
+
+    async with _reject_report_inserts():
+        with pytest.raises(DBAPIError):
+            await client.post("/api/v1/runs/import", json=payload, headers={"Idempotency-Key": key})
+        async with async_session_factory() as session:
+            for table in (
+                "runs",
+                "trials",
+                "observations",
+                "trial_results",
+                "summaries",
+                "reports",
+            ):
+                assert await session.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+
+    retried = await client.post(
+        "/api/v1/runs/import", json=payload, headers={"Idempotency-Key": key}
+    )
+    assert retried.status_code == 202, retried.text
+    run_id = retried.json()["id"]
+    detail = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert detail["state"] == "FINISHED"
+    assert detail["settled"] == 9
+    async with async_session_factory() as session:
+        for table, expected in (
+            ("runs", 1),
+            ("trials", 9),
+            ("observations", 9),
+            ("trial_results", 9),
+            ("summaries", 1),
+            ("reports", 1),
+        ):
+            assert await session.scalar(text(f"SELECT count(*) FROM {table}")) == expected
+    summary = (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
+    assert summary["totals"]["planned"] == 9
+    gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
+    assert gate["decision"] == "BLOCKED"
 
 
 async def test_concurrent_same_key_creates_one_run(client: AsyncClient) -> None:

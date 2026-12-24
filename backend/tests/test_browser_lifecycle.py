@@ -35,8 +35,8 @@ from test_lens.execution.scheduler import (
     mark_dispatched,
     reap_expired,
 )
+from test_lens.execution.service import seal_run
 from test_lens.execution.worker import Supervisor, drain_run, process_lease
-from test_lens.reporting.service import finalize_run
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 
@@ -517,7 +517,7 @@ async def test_lease_expired_after_dispatch(
     assert await claim_next("worker-other", now_ms()) is None, "已派发失联不得自行重放"
     assert site.stats()["total"] == 0
 
-    assert await finalize_run(run_id, now_ms()) is True
+    assert await seal_run(run_id, now_ms()) is True
     run = (await client.get(f"/api/v1/runs/{run_id}")).json()
     assert run["state"] == "FINISHED"
     summary = (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
@@ -587,7 +587,7 @@ async def test_cancel_vs_complete(
     assert cancel_queued.status_code == 200
     assert cancel_queued.json()["state"] in ("CANCELLING", "CANCELLED")
     if cancel_queued.json()["state"] == "CANCELLING":
-        assert await finalize_run(queued_id, now_ms()) is True
+        assert await seal_run(queued_id, now_ms()) is True
     queued_run = (await client.get(f"/api/v1/runs/{queued_id}")).json()
     assert queued_run["state"] == "CANCELLED"
     assert queued_run["ended_ms"] is not None

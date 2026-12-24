@@ -57,7 +57,6 @@ from test_lens.exploration.execution import (
 from test_lens.exploration.runner import process_exploration_lease
 from test_lens.identity import target_service
 from test_lens.identity.credentials import LoginCredentialError
-from test_lens.reporting import service as reporting_service
 from test_lens.shared import storage
 from test_lens.shared.canonical import canonical_json
 from test_lens.shared.clock import now_ms
@@ -1718,11 +1717,11 @@ async def _execute_live_trial(lease: Lease) -> None:
         suite = await session.get(SuiteVersionModel, (run.suite_id, run.suite_version))
         if suite is None:
             await release_undispatched(lease, now_ms(), "START_FAILED")
-            await reporting_service.finalize_run(lease.run_id, now_ms())
+            await execution_service.seal_run(lease.run_id, now_ms())
             return
         if run.state in ("CANCELLING", "CANCELLED"):
             await release_undispatched(lease, now_ms(), "CANCELLED")
-            await reporting_service.finalize_run(lease.run_id, now_ms())
+            await execution_service.seal_run(lease.run_id, now_ms())
             return
     base_tmp = Path(settings.data_dir)
     tmp_root = base_tmp if base_tmp.is_dir() and os.access(base_tmp, os.W_OK) else None
@@ -1741,7 +1740,7 @@ async def _execute_live_trial(lease: Lease) -> None:
         if not dispatched:
             code = outcome.reason if outcome is not None else "CANCELLED"
             await release_undispatched(lease, now_ms(), code or "START_FAILED")
-            await reporting_service.finalize_run(lease.run_id, now_ms())
+            await execution_service.seal_run(lease.run_id, now_ms())
             outcome = None
         if outcome is not None:
             committed = await commit_trial(lease, outcome, now_ms())
@@ -1754,7 +1753,7 @@ async def _execute_live_trial(lease: Lease) -> None:
                     outcome = cancelled
             if committed:
                 runner.staged_keys.clear()
-                await reporting_service.finalize_run(lease.run_id, now_ms())
+                await execution_service.seal_run(lease.run_id, now_ms())
             else:
                 await _cleanup_artifacts(runner.staged_keys)
         elif dispatched:
@@ -1790,7 +1789,7 @@ async def drain_run(run_id: str, worker_id: str | None = None, max_trials: int =
             break
         await process_lease(lease)
         processed += 1
-    await reporting_service.finalize_run(run_id, now_ms())
+    await execution_service.seal_run(run_id, now_ms())
 
 
 class Supervisor:

@@ -1,19 +1,17 @@
-"""Run sealing, baseline comparison and report reads."""
+"""Single-run report rendering, report records, baseline comparison and report reads."""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from test_lens.evaluation import service as evaluation_service
-from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
-from test_lens.evaluation.results import summarize
-from test_lens.execution import service as execution_service
+from test_lens.evaluation.models import ObservationModel, SummaryModel
 from test_lens.execution.models import ArtifactModel, RunModel, TrialModel
 from test_lens.identity.principal import Principal
 from test_lens.reporting.comparison import (
@@ -46,148 +44,21 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class BuiltReport:
-    terminal_state: Literal["CANCELLED", "FINISHED"]
-    summary: dict[str, Any]
+class RenderedReport:
     gate_decision: dict[str, Any]
     test_md: str
     analysis_md: str
 
 
-def _row_values_map(suite_spec: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
-    rows: dict[tuple[str, str], dict[str, Any]] = {}
-    for case in suite_spec["cases"]:
-        for row in case["rows"]:
-            rows[(case["id"], row["id"])] = row
-    return rows
-
-
-def _result_of(row: TrialResultModel) -> dict[str, Any]:
-    return {
-        "facts": row.facts,
-        "checks": row.checks,
-        "source_id": row.source_id,
-        "blocked": row.blocked,
-    }
-
-
-def _artifact_ids(artifacts: list[ArtifactModel]) -> list[str]:
-    ordered = sorted(artifacts, key=lambda a: (a.epoch, a.created_ms, a.id))
-    return [a.id for a in ordered]
-
-
-async def _build_snapshot(
-    session: AsyncSession, run_id: str, cancelled_override: bool | None
-) -> BuiltReport | None:
-    run = await session.get(RunModel, run_id)
-    if run is None or run.state in ("FINISHED", "CANCELLED"):
-        return None
-    trials = list(
-        (
-            await session.scalars(
-                select(TrialModel)
-                .where(TrialModel.run_id == run_id)
-                .order_by(TrialModel.case_id, TrialModel.row_id, TrialModel.rep)
-            )
-        ).all()
-    )
-    if len(trials) != run.expected:
-        logger.error(
-            "finalize aborted: trial count %s != expected %s for %s",
-            len(trials),
-            run.expected,
-            run_id,
-        )
-        return None
-    planned = {
-        (item["case_id"], item["row_id"], rep)
-        for item in run.manifest.get("selection_rows", [])
-        for rep in range(1, run.repeats + 1)
-    }
-    actual = {(t.case_id, t.row_id, t.rep) for t in trials}
-    if planned != actual:
-        logger.error("finalize aborted: trial plan mismatch for %s", run_id)
-        return None
-    if any(t.state not in ("DONE", "CANCELLED") for t in trials):
-        return None
-    active = await session.scalar(
-        text(
-            """
-            SELECT count(*) FROM attempts a
-            JOIN trials t ON t.id = a.trial_id
-            WHERE t.run_id = :run_id AND a.state = 'ACTIVE'
-            """
-        ),
-        {"run_id": run_id},
-    )
-    if active:
-        logger.warning("finalize deferred: %s active attempts for %s", active, run_id)
-        return None
-    suite = await session.get(SuiteVersionModel, (run.suite_id, run.suite_version))
-    if suite is None:
-        logger.error("finalize aborted: suite version missing for %s", run_id)
-        return None
-    trial_ids = [t.id for t in trials]
-    results = list(
-        (
-            await session.scalars(
-                select(TrialResultModel).where(TrialResultModel.trial_id.in_(trial_ids))
-            )
-        ).all()
-    )
-    results_by_trial = {row.trial_id: row for row in results}
-    if any(t.id not in results_by_trial for t in trials):
-        logger.error("finalize aborted: trial result missing for %s", run_id)
-        return None
-    artifacts = list(
-        (
-            await session.scalars(
-                select(ArtifactModel).where(ArtifactModel.trial_id.in_(trial_ids))
-            )
-        ).all()
-    )
-    artifacts_by_trial: dict[str, list[ArtifactModel]] = {}
-    for artifact in artifacts:
-        artifacts_by_trial.setdefault(artifact.trial_id, []).append(artifact)
-    row_map = _row_values_map(suite.spec)
-
-    items: list[dict[str, Any]] = []
-    trial_details: list[dict[str, Any]] = []
-    for trial in trials:
-        result_row = results_by_trial[trial.id]
-        result = _result_of(result_row)
-        items.append(
-            {
-                "case_id": trial.case_id,
-                "row_id": trial.row_id,
-                "rep": trial.rep,
-                "verdict": result_row.verdict,
-                "result": result,
-            }
-        )
-        trial_details.append(
-            {
-                "id": trial.id,
-                "case_id": trial.case_id,
-                "row_id": trial.row_id,
-                "rep": trial.rep,
-                "state": trial.state,
-                "epoch": trial.epoch,
-                "verdict": result_row.verdict,
-                "reason": result_row.reason,
-                "row": row_map.get((trial.case_id, trial.row_id))
-                or {"id": trial.row_id, "values": {}},
-                "result": result,
-                "artifact_ids": _artifact_ids(artifacts_by_trial.get(trial.id, [])),
-            }
-        )
-
-    cancelled = cancelled_override if cancelled_override is not None else run.state == "CANCELLING"
-    try:
-        summary = summarize(run.id, items, suite.spec["cases"])
-    except ValueError as exc:
-        logger.error("finalize aborted for %s: %s", run_id, exc)
-        return None
+def render_report(
+    *,
+    run: RunModel,
+    summary: dict[str, Any],
+    items: list[dict[str, Any]],
+    trial_details: list[dict[str, Any]],
+    cancelled: bool,
+) -> RenderedReport:
+    """Apply the single-run gate policy and render both reports."""
     totals = summary["totals"]
     decision = decide(
         "v1",
@@ -209,132 +80,26 @@ async def _build_snapshot(
         "ended_ms": run.ended_ms,
     }
     details = {"run": run_meta, "trials": trial_details}
-    return BuiltReport(
-        terminal_state=terminal_state,
-        summary=summary,
+    return RenderedReport(
         gate_decision={"policy_version": "v1", "decision": decision.value},
         test_md=render_test(summary, details),
         analysis_md=render_analysis(summary, details, decision.value),
     )
 
 
-async def _seal_in_session(
-    session: AsyncSession, run_id: str, built: BuiltReport, now_ms_value: int
+async def store_report(
+    session: AsyncSession, run_id: str, rendered: RenderedReport, now_ms_value: int
 ) -> None:
-    await evaluation_service.store_summary(session, built.summary)
     session.add(
         ReportModel(
             run_id=run_id,
-            gate_decision=built.gate_decision,
-            test_md=built.test_md,
-            analysis_md=built.analysis_md,
+            gate_decision=rendered.gate_decision,
+            test_md=rendered.test_md,
+            analysis_md=rendered.analysis_md,
             created_ms=now_ms_value,
         )
     )
     await session.flush()
-    await execution_service.mark_run_terminal(session, run_id, built.terminal_state, now_ms_value)
-
-
-async def seal_import_run(session: AsyncSession, run_id: str, now_ms_value: int) -> None:
-    built = await _build_snapshot(session, run_id, False)
-    if built is None:
-        raise RuntimeError(f"import run cannot be sealed: {run_id}")
-    await _seal_in_session(session, run_id, built, now_ms_value)
-
-
-async def _commit_report(run_id: str, built: BuiltReport, now_ms_value: int) -> str:
-    """Seal the report transaction. Returns DONE, FALSE, or RETRY (cancel changed)."""
-    try:
-        async with async_session_factory() as session:
-            async with session.begin():
-                await set_lock_timeout(session)
-                run_row = (
-                    await session.execute(
-                        text(
-                            """
-                            SELECT state, expected FROM runs
-                            WHERE id = :run_id FOR UPDATE
-                            """
-                        ),
-                        {"run_id": run_id},
-                    )
-                ).first()
-                if run_row is None or run_row.state in ("FINISHED", "CANCELLED"):
-                    return "FALSE"
-                actual_cancelled = run_row.state == "CANCELLING"
-                if actual_cancelled != (built.terminal_state == "CANCELLED"):
-                    return "RETRY"
-                exists = await session.scalar(
-                    text("SELECT 1 FROM reports WHERE run_id = :run_id"),
-                    {"run_id": run_id},
-                )
-                if exists:
-                    return "FALSE"
-                terminal = await session.scalar(
-                    text(
-                        """
-                        SELECT count(*) FROM trials
-                        WHERE run_id = :run_id AND state IN ('DONE', 'CANCELLED')
-                        """
-                    ),
-                    {"run_id": run_id},
-                )
-                open_trials = await session.scalar(
-                    text(
-                        """
-                        SELECT count(*) FROM trials
-                        WHERE run_id = :run_id AND state IN ('READY', 'RUNNING')
-                        """
-                    ),
-                    {"run_id": run_id},
-                )
-                active = await session.scalar(
-                    text(
-                        """
-                        SELECT count(*) FROM attempts a
-                        JOIN trials t ON t.id = a.trial_id
-                        WHERE t.run_id = :run_id AND a.state = 'ACTIVE'
-                        """
-                    ),
-                    {"run_id": run_id},
-                )
-                if terminal != run_row.expected or open_trials or active:
-                    logger.error(
-                        "finalize transaction refused for %s: "
-                        "terminal=%s expected=%s open=%s active=%s",
-                        run_id,
-                        terminal,
-                        run_row.expected,
-                        open_trials,
-                        active,
-                    )
-                    return "FALSE"
-                await _seal_in_session(session, run_id, built, now_ms_value)
-                return "DONE"
-    except (IntegrityError, DBAPIError) as exc:
-        if is_lock_error(exc):
-            logger.info("finalize lock busy for %s", run_id)
-        else:
-            logger.error("finalize transaction failed for %s: %s", run_id, exc)
-        return "FALSE"
-
-
-async def finalize_run(run_id: str, now_ms_value: int) -> bool:
-    """Build reports outside the transaction, then seal atomically."""
-    cancelled_override: bool | None = None
-    for _ in range(3):
-        async with async_session_factory() as session:
-            built = await _build_snapshot(session, run_id, cancelled_override)
-        if built is None:
-            return False
-        outcome = await _commit_report(run_id, built, now_ms_value)
-        if outcome == "DONE":
-            return True
-        if outcome == "RETRY":
-            cancelled_override = True
-            continue
-        return False
-    return False
 
 
 async def _items_for_run(
@@ -351,16 +116,7 @@ async def _items_for_run(
     )
     if len(trials) != run.expected:
         return None
-    results = list(
-        (
-            await session.scalars(
-                select(TrialResultModel).where(
-                    TrialResultModel.trial_id.in_([t.id for t in trials])
-                )
-            )
-        ).all()
-    )
-    results_by_trial = {row.trial_id: row for row in results}
+    results_by_trial = await evaluation_service.load_trial_results(session, [t.id for t in trials])
     observations = list(
         (
             await session.scalars(select(ObservationModel).where(ObservationModel.run_id == run.id))
@@ -387,7 +143,7 @@ async def _items_for_run(
             return None
         observation = observations_by_key.get((trial.case_id, trial.row_id, trial.rep))
         verdict = result_row.verdict
-        result = _result_of(result_row)
+        result = evaluation_service.result_payload(result_row)
         sources: list[str] = []
         if observation is not None and observation.evidence:
             sources = list(dict.fromkeys(str(entry["source"]) for entry in observation.evidence))

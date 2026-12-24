@@ -28,10 +28,10 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from test_lens.config import settings
+from test_lens.execution import service as execution_service
 from test_lens.execution.models import ArtifactModel
 from test_lens.execution.scheduler import claim_next
 from test_lens.execution.worker import drain_run, process_lease
-from test_lens.reporting import service as reporting_service
 from test_lens.shared import storage
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
@@ -429,14 +429,14 @@ async def test_committed_artifact_survives_finalize_error(
     lease = await claim_next("evidence-worker", now_ms())
     assert lease is not None and lease.run_id == run_id
 
-    original_finalize = reporting_service.finalize_run
+    original_finalize = execution_service.seal_run
 
     async def broken_finalize(_run_id: str, _now: int) -> bool:
         raise RuntimeError("模拟封存失败")
 
-    monkeypatch.setattr(reporting_service, "finalize_run", broken_finalize)
+    monkeypatch.setattr(execution_service, "seal_run", broken_finalize)
     await process_lease(lease)
-    monkeypatch.setattr(reporting_service, "finalize_run", original_finalize)
+    monkeypatch.setattr(execution_service, "seal_run", original_finalize)
 
     trial = next(
         item for item in (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]

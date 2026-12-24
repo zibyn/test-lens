@@ -8,7 +8,7 @@ import logging
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -26,7 +26,7 @@ from test_lens.catalog.service import (
 from test_lens.config import settings
 from test_lens.evaluation import service as evaluation_service
 from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
-from test_lens.evaluation.results import count_unknown_checks, minimal_result
+from test_lens.evaluation.results import count_unknown_checks, minimal_result, summarize
 from test_lens.evaluation.schemas import ImportRunRequest
 from test_lens.execution.adapters import get_adapter
 from test_lens.execution.adapters.browser import ExecutorClientError, check_executor_ready
@@ -65,6 +65,7 @@ from test_lens.execution.schemas import (
 )
 from test_lens.identity import target_service
 from test_lens.identity.principal import Principal
+from test_lens.reporting import service as reporting_service
 from test_lens.reporting.comparison import compare_conditions
 from test_lens.reporting.models import ReportModel
 from test_lens.shared import storage
@@ -859,9 +860,7 @@ async def create_import_run(
                         {"run_id": run_id},
                     )
                     await session.flush()
-                    from test_lens.reporting import service as reporting_service
-
-                    await reporting_service.seal_import_run(session, run_id, now_ms())
+                    await seal_imported_run(session, run_id, now_ms())
     except IntegrityError:
         replayed = await _replay_or_conflict(idempotency_key, request_sha, principal.user_id)
         if replayed is not None:
@@ -877,7 +876,145 @@ async def create_import_run(
     return replayed
 
 
-async def mark_run_terminal(
+@dataclass(frozen=True)
+class RunSealSnapshot:
+    terminal_state: Literal["CANCELLED", "FINISHED"]
+    summary: dict[str, Any]
+    report: reporting_service.RenderedReport
+
+
+def _row_values_map(suite_spec: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for case in suite_spec["cases"]:
+        for row in case["rows"]:
+            rows[(case["id"], row["id"])] = row
+    return rows
+
+
+def _artifact_ids(artifacts: list[ArtifactModel]) -> list[str]:
+    ordered = sorted(artifacts, key=lambda a: (a.epoch, a.created_ms, a.id))
+    return [a.id for a in ordered]
+
+
+async def _build_seal_snapshot(
+    session: AsyncSession, run_id: str, cancelled_override: bool | None
+) -> RunSealSnapshot | None:
+    run = await session.get(RunModel, run_id)
+    if run is None or run.state in ("FINISHED", "CANCELLED"):
+        return None
+    trials = list(
+        (
+            await session.scalars(
+                select(TrialModel)
+                .where(TrialModel.run_id == run_id)
+                .order_by(TrialModel.case_id, TrialModel.row_id, TrialModel.rep)
+            )
+        ).all()
+    )
+    if len(trials) != run.expected:
+        logger.error(
+            "finalize aborted: trial count %s != expected %s for %s",
+            len(trials),
+            run.expected,
+            run_id,
+        )
+        return None
+    planned = {
+        (item["case_id"], item["row_id"], rep)
+        for item in run.manifest.get("selection_rows", [])
+        for rep in range(1, run.repeats + 1)
+    }
+    actual = {(t.case_id, t.row_id, t.rep) for t in trials}
+    if planned != actual:
+        logger.error("finalize aborted: trial plan mismatch for %s", run_id)
+        return None
+    if any(t.state not in ("DONE", "CANCELLED") for t in trials):
+        return None
+    active = await session.scalar(
+        text(
+            """
+            SELECT count(*) FROM attempts a
+            JOIN trials t ON t.id = a.trial_id
+            WHERE t.run_id = :run_id AND a.state = 'ACTIVE'
+            """
+        ),
+        {"run_id": run_id},
+    )
+    if active:
+        logger.warning("finalize deferred: %s active attempts for %s", active, run_id)
+        return None
+    suite = await session.get(SuiteVersionModel, (run.suite_id, run.suite_version))
+    if suite is None:
+        logger.error("finalize aborted: suite version missing for %s", run_id)
+        return None
+    trial_ids = [t.id for t in trials]
+    results_by_trial = await evaluation_service.load_trial_results(session, trial_ids)
+    if any(t.id not in results_by_trial for t in trials):
+        logger.error("finalize aborted: trial result missing for %s", run_id)
+        return None
+    artifacts = list(
+        (
+            await session.scalars(
+                select(ArtifactModel).where(ArtifactModel.trial_id.in_(trial_ids))
+            )
+        ).all()
+    )
+    artifacts_by_trial: dict[str, list[ArtifactModel]] = {}
+    for artifact in artifacts:
+        artifacts_by_trial.setdefault(artifact.trial_id, []).append(artifact)
+    row_map = _row_values_map(suite.spec)
+
+    items: list[dict[str, Any]] = []
+    trial_details: list[dict[str, Any]] = []
+    for trial in trials:
+        result_row = results_by_trial[trial.id]
+        result = evaluation_service.result_payload(result_row)
+        items.append(
+            {
+                "case_id": trial.case_id,
+                "row_id": trial.row_id,
+                "rep": trial.rep,
+                "verdict": result_row.verdict,
+                "result": result,
+            }
+        )
+        trial_details.append(
+            {
+                "id": trial.id,
+                "case_id": trial.case_id,
+                "row_id": trial.row_id,
+                "rep": trial.rep,
+                "state": trial.state,
+                "epoch": trial.epoch,
+                "verdict": result_row.verdict,
+                "reason": result_row.reason,
+                "row": row_map.get((trial.case_id, trial.row_id))
+                or {"id": trial.row_id, "values": {}},
+                "result": result,
+                "artifact_ids": _artifact_ids(artifacts_by_trial.get(trial.id, [])),
+            }
+        )
+
+    cancelled = cancelled_override if cancelled_override is not None else run.state == "CANCELLING"
+    try:
+        summary = summarize(run.id, items, suite.spec["cases"])
+    except ValueError as exc:
+        logger.error("finalize aborted for %s: %s", run_id, exc)
+        return None
+    return RunSealSnapshot(
+        terminal_state="CANCELLED" if cancelled else "FINISHED",
+        summary=summary,
+        report=reporting_service.render_report(
+            run=run,
+            summary=summary,
+            items=items,
+            trial_details=trial_details,
+            cancelled=cancelled,
+        ),
+    )
+
+
+async def _set_run_terminal(
     session: AsyncSession, run_id: str, state: str, now_ms_value: int
 ) -> None:
     await session.execute(
@@ -889,6 +1026,117 @@ async def mark_run_terminal(
         ),
         {"state": state, "now": now_ms_value, "run_id": run_id},
     )
+
+
+async def _seal_in_session(
+    session: AsyncSession, run_id: str, snapshot: RunSealSnapshot, now_ms_value: int
+) -> None:
+    await evaluation_service.store_summary(session, snapshot.summary)
+    await reporting_service.store_report(session, run_id, snapshot.report, now_ms_value)
+    await _set_run_terminal(session, run_id, snapshot.terminal_state, now_ms_value)
+
+
+async def seal_imported_run(session: AsyncSession, run_id: str, now_ms_value: int) -> None:
+    """Seal an imported run inside its creation transaction."""
+    snapshot = await _build_seal_snapshot(session, run_id, False)
+    if snapshot is None:
+        raise RuntimeError(f"import run cannot be sealed: {run_id}")
+    await _seal_in_session(session, run_id, snapshot, now_ms_value)
+
+
+async def _commit_seal(run_id: str, snapshot: RunSealSnapshot, now_ms_value: int) -> str:
+    """Seal the run transaction. Returns DONE, FALSE, or RETRY (cancel changed)."""
+    try:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await set_lock_timeout(session)
+                run_row = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT state, expected FROM runs
+                            WHERE id = :run_id FOR UPDATE
+                            """
+                        ),
+                        {"run_id": run_id},
+                    )
+                ).first()
+                if run_row is None or run_row.state in ("FINISHED", "CANCELLED"):
+                    return "FALSE"
+                actual_cancelled = run_row.state == "CANCELLING"
+                if actual_cancelled != (snapshot.terminal_state == "CANCELLED"):
+                    return "RETRY"
+                exists = await session.scalar(
+                    text("SELECT 1 FROM reports WHERE run_id = :run_id"),
+                    {"run_id": run_id},
+                )
+                if exists:
+                    return "FALSE"
+                terminal = await session.scalar(
+                    text(
+                        """
+                        SELECT count(*) FROM trials
+                        WHERE run_id = :run_id AND state IN ('DONE', 'CANCELLED')
+                        """
+                    ),
+                    {"run_id": run_id},
+                )
+                open_trials = await session.scalar(
+                    text(
+                        """
+                        SELECT count(*) FROM trials
+                        WHERE run_id = :run_id AND state IN ('READY', 'RUNNING')
+                        """
+                    ),
+                    {"run_id": run_id},
+                )
+                active = await session.scalar(
+                    text(
+                        """
+                        SELECT count(*) FROM attempts a
+                        JOIN trials t ON t.id = a.trial_id
+                        WHERE t.run_id = :run_id AND a.state = 'ACTIVE'
+                        """
+                    ),
+                    {"run_id": run_id},
+                )
+                if terminal != run_row.expected or open_trials or active:
+                    logger.error(
+                        "finalize transaction refused for %s: "
+                        "terminal=%s expected=%s open=%s active=%s",
+                        run_id,
+                        terminal,
+                        run_row.expected,
+                        open_trials,
+                        active,
+                    )
+                    return "FALSE"
+                await _seal_in_session(session, run_id, snapshot, now_ms_value)
+                return "DONE"
+    except (IntegrityError, DBAPIError) as exc:
+        if is_lock_error(exc):
+            logger.info("finalize lock busy for %s", run_id)
+        else:
+            logger.error("finalize transaction failed for %s: %s", run_id, exc)
+        return "FALSE"
+
+
+async def seal_run(run_id: str, now_ms_value: int) -> bool:
+    """Build the run snapshot outside the transaction, then seal atomically."""
+    cancelled_override: bool | None = None
+    for _ in range(3):
+        async with async_session_factory() as session:
+            snapshot = await _build_seal_snapshot(session, run_id, cancelled_override)
+        if snapshot is None:
+            return False
+        outcome = await _commit_seal(run_id, snapshot, now_ms_value)
+        if outcome == "DONE":
+            return True
+        if outcome == "RETRY":
+            cancelled_override = True
+            continue
+        return False
+    return False
 
 
 async def list_runs(
@@ -1031,10 +1279,8 @@ async def cancel_run(run_id: str, principal: Principal) -> Run:
         if is_lock_error(exc):
             raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
         raise
-    from test_lens.reporting import service as reporting_service
-
     try:
-        await reporting_service.finalize_run(run_id, now_ms())
+        await seal_run(run_id, now_ms())
     except Exception:  # noqa: BLE001 - worker will retry finalization
         logger.warning("cancel finalize failed for %s", run_id)
     try:

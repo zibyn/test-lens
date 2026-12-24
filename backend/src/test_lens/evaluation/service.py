@@ -95,6 +95,31 @@ def prepare_import_evaluation(
     return ImportEvaluation(observations=normalized, results=results, summary=summary)
 
 
+async def load_trial_results(
+    session: AsyncSession, trial_ids: Sequence[str]
+) -> dict[str, TrialResultModel]:
+    """Load trial results for a run's trials in one batch."""
+    if not trial_ids:
+        return {}
+    rows = list(
+        (
+            await session.scalars(
+                select(TrialResultModel).where(TrialResultModel.trial_id.in_(trial_ids))
+            )
+        ).all()
+    )
+    return {row.trial_id: row for row in rows}
+
+
+def result_payload(row: TrialResultModel) -> dict[str, Any]:
+    return {
+        "facts": row.facts,
+        "checks": row.checks,
+        "source_id": row.source_id,
+        "blocked": row.blocked,
+    }
+
+
 async def store_trial_result(
     session: AsyncSession,
     trial_id: str,

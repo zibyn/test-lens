@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -26,10 +28,10 @@ from test_lens.execution.scheduler import (
     reap_expired,
     release_undispatched,
 )
+from test_lens.execution.service import seal_run
 from test_lens.execution.worker import _LiveRunner, _stage_child_file, drain_run
-from test_lens.reporting.service import finalize_run
 from test_lens.shared.clock import now_ms
-from test_lens.shared.db import async_session_factory
+from test_lens.shared.db import async_session_factory, engine
 from test_lens.shared.errors import ProtocolError
 
 
@@ -225,7 +227,7 @@ async def test_cancel_running_and_ready_trials_e10(client: AsyncClient) -> None:
     assert sum(1 for state in states.values() if state == "CANCELLED") == 2
 
     await release_undispatched(lease, now_ms(), "CANCELLED")
-    assert await finalize_run(run_id, now_ms()) is True
+    assert await seal_run(run_id, now_ms()) is True
     detail = (await client.get(f"/api/v1/runs/{run_id}")).json()
     assert detail["state"] == "CANCELLED"
     assert detail["settled"] == 3
@@ -255,9 +257,120 @@ async def test_cancel_running_and_ready_trials_e10(client: AsyncClient) -> None:
     assert repeat.json()["ended_ms"] == detail["ended_ms"]
 
 
+@asynccontextmanager
+async def _reject_report_inserts() -> AsyncGenerator[None]:
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                CREATE OR REPLACE FUNCTION test_lens_reject_reports()
+                RETURNS trigger AS $$
+                BEGIN
+                    RAISE EXCEPTION 'injected report write failure';
+                END;
+                $$ LANGUAGE plpgsql
+                """
+            )
+        )
+        await conn.execute(text("DROP TRIGGER IF EXISTS test_lens_reject_reports ON reports"))
+        await conn.execute(
+            text(
+                """
+                CREATE TRIGGER test_lens_reject_reports
+                BEFORE INSERT ON reports
+                FOR EACH ROW EXECUTE FUNCTION test_lens_reject_reports()
+                """
+            )
+        )
+    try:
+        yield
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(text("DROP TRIGGER IF EXISTS test_lens_reject_reports ON reports"))
+            await conn.execute(text("DROP FUNCTION IF EXISTS test_lens_reject_reports()"))
+
+
+async def test_background_seal_failure_keeps_results_and_recovers(
+    client: AsyncClient,
+) -> None:
+    run_id = await _single_trial_run(client, "worker-seal-fail-01")
+    lease = await claim_next("w1", now_ms())
+    assert lease is not None and lease.run_id == run_id
+    outcome = TrialOutcome(
+        state="DONE",
+        verdict="PASS",
+        reason=None,
+        result=minimal_result(),
+    )
+    assert await commit_trial(lease, outcome, now_ms()) is True
+
+    async with _reject_report_inserts():
+        assert await seal_run(run_id, now_ms()) is False
+        async with async_session_factory() as session:
+            run_row = (
+                await session.execute(
+                    text("SELECT state, ended_ms FROM runs WHERE id = :id"),
+                    {"id": run_id},
+                )
+            ).one()
+            trial_rows = (
+                await session.execute(
+                    text("SELECT state FROM trials WHERE run_id = :id"),
+                    {"id": run_id},
+                )
+            ).all()
+            verdicts = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT r.verdict FROM trial_results r
+                        JOIN trials t ON t.id = r.trial_id
+                        WHERE t.run_id = :id
+                        """
+                    ),
+                    {"id": run_id},
+                )
+            ).all()
+            reports = await session.scalar(
+                text("SELECT count(*) FROM reports WHERE run_id = :id"), {"id": run_id}
+            )
+            summaries = await session.scalar(
+                text("SELECT count(*) FROM summaries WHERE run_id = :id"), {"id": run_id}
+            )
+        assert run_row.state == "RUNNING" and run_row.ended_ms is None
+        assert [row.state for row in trial_rows] == ["DONE"]
+        assert [row.verdict for row in verdicts] == ["PASS"]
+        assert reports == 0 and summaries == 0
+
+    assert await seal_run(run_id, now_ms()) is True
+    detail = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    assert detail["state"] == "FINISHED"
+    assert detail["ended_ms"] is not None
+    assert (await client.get(f"/api/v1/runs/{run_id}/reports/test")).status_code == 200
+    summary = (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
+    assert summary["totals"]["planned"] == 1
+    assert summary["totals"]["passed"] == 1
+    gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
+    assert gate["decision"] == "CLEAR"
+    assert await seal_run(run_id, now_ms()) is False
+    async with async_session_factory() as session:
+        assert (
+            await session.scalar(
+                text("SELECT count(*) FROM reports WHERE run_id = :id"), {"id": run_id}
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                text("SELECT count(*) FROM summaries WHERE run_id = :id"), {"id": run_id}
+            )
+            == 1
+        )
+
+
 async def test_report_barriers_and_immutability(client: AsyncClient) -> None:
     run_id = await _single_trial_run(client, "worker-report-01")
-    assert await finalize_run(run_id, now_ms()) is False
+    assert await seal_run(run_id, now_ms()) is False
 
     async with async_session_factory() as session:
         with pytest.raises((IntegrityError, DBAPIError)):
@@ -281,7 +394,7 @@ async def test_report_barriers_and_immutability(client: AsyncClient) -> None:
     await drain_run(run_id)
     detail = (await client.get(f"/api/v1/runs/{run_id}")).json()
     assert detail["state"] == "FINISHED"
-    assert await finalize_run(run_id, now_ms()) is False
+    assert await seal_run(run_id, now_ms()) is False
     gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
     assert gate["decision"] == "CLEAR"
 

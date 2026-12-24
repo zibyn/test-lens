@@ -14,6 +14,7 @@ from test_lens.config import settings
 from test_lens.evaluation.models import ObservationModel
 from test_lens.evaluation.results import minimal_result
 from test_lens.evaluation.service import store_trial_result, store_trial_results
+from test_lens.execution import service as execution_service
 from test_lens.execution.models import ArtifactModel, AttemptModel, RunModel, TrialModel
 from test_lens.shared.db import async_session_factory, is_lock_error, set_lock_timeout
 
@@ -675,8 +676,6 @@ async def reap_expired(now_ms_value: int) -> int:
 
 
 async def finalize_pending(now_ms_value: int) -> int:
-    from test_lens.reporting import service as reporting_service
-
     async with async_session_factory() as session:
         run_ids = (
             await session.scalars(
@@ -685,6 +684,6 @@ async def finalize_pending(now_ms_value: int) -> int:
         ).all()
     finalized = 0
     for run_id in run_ids:
-        if await reporting_service.finalize_run(run_id, now_ms_value):
+        if await execution_service.seal_run(run_id, now_ms_value):
             finalized += 1
     return finalized
