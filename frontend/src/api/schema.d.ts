@@ -50,8 +50,28 @@ export interface paths {
         /** List Browser Targets */
         get: operations["list_browser_targets_api_v1_browser_targets_get"];
         put?: never;
-        post?: never;
+        /** Create Browser Target */
+        post: operations["create_browser_target_api_v1_browser_targets_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-targets/{target_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Browser Target */
+        get: operations["get_browser_target_api_v1_browser_targets__target_id__get"];
+        /** Update Browser Target */
+        put: operations["update_browser_target_api_v1_browser_targets__target_id__put"];
+        post?: never;
+        /** Delete Browser Target */
+        delete: operations["delete_browser_target_api_v1_browser_targets__target_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -865,6 +885,15 @@ export interface components {
             build: string;
             /** Commit */
             commit: string | null;
+        };
+        /** CaptureConfig */
+        CaptureConfig: {
+            /** Region */
+            region: string;
+            /** Mask Selectors */
+            mask_selectors?: string[];
+            /** Sensitive Page Selectors */
+            sensitive_page_selectors?: string[];
         };
         /** Case */
         Case: {
@@ -2050,6 +2079,48 @@ export interface components {
             /** Data Seed */
             data_seed?: number | string | null;
         };
+        /** LoginAutoConfig */
+        LoginAutoConfig: {
+            /** Credential Ref */
+            credential_ref: string;
+            /** Username Selector */
+            username_selector: string;
+            /** Password Selector */
+            password_selector: string;
+            /** Submit Selector */
+            submit_selector: string;
+            /** Success Path */
+            success_path?: string | null;
+            /**
+             * Timeout Ms
+             * @default 15000
+             */
+            timeout_ms: number;
+        };
+        /** LoginConfig */
+        LoginConfig: {
+            /** Page Paths */
+            page_paths?: string[];
+            /** Page Selectors */
+            page_selectors?: string[];
+            /** Allowed Origins */
+            allowed_origins?: string[];
+            /** Allowed Requests */
+            allowed_requests?: components["schemas"]["LoginRequestRule"][];
+            identity: components["schemas"]["LoginIdentityConfig"];
+            auto?: components["schemas"]["LoginAutoConfig"] | null;
+        };
+        /** LoginIdentityConfig */
+        LoginIdentityConfig: {
+            /** Account Selector */
+            account_selector: string;
+            /** Account */
+            account: string;
+            /** Workspace Selector */
+            workspace_selector?: string | null;
+            /** Workspace */
+            workspace?: string | null;
+        };
         /** LoginRequest */
         LoginRequest: {
             /** Username */
@@ -2062,6 +2133,13 @@ export interface components {
              * @enum {string}
              */
             client: "web" | "cli";
+        };
+        /** LoginRequestRule */
+        LoginRequestRule: {
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
         };
         /**
          * ManualDraftContent
@@ -2666,6 +2744,35 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** TargetConfig */
+        TargetConfig: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Entry Url */
+            entry_url: string;
+            /** Allowed Origins */
+            allowed_origins?: string[];
+            /** Dependency Origins */
+            dependency_origins?: string[];
+            /**
+             * Login Mode
+             * @default none
+             * @enum {string}
+             */
+            login_mode: "none" | "manual" | "auto";
+            login?: components["schemas"]["LoginConfig"] | null;
+            /** System Id */
+            system_id?: string | null;
+            /** Build Id */
+            build_id?: string | null;
+            capture?: components["schemas"]["CaptureConfig"] | null;
+            /** Reset Url */
+            reset_url?: string | null;
+            /** Cleanup Url */
+            cleanup_url?: string | null;
+        };
         /** Trial */
         Trial: {
             /** Id */
@@ -2926,6 +3033,134 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["BrowserTargetList"];
                 };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_browser_target_api_v1_browser_targets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetConfig"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_browser_target_api_v1_browser_targets__target_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetConfig"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    update_browser_target_api_v1_browser_targets__target_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetConfig"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_browser_target_api_v1_browser_targets__target_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description 请求失败，按 code 处理 */
             default: {

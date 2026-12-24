@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Path, Request, Response, status
 
 from test_lens.api.common import ERROR_RESPONSE, StrictAPIRoute
 from test_lens.config import settings
-from test_lens.identity import auth, service
+from test_lens.identity import auth, service, target_service
 from test_lens.identity.principal import ISOLATED_USER_ID, Principal
 from test_lens.identity.schemas import (
     BrowserTargetList,
@@ -14,9 +14,32 @@ from test_lens.identity.schemas import (
     Session,
     SessionUser,
 )
+from test_lens.identity.targets import TargetConfig
 from test_lens.shared.clock import now_ms
+from test_lens.shared.errors import ApiError
+from test_lens.shared.schemas import ID_PATTERN
 
 router = APIRouter(route_class=StrictAPIRoute, responses=ERROR_RESPONSE)
+
+_TARGET_CONFIG_REQUEST_BODY: dict[str, Any] = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {
+                    "$ref": "#/components/schemas/TargetConfig",
+                    "title": "TargetConfig",
+                }
+            }
+        },
+    }
+}
+
+
+def _parse_target_config(payload: Any) -> TargetConfig:
+    if not isinstance(payload, dict):
+        raise ApiError(422, "VALIDATION_ERROR", "站点配置必须是 JSON 对象")
+    return target_service.validate_target_payload(payload)
 
 
 def _cookie_attributes() -> dict:
@@ -81,3 +104,51 @@ async def list_browser_targets(
     _principal: Annotated[Principal, Depends(auth.require_principal)],
 ) -> BrowserTargetList:
     return service.browser_targets_for()
+
+
+@router.post(
+    "/browser-targets",
+    response_model=TargetConfig,
+    status_code=status.HTTP_201_CREATED,
+    openapi_extra=_TARGET_CONFIG_REQUEST_BODY,
+)
+async def create_browser_target(
+    payload: Annotated[Any, Body()],
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> TargetConfig:
+    config = _parse_target_config(payload)
+    return await target_service.create_target_config(config)
+
+
+@router.get("/browser-targets/{target_id}", response_model=TargetConfig)
+async def get_browser_target(
+    target_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> TargetConfig:
+    config = await target_service.get_target_config(target_id)
+    if config is None:
+        raise ApiError(404, "NOT_FOUND", "站点不存在")
+    return config
+
+
+@router.put(
+    "/browser-targets/{target_id}",
+    response_model=TargetConfig,
+    openapi_extra=_TARGET_CONFIG_REQUEST_BODY,
+)
+async def update_browser_target(
+    target_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    payload: Annotated[Any, Body()],
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> TargetConfig:
+    config = _parse_target_config(payload)
+    return await target_service.update_target_config(target_id, config)
+
+
+@router.delete("/browser-targets/{target_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_browser_target(
+    target_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> Response:
+    await target_service.delete_target_config(target_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

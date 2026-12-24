@@ -162,6 +162,175 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Create Browser Target",
+        "operationId": "create_browser_target_api_v1_browser_targets_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetConfig",
+                "title": "TargetConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetConfig"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/browser-targets/{target_id}": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Get Browser Target",
+        "operationId": "get_browser_target_api_v1_browser_targets__target_id__get",
+        "parameters": [
+          {
+            "name": "target_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Target Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetConfig"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Update Browser Target",
+        "operationId": "update_browser_target_api_v1_browser_targets__target_id__put",
+        "parameters": [
+          {
+            "name": "target_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Target Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "TargetConfig",
+                "$ref": "#/components/schemas/TargetConfig"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetConfig"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Delete Browser Target",
+        "operationId": "delete_browser_target_api_v1_browser_targets__target_id__delete",
+        "parameters": [
+          {
+            "name": "target_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Target Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/browser-sessions/{session_id}/login": {
@@ -3334,6 +3503,38 @@
           "commit"
         ],
         "title": "BuildRef"
+      },
+      "CaptureConfig": {
+        "properties": {
+          "region": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Region"
+          },
+          "mask_selectors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Mask Selectors"
+          },
+          "sensitive_page_selectors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Sensitive Page Selectors"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "region"
+        ],
+        "title": "CaptureConfig"
       },
       "Case": {
         "properties": {
@@ -6806,6 +7007,164 @@
         ],
         "title": "LiveRunRequest"
       },
+      "LoginAutoConfig": {
+        "properties": {
+          "credential_ref": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Credential Ref"
+          },
+          "username_selector": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Username Selector"
+          },
+          "password_selector": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Password Selector"
+          },
+          "submit_selector": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Submit Selector"
+          },
+          "success_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Path"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "maximum": 60000.0,
+            "minimum": 1000.0,
+            "title": "Timeout Ms",
+            "default": 15000
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "credential_ref",
+          "username_selector",
+          "password_selector",
+          "submit_selector"
+        ],
+        "title": "LoginAutoConfig"
+      },
+      "LoginConfig": {
+        "properties": {
+          "page_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Page Paths"
+          },
+          "page_selectors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Page Selectors"
+          },
+          "allowed_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Allowed Origins"
+          },
+          "allowed_requests": {
+            "items": {
+              "$ref": "#/components/schemas/LoginRequestRule"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Allowed Requests"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/LoginIdentityConfig"
+          },
+          "auto": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoginAutoConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity"
+        ],
+        "title": "LoginConfig"
+      },
+      "LoginIdentityConfig": {
+        "properties": {
+          "account_selector": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Account Selector"
+          },
+          "account": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Account"
+          },
+          "workspace_selector": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Selector"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "account_selector",
+          "account"
+        ],
+        "title": "LoginIdentityConfig"
+      },
       "LoginRequest": {
         "properties": {
           "username": {
@@ -6837,6 +7196,29 @@
           "password"
         ],
         "title": "LoginRequest"
+      },
+      "LoginRequestRule": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "maxLength": 10,
+            "minLength": 1,
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "method",
+          "path"
+        ],
+        "title": "LoginRequestRule"
       },
       "ManualDraftContent": {
         "properties": {
@@ -8891,6 +9273,129 @@
           "name"
         ],
         "title": "SystemRef"
+      },
+      "TargetConfig": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "entry_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Entry Url"
+          },
+          "allowed_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Allowed Origins"
+          },
+          "dependency_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Dependency Origins"
+          },
+          "login_mode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "manual",
+              "auto"
+            ],
+            "title": "Login Mode",
+            "default": "none"
+          },
+          "login": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoginConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id"
+          },
+          "build_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Id"
+          },
+          "capture": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaptureConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reset_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset Url"
+          },
+          "cleanup_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "entry_url"
+        ],
+        "title": "TargetConfig"
       },
       "Trial": {
         "properties": {
