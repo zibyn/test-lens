@@ -7,6 +7,7 @@ dependencies = [
     "alembic>=1.20",
     "asyncpg>=0.32",
     "boto3>=1.45",
+    "cryptography>=51.0.1",
     "fastapi>=0.168",
     "httpx>=0.29.0",
     "pwdlib[argon2]>=0.4.2",

@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     catalog_max_response_bytes: int = 1_048_576
 
     # identity and target authorization
+    # 敏感字段加密密钥：32 字节 URL-safe Base64
+    app_encryption_key: str = ""
     session_cookie_name: str = "test_lens_session"
     session_cookie_secure: bool = True
     session_ttl_ms: int = 12 * 60 * 60 * 1000

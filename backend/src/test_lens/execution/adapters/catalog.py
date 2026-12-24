@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import http.client
 import json
-import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from test_lens.catalog.targets import ID_PATTERN, parse_base_url, parse_systems
 from test_lens.config import settings
 from test_lens.execution.adapters.base import (
     EnvironmentAdapter,
@@ -19,7 +19,6 @@ from test_lens.execution.adapters.base import (
 from test_lens.suites.registry import AdapterCapabilities, args_match, registry
 
 PAGE_SIZE = 100
-ID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 
 class _Gap(Exception):
@@ -46,38 +45,6 @@ class CatalogTarget:
         }
 
 
-def _parse_base_url(value: Any) -> str:
-    if not isinstance(value, str) or not value:
-        raise ValueError("catalog 目标缺少 base_url")
-    parsed = urlsplit(value)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("catalog 目标地址必须是 http 或 https")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("catalog 目标地址不能包含凭据")
-    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
-        raise ValueError("catalog 目标地址只能是服务根地址")
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        raise ValueError("catalog 目标端口无效") from exc
-    host = parsed.hostname
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    return f"{parsed.scheme}://{host}{'' if port is None else f':{port}'}"
-
-
-def _parse_systems(value: Any) -> tuple[str, ...]:
-    if not isinstance(value, list) or not value:
-        raise ValueError("catalog 目标必须列出允许访问的系统")
-    systems: list[str] = []
-    for item in value:
-        if not isinstance(item, str) or ID_PATTERN.fullmatch(item) is None:
-            raise ValueError("catalog 目标系统 ID 无效")
-        if item not in systems:
-            systems.append(item)
-    return tuple(systems)
-
-
 def catalog_target_for(build_id: str) -> CatalogTarget | None:
     raw = settings.catalog_targets.strip()
     if not raw:
@@ -94,8 +61,8 @@ def catalog_target_for(build_id: str) -> CatalogTarget | None:
     if not isinstance(entry, dict) or set(entry) != {"base_url", "systems"}:
         raise ValueError("catalog 目标配置无效")
     return CatalogTarget(
-        base_url=_parse_base_url(entry["base_url"]),
-        systems=_parse_systems(entry["systems"]),
+        base_url=parse_base_url(entry["base_url"]),
+        systems=parse_systems(entry["systems"]),
         timeout_ms=settings.catalog_timeout_ms,
         max_pages=settings.catalog_max_pages,
         max_response_bytes=settings.catalog_max_response_bytes,
@@ -106,8 +73,8 @@ class CatalogEnvironment(TrialEnvironment):
     def __init__(self, target: dict[str, Any] | None) -> None:
         if not isinstance(target, dict):
             raise StepFailure("TARGET_NOT_CONFIGURED")
-        self.base_url = _parse_base_url(target.get("base_url"))
-        systems = _parse_systems(target.get("systems"))
+        self.base_url = parse_base_url(target.get("base_url"))
+        systems = parse_systems(target.get("systems"))
         self.systems = frozenset(systems)
         self.timeout_ms = int(target.get("timeout_ms", settings.catalog_timeout_ms))
         self.max_pages = int(target.get("max_pages", settings.catalog_max_pages))

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -24,6 +25,8 @@ os.environ["EXPLORATION_MODEL_BASE_URL"] = ""
 os.environ["EXPLORATION_MODEL_NAME"] = ""
 os.environ["EXPLORATION_MODEL_API_KEY"] = ""
 os.environ["CATALOG_TARGETS"] = ""
+TEST_APP_ENCRYPTION_KEY = base64.urlsafe_b64encode(b"0123456789abcdef0123456789abcdef").decode()
+os.environ["APP_ENCRYPTION_KEY"] = TEST_APP_ENCRYPTION_KEY
 
 from test_lens.config import settings  # noqa: E402
 
@@ -71,7 +74,8 @@ async def _clean_state() -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "TRUNCATE TABLE sessions, users, finding_retests, findings, reports, "
+                "TRUNCATE TABLE sessions, users, browser_targets, browser_login_credentials, "
+                "catalog_targets, finding_retests, findings, reports, "
                 "comparisons, summaries, trial_results, observations, artifacts, "
                 "browser_login_sessions, browser_sessions, attempts, trials, runs, "
                 "suite_drafts, suite_versions, suites, environments, builds, systems, "
@@ -187,3 +191,47 @@ async def save_suite(
     )
     assert res.status_code == 201, res.text
     return res.json()
+
+
+async def seed_browser_targets(
+    targets: list[dict[str, Any]],
+) -> list[Any]:
+    """写入授权站点种子：targets 为站点字典列表（字段同 BROWSER_TARGETS），返回写入后的模型。"""
+    from test_lens.identity import target_service
+
+    return [
+        await target_service.create_target_config(
+            target_service.validate_target_payload(target)
+        )
+        for target in targets
+    ]
+
+
+async def seed_login_credentials(
+    credentials: dict[str, dict[str, str]],
+) -> list[Any]:
+    """写入自动登录凭据种子：credentials 形如 {"alice": {"username": "...", "password": "..."}}。"""
+    from test_lens.identity import target_service
+    from test_lens.identity.credentials import parse_login_credentials
+
+    parsed = parse_login_credentials(json.dumps(credentials))
+    return [
+        await target_service.create_credential(ref, item.username, item.password)
+        for ref, item in parsed.items()
+    ]
+
+
+async def seed_catalog_targets(
+    targets: dict[str, dict[str, Any]],
+) -> list[Any]:
+    """写入构建历史核验目标种子：targets 形如
+    {"bld_xxx": {"base_url": "...", "systems": [...]}}。
+    """
+    from test_lens.catalog import target_service as catalog_target_service
+    from test_lens.catalog.targets import parse_catalog_targets
+
+    parsed = parse_catalog_targets(json.dumps(targets))
+    return [
+        await catalog_target_service.create_catalog_target(build_id, config)
+        for build_id, config in parsed.items()
+    ]

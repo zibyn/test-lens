@@ -53,3 +53,13 @@ class EnvironmentModel(Base):
     adapter: Mapped[str] = mapped_column(Text, nullable=False)
     config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class CatalogTargetModel(Base):
+    __tablename__ = "catalog_targets"
+
+    build_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    base_url: Mapped[str] = mapped_column(Text, nullable=False)
+    systems: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)

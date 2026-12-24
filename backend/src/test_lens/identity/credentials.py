@@ -31,6 +31,28 @@ class LoginCredential:
     password: str
 
 
+def validate_credential_ref(ref: object) -> str:
+    if not isinstance(ref, str) or not _REF_PATTERN.fullmatch(ref):
+        raise ValueError("自动登录凭据引用无效")
+    return ref
+
+
+def validate_credential_username(ref: str, username: object) -> str:
+    if (
+        not isinstance(username, str)
+        or not username.strip()
+        or len(username.strip()) > _MAX_USERNAME_LENGTH
+    ):
+        raise ValueError(f"凭据 {ref} 的账号无效")
+    return username.strip()
+
+
+def validate_credential_password(ref: str, password: object) -> str:
+    if not isinstance(password, str) or not password or len(password) > _MAX_PASSWORD_LENGTH:
+        raise ValueError(f"凭据 {ref} 的密码无效")
+    return password
+
+
 def parse_login_credentials(raw: str | None) -> dict[str, LoginCredential]:
     if raw is None or not raw.strip():
         return {}
@@ -44,23 +66,20 @@ def parse_login_credentials(raw: str | None) -> dict[str, LoginCredential]:
         raise LoginCredentialError("LOGIN_CREDENTIALS_INVALID", "自动登录凭据配置必须是对象")
     credentials: dict[str, LoginCredential] = {}
     for ref, item in data.items():
-        if not isinstance(ref, str) or not _REF_PATTERN.fullmatch(ref):
-            raise LoginCredentialError("LOGIN_CREDENTIALS_INVALID", "自动登录凭据引用无效")
+        try:
+            valid_ref = validate_credential_ref(ref)
+        except ValueError as exc:
+            raise LoginCredentialError("LOGIN_CREDENTIALS_INVALID", str(exc)) from exc
         if not isinstance(item, dict):
             raise LoginCredentialError(
-                "LOGIN_CREDENTIALS_INVALID", f"凭据 {ref} 必须包含 username 与 password"
+                "LOGIN_CREDENTIALS_INVALID", f"凭据 {valid_ref} 必须包含 username 与 password"
             )
-        username = item.get("username")
-        password = item.get("password")
-        if (
-            not isinstance(username, str)
-            or not username.strip()
-            or len(username.strip()) > _MAX_USERNAME_LENGTH
-        ):
-            raise LoginCredentialError("LOGIN_CREDENTIALS_INVALID", f"凭据 {ref} 的账号无效")
-        if not isinstance(password, str) or not password or len(password) > _MAX_PASSWORD_LENGTH:
-            raise LoginCredentialError("LOGIN_CREDENTIALS_INVALID", f"凭据 {ref} 的密码无效")
-        credentials[ref] = LoginCredential(username=username.strip(), password=password)
+        try:
+            username = validate_credential_username(valid_ref, item.get("username"))
+            password = validate_credential_password(valid_ref, item.get("password"))
+        except ValueError as exc:
+            raise LoginCredentialError("LOGIN_CREDENTIALS_INVALID", str(exc)) from exc
+        credentials[valid_ref] = LoginCredential(username=username, password=password)
     return credentials
 
 
