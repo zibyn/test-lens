@@ -664,6 +664,52 @@ test("test_declared_fact_missing_is_not_confirmed", async () => {
   assert.equal(output.evidence_scope.attachment_missing_count, 0);
 });
 
+test("test_missing_fact_fields_without_target_is_not_confirmed", async () => {
+  const input = JSON.parse(await readFile(HEALTH_SAMPLE, "utf8"));
+  input.evidence.push({
+    source: "ui",
+    step: 4,
+    object: "/",
+    observed_at_ms: 1760000003000,
+    facts: { action: "audit_query" },
+    attachment_ref: null,
+    missing_fact_fields: ["issued_count"],
+  });
+  const output = await analyzeInput(input, { env: { PATH: "" } });
+  const ref = "exploration:exp_fixture_health:step:4";
+  assert(
+    !output.sections.confirmed_phenomena.some((item) => item.refs.includes(ref)),
+    "未声明缺失对象但明确缺失事实字段的条目不得作为已确认现象",
+  );
+  const gap = output.sections.evidence_gaps.find((item) => item.refs.includes(ref));
+  assert(gap, "明确缺失事实字段的条目应归入证据缺口");
+  assert.equal(output.evidence_scope.missing_count, 1);
+  assert.equal(output.evidence_scope.attachment_missing_count, 0);
+});
+
+test("test_missing_target_fact_without_detail_is_not_confirmed", async () => {
+  const input = JSON.parse(await readFile(HEALTH_SAMPLE, "utf8"));
+  input.evidence.push({
+    source: "ui",
+    step: 4,
+    object: "/",
+    observed_at_ms: 1760000003000,
+    facts: { action: "audit_query" },
+    attachment_ref: null,
+    missing_target: "fact",
+  });
+  const output = await analyzeInput(input, { env: { PATH: "" } });
+  const ref = "exploration:exp_fixture_health:step:4";
+  assert(
+    !output.sections.confirmed_phenomena.some((item) => item.refs.includes(ref)),
+    "声明缺失必要事实但未给出说明的条目不得作为已确认现象",
+  );
+  const gap = output.sections.evidence_gaps.find((item) => item.refs.includes(ref));
+  assert(gap, "声明缺失必要事实的条目应归入证据缺口");
+  assert.equal(output.evidence_scope.missing_count, 1);
+  assert.equal(output.evidence_scope.attachment_missing_count, 0);
+});
+
 test("test_model_timeout_keeps_deterministic_report", async () => {
   await withTempDir(async (dir) => {
     const script = path.join(dir, "slow-model.mjs");

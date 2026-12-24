@@ -114,11 +114,10 @@ function normalizeExplorationInput(input) {
       ? entry.missing_fact_fields.filter((field) => typeof field === "string")
       : null;
     const factGap =
-      missingTarget === "fact"
-        ? Boolean(entry.missing_reason) || Boolean(missingFactFields?.length)
-        : missingTarget === "attachment"
-          ? false
-          : Boolean(entry.missing_reason);
+      missingTarget !== "attachment" &&
+      (missingTarget === "fact" ||
+        Boolean(missingFactFields?.length) ||
+        Boolean(entry.missing_reason));
     const attachmentMissing = missingTarget === "attachment";
     const attachment = entry.attachment_ref ? `；附件引用 ${entry.attachment_ref}` : "";
     const missing = entry.missing_reason
