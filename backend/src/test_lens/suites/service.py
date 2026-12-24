@@ -34,6 +34,8 @@ from test_lens.suites.schemas import (
     DiscoverySuiteDraft,
     DraftKind,
     ExecutionBinding,
+    ManualDraftContent,
+    ManualSuiteDraft,
     PublishSuiteDraft,
     SaveSuiteVersion,
     SuiteDefinition,
@@ -320,10 +322,10 @@ def _compile_checklist_draft(
     content = _validate_stored_content(ChecklistDraftContent, content_wire)
     name = content.name.strip()
     if not name:
-        raise _invalid("content.name", "请填写清单名称")
+        raise _invalid("content.name", "请填写测试集名称")
     goal = content.goal.strip()
     if not goal:
-        raise _invalid("content.goal", "请填写清单目标")
+        raise _invalid("content.goal", "请填写测试目标")
     if not content.samples:
         raise _invalid("content.samples", "请至少添加一个样例")
     seen: set[str] = set()
@@ -1094,6 +1096,12 @@ def _draft_response(row: SuiteDraftModel) -> SuiteDraft:
             kind="checklist",
             content=ChecklistDraftContent.model_validate(row.content),
         )
+    if row.kind == DraftKind.MANUAL:
+        return ManualSuiteDraft(
+            **common,
+            kind="manual",
+            content=ManualDraftContent.model_validate(row.content),
+        )
     return DiscoverySuiteDraft(
         **common,
         kind="discovery",
@@ -1111,6 +1119,8 @@ async def _lock_draft(session, draft_id: str) -> None:
 def _check_draft_source(payload_source: VersionSource | None, kind: str) -> None:
     if kind == DraftKind.CHECKLIST and payload_source is not None:
         raise _invalid("source", "中文清单草稿不关联探索来源")
+    if kind == DraftKind.MANUAL and payload_source is not None:
+        raise _invalid("source", "测试集草稿不关联探索来源")
     if kind == DraftKind.DISCOVERY and payload_source is None:
         raise _invalid("source", "发现草稿必须关联确认来源")
 
@@ -1220,6 +1230,10 @@ async def update_draft(
                     payload.content, DiscoveryDraftContent
                 ):
                     raise _invalid("content", "草稿类型不匹配")
+                if row.kind == DraftKind.MANUAL and not isinstance(
+                    payload.content, ManualDraftContent
+                ):
+                    raise _invalid("content", "草稿类型不匹配")
                 _check_draft_source(payload.source, row.kind)
                 await _validate_source_records(session, payload.source)
                 if (
@@ -1318,6 +1332,10 @@ async def publish_draft(
                 if row.kind == DraftKind.CHECKLIST:
                     _check_draft_source(source, row.kind)
                     spec_model, spec = _compile_checklist_draft(row.content)
+                elif row.kind == DraftKind.MANUAL:
+                    _check_draft_source(source, row.kind)
+                    content = _validate_stored_content(ManualDraftContent, row.content)
+                    spec_model, spec = _validate_spec_wire(content.spec)
                 else:
                     _check_draft_source(source, row.kind)
                     if source is None:

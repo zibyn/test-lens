@@ -890,13 +890,17 @@
                   },
                   {
                     "$ref": "#/components/schemas/DiscoveryDraftCreate"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ManualDraftCreate"
                   }
                 ],
                 "discriminator": {
                   "propertyName": "kind",
                   "mapping": {
                     "checklist": "#/components/schemas/ChecklistDraftCreate",
-                    "discovery": "#/components/schemas/DiscoveryDraftCreate"
+                    "discovery": "#/components/schemas/DiscoveryDraftCreate",
+                    "manual": "#/components/schemas/ManualDraftCreate"
                   }
                 },
                 "title": "Payload"
@@ -916,13 +920,17 @@
                     },
                     {
                       "$ref": "#/components/schemas/DiscoverySuiteDraft"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ManualSuiteDraft"
                     }
                   ],
                   "discriminator": {
                     "propertyName": "kind",
                     "mapping": {
                       "checklist": "#/components/schemas/ChecklistSuiteDraft",
-                      "discovery": "#/components/schemas/DiscoverySuiteDraft"
+                      "discovery": "#/components/schemas/DiscoverySuiteDraft",
+                      "manual": "#/components/schemas/ManualSuiteDraft"
                     }
                   },
                   "title": "Response Create Suite Draft Api V1 Suite Drafts Post"
@@ -1078,13 +1086,17 @@
                     },
                     {
                       "$ref": "#/components/schemas/DiscoverySuiteDraft"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ManualSuiteDraft"
                     }
                   ],
                   "discriminator": {
                     "propertyName": "kind",
                     "mapping": {
                       "checklist": "#/components/schemas/ChecklistSuiteDraft",
-                      "discovery": "#/components/schemas/DiscoverySuiteDraft"
+                      "discovery": "#/components/schemas/DiscoverySuiteDraft",
+                      "manual": "#/components/schemas/ManualSuiteDraft"
                     }
                   },
                   "title": "Response Get Suite Draft Api V1 Suite Drafts  Draft Id  Get"
@@ -1144,13 +1156,17 @@
                     },
                     {
                       "$ref": "#/components/schemas/DiscoverySuiteDraft"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ManualSuiteDraft"
                     }
                   ],
                   "discriminator": {
                     "propertyName": "kind",
                     "mapping": {
                       "checklist": "#/components/schemas/ChecklistSuiteDraft",
-                      "discovery": "#/components/schemas/DiscoverySuiteDraft"
+                      "discovery": "#/components/schemas/DiscoverySuiteDraft",
+                      "manual": "#/components/schemas/ManualSuiteDraft"
                     }
                   },
                   "title": "Response Update Suite Draft Api V1 Suite Drafts  Draft Id  Put"
@@ -4304,7 +4320,8 @@
         "type": "string",
         "enum": [
           "checklist",
-          "discovery"
+          "discovery",
+          "manual"
         ],
         "title": "DraftKind"
       },
@@ -6821,6 +6838,142 @@
         ],
         "title": "LoginRequest"
       },
+      "ManualDraftContent": {
+        "properties": {
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec"
+          },
+          "ui": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Ui"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "spec"
+        ],
+        "title": "ManualDraftContent",
+        "description": "Opaque editor state for a suite built from reference templates.\n\n``spec`` follows SuiteDefinition and is validated when the draft is\npublished; ``ui`` keeps editor-only metadata such as column types."
+      },
+      "ManualDraftCreate": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "manual",
+            "title": "Kind"
+          },
+          "target_suite_id": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Target Suite Id",
+            "default": ""
+          },
+          "base_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Base Version",
+            "default": 0
+          },
+          "content": {
+            "$ref": "#/components/schemas/ManualDraftContent"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "content"
+        ],
+        "title": "ManualDraftCreate"
+      },
+      "ManualSuiteDraft": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "target_suite_id": {
+            "type": "string",
+            "title": "Target Suite Id"
+          },
+          "base_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Base Version"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuiteVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created Ms"
+          },
+          "updated_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Updated Ms"
+          },
+          "kind": {
+            "type": "string",
+            "const": "manual",
+            "title": "Kind"
+          },
+          "content": {
+            "$ref": "#/components/schemas/ManualDraftContent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "target_suite_id",
+          "base_version",
+          "revision",
+          "created_ms",
+          "updated_ms",
+          "kind",
+          "content"
+        ],
+        "title": "ManualSuiteDraft"
+      },
       "Observation": {
         "properties": {
           "case_id": {
@@ -8321,13 +8474,17 @@
                 },
                 {
                   "$ref": "#/components/schemas/DiscoverySuiteDraft"
+                },
+                {
+                  "$ref": "#/components/schemas/ManualSuiteDraft"
                 }
               ],
               "discriminator": {
                 "propertyName": "kind",
                 "mapping": {
                   "checklist": "#/components/schemas/ChecklistSuiteDraft",
-                  "discovery": "#/components/schemas/DiscoverySuiteDraft"
+                  "discovery": "#/components/schemas/DiscoverySuiteDraft",
+                  "manual": "#/components/schemas/ManualSuiteDraft"
                 }
               }
             },
@@ -8934,6 +9091,9 @@
               },
               {
                 "$ref": "#/components/schemas/DiscoveryDraftContent"
+              },
+              {
+                "$ref": "#/components/schemas/ManualDraftContent"
               }
             ],
             "title": "Content"

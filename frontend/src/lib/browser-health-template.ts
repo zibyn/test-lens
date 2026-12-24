@@ -37,12 +37,6 @@ export const BROWSER_HEALTH_ROWS: BrowserHealthRow[] = [
   },
 ]
 
-export const BROWSER_HEALTH_STEPS = [
-  { label: '打开固定站内路径 /selftest', uses: 'browser.open@1' },
-  { label: '按按钮角色与名称“展开”展开健康检查', uses: 'browser.click@1' },
-  { label: '按稳定测试标识读取每行状态文字', uses: 'browser.read@1' },
-] as const
-
 export function browserHealthTemplateSpec(): SuiteDefinition {
   return {
     name: BROWSER_HEALTH_TEMPLATE_NAME,

@@ -146,6 +146,7 @@ class SuiteVersion(StrictModel):
 class DraftKind(StrEnum):
     CHECKLIST = "checklist"
     DISCOVERY = "discovery"
+    MANUAL = "manual"
 
 
 BoundedText = Annotated[str, StringConstraints(strict=True, max_length=4000)]
@@ -243,6 +244,17 @@ class DiscoveryDraftContent(StrictModel):
     checks: list[DiscoveryCheckDraft] = Field(default_factory=list, max_length=100)
 
 
+class ManualDraftContent(StrictModel):
+    """Opaque editor state for a suite built from reference templates.
+
+    ``spec`` follows SuiteDefinition and is validated when the draft is
+    published; ``ui`` keeps editor-only metadata such as column types.
+    """
+
+    spec: dict[str, Any]
+    ui: dict[str, Any] = Field(default_factory=dict)
+
+
 class ChecklistDraftCreate(StrictModel):
     kind: Literal["checklist"]
     target_suite_id: TargetIdText = ""
@@ -259,8 +271,17 @@ class DiscoveryDraftCreate(StrictModel):
     source: VersionSource
 
 
+class ManualDraftCreate(StrictModel):
+    kind: Literal["manual"]
+    target_suite_id: TargetIdText = ""
+    base_version: StrictInt = Field(default=0, ge=0)
+    content: ManualDraftContent
+    source: VersionSource | None = None
+
+
 CreateSuiteDraft = Annotated[
-    ChecklistDraftCreate | DiscoveryDraftCreate, Field(discriminator="kind")
+    ChecklistDraftCreate | DiscoveryDraftCreate | ManualDraftCreate,
+    Field(discriminator="kind"),
 ]
 
 
@@ -268,7 +289,7 @@ class UpdateSuiteDraft(StrictModel):
     expected_revision: StrictInt = Field(ge=1)
     target_suite_id: TargetIdText = ""
     base_version: StrictInt = Field(default=0, ge=0)
-    content: ChecklistDraftContent | DiscoveryDraftContent
+    content: ChecklistDraftContent | DiscoveryDraftContent | ManualDraftContent
     source: VersionSource | None = None
 
 
@@ -298,7 +319,15 @@ class DiscoverySuiteDraft(SuiteDraftBase):
     content: DiscoveryDraftContent
 
 
-SuiteDraft = Annotated[ChecklistSuiteDraft | DiscoverySuiteDraft, Field(discriminator="kind")]
+class ManualSuiteDraft(SuiteDraftBase):
+    kind: Literal["manual"]
+    content: ManualDraftContent
+
+
+SuiteDraft = Annotated[
+    ChecklistSuiteDraft | DiscoverySuiteDraft | ManualSuiteDraft,
+    Field(discriminator="kind"),
+]
 
 
 class SuiteDraftList(StrictModel):

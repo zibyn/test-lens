@@ -3,9 +3,9 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { useMemo, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { BrowserHealthTemplatePreview } from '@/components/browser-health-template'
-import { ChecklistTemplateEditor, DraftSaveStatus } from '@/components/checklist-template'
+import { DraftSaveStatus } from '@/components/checklist-template'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
+import { SuiteEditor } from '@/components/suite-editor'
 import { PageHeader } from '@/components/page-header'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
@@ -32,19 +32,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import {
-  browserHealthTemplateSpec,
-  BROWSER_HEALTH_TEMPLATE_NAME,
-} from '@/lib/browser-health-template'
-import {
-  CHECKLIST_TEMPLATE_NAME,
-  checklistSpec,
-  newChecklistTemplateState,
-  validateChecklist,
-  type ChecklistTemplateState,
-} from '@/lib/checklist-template'
+import { BROWSER_HEALTH_TEMPLATE_NAME } from '@/lib/browser-health-template'
+import { CHECKLIST_TEMPLATE_NAME } from '@/lib/checklist-template'
 import {
   DraftSaveError,
   useServerDraft,
@@ -55,27 +45,29 @@ import { formatMs } from '@/lib/format'
 import {
   usePendingPublish,
   type DraftPublishSubmission,
-  type PendingPublish,
 } from '@/lib/pending-publish'
+import {
+  editorStateFromDraftContent,
+  editorStateToDraftContent,
+  templateSuiteState,
+  validateSuiteEditor,
+  type DraftSuiteDefinition,
+  type TemplateKind,
+} from '@/lib/suite-editor'
 
-type SuiteDefinition = components['schemas']['SuiteDefinition']
-type ChecklistSuiteDraft = components['schemas']['ChecklistSuiteDraft']
-type CreateMode = 'template' | 'browser' | 'json'
+type ManualSuiteDraft = components['schemas']['ManualSuiteDraft']
 
-type FieldName = 'id' | 'spec'
-type FieldErrors = Partial<Record<FieldName, string>>
-
-const FIELD_ORDER: FieldName[] = ['id', 'spec']
-const FIELD_INPUT_IDS: Record<FieldName, string> = {
-  id: 'suite-id',
-  spec: 'suite-spec',
+interface FieldErrors {
+  id?: string
 }
-const CONFLICT_MESSAGE = '测试集版本已被更新，本次未发布。请保留输入并刷新后重试。'
+
+const CONFLICT_MESSAGE =
+  '这个测试集 ID 已有版本，本次未发布。请到该测试集的详情页追加版本，或换一个 ID。'
 
 export const Route = createFileRoute('/suites/')({ component: SuitesRoute })
 
 function SuitesRoute() {
-  const [loadedDraft, setLoadedDraft] = useState<ChecklistSuiteDraft | null>(null)
+  const [loadedDraft, setLoadedDraft] = useState<ManualSuiteDraft | null>(null)
   const [epoch, setEpoch] = useState(0)
   return (
     <SuitesPage
@@ -98,43 +90,44 @@ function SuitesPage({
   onResumeDraft,
   onDraftRemoved,
 }: {
-  initialDraft: ChecklistSuiteDraft | null
-  onResumeDraft: (draft: ChecklistSuiteDraft) => void
+  initialDraft: ManualSuiteDraft | null
+  onResumeDraft: (draft: ManualSuiteDraft) => void
   onDraftRemoved: () => void
 }) {
   const queryClient = useQueryClient()
-  const [mode, setMode] = useState<CreateMode>('template')
   const [id, setId] = useState(() => initialDraft?.target_suite_id ?? '')
-  const [specJson, setSpecJson] = useState('')
-  const [templateState, setTemplateState] = useState<ChecklistTemplateState>(
-    () =>
-      (initialDraft?.content as ChecklistTemplateState | undefined) ??
-      newChecklistTemplateState(),
+  const [templateKind, setTemplateKind] = useState<TemplateKind>(() => {
+    const name = (
+      initialDraft?.content.spec as { name?: unknown } | undefined
+    )?.name
+    return name === BROWSER_HEALTH_TEMPLATE_NAME ? 'browser-health' : 'catalog-build'
+  })
+  const [suiteState, setSuiteState] = useState(() =>
+    initialDraft
+      ? editorStateFromDraftContent(initialDraft.content)
+      : templateSuiteState('catalog-build'),
   )
-  const [showTemplateErrors, setShowTemplateErrors] = useState(false)
+  const [showEditorErrors, setShowEditorErrors] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [published, setPublished] = useState<{ suiteId: string; version: number } | null>(null)
-  const pendingVersionPublish = usePendingPublish<PendingPublish>()
-
-  const templateValidation = useMemo(
-    () => validateChecklist(templateState),
-    [templateState],
-  )
   const [discardOpen, setDiscardOpen] = useState(false)
   const [preparingPublish, setPreparingPublish] = useState(false)
   const pendingDraftPublish = usePendingPublish<DraftPublishSubmission>()
-  const serverDraft = useServerDraft<ChecklistTemplateState>(
-    'checklist',
+
+  const draftContent = useMemo(() => editorStateToDraftContent(suiteState), [suiteState])
+  const editorValidation = useMemo(() => validateSuiteEditor(suiteState), [suiteState])
+  const serverDraft = useServerDraft(
+    'manual',
     {
       target_suite_id: id.trim(),
       base_version: 0,
       source: null,
-      content: templateState,
+      content: draftContent,
     },
     initialDraft,
     0,
-    mode === 'template',
+    true,
   )
 
   const suites = useQuery({
@@ -173,7 +166,7 @@ function SuitesPage({
       pendingDraftPublish.clear()
       setFormError(null)
       setFieldErrors({})
-      setShowTemplateErrors(false)
+      setShowEditorErrors(false)
       setPublished({ suiteId: ref.id, version: ref.version })
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
       await queryClient.invalidateQueries({ queryKey: ['suites', ref.id] })
@@ -195,65 +188,19 @@ function SuitesPage({
     },
   })
 
-  const saveVersion = useMutation({
-    mutationFn: async ({
-      suiteId,
-      expectedVersion,
-      spec,
-      key,
-    }: {
-      suiteId: string
-      expectedVersion: number
-      spec: SuiteDefinition
-      key: string
-    }) =>
-      unwrap(
-        await api.POST('/api/v1/suites/{suite_id}/versions', {
-          params: {
-            path: { suite_id: suiteId },
-            header: { 'Idempotency-Key': key },
-          },
-          body: { expected_version: expectedVersion, spec },
-        }),
-      ),
-    onSuccess: async (ref) => {
-      pendingVersionPublish.clear()
-      setFormError(null)
-      setFieldErrors({})
-      setPublished({ suiteId: ref.id, version: ref.version })
-      await queryClient.invalidateQueries({ queryKey: ['suites'] })
-      await queryClient.invalidateQueries({ queryKey: ['suites', ref.id] })
-    },
-    onError: (error) => {
-      if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
-        setFormError(CONFLICT_MESSAGE)
-        return
-      }
-      setFormError(formatApiError(error))
-    },
-  })
-
-  function clearFieldError(field: FieldName) {
+  function clearFieldError(field: keyof FieldErrors) {
     setFieldErrors((prev) => ({ ...prev, [field]: undefined }))
     setFormError(null)
   }
 
-  function submit(suiteId: string, spec: SuiteDefinition) {
-    const fingerprint = JSON.stringify({ suiteId, expectedVersion: 0, spec })
-    const submission = pendingVersionPublish.resolve(fingerprint, (key) => ({
-      fingerprint,
-      key,
-    }))
-    saveVersion.mutate({
-      suiteId,
-      expectedVersion: 0,
-      spec,
-      key: submission.key,
-    })
+  function applyTemplate(kind: TemplateKind) {
+    setTemplateKind(kind)
+    setSuiteState(templateSuiteState(kind))
+    setShowEditorErrors(false)
+    setFormError(null)
   }
 
-  async function submitChecklist(suiteId: string) {
-    const spec = checklistSpec(templateState)
+  async function submitSuite(suiteId: string, spec: DraftSuiteDefinition) {
     setPreparingPublish(true)
     try {
       const saved = await serverDraft.flush()
@@ -288,6 +235,8 @@ function SuitesPage({
     }
   }
 
+  const existingSuite = suites.data?.items.find((item) => item.id === id.trim())
+
   async function discardTemplateDraft() {
     try {
       await serverDraft.discard()
@@ -309,63 +258,23 @@ function SuitesPage({
       errors.id = '请填写测试集 ID'
     } else if (!ID_PATTERN.test(trimmedId)) {
       errors.id = '测试集 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
+    } else if (existingSuite) {
+      errors.id = '该测试集 ID 已存在，请到它的详情页追加版本，或换一个 ID'
     }
-
-    if (mode === 'template') {
-      setShowTemplateErrors(true)
-      if (Object.keys(errors).length > 0 || !templateValidation.valid) {
-        setFieldErrors(errors)
-        const targetId = errors.id
-          ? FIELD_INPUT_IDS.id
-          : document.getElementById('new-checklist-name')
-            ? 'new-checklist-name'
-            : null
-        if (targetId) document.getElementById(targetId)?.focus()
-        return
-      }
-      setFieldErrors({})
-      void submitChecklist(trimmedId)
+    setShowEditorErrors(true)
+    setFieldErrors(errors)
+    if (errors.id) {
+      document.getElementById('suite-id')?.focus()
       return
     }
-
-    if (mode === 'browser') {
-      if (Object.keys(errors).length > 0) {
-        setFieldErrors(errors)
-        document.getElementById(FIELD_INPUT_IDS.id)?.focus()
-        return
-      }
-      setFieldErrors({})
-      submit(trimmedId, browserHealthTemplateSpec())
+    if (editorValidation.issues.length > 0) {
+      const firstInvalid = document.querySelector<HTMLElement>(
+        '[data-invalid="true"] input, [data-invalid="true"] select, [data-invalid="true"] textarea',
+      )
+      firstInvalid?.focus()
       return
     }
-
-    let parsedSpec: SuiteDefinition | undefined
-    if (!specJson.trim()) {
-      errors.spec = '请填写定义 JSON'
-    } else {
-      try {
-        const parsed: unknown = JSON.parse(specJson)
-        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          errors.spec = '定义必须是 JSON 对象'
-        } else {
-          parsedSpec = parsed as SuiteDefinition
-        }
-      } catch (error) {
-        errors.spec = `定义不是合法 JSON：${
-          error instanceof Error ? error.message : String(error)
-        }`
-      }
-    }
-    if (Object.keys(errors).length > 0) {
-      setFieldErrors(errors)
-      const firstInvalid = FIELD_ORDER.find((field) => errors[field])
-      if (firstInvalid) {
-        document.getElementById(FIELD_INPUT_IDS[firstInvalid])?.focus()
-      }
-      return
-    }
-    setFieldErrors({})
-    submit(trimmedId, parsedSpec as SuiteDefinition)
+    void submitSuite(trimmedId, editorValidation.spec)
   }
 
   if (published) {
@@ -373,7 +282,7 @@ function SuitesPage({
       <div className="flex flex-col gap-6">
         <PageHeader
           title="测试集"
-          description="管理测试集身份与不可变版本。列表展示每个测试集的最新状态，版本历史在详情中维护。"
+          description="测试集定义要反复检查的内容：在哪个系统查什么、期望得到什么结果。发布版本后，可以在“运行”里用同一套标准检查不同的被测版本。"
         />
         <Card>
           <CardHeader>
@@ -424,149 +333,167 @@ function SuitesPage({
     <div className="flex flex-col gap-6">
       <PageHeader
         title="测试集"
-        description="管理测试集身份与不可变版本。列表展示每个测试集的最新状态，版本历史在详情中维护。"
+        description="测试集定义要反复检查的内容：在哪个系统查什么、期望得到什么结果。发布版本后，可以在“运行”里用同一套标准检查不同的被测版本。"
       />
 
       <Card>
         <CardHeader>
           <CardTitle>新建测试集</CardTitle>
           <CardDescription>
-            选择“{CHECKLIST_TEMPLATE_NAME}”或“{BROWSER_HEALTH_TEMPLATE_NAME}”模板发布 v1；原有高级 JSON 定义仍可查看和维护。
+            从参考模板开始，或直接编辑用例：每个用例都能改输入列、样例行、执行步骤和验收条件，也可以添加多个用例。发布后生成 v1，之后可在“运行”里反复执行。
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-5">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm font-medium">创建方式</span>
+          <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+            <section className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1">
+                <h2 className="text-sm font-medium">参考模板</h2>
+                <p className="text-xs text-muted-foreground">
+                  模板只是起始示例：选中后会把下方内容替换成对应定义，之后每一项都可以修改，也可以增删用例。
+                </p>
+              </div>
               <ToggleGroup
                 type="single"
                 variant="outline"
                 size="sm"
-                value={mode}
+                value={templateKind}
                 onValueChange={(value) => {
                   if (!value) return
-                  setMode(value as CreateMode)
-                  setFormError(null)
-                  setFieldErrors({})
-                  setShowTemplateErrors(false)
+                  applyTemplate(value as TemplateKind)
                 }}
-                aria-label="创建方式"
+                aria-label="参考模板"
               >
-                <ToggleGroupItem value="template">按编号找回已登记构建</ToggleGroupItem>
-                <ToggleGroupItem value="browser">展开健康检查</ToggleGroupItem>
-                <ToggleGroupItem value="json">高级 JSON 定义</ToggleGroupItem>
+                <ToggleGroupItem value="catalog-build">{CHECKLIST_TEMPLATE_NAME}</ToggleGroupItem>
+                <ToggleGroupItem value="browser-health">
+                  {BROWSER_HEALTH_TEMPLATE_NAME}
+                </ToggleGroupItem>
               </ToggleGroup>
-            </div>
+              <div className="flex flex-col gap-1 rounded-lg border bg-muted/30 p-3 text-sm">
+                <p className="font-medium">
+                  {templateKind === 'catalog-build'
+                    ? CHECKLIST_TEMPLATE_NAME
+                    : BROWSER_HEALTH_TEMPLATE_NAME}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {templateKind === 'catalog-build'
+                    ? '示例会查询构建记录并核对登记版本：需要已配置 catalog 只读环境。套用后可以修改系统、编号、期望版本、查询步骤和验收条件。'
+                    : '示例会打开 /selftest、点击“展开”并逐行读取 PostgreSQL、Redis、RustFS 的状态：需要已配置的浏览器环境。套用后可以修改步骤、定位方式和期望值。'}
+                </p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                要检查某个站点上的具体操作，可以先到{' '}
+                <Link to="/explorations" className="underline underline-offset-4">
+                  探索
+                </Link>{' '}
+                记录一次并确认发现，再从探索页发布为测试集。
+              </p>
+            </section>
 
-            <FieldGroup>
-              <Field data-invalid={fieldErrors.id ? true : undefined}>
-                <FieldLabel htmlFor="suite-id">测试集 ID</FieldLabel>
-                <Input
-                  id="suite-id"
-                  value={id}
-                  aria-invalid={fieldErrors.id ? true : undefined}
-                  onChange={(event) => {
-                    setId(event.target.value)
-                    clearFieldError('id')
-                  }}
-                  placeholder="例如：catalog-lookup"
-                  autoComplete="off"
-                />
-                <FieldDescription>
-                  {mode === 'template'
-                    ? '发布 v1 使用此 ID；填写已有 ID 会被版本冲突拒绝，追加版本请进入详情页。'
-                    : '填写已有 ID 会被版本冲突拒绝，追加版本请进入详情页。'}
-                </FieldDescription>
-                <FieldError>{fieldErrors.id}</FieldError>
-              </Field>
-            </FieldGroup>
-
-            {mode === 'template' ? (
-              <>
-                <DraftSaveStatus draft={serverDraft} />
-                <ChecklistTemplateEditor
-                  state={templateState}
-                  onChange={(next) => {
-                    setTemplateState(next)
-                    setFormError(null)
-                  }}
-                  validation={templateValidation}
-                  showErrors={showTemplateErrors}
-                  idPrefix="new-checklist"
-                />
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button type="submit" disabled={preparingPublish || publishDraft.isPending}>
-                    {(preparingPublish || publishDraft.isPending) && (
-                      <Spinner data-icon="inline-start" />
-                    )}
-                    {preparingPublish || publishDraft.isPending ? '提交中…' : '发布测试集 v1'}
-                  </Button>
-                  {(serverDraft.draftId !== null || serverDraft.dirty) && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setDiscardOpen(true)}
-                    >
-                      放弃草稿
-                    </Button>
+            <section className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1">
+                <h2 className="text-sm font-medium">测试集 ID</h2>
+                <p className="text-xs text-muted-foreground">
+                  用于在运行和链接中引用，发布后不能修改。
+                </p>
+              </div>
+              <FieldGroup>
+                <Field data-invalid={fieldErrors.id ? true : undefined}>
+                  <FieldLabel htmlFor="suite-id">测试集 ID</FieldLabel>
+                  <Input
+                    id="suite-id"
+                    value={id}
+                    aria-invalid={fieldErrors.id ? true : undefined}
+                    onChange={(event) => {
+                      setId(event.target.value)
+                      clearFieldError('id')
+                    }}
+                    placeholder="例如：catalog-lookup"
+                    autoComplete="off"
+                  />
+                  <FieldDescription>
+                    以字母开头，只包含字母、数字、下划线或短横线。
+                  </FieldDescription>
+                  {existingSuite && (
+                    <FieldDescription>
+                      这个 ID 已有测试集（最新 v{existingSuite.latest_version}）。
+                      <Link
+                        to="/suites/$suiteId"
+                        params={{ suiteId: existingSuite.id }}
+                        className="underline underline-offset-4"
+                      >
+                        前往详情页追加版本
+                      </Link>
+                    </FieldDescription>
                   )}
-                </div>
-                <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
-                  <AlertDialogContent>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>放弃当前草稿？</AlertDialogTitle>
-                      <AlertDialogDescription>
-                        将删除服务端草稿并恢复初始中文清单，此操作不会创建测试集版本。
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>继续编辑</AlertDialogCancel>
-                      <AlertDialogAction onClick={() => void discardTemplateDraft()}>
-                        确认放弃
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
-              </>
-            ) : mode === 'browser' ? (
-              <>
-                <BrowserHealthTemplatePreview />
-                <div>
-                  <Button type="submit" disabled={saveVersion.isPending}>
-                    {saveVersion.isPending && <Spinner data-icon="inline-start" />}
-                    {saveVersion.isPending ? '提交中…' : '发布测试集 v1'}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <>
-                <FieldGroup>
-                  <Field data-invalid={fieldErrors.spec ? true : undefined}>
-                    <FieldLabel htmlFor="suite-spec">定义 JSON</FieldLabel>
-                    <Textarea
-                      id="suite-spec"
-                      value={specJson}
-                      aria-invalid={fieldErrors.spec ? true : undefined}
-                      onChange={(event) => {
-                        setSpecJson(event.target.value)
-                        clearFieldError('spec')
-                      }}
-                      spellCheck={false}
-                      placeholder="填写测试集名称、用例、输入行与验收条件"
-                      className="min-h-72 resize-y font-mono text-xs leading-relaxed"
-                    />
-                    <FieldDescription>JSON 对象，需要包含 name 与 cases。</FieldDescription>
-                    <FieldError>{fieldErrors.spec}</FieldError>
-                  </Field>
-                </FieldGroup>
-                <div>
-                  <Button type="submit" disabled={saveVersion.isPending}>
-                    {saveVersion.isPending && <Spinner data-icon="inline-start" />}
-                    {saveVersion.isPending ? '提交中…' : '创建测试集'}
-                  </Button>
-                </div>
-              </>
+                  <FieldError>{fieldErrors.id}</FieldError>
+                </Field>
+              </FieldGroup>
+            </section>
+
+            <DraftSaveStatus draft={serverDraft} />
+
+            <SuiteEditor
+              state={suiteState}
+              onChange={(next) => {
+                setSuiteState(next)
+                setFormError(null)
+              }}
+              issues={editorValidation.issues}
+              showErrors={showEditorErrors}
+              idPrefix="new-suite"
+            />
+
+            {showEditorErrors && editorValidation.issues.length > 0 && (
+              <Alert variant="destructive">
+                <AlertTitle>
+                  还不能发布，请先修正 {editorValidation.issues.length} 项
+                </AlertTitle>
+                <AlertDescription>
+                  <ul className="list-disc pl-5 text-xs">
+                    {editorValidation.issues.slice(0, 10).map((issue, index) => (
+                      <li key={`${issue.path}-${index}`}>{issue.message}</li>
+                    ))}
+                  </ul>
+                </AlertDescription>
+              </Alert>
             )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" disabled={preparingPublish || publishDraft.isPending}>
+                {(preparingPublish || publishDraft.isPending) && (
+                  <Spinner data-icon="inline-start" />
+                )}
+                {preparingPublish || publishDraft.isPending ? '提交中…' : '发布测试集 v1'}
+              </Button>
+              {(serverDraft.draftId !== null || serverDraft.dirty) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDiscardOpen(true)}
+                >
+                  放弃草稿
+                </Button>
+              )}
+              <span className="text-xs text-muted-foreground">
+                发布后生成不可变的 v1；以后修改会生成新版本，旧版本和已有运行结果保持不变。
+              </span>
+            </div>
+            <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>放弃当前草稿？</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    将删除已保存的草稿并恢复为初始模板内容，此操作不会创建测试集版本。
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>继续编辑</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => void discardTemplateDraft()}>
+                    确认放弃
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </form>
           {formError && (
             <ErrorAlert
@@ -595,7 +522,7 @@ function SuitesPage({
           <CardHeader>
             <CardTitle>草稿</CardTitle>
             <CardDescription>
-              服务端保存的未发布草稿与已发布关联；重新打开不会依赖当前标签页存储。
+              未发布的草稿会自动保存，换浏览器或刷新后可以接着编辑；发布后这里保留版本关联。
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -615,13 +542,19 @@ function SuitesPage({
                   <TableRow key={draft.id}>
                     <TableCell>
                       <Badge variant="outline">
-                        {draft.kind === 'checklist' ? '中文清单' : '发现草稿'}
+                        {draft.kind === 'manual'
+                          ? '手工测试集'
+                          : draft.kind === 'checklist'
+                            ? '中文清单'
+                            : '发现草稿'}
                       </Badge>
                     </TableCell>
                     <TableCell className="font-mono text-xs">
                       {draft.target_suite_id || '（待填写）'}
                     </TableCell>
-                    <TableCell>r{draft.revision}</TableCell>
+                    <TableCell>
+                      <span title={`r${draft.revision}`}>第 {draft.revision} 次保存</span>
+                    </TableCell>
                     <TableCell className="text-muted-foreground">
                       {formatMs(draft.updated_ms)}
                     </TableCell>
@@ -639,16 +572,16 @@ function SuitesPage({
                             查看版本
                           </Link>
                         </Button>
-                      ) : draft.kind === 'checklist' && draft.base_version === 0 ? (
+                      ) : draft.kind === 'manual' && draft.base_version === 0 ? (
                         <Button
                           type="button"
                           variant="outline"
                           size="xs"
-                          onClick={() => onResumeDraft(draft as ChecklistSuiteDraft)}
+                          onClick={() => onResumeDraft(draft)}
                         >
                           继续编辑
                         </Button>
-                      ) : draft.kind === 'checklist' && draft.target_suite_id ? (
+                      ) : draft.kind !== 'discovery' && draft.target_suite_id ? (
                         <Button variant="outline" size="xs" asChild>
                           <Link to="/suites/$suiteId" params={{ suiteId: draft.target_suite_id }}>
                             打开测试集
@@ -702,7 +635,7 @@ function SuitesPage({
           {suites.data && suites.data.items.length === 0 && (
             <EmptyState
               title="还没有测试集"
-              description="使用上方“按编号找回已登记构建”模板创建第一个测试集。"
+              description="在上方从参考模板开始或直接编辑用例，填写测试集 ID 后发布 v1。"
             />
           )}
           {suites.data && suites.data.items.length > 0 && (

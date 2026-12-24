@@ -9,12 +9,6 @@ export const CHECKLIST_CASE_NAME = '按编号核对构建历史'
 export const CHECKLIST_LOOKUP_STEP_ID = 'lookup'
 export const CHECKLIST_LOOKUP_USES = 'catalog.lookup@1'
 export const CHECKLIST_LOOKUP_TIMEOUT_MS = 10_000
-export const CHECKLIST_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
-export const CHECKLIST_EXAMPLE = {
-  systemId: 'sample-system',
-  buildId: 'bld_sample',
-  expectedBuild: 'v1',
-} as const
 export const CHECKLIST_EVIDENCE =
   '证据来自维护者配置的受信任 catalog 只读环境：它按样例查询被测部署的构建历史，记录是否找到编号、实际版本、已查范围与缺口原因。期望版本由清单独立提供，不参与查询。'
 
@@ -31,77 +25,12 @@ export interface ChecklistTemplateState {
   samples: ChecklistSample[]
 }
 
-export interface ChecklistRowErrors {
-  id?: string
-  systemId?: string
-  buildId?: string
-  expectedBuild?: string
-}
-
-export interface ChecklistValidation {
-  name?: string
-  goal?: string
-  samples?: string
-  rows: ChecklistRowErrors[]
-  valid: boolean
-}
-
 export function newChecklistTemplateState(): ChecklistTemplateState {
   return {
     name: CHECKLIST_TEMPLATE_NAME,
     goal: CHECKLIST_TEMPLATE_GOAL,
-    samples: [{ id: suggestSampleId([]), systemId: '', buildId: '', expectedBuild: '' }],
+    samples: [{ id: 'sample-1', systemId: '', buildId: '', expectedBuild: '' }],
   }
-}
-
-export function suggestSampleId(samples: ChecklistSample[]): string {
-  const used = new Set(samples.map((sample) => sample.id.trim()))
-  let index = 1
-  while (used.has(`sample-${index}`)) {
-    index += 1
-  }
-  return `sample-${index}`
-}
-
-export function validateChecklist(state: ChecklistTemplateState): ChecklistValidation {
-  const result: ChecklistValidation = { rows: [], valid: true }
-  if (!state.name.trim()) result.name = '请填写清单名称'
-  if (!state.goal.trim()) result.goal = '请填写清单目标'
-  if (state.samples.length === 0) result.samples = '请至少添加一个样例'
-  const seen = new Set<string>()
-  const rows = state.samples.map((sample): ChecklistRowErrors => {
-    const errors: ChecklistRowErrors = {}
-    const id = sample.id.trim()
-    if (!id) {
-      errors.id = '请填写样例行 ID'
-    } else if (!CHECKLIST_ID_PATTERN.test(id)) {
-      errors.id = '样例行 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
-    } else if (seen.has(id)) {
-      errors.id = `重复的行 ID：${id}`
-    }
-    if (id) seen.add(id)
-    if (!sample.systemId.trim()) {
-      errors.systemId = '请填写在什么系统查'
-    } else if (!CHECKLIST_ID_PATTERN.test(sample.systemId.trim())) {
-      errors.systemId = '系统 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
-    }
-    if (!sample.buildId.trim()) {
-      errors.buildId = '请填写查哪个编号'
-    } else if (!CHECKLIST_ID_PATTERN.test(sample.buildId.trim())) {
-      errors.buildId = '编号需以字母开头，仅包含字母、数字、下划线或短横线'
-    }
-    if (!sample.expectedBuild.trim()) {
-      errors.expectedBuild = '请填写期望的版本号'
-    }
-    return errors
-  })
-  result.rows = rows
-  result.valid =
-    !result.name &&
-    !result.goal &&
-    !result.samples &&
-    rows.every((row) => Object.keys(row).length === 0)
-  return result
 }
 
 export function checklistSpec(state: ChecklistTemplateState): SuiteDefinition {

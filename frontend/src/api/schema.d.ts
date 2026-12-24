@@ -1314,7 +1314,7 @@ export interface components {
          * DraftKind
          * @enum {string}
          */
-        DraftKind: "checklist" | "discovery";
+        DraftKind: "checklist" | "discovery" | "manual";
         /** Environment */
         Environment: {
             /** Id */
@@ -2063,6 +2063,66 @@ export interface components {
              */
             client: "web" | "cli";
         };
+        /**
+         * ManualDraftContent
+         * @description Opaque editor state for a suite built from reference templates.
+         *
+         *     ``spec`` follows SuiteDefinition and is validated when the draft is
+         *     published; ``ui`` keeps editor-only metadata such as column types.
+         */
+        ManualDraftContent: {
+            /** Spec */
+            spec: {
+                [key: string]: unknown;
+            };
+            /** Ui */
+            ui?: {
+                [key: string]: unknown;
+            };
+        };
+        /** ManualDraftCreate */
+        ManualDraftCreate: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "manual";
+            /**
+             * Target Suite Id
+             * @default
+             */
+            target_suite_id: string;
+            /**
+             * Base Version
+             * @default 0
+             */
+            base_version: number;
+            content: components["schemas"]["ManualDraftContent"];
+            source?: components["schemas"]["VersionSource"] | null;
+        };
+        /** ManualSuiteDraft */
+        ManualSuiteDraft: {
+            /** Id */
+            id: string;
+            /** Target Suite Id */
+            target_suite_id: string;
+            /** Base Version */
+            base_version: number;
+            /** Revision */
+            revision: number;
+            source?: components["schemas"]["VersionSource"] | null;
+            published?: components["schemas"]["SuiteVersionRef"] | null;
+            /** Created Ms */
+            created_ms: number;
+            /** Updated Ms */
+            updated_ms: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "manual";
+            content: components["schemas"]["ManualDraftContent"];
+        };
         /** Observation */
         Observation: {
             /** Case Id */
@@ -2475,7 +2535,7 @@ export interface components {
         /** SuiteDraftList */
         SuiteDraftList: {
             /** Items */
-            items: (components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"])[];
+            items: (components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"] | components["schemas"]["ManualSuiteDraft"])[];
             /** Total */
             total: number;
         };
@@ -2664,7 +2724,7 @@ export interface components {
              */
             base_version: number;
             /** Content */
-            content: components["schemas"]["ChecklistDraftContent"] | components["schemas"]["DiscoveryDraftContent"];
+            content: components["schemas"]["ChecklistDraftContent"] | components["schemas"]["DiscoveryDraftContent"] | components["schemas"]["ManualDraftContent"];
             source?: components["schemas"]["VersionSource"] | null;
         };
         /** ValidationError */
@@ -3379,7 +3439,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ChecklistDraftCreate"] | components["schemas"]["DiscoveryDraftCreate"];
+                "application/json": components["schemas"]["ChecklistDraftCreate"] | components["schemas"]["DiscoveryDraftCreate"] | components["schemas"]["ManualDraftCreate"];
             };
         };
         responses: {
@@ -3389,7 +3449,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"] | components["schemas"]["ManualSuiteDraft"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -3420,7 +3480,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"] | components["schemas"]["ManualSuiteDraft"];
                 };
             };
             /** @description 请求失败，按 code 处理 */
@@ -3455,7 +3515,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"];
+                    "application/json": components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"] | components["schemas"]["ManualSuiteDraft"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

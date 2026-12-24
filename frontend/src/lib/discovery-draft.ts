@@ -377,6 +377,7 @@ export function normalizeDraft(content: Partial<DiscoveryDraft>): DiscoveryDraft
 export type ServerSuiteDraft =
   | components['schemas']['ChecklistSuiteDraft']
   | components['schemas']['DiscoverySuiteDraft']
+  | components['schemas']['ManualSuiteDraft']
 export type DraftKind = components['schemas']['DraftKind']
 export type VersionSource = components['schemas']['VersionSource']
 
@@ -461,35 +462,51 @@ export function useServerDraft<C>(
 
   const writeDraft = useCallback(
     async (current: DraftSnapshot<C>): Promise<ServerSuiteDraft> => {
-      const content =
-        kind === 'checklist'
-          ? (current.content as components['schemas']['ChecklistDraftContent'])
-          : (current.content as components['schemas']['DiscoveryDraftContent'])
+      const content = current.content as
+        | components['schemas']['ChecklistDraftContent']
+        | components['schemas']['DiscoveryDraftContent']
+        | components['schemas']['ManualDraftContent']
       if (kind === 'discovery' && current.source === null) {
         throw new DraftSaveError('发现草稿必须关联确认来源', false)
       }
       if (draftIdRef.current === null) {
-        const result =
-          kind === 'checklist'
-            ? await api.POST('/api/v1/suite-drafts', {
-                body: {
-                  kind: 'checklist',
-                  target_suite_id: current.target_suite_id,
-                  base_version: current.base_version,
-                  content: content as components['schemas']['ChecklistDraftContent'],
-                  source: current.source,
-                },
-              })
-            : await api.POST('/api/v1/suite-drafts', {
-                body: {
-                  kind: 'discovery',
-                  target_suite_id: current.target_suite_id,
-                  base_version: current.base_version,
-                  content: content as components['schemas']['DiscoveryDraftContent'],
-                  source: current.source!,
-                },
-              })
-        return unwrap(result)
+        if (kind === 'checklist') {
+          return unwrap(
+            await api.POST('/api/v1/suite-drafts', {
+              body: {
+                kind: 'checklist',
+                target_suite_id: current.target_suite_id,
+                base_version: current.base_version,
+                content: content as components['schemas']['ChecklistDraftContent'],
+                source: current.source,
+              },
+            }),
+          )
+        }
+        if (kind === 'manual') {
+          return unwrap(
+            await api.POST('/api/v1/suite-drafts', {
+              body: {
+                kind: 'manual',
+                target_suite_id: current.target_suite_id,
+                base_version: current.base_version,
+                content: content as components['schemas']['ManualDraftContent'],
+                source: current.source,
+              },
+            }),
+          )
+        }
+        return unwrap(
+          await api.POST('/api/v1/suite-drafts', {
+            body: {
+              kind: 'discovery',
+              target_suite_id: current.target_suite_id,
+              base_version: current.base_version,
+              content: content as components['schemas']['DiscoveryDraftContent'],
+              source: current.source!,
+            },
+          }),
+        )
       }
       return unwrap(
         await api.PUT('/api/v1/suite-drafts/{draft_id}', {
@@ -498,10 +515,7 @@ export function useServerDraft<C>(
             expected_revision: revisionRef.current ?? 1,
             target_suite_id: current.target_suite_id,
             base_version: current.base_version,
-            content:
-              content as
-                | components['schemas']['ChecklistDraftContent']
-                | components['schemas']['DiscoveryDraftContent'],
+            content,
             source: current.source,
           },
         }),

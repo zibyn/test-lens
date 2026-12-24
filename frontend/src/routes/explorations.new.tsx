@@ -440,6 +440,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                     {retryId
                       ? '已载入原目标，可在授权范围内直接修改；仅提交你确认后的目标。'
                       : '用一句话说明希望完成什么或看到哪种结果。'}
+                    请勿在目标中填写账号、密码或令牌。
                   </FieldDescription>
                   <FieldError>{goalError}</FieldError>
                 </Field>

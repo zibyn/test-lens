@@ -137,7 +137,8 @@ uv run python -m test_lens.identity.cli reset-password --username alice --passwo
 
 - `login_mode: "auto"` 必须配置 `login.auto`，并在 `login.allowed_requests` 中声明登录请求。凭据从 `BROWSER_LOGIN_CREDENTIALS` 按 `credential_ref` 读取，只由 backend/worker 通过私有控制协议按次传给执行器，不进入 `BROWSER_TARGETS`、目标策略快照、模型输入、证据、日志或截图。
 - 自动登录成功后仍必须通过 `identity` 核验账号（及可选项目空间）；页面需到达 `success_path`（配置时）且身份一致才继续。失败返回 `LOGIN_REQUIRED`，并附带 `LOGIN_CREDENTIALS_MISSING`、`LOGIN_FORM_FAILED`、`LOGIN_TIMEOUT`、`IDENTITY_MISMATCH` 或 `WORKSPACE_MISMATCH` 等具体原因，不自动回退人工等待。
-- 登录页由 `page_paths` 或 `page_selectors` 识别；进入登录页时暂停自动化、模型调用、取证与普通直播，登录页不保存截图或页面快照。
+- 登录页由 `page_paths` 或 `page_selectors` 识别：两者为“或”关系，页面路径命中任一路径或页面元素命中任一选择器即视为登录页；进入登录页时暂停自动化、模型调用、取证与普通直播，登录页不保存截图或页面快照。
+- `page_selectors` 不要使用 `input[type="email"]` 等通用输入框选择器作为登录页标识，否则任何含该输入框的普通页面（例如“用户配置”页）都会被当成登录页并触发自动登录失败；推荐使用登录表单容器或同时包含账号+密码的表单选择器，例如 `form:has(input[type="email"]):has(input[type="password"])`。
 - 登录期间只允许 `allowed_requests` 声明的请求（例如 `POST /login`），其余写入、外部来源与越界导航被拒绝。不保存跨任务的登录态。
 - **登录探针**即 `identity`：交还控制前必须在页面上读取 `account_selector` 的账号文字与预期 `account` 一致，配置了 `workspace_selector` 时还要与预期 `workspace` 一致。无法读取、不匹配或仍停留在登录页时保持暂停或停止，并显示对应原因（`IDENTITY_MISMATCH`、`WORKSPACE_MISMATCH`、`IDENTITY_UNVERIFIABLE`、`LOGIN_INCOMPLETE`）。
 - 首次配置前请用获授权测试账号人工确认上述选择器与账号、项目空间文本在登录后页面稳定可见；选择器应指向不含密码、验证码或令牌的只读身份标识。不要在登录页或敏感区域配置截图采集。

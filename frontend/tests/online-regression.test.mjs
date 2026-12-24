@@ -183,43 +183,43 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
 
   await page.goto(`${root}suites`)
   await page.getByText('还没有测试集', { exact: true }).waitFor()
-  await page.getByText('填写示例与证据来源', { exact: true }).waitFor()
-  await page.getByText(/sample-system/).first().waitFor()
-  await page.getByText(/证据来自维护者配置的受信任 catalog 只读环境/).waitFor()
+  await page.getByText('参考模板', { exact: true }).waitFor()
+  await page.getByRole('radio', { name: '按编号找回已登记构建', exact: true }).waitFor()
+  await page.getByLabel('用例 1 第 1 样例行 系统 ID').waitFor()
 
-  const rowIds = page.getByLabel('样例行 ID')
-  const systemInputs = page.getByLabel('在什么系统查（系统 ID）')
-  const buildInputs = page.getByLabel('查哪个编号（构建 ID）')
-  const expectedInputs = page.getByLabel('期望的版本号')
+  const rowIds = page.getByLabel(/^用例 1 第 \d+ 样例行 ID$/)
+  const systemInputs = page.getByLabel(/^用例 1 第 \d+ 样例行 系统 ID$/)
+  const buildInputs = page.getByLabel(/^用例 1 第 \d+ 样例行 构建编号$/)
+  const expectedInputs = page.getByLabel(/^用例 1 第 \d+ 样例行 期望版本号$/)
   const firstId = await rowIds.first().inputValue()
   assert.match(firstId, /^sample-\d+$/)
 
-  await page.getByRole('button', { name: '添加样例' }).click()
+  await page.getByRole('button', { name: '为用例 1 添加样例行' }).click()
   assert.equal(await rowIds.count(), 2)
   assert.match(await rowIds.nth(1).inputValue(), /^sample-\d+$/)
   assert.notEqual(await rowIds.nth(1).inputValue(), firstId)
-  await page.getByRole('button', { name: '删除样例 2' }).click()
+  await page.getByRole('button', { name: '删除用例 1 第 2 样例行' }).click()
   assert.equal(await rowIds.count(), 1)
   assert.equal(await rowIds.first().inputValue(), firstId)
 
   await page.getByRole('button', { name: '发布测试集 v1' }).click()
   await page.getByText('请填写测试集 ID', { exact: true }).waitFor()
-  await page.getByText('请填写在什么系统查', { exact: true }).waitFor()
-  await page.getByText('请填写查哪个编号', { exact: true }).waitFor()
-  await page.getByText('请填写期望的版本号', { exact: true }).waitFor()
+  await page.getByText('请填写样例输入', { exact: true }).first().waitFor()
 
-  await page.getByRole('button', { name: '添加样例' }).click()
+  await page.getByRole('button', { name: '为用例 1 添加样例行' }).click()
   await rowIds.nth(1).fill(firstId)
   await page.getByRole('button', { name: '发布测试集 v1' }).click()
-  await page.getByText(`重复的行 ID：${firstId}`, { exact: true }).waitFor()
-  await page.getByRole('button', { name: '删除样例 2' }).click()
-  await page.getByRole('button', { name: '删除样例 1' }).click()
+  await page.getByText(`重复的行 ID：${firstId}`, { exact: true }).first().waitFor()
+  await page.getByRole('button', { name: '删除用例 1 第 2 样例行' }).click()
+  await page.getByRole('button', { name: '删除用例 1 第 1 样例行' }).click()
   await page.getByRole('button', { name: '发布测试集 v1' }).click()
-  await page.getByText('请至少添加一个样例', { exact: true }).waitFor()
+  await page.getByText('至少需要一行样例输入', { exact: true }).first().waitFor()
 
   await page.getByLabel('测试集 ID').fill(SUITE_ID)
-  await page.getByRole('button', { name: '添加样例' }).click()
-  await page.getByRole('button', { name: '添加样例' }).click()
+  await page.getByRole('button', { name: '为用例 1 添加样例行' }).click()
+  await page.getByRole('button', { name: '为用例 1 添加样例行' }).click()
+  await rowIds.nth(0).fill('sample-1')
+  await rowIds.nth(1).fill('sample-2')
   await page.getByText('发布预览', { exact: true }).waitFor()
   const preview = page.locator('section').filter({ hasText: '发布预览' })
   await systemInputs.nth(0).fill('sample-system')
@@ -230,8 +230,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await expectedInputs.nth(1).fill('v-expected')
   await preview.getByText('v-target').first().waitFor()
   await preview.getByText('v-expected').first().waitFor()
-  await preview.getByText('失败', { exact: true }).waitFor()
-  await preview.getByText('缺证', { exact: true }).waitFor()
+  await preview.getByText(/按编号查询构建记录/).first().waitFor()
   await expectedInputs.nth(1).fill('v-preview')
   await preview.getByText('v-preview').first().waitFor()
   assert.equal(await preview.getByText('v-expected').count(), 0)
@@ -342,7 +341,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   assert.match(await versionDetail.innerText(), new RegExp(good.id))
   assert.match(await versionDetail.innerText(), /v-expected/)
 
-  const oldExpectedInput = await page.getByLabel('期望的版本号').nth(1).elementHandle()
+  const oldExpectedInput = await page.getByLabel('用例 1 第 2 样例行 期望版本号').elementHandle()
   const reloadV1 = page.waitForResponse(
     (response) =>
       response.request().method() === 'GET' &&
@@ -353,7 +352,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await reloadV1
   await page.waitForFunction((element) => !element.isConnected, oldExpectedInput)
   await page.getByRole('button', { name: '发布新版本 v2' }).waitFor()
-  await page.getByLabel('期望的版本号').nth(1).fill('v-expected-2')
+  await page.getByLabel('用例 1 第 2 样例行 期望版本号').fill('v-expected-2')
   await page.getByRole('button', { name: '发布新版本 v2' }).click()
   await page.getByRole('row').filter({ hasText: 'v2' }).waitFor()
   const v2 = await api.getSuiteVersion(SUITE_ID, 2)
@@ -373,19 +372,19 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await oldDetail.getByText('v-expected', { exact: true }).waitFor()
   await v2Row.getByRole('button', { name: '用于新版本' }).click()
   await page.getByRole('button', { name: '发布新版本 v3' }).waitFor()
-  await page.getByLabel('期望的版本号').nth(1).fill('v-expected-stale')
+  await page.getByLabel('用例 1 第 2 样例行 期望版本号').fill('v-expected-stale')
   const staleBase = await api.getSuiteVersion(SUITE_ID, 2)
   await api.saveSuiteVersion(SUITE_ID, staleBase.data.spec, 2)
   await page.getByRole('button', { name: '发布新版本 v3' }).click()
   await page.getByText(/测试集版本已被更新，本次未创建版本/).waitFor()
-  assert.equal(await page.getByLabel('期望的版本号').nth(1).inputValue(), 'v-expected-stale')
+  assert.equal(await page.getByLabel('用例 1 第 2 样例行 期望版本号').inputValue(), 'v-expected-stale')
   assert.equal((await api.getSuiteVersion(SUITE_ID, 4)).status, 404)
 
   const v3Row = page.getByRole('row').filter({ hasText: 'v3' }).first()
   await v3Row.waitFor()
   await v3Row.getByRole('button', { name: '用于新版本' }).click()
   await page.getByRole('button', { name: '发布新版本 v4' }).waitFor()
-  await page.getByLabel('期望的版本号').nth(1).fill('v-expected-4')
+  await page.getByLabel('用例 1 第 2 样例行 期望版本号').fill('v-expected-4')
   const versionPostKeys = []
   const recordVersionPost = (request) => {
     if (request.method() === 'POST' && /\/api\/v1\/suite-drafts\/draft_[0-9a-f]+\/publish$/.test(request.url())) {
@@ -404,7 +403,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
     '首次提交未创建 v4',
   )
   await page.getByRole('alert').filter({ hasText: /fetch|failed|失败|网络/i }).waitFor()
-  assert.equal(await page.getByLabel('期望的版本号').nth(1).inputValue(), 'v-expected-4')
+  assert.equal(await page.getByLabel('用例 1 第 2 样例行 期望版本号').inputValue(), 'v-expected-4')
   await page.getByRole('button', { name: '发布新版本 v4' }).click()
   await page.getByRole('alert').filter({ hasText: /已发布/ }).waitFor()
   page.off('request', recordVersionPost)
@@ -426,7 +425,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await advancedRow.click()
   await page.getByText(/无法无损还原为中文清单/).waitFor()
   await page.getByRole('button', { name: '用于新版本' }).first().click()
-  await page.getByText('仅可无损还原的模板开放中文清单编辑。').waitFor()
+  await page.getByText('此版本包含外部事实来源或不在可视化编辑器范围内的步骤，只能编辑完整 JSON 定义。').waitFor()
   await page.getByLabel('定义 JSON').waitFor()
 })
 
@@ -446,19 +445,30 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     page.setDefaultNavigationTimeout(15_000)
     return page
   }
+  const manualSpec = JSON.parse(
+    await readFile(
+      path.resolve(import.meta.dirname, '../../backend/tests/fixtures/catalog-lookup.json'),
+      'utf8',
+    ),
+  )
+  const manualDraftContent = (name) => ({
+    spec: { ...structuredClone(manualSpec), name },
+  })
 
   const pageA = await openPage()
   await pageA.goto(`${root}suites`)
   await pageA.getByLabel('测试集 ID').fill('draft-recover')
-  await pageA.getByLabel('清单名称', { exact: true }).fill('未完成清单草稿')
-  await pageA.getByLabel('在什么系统查（系统 ID）').fill('sample-system')
-  await pageA.getByLabel('查哪个编号（构建 ID）').fill('bld_sample')
+  await pageA.getByLabel('测试集名称', { exact: true }).fill('未完成清单草稿')
+  await pageA.getByLabel('用例 1 第 1 样例行 系统 ID').fill('sample-system')
+  await pageA.getByLabel('用例 1 第 1 样例行 构建编号').fill('bld_sample')
   await waitUntil(async () => {
     const res = await api.request('GET', '/api/v1/suite-drafts')
-    return res.data.total === 1 && res.data.items[0].content.name === '未完成清单草稿'
+    return (
+      res.data.total === 1 && res.data.items[0].content.spec?.name === '未完成清单草稿'
+    )
   }, '清单草稿未保存到服务端')
   const listed = (await api.request('GET', '/api/v1/suite-drafts')).data
-  assert.equal(listed.items[0].kind, 'checklist')
+  assert.equal(listed.items[0].kind, 'manual')
   assert.equal(listed.items[0].target_suite_id, 'draft-recover')
   await pageA.close()
 
@@ -467,12 +477,15 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
   const draftRow = pageB.getByRole('row').filter({ hasText: 'draft-recover' })
   await draftRow.getByRole('button', { name: '继续编辑' }).click()
   assert.equal(await pageB.getByLabel('测试集 ID').inputValue(), 'draft-recover')
-  assert.equal(await pageB.getByLabel('清单名称', { exact: true }).inputValue(), '未完成清单草稿')
+  assert.equal(await pageB.getByLabel('测试集名称', { exact: true }).inputValue(), '未完成清单草稿')
   assert.equal(
-    await pageB.getByLabel('在什么系统查（系统 ID）').inputValue(),
+    await pageB.getByLabel('用例 1 第 1 样例行 系统 ID').inputValue(),
     'sample-system',
   )
-  assert.equal(await pageB.getByLabel('查哪个编号（构建 ID）').inputValue(), 'bld_sample')
+  assert.equal(
+    await pageB.getByLabel('用例 1 第 1 样例行 构建编号').inputValue(),
+    'bld_sample',
+  )
   await pageB.getByRole('button', { name: '放弃草稿' }).click()
   await pageB.getByRole('button', { name: '确认放弃' }).click()
   await waitUntil(async () => {
@@ -485,21 +498,10 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
 
   const conflictDraft = await api.request('POST', '/api/v1/suite-drafts', {
     body: {
-      kind: 'checklist',
+      kind: 'manual',
       target_suite_id: 'conflict-suite',
       base_version: 0,
-      content: {
-        name: '初始清单',
-        goal: '确认构建记录可核对',
-        samples: [
-          {
-            id: 'sample-1',
-            systemId: 'sample-system',
-            buildId: 'bld_sample',
-            expectedBuild: 'v1',
-          },
-        ],
-      },
+      content: manualDraftContent('初始清单'),
     },
   })
   const conflictId = conflictDraft.data.id
@@ -512,29 +514,29 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
       .filter({ hasText: 'conflict-suite' })
       .getByRole('button', { name: '继续编辑' })
       .click()
-    await page.getByLabel('清单名称', { exact: true }).waitFor()
+    await page.getByLabel('测试集名称', { exact: true }).waitFor()
   }
-  await contextA.getByLabel('清单名称', { exact: true }).fill('甲保存的清单')
+  await contextA.getByLabel('测试集名称', { exact: true }).fill('甲保存的清单')
   await waitUntil(async () => {
     const res = await api.request('GET', `/api/v1/suite-drafts/${conflictId}`)
-    return res.data.content.name === '甲保存的清单'
+    return res.data.content.spec.name === '甲保存的清单'
   }, '甲未保存草稿')
-  await contextB.getByLabel('清单名称', { exact: true }).fill('乙保留的清单')
+  await contextB.getByLabel('测试集名称', { exact: true }).fill('乙保留的清单')
   await contextB
     .getByText('草稿已在其他会话更新，请重新核对；当前输入已保留。', { exact: true })
     .waitFor()
   assert.equal(
-    await contextB.getByLabel('清单名称', { exact: true }).inputValue(),
+    await contextB.getByLabel('测试集名称', { exact: true }).inputValue(),
     '乙保留的清单',
   )
   assert.equal(
-    (await api.request('GET', `/api/v1/suite-drafts/${conflictId}`)).data.content.name,
+    (await api.request('GET', `/api/v1/suite-drafts/${conflictId}`)).data.content.spec.name,
     '甲保存的清单',
   )
   await contextB.getByRole('button', { name: '重新核对并保留当前输入' }).click()
   await waitUntil(async () => {
     const res = await api.request('GET', `/api/v1/suite-drafts/${conflictId}`)
-    return res.data.content.name === '乙保留的清单'
+    return res.data.content.spec.name === '乙保留的清单'
   }, '冲突核对后未保存乙方内容')
   await contextB.getByRole('button', { name: '发布测试集 v1' }).click()
   await contextB.getByText('测试集版本已发布', { exact: true }).waitFor()
@@ -549,21 +551,10 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
 
   const orderDraft = await api.request('POST', '/api/v1/suite-drafts', {
     body: {
-      kind: 'checklist',
+      kind: 'manual',
       target_suite_id: 'order-suite',
       base_version: 0,
-      content: {
-        name: '保存顺序',
-        goal: '确认保存顺序',
-        samples: [
-          {
-            id: 'sample-1',
-            systemId: 'sample-system',
-            buildId: 'bld_sample',
-            expectedBuild: 'v1',
-          },
-        ],
-      },
+      content: manualDraftContent('保存顺序'),
     },
   })
   const orderId = orderDraft.data.id
@@ -574,7 +565,7 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     .filter({ hasText: 'order-suite' })
     .getByRole('button', { name: '继续编辑' })
     .click()
-  await orderPage.getByLabel('清单名称', { exact: true }).waitFor()
+  await orderPage.getByLabel('测试集名称', { exact: true }).waitFor()
   const gates = []
   await orderPage.route(`**/api/v1/suite-drafts/${orderId}`, async (route) => {
     if (route.request().method() !== 'PUT') return route.continue()
@@ -583,16 +574,16 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     await gate.promise
     await route.continue()
   })
-  await orderPage.getByLabel('清单名称', { exact: true }).fill('第一次编辑')
+  await orderPage.getByLabel('测试集名称', { exact: true }).fill('第一次编辑')
   await waitUntil(() => gates.length >= 1, '首次自动保存未发出')
-  await orderPage.getByLabel('清单名称', { exact: true }).fill('第二次编辑')
+  await orderPage.getByLabel('测试集名称', { exact: true }).fill('第二次编辑')
   gates[0].resolve()
   await waitUntil(() => gates.length >= 2, '第二次自动保存未发出')
   assert.equal(await orderPage.getByText(/草稿已保存/).count(), 0)
   gates[1].resolve()
   await waitUntil(async () => {
     const res = await api.request('GET', `/api/v1/suite-drafts/${orderId}`)
-    return res.data.content.name === '第二次编辑'
+    return res.data.content.spec.name === '第二次编辑'
   }, '最新编辑未保存')
   await orderPage.getByText(/草稿已保存/).waitFor()
   await orderPage.close()
@@ -611,7 +602,7 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     })
     await racePage.goto(`${root}suites`)
     await racePage.getByLabel('测试集 ID').fill('abandon-race')
-    await racePage.getByLabel('清单名称', { exact: true }).fill('放弃中的草稿')
+    await racePage.getByLabel('测试集名称', { exact: true }).fill('放弃中的草稿')
     await waitUntil(() => postStarted, '首次草稿保存请求未发出')
     await racePage.getByRole('button', { name: '放弃草稿' }).click()
     await racePage.getByRole('button', { name: '确认放弃' }).click()
@@ -674,7 +665,7 @@ test('默认编辑器固定预览基准版本，外部发布后提交冲突并�
   await api.saveSuiteVersion('frozen-checklist', checklistSpec)
   await page.goto(`${root}suites/frozen-checklist`)
   await page.getByRole('button', { name: '发布新版本 v2' }).waitFor()
-  const expectedInput = page.getByLabel('期望的版本号')
+  const expectedInput = page.getByLabel('用例 1 第 1 样例行 期望版本号')
   await expectedInput.fill('v-local-edit')
   await page.getByText(/草稿已保存/).waitFor()
   const externalChecklist = structuredClone(checklistSpec)

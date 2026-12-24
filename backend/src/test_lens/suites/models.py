@@ -59,7 +59,9 @@ class SuiteVersionModel(Base):
 class SuiteDraftModel(Base):
     __tablename__ = "suite_drafts"
     __table_args__ = (
-        CheckConstraint("kind IN ('checklist', 'discovery')", name="suite_drafts_kind_check"),
+        CheckConstraint(
+            "kind IN ('checklist', 'discovery', 'manual')", name="suite_drafts_kind_check"
+        ),
         CheckConstraint("revision >= 1", name="suite_drafts_revision_check"),
         CheckConstraint("base_version >= 0", name="suite_drafts_base_version_check"),
         CheckConstraint(

@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { launchChromium } from '../../runner/lib/browser.js'
+import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
+import { PlatformClient } from '../../runner/lib/platform.js'
+import onlineSuite from '../../selftest/online-suite.json' with { type: 'json' }
+import { serveFrontend } from './serve.mjs'
+
+test('参考模板可替换，用例、步骤和验收条件可完整编辑并增删用例', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'suite_editor' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await page.goto(`${root}suites`)
+  await page.getByLabel('用例 1 第 1 样例行 系统 ID').waitFor()
+
+  // 参考模板只是起点：切换模板会替换下方用例内容。
+  await page.getByRole('radio', { name: '展开健康检查', exact: true }).click()
+  assert.equal(
+    await page.getByLabel('用例 1 第 1 样例行 显示项').inputValue(),
+    'PostgreSQL',
+  )
+  await page.getByRole('radio', { name: '按编号找回已登记构建', exact: true }).click()
+  await page.getByLabel('用例 1 第 1 样例行 系统 ID').waitFor()
+
+  await page.getByLabel('测试集名称', { exact: true }).fill('自定义构建检查')
+  await page.getByLabel('测试目标', { exact: true }).fill('核对构建记录并检查说明文本')
+  await page.getByLabel('测试集 ID').fill('custom-build')
+  await page.getByLabel('用例 1 ID').fill('checks')
+  await page.getByLabel('用例 1 名称').fill('核对与说明')
+
+  await page.getByRole('button', { name: '为用例 1 添加列' }).click()
+  await page.getByLabel('用例 1 列 4 字段名').fill('owner')
+  for (const [key, value] of [
+    ['系统 ID', 'sample-system'],
+    ['构建编号', 'bld_sample'],
+    ['期望版本号', 'v1'],
+    ['owner', 'alice'],
+  ]) {
+    await page.getByLabel(`用例 1 第 1 样例行 ${key}`).fill(value)
+  }
+  await page.getByRole('button', { name: '为用例 1 添加样例行' }).click()
+  for (const [key, value] of [
+    ['系统 ID', 'sample-system'],
+    ['构建编号', 'bld_second'],
+    ['期望版本号', 'v2'],
+    ['owner', 'bob'],
+  ]) {
+    await page.getByLabel(`用例 1 第 2 样例行 ${key}`).fill(value)
+  }
+
+  await page.getByLabel('用例 1 第 1 步系统 ID引用行字段').selectOption('owner')
+  await page.getByRole('button', { name: '为用例 1 添加步骤' }).click()
+  await page.getByLabel('用例 1 第 2 步ID').fill('note')
+  await page.getByLabel('用例 1 第 2 步动作').selectOption('text.inspect@1')
+  await page.getByLabel('用例 1 第 2 步文本', { exact: true }).fill('ok')
+
+  await page.getByRole('button', { name: '为用例 1 添加验收条件' }).click()
+  await page.getByLabel('用例 1 验收条件 3 ID').fill('note_present')
+  await page.getByLabel('用例 1 验收条件 3 读取值').selectOption('facts.note.present')
+  await page.getByRole('button', { name: '为用例 1 添加验收条件' }).click()
+  await page.getByLabel('用例 1 验收条件 4 ID').waitFor()
+  await page.getByRole('button', { name: '删除用例 1 验收条件 4' }).click()
+  assert.equal(await page.getByLabel('用例 1 验收条件 4 ID').count(), 0)
+
+  await page.getByRole('button', { name: '添加用例' }).click()
+  await page.getByLabel('用例 2 ID').fill('second')
+  await page.getByLabel('用例 2 名称').fill('第二个用例')
+  await page.getByLabel('用例 2 第 1 样例行 input').fill('hello')
+  await page.getByLabel('用例 2 第 1 步站内路径', { exact: true }).fill('/selftest')
+
+  await page.getByRole('button', { name: '发布测试集 v1' }).click()
+  await page.getByText('测试集版本已发布', { exact: true }).waitFor()
+  const version = await api.getSuiteVersion('custom-build', 1)
+  assert.equal(version.status, 200)
+  const spec = version.data.spec
+  assert.equal(spec.name, '自定义构建检查')
+  assert.equal(spec.goal, '核对构建记录并检查说明文本')
+  assert.equal(spec.cases.length, 2)
+
+  const first = spec.cases[0]
+  assert.equal(first.id, 'checks')
+  assert.equal(first.name, '核对与说明')
+  assert.deepEqual(first.rows[0].values, {
+    system_id: 'sample-system',
+    build_id: 'bld_sample',
+    expected_build: 'v1',
+    owner: 'alice',
+  })
+  assert.deepEqual(first.rows[1].values, {
+    system_id: 'sample-system',
+    build_id: 'bld_second',
+    expected_build: 'v2',
+    owner: 'bob',
+  })
+  assert.deepEqual(first.steps[0].args, {
+    system_id: { $: 'row.owner' },
+    build_id: { $: 'row.build_id' },
+  })
+  assert.equal(first.steps[1].id, 'note')
+  assert.equal(first.steps[1].uses, 'text.inspect@1')
+  assert.deepEqual(first.steps[1].args, { text: 'ok' })
+  assert.equal(first.checks[2].id, 'note_present')
+  assert.equal(first.checks[2].actual, 'facts.note.present')
+  assert.equal(first.checks[2].expected, true)
+
+  const second = spec.cases[1]
+  assert.equal(second.id, 'second')
+  assert.equal(second.name, '第二个用例')
+  assert.deepEqual(second.rows[0].values, { input: 'hello' })
+  assert.equal(second.steps[0].id, 'step-1')
+  assert.deepEqual(second.steps[0].args, { path: '/selftest' })
+
+  // 不修改参考模板直接发布，生成的定义与原模板保持一致。
+  await page.getByRole('button', { name: '继续新建' }).click()
+  await page.getByRole('radio', { name: '展开健康检查', exact: true }).click()
+  await page.getByLabel('测试集 ID').fill('health-template')
+  await page.getByRole('button', { name: '发布测试集 v1' }).click()
+  await page.getByText('测试集版本已发布', { exact: true }).waitFor()
+  const healthVersion = await api.getSuiteVersion('health-template', 1)
+  assert.equal(healthVersion.status, 200)
+  assert.deepEqual(healthVersion.data.spec, onlineSuite)
+})

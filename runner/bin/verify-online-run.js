@@ -469,7 +469,11 @@ async function main() {
     await page.goto(`${root}suites`, { waitUntil: "domcontentloaded" });
     await page.getByText("还没有测试集", { exact: true }).waitFor();
     await page.getByRole("radio", { name: "展开健康检查", exact: true }).click();
-    await page.getByText("发布预览：展开健康检查", { exact: true }).waitFor();
+    await page.getByLabel("用例 1 第 1 样例行 显示项", { exact: true }).waitFor();
+    assert.equal(
+      await page.getByLabel("用例 1 第 1 样例行 显示项", { exact: true }).inputValue(),
+      "PostgreSQL"
+    );
     await page.getByRole("cell", { name: "PostgreSQL", exact: true }).waitFor();
     await page.getByRole("cell", { name: "Redis", exact: true }).waitFor();
     await page.getByRole("cell", { name: "RustFS", exact: true }).waitFor();

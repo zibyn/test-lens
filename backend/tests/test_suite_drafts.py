@@ -732,3 +732,99 @@ async def test_legacy_ownerless_draft_can_be_edited_published_and_deleted(
     )
     assert personal_publish.status_code == 201, personal_publish.text
     assert personal_publish.json() == {"id": "personal-draft", "version": 1}
+
+
+def _manual_spec(name: str = "手动测试集") -> dict[str, Any]:
+    return {
+        "name": name,
+        "goal": "确认自定义用例可以发布",
+        "execution_binding": "steps",
+        "cases": [
+            {
+                "id": "case-1",
+                "name": "打开自检页",
+                "rows": [{"id": "sample-1", "values": {"input": "hello"}}],
+                "steps": [
+                    {
+                        "id": "step-1",
+                        "uses": "browser.open@1",
+                        "role": "reader",
+                        "args": {"path": "/selftest"},
+                        "timeout_ms": 30000,
+                    }
+                ],
+                "checks": [
+                    {
+                        "id": "check-1",
+                        "actual": "facts.step-1.url",
+                        "op": "eq",
+                        "expected": "/selftest",
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+
+
+async def test_manual_draft_round_trip_and_publish_validates_spec(client: AsyncClient) -> None:
+    spec = _manual_spec()
+    content = {
+        "spec": spec,
+        "ui": {"columns": [[{"key": "input", "type": "text"}]]},
+    }
+    created = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "manual",
+            "target_suite_id": "manual-suite",
+            "base_version": 0,
+            "content": content,
+        },
+    )
+    assert created.status_code == 201, created.text
+    draft = created.json()
+    assert draft["kind"] == "manual"
+    assert draft["content"] == content
+    assert draft["source"] is None
+
+    updated_spec = _manual_spec("手动测试集二版")
+    updated = await client.put(
+        f"/api/v1/suite-drafts/{draft['id']}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "manual-suite",
+            "base_version": 0,
+            "content": {"spec": updated_spec},
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["content"] == {"spec": updated_spec, "ui": {}}
+
+    published = await client.post(
+        f"/api/v1/suite-drafts/{draft['id']}/publish",
+        json={"expected_revision": 2, "expected_version": 0},
+        headers={"Idempotency-Key": "manual-draft-publish-01"},
+    )
+    assert published.status_code == 201, published.text
+    assert published.json() == {"id": "manual-suite", "version": 1}
+    version = (await client.get("/api/v1/suites/manual-suite/versions/1")).json()
+    assert version["spec"] == updated_spec
+
+    invalid = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "manual",
+            "target_suite_id": "invalid-manual",
+            "base_version": 0,
+            "content": {"spec": {"name": "缺少用例", "cases": []}},
+        },
+    )
+    assert invalid.status_code == 201, invalid.text
+    rejected = await client.post(
+        f"/api/v1/suite-drafts/{invalid.json()['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "manual-draft-publish-02"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert (await client.get("/api/v1/suites/invalid-manual")).status_code == 404

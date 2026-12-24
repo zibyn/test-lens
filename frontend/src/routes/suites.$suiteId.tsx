@@ -14,9 +14,10 @@ import type { components } from '@/api/schema'
 import {
   BrowserHealthReadable,
 } from '@/components/browser-health-template'
-import { ChecklistReadable, ChecklistTemplateEditor, DraftSaveStatus } from '@/components/checklist-template'
+import { ChecklistReadable, DraftSaveStatus } from '@/components/checklist-template'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
+import { SuiteEditor } from '@/components/suite-editor'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -44,12 +45,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { parseBrowserHealthTemplate } from '@/lib/browser-health-template'
-import {
-  checklistSpec,
-  parseChecklistTemplate,
-  validateChecklist,
-  type ChecklistTemplateState,
-} from '@/lib/checklist-template'
+import { parseChecklistTemplate } from '@/lib/checklist-template'
 import { DraftSaveError, useServerDraft } from '@/lib/discovery-draft'
 import { formatMs } from '@/lib/format'
 import {
@@ -57,13 +53,21 @@ import {
   type DraftPublishSubmission,
   type PendingPublish,
 } from '@/lib/pending-publish'
+import {
+  canEditWithSuiteEditor,
+  editorStateFromDraftContent,
+  editorStateFromSpec,
+  editorStateToDraftContent,
+  validateSuiteEditor,
+  type SuiteEditorState,
+} from '@/lib/suite-editor'
 import { cn } from '@/lib/utils'
 
 type SuiteDefinition = components['schemas']['SuiteDefinition']
-type ChecklistSuiteDraft = components['schemas']['ChecklistSuiteDraft']
+type ManualSuiteDraft = components['schemas']['ManualSuiteDraft']
 
 const CONFLICT_MESSAGE = '测试集版本已被更新，本次未创建版本。请核对版本历史后重试。'
-type EditorMode = 'checklist' | 'json'
+type EditorMode = 'editor' | 'json'
 
 export const Route = createFileRoute('/suites/$suiteId')({ component: SuiteDetailRoute })
 
@@ -78,7 +82,7 @@ interface EditorBase {
   spec: SuiteDefinition
   mode: EditorMode
   nonce: number
-  draft: ChecklistSuiteDraft | null
+  draft: ManualSuiteDraft | null
 }
 
 function SuiteDetailPage({ suiteId }: { suiteId: string }) {
@@ -117,7 +121,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
           sourceVersion: latestSpec.version,
           expectedVersion: suite.latest_version,
           spec: latestSpec.spec,
-          mode: parseChecklistTemplate(latestSpec.spec) ? 'checklist' : 'json',
+          mode: canEditWithSuiteEditor(latestSpec.spec) ? 'editor' : 'json',
           nonce: 1,
           draft: null,
         },
@@ -148,7 +152,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
         sourceVersion: version,
         expectedVersion: suite.latest_version,
         spec: data.spec,
-        mode: parseChecklistTemplate(data.spec) ? 'checklist' : 'json',
+        mode: canEditWithSuiteEditor(data.spec) ? 'editor' : 'json',
         nonce: (prev?.nonce ?? 0) + 1,
         draft: null,
       }))
@@ -158,47 +162,30 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
   }
 
   const draftsQuery = useQuery({
-    queryKey: ['suite-drafts', { target: suiteId, kind: 'checklist' }],
+    queryKey: ['suite-drafts', { target: suiteId, kind: 'manual' }],
     queryFn: async () =>
       unwrap(
         await api.GET('/api/v1/suite-drafts', {
           params: {
-            query: { kind: 'checklist', target_suite_id: suiteId, limit: 100 },
+            query: { kind: 'manual', target_suite_id: suiteId, limit: 100 },
           },
         }),
       ),
     enabled: suite !== undefined,
   })
   const unpublishedDrafts = (draftsQuery.data?.items ?? []).filter(
-    (item): item is ChecklistSuiteDraft =>
-      item.kind === 'checklist' && item.published === null && item.target_suite_id === suiteId,
+    (item): item is ManualSuiteDraft =>
+      item.kind === 'manual' && item.published === null && item.target_suite_id === suiteId,
   )
 
-  async function resumeDraft(draft: ChecklistSuiteDraft) {
-    let spec: SuiteDefinition | null = null
-    let sourceVersion = draft.base_version
-    if (draft.base_version >= 1) {
-      try {
-        const data = await unwrap(
-          await api.GET('/api/v1/suites/{suite_id}/versions/{version}', {
-            params: { path: { suite_id: suiteId, version: draft.base_version } },
-          }),
-        )
-        spec = data.spec
-      } catch {
-        spec = null
-      }
-    }
-    if (spec === null) {
-      sourceVersion = suite?.latest_version ?? 1
-      spec = latestSpecQuery.data?.spec ?? null
-    }
-    if (spec === null) return
+  function resumeDraft(draft: ManualSuiteDraft) {
+    const spec = draft.content.spec as SuiteDefinition
+    const sourceVersion = draft.base_version >= 1 ? draft.base_version : suite?.latest_version ?? 1
     setEditorBase((prev) => ({
       sourceVersion,
       expectedVersion: draft.base_version,
       spec,
-      mode: parseChecklistTemplate(spec) ? 'checklist' : 'json',
+      mode: canEditWithSuiteEditor(spec) ? 'editor' : 'json',
       nonce: (prev?.nonce ?? 0) + 1,
       draft,
     }))
@@ -323,7 +310,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
             <CardHeader>
               <CardTitle>版本历史</CardTitle>
               <CardDescription>
-                共 {suite.versions.length} 个不可变版本，点击一行优先查看中文清单、再查看完整定义。
+                共 {suite.versions.length} 个版本；每个版本发布后不能修改。点击一行查看它检查什么（中文清单）和完整定义。
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -513,21 +500,18 @@ function SuiteVersionEditorCard({
 }: {
   suiteId: string
   base: EditorBase
-  initialDraft: ChecklistSuiteDraft | null
+  initialDraft: ManualSuiteDraft | null
   onDraftRemoved: () => void
 }) {
   const queryClient = useQueryClient()
-  const parsedBase = useMemo(() => parseChecklistTemplate(base.spec), [base.spec])
-  const canChecklist = parsedBase !== null
-  const [mode, setMode] = useState<EditorMode>(
-    base.mode === 'checklist' && parsedBase ? 'checklist' : 'json',
+  const canEditor = useMemo(() => canEditWithSuiteEditor(base.spec), [base.spec])
+  const [mode, setMode] = useState<EditorMode>(base.mode)
+  const [editorState, setEditorState] = useState<SuiteEditorState>(() =>
+    initialDraft
+      ? editorStateFromDraftContent(initialDraft.content)
+      : editorStateFromSpec(base.spec),
   )
-  const [templateState, setTemplateState] = useState<ChecklistTemplateState>(
-    () =>
-      (initialDraft?.content as ChecklistTemplateState | undefined) ??
-      parsedBase ?? { name: '', goal: '', samples: [] },
-  )
-  const [showTemplateErrors, setShowTemplateErrors] = useState(false)
+  const [showEditorErrors, setShowEditorErrors] = useState(false)
   const [specJson, setSpecJson] = useState(() => JSON.stringify(base.spec, null, 2))
   const [specError, setSpecError] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
@@ -536,18 +520,19 @@ function SuiteVersionEditorCard({
   const [preparingPublish, setPreparingPublish] = useState(false)
   const pendingVersionPublish = usePendingPublish<PendingPublish>()
   const pendingDraftPublish = usePendingPublish<DraftPublishSubmission>()
-  const templateValidation = useMemo(() => validateChecklist(templateState), [templateState])
-  const serverDraft = useServerDraft<ChecklistTemplateState>(
-    'checklist',
+  const draftContent = useMemo(() => editorStateToDraftContent(editorState), [editorState])
+  const validation = useMemo(() => validateSuiteEditor(editorState), [editorState])
+  const serverDraft = useServerDraft(
+    'manual',
     {
       target_suite_id: suiteId,
       base_version: base.expectedVersion,
       source: null,
-      content: templateState,
+      content: draftContent,
     },
     initialDraft,
     0,
-    mode === 'checklist',
+    mode === 'editor',
   )
 
   const saveVersion = useMutation({
@@ -612,7 +597,7 @@ function SuiteVersionEditorCard({
       pendingDraftPublish.clear()
       setFormError(null)
       setSpecError(null)
-      setShowTemplateErrors(false)
+      setShowEditorErrors(false)
       setPublishedVersion(ref.version)
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
       await queryClient.invalidateQueries({ queryKey: ['suites', suiteId] })
@@ -635,7 +620,7 @@ function SuiteVersionEditorCard({
     },
   })
 
-  async function discardChecklistDraft() {
+  async function discardEditorDraft() {
     try {
       await serverDraft.discard()
       setDiscardOpen(false)
@@ -663,24 +648,23 @@ function SuiteVersionEditorCard({
     })
   }
 
-  async function handleChecklistSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleEditorSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
-    setShowTemplateErrors(true)
-    if (!templateValidation.valid) {
+    setShowEditorErrors(true)
+    if (validation.issues.length > 0) {
       const firstInvalid = document.querySelector<HTMLElement>(
-        '[data-invalid="true"] input, [data-invalid="true"] textarea',
+        '[data-invalid="true"] input, [data-invalid="true"] select, [data-invalid="true"] textarea',
       )
       firstInvalid?.focus()
       return
     }
-    const spec = checklistSpec(templateState)
     setPreparingPublish(true)
     try {
       const saved = await serverDraft.flush()
       const fingerprint = JSON.stringify({
         suiteId,
-        spec,
+        spec: validation.spec,
         draftId: saved.draftId,
         revision: saved.revision,
         baseVersion: saved.baseVersion,
@@ -734,27 +718,30 @@ function SuiteVersionEditorCard({
   function changeMode(next: string) {
     if (!next || next === mode) return
     setFormError(null)
-    if (next === 'checklist') {
-      if (!canChecklist) return
+    if (next === 'editor') {
+      if (!canEditor) return
       let parsed: unknown
       try {
         parsed = JSON.parse(specJson)
       } catch {
-        setSpecError('当前 JSON 不是合法定义，请先修正后再切换中文清单。')
+        setSpecError('当前 JSON 不是合法定义，请先修正后再切换到可视化编辑。')
         return
       }
-      const state = parseChecklistTemplate(parsed as SuiteDefinition)
-      if (!state) {
-        setSpecError('当前 JSON 无法无损还原为中文清单，请继续使用高级 JSON 定义。')
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setSpecError('定义必须是 JSON 对象')
         return
       }
-      setTemplateState(state)
-      setShowTemplateErrors(false)
+      if (!canEditWithSuiteEditor(parsed as SuiteDefinition)) {
+        setSpecError('当前 JSON 包含外部事实来源或不支持的步骤，请继续使用高级 JSON 定义。')
+        return
+      }
+      setEditorState(editorStateFromSpec(parsed as SuiteDefinition))
+      setShowEditorErrors(false)
       setSpecError(null)
-      setMode('checklist')
+      setMode('editor')
       return
     }
-    setSpecJson(JSON.stringify(checklistSpec(templateState), null, 2))
+    setSpecJson(JSON.stringify(validation.spec, null, 2))
     setSpecError(null)
     setMode('json')
   }
@@ -764,8 +751,8 @@ function SuiteVersionEditorCard({
       <CardHeader>
         <CardTitle>追加测试集版本</CardTitle>
         <CardDescription>
-          基于 v{base.sourceVersion} 编辑，将使用基准版本 v{base.expectedVersion} 发布
-          v{base.expectedVersion + 1}；若期间出现新版本，发布会冲突并保留当前输入。
+          当前从 v{base.sourceVersion} 开始修改，发布后会生成新版本 v{base.expectedVersion + 1}，
+          旧版本保持不变。如果期间已有更新的版本，发布会提示冲突并保留当前输入。
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -779,11 +766,13 @@ function SuiteVersionEditorCard({
             onValueChange={changeMode}
             aria-label="编辑方式"
           >
-            {canChecklist && <ToggleGroupItem value="checklist">中文清单</ToggleGroupItem>}
+            {canEditor && <ToggleGroupItem value="editor">可视化编辑</ToggleGroupItem>}
             <ToggleGroupItem value="json">高级 JSON 定义</ToggleGroupItem>
           </ToggleGroup>
-          {!canChecklist && (
-            <span className="text-xs text-muted-foreground">仅可无损还原的模板开放中文清单编辑。</span>
+          {!canEditor && (
+            <span className="text-xs text-muted-foreground">
+              此版本包含外部事实来源或不在可视化编辑器范围内的步骤，只能编辑完整 JSON 定义。
+            </span>
           )}
         </div>
 
@@ -809,23 +798,39 @@ function SuiteVersionEditorCard({
           </Alert>
         )}
 
-        {mode === 'checklist' ? (
-          <form onSubmit={handleChecklistSubmit} className="flex flex-col gap-4">
+        {mode === 'editor' ? (
+          <form onSubmit={handleEditorSubmit} className="flex flex-col gap-4">
             <DraftSaveStatus draft={serverDraft} />
-            <ChecklistTemplateEditor
-              state={templateState}
+            <SuiteEditor
+              state={editorState}
               onChange={(next) => {
-                setTemplateState(next)
+                setEditorState(next)
                 setFormError(null)
               }}
-              validation={templateValidation}
-              showErrors={showTemplateErrors}
-              idPrefix="edit-checklist"
+              issues={validation.issues}
+              showErrors={showEditorErrors}
+              idPrefix="edit-suite"
             />
+            {showEditorErrors && validation.issues.length > 0 && (
+              <Alert variant="destructive">
+                <AlertTitle>
+                  还不能发布，请先修正 {validation.issues.length} 项
+                </AlertTitle>
+                <AlertDescription>
+                  <ul className="list-disc pl-5 text-xs">
+                    {validation.issues.slice(0, 10).map((issue, index) => (
+                      <li key={`${issue.path}-${index}`}>{issue.message}</li>
+                    ))}
+                  </ul>
+                </AlertDescription>
+              </Alert>
+            )}
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 type="submit"
-                disabled={preparingPublish || publishDraft.isPending || publishedVersion !== null}
+                disabled={
+                  preparingPublish || publishDraft.isPending || publishedVersion !== null
+                }
               >
                 {(preparingPublish || publishDraft.isPending) && (
                   <Spinner data-icon="inline-start" />
@@ -848,12 +853,12 @@ function SuiteVersionEditorCard({
                 <AlertDialogHeader>
                   <AlertDialogTitle>放弃当前草稿？</AlertDialogTitle>
                   <AlertDialogDescription>
-                    将删除服务端草稿并恢复为 v{base.sourceVersion} 的内容，此操作不会创建版本。
+                    将删除已保存的草稿并恢复为 v{base.sourceVersion} 的内容，此操作不会创建版本。
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>继续编辑</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void discardChecklistDraft()}>
+                  <AlertDialogAction onClick={() => void discardEditorDraft()}>
                     确认放弃
                   </AlertDialogAction>
                 </AlertDialogFooter>
