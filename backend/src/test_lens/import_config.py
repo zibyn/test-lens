@@ -14,6 +14,7 @@ from test_lens.catalog.targets import ID_PATTERN, CatalogTargetConfig, parse_cat
 from test_lens.config import settings
 from test_lens.identity.credentials import LoginCredential, parse_login_credentials
 from test_lens.identity.models import BrowserLoginCredentialModel, BrowserTargetModel
+from test_lens.identity.target_service import target_row_values
 from test_lens.identity.targets import TargetConfig, parse_targets
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
@@ -25,22 +26,7 @@ class ImportConfigError(ValueError):
 
 
 def _target_row(config: TargetConfig, now: int) -> dict[str, Any]:
-    return {
-        "id": config.id,
-        "name": config.name,
-        "entry_url": config.entry_url,
-        "allowed_origins": list(config.allowed_origins),
-        "dependency_origins": list(config.dependency_origins),
-        "login_mode": config.login_mode,
-        "login": config.login.model_dump(mode="json") if config.login is not None else None,
-        "system_id": config.system_id,
-        "build_id": config.build_id,
-        "capture": (config.capture.model_dump(mode="json") if config.capture is not None else None),
-        "reset_url": config.reset_url,
-        "cleanup_url": config.cleanup_url,
-        "created_ms": now,
-        "updated_ms": now,
-    }
+    return {**target_row_values(config), "created_ms": now, "updated_ms": now}
 
 
 def _load_configs() -> tuple[

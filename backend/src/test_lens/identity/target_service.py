@@ -59,7 +59,7 @@ def _validation_error(exc: ValidationError, prefix: str | None = None) -> ApiErr
     return ApiError(422, "VALIDATION_ERROR", message, field)
 
 
-def _target_row_values(config: TargetConfig) -> dict[str, Any]:
+def target_row_values(config: TargetConfig) -> dict[str, Any]:
     return {
         "id": config.id,
         "name": config.name,
@@ -130,7 +130,7 @@ async def create_target_config(config: TargetConfig) -> TargetConfig:
                 await set_lock_timeout(session)
                 session.add(
                     BrowserTargetModel(
-                        **_target_row_values(config),
+                        **target_row_values(config),
                         created_ms=created,
                         updated_ms=created,
                     )
@@ -161,7 +161,7 @@ async def update_target_config(target_id: str, config: TargetConfig) -> TargetCo
                 ).scalar_one_or_none()
                 if row is None:
                     raise ApiError(404, "NOT_FOUND", "站点不存在")
-                for key, value in _target_row_values(config).items():
+                for key, value in target_row_values(config).items():
                     setattr(row, key, value)
                 row.updated_ms = now_ms()
                 await session.flush()

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import json
 import logging
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -276,3 +278,240 @@ async def test_browser_run_creation_reads_database_target(client: AsyncClient, m
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+TARGET_ORIGIN = "http://127.0.0.1:9"
+
+
+class _RecordingBrowserExecutor:
+    """Minimal private-executor boundary recording action requests."""
+
+    def __init__(self, on_action: Callable[[dict[str, Any]], None] | None = None) -> None:
+        self.session_id = "fake_session_1"
+        self.task_id: str | None = None
+        self.epoch: int | None = None
+        self.deadline_ms: int | None = None
+        self.lease_until_ms: int | None = None
+        self.seq = 0
+        self.prepare_calls = 0
+        self.actions: list[dict[str, Any]] = []
+        self._on_action = on_action
+        self._lock = threading.Lock()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send(self, status: int, payload: dict[str, Any]) -> None:
+                data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except BrokenPipeError, ConnectionResetError:
+                    pass
+
+            def _body(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0:
+                    return {}
+                return json.loads(self.rfile.read(length).decode("utf-8"))
+
+            def _common(self) -> dict[str, Any]:
+                return {
+                    "session_id": outer.session_id,
+                    "task_id": outer.task_id,
+                    "epoch": outer.epoch,
+                    "deadline_ms": outer.deadline_ms,
+                    "lease_until_ms": outer.lease_until_ms,
+                }
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path.split("?", 1)[0] == "/internal/browser/v1/ready":
+                    self._send(
+                        200,
+                        {
+                            "ready": True,
+                            "executor": {"version": "fake-executor-1"},
+                            "browser_version": "fake-browser-1",
+                            "slot_available": True,
+                        },
+                    )
+                    return
+                self._send(404, {"code": "NOT_FOUND", "message": "unknown"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                body = self._body()
+                pathname = self.path.split("?", 1)[0]
+                if pathname == "/internal/browser/v1/sessions/prepare":
+                    with outer._lock:
+                        outer.task_id = body.get("task_id")
+                        outer.epoch = body.get("epoch")
+                        outer.deadline_ms = body.get("deadline_ms")
+                        outer.lease_until_ms = body.get("lease_until_ms")
+                        outer.seq = 0
+                        outer.prepare_calls += 1
+                        payload = {
+                            **self._common(),
+                            "seq": 0,
+                            "executor": {"version": "fake-executor-1"},
+                            "browser_version": "fake-browser-1",
+                        }
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/actions":
+                    action = body.get("action") or {}
+                    with outer._lock:
+                        outer.actions.append(action)
+                        outer.seq += 1
+                        if action.get("type") == "open":
+                            result: dict[str, Any] = {
+                                "ok": True,
+                                "url": f"{TARGET_ORIGIN}{action.get('path') or '/'}",
+                            }
+                        else:
+                            result = {
+                                "ok": True,
+                                "url": f"{TARGET_ORIGIN}/selftest",
+                                "path": "/selftest",
+                                "text": "正常",
+                            }
+                        payload = {**self._common(), "seq": outer.seq, "result": result}
+                    if outer._on_action is not None:
+                        outer._on_action(action)
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/renew":
+                    with outer._lock:
+                        lease_until = body.get("lease_until_ms")
+                        if isinstance(lease_until, int):
+                            outer.lease_until_ms = lease_until
+                        payload = {**self._common(), "seq": outer.seq}
+                    self._send(200, payload)
+                    return
+                if pathname == f"/internal/browser/v1/sessions/{outer.session_id}/stop":
+                    with outer._lock:
+                        payload = {**self._common(), "seq": outer.seq}
+                    self._send(200, payload)
+                    return
+                self._send(404, {"code": "NOT_FOUND", "message": "unknown"})
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self.token = "fake-executor-token"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+async def _seed_online_run(client: AsyncClient, *, target_id: str = "health") -> dict[str, Any]:
+    await create_system(client, "test-lens", "见微测试部署")
+    build = await create_build(client, "test-lens", "v1")
+    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": target_id})
+    await save_suite(client, "health-check", ONLINE_SUITE)
+    await seed_browser_targets(
+        [
+            {
+                "id": target_id,
+                "name": "见微健康检查",
+                "entry_url": f"{TARGET_ORIGIN}/selftest",
+                "allowed_origins": [TARGET_ORIGIN],
+                "dependency_origins": [],
+                "login_mode": "none",
+                "system_id": "test-lens",
+                "build_id": build["id"],
+            }
+        ]
+    )
+    return build
+
+
+async def _create_single_browser_run(client: AsyncClient, build_id: str, key: str) -> str:
+    response = await client.post(
+        "/api/v1/runs",
+        json={
+            "system_id": "test-lens",
+            "build_id": build_id,
+            "environment_id": "browser",
+            "suite": {"id": "health-check", "version": 1},
+            "repeats": 1,
+            "selection": {
+                "kind": "selected",
+                "pairs": [{"case_id": "health", "row_id": "database"}],
+            },
+        },
+        headers={"Idempotency-Key": key},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()["id"]
+
+
+async def test_worker_denies_revoked_target_before_browser_dispatch(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_lens.execution.worker import drain_run
+    from test_lens.identity import target_service
+
+    executor = _RecordingBrowserExecutor()
+    monkeypatch.setattr(settings, "browser_executor_url", executor.url)
+    monkeypatch.setattr(settings, "browser_executor_token", executor.token)
+    try:
+        build = await _seed_online_run(client)
+        run_id = await _create_single_browser_run(client, build["id"], "runtime-worker-revoked")
+        await target_service.delete_target_config("health")
+        await drain_run(run_id)
+    finally:
+        executor.close()
+
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert len(trials) == 1
+    assert (trials[0]["verdict"], trials[0]["reason"]) == ("UNKNOWN", "TARGET_NOT_CONFIGURED")
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    attempt = detail["attempts"][0]
+    assert attempt["state"] == "EXPIRED"
+    assert attempt["dispatched_ms"] is None
+    assert executor.prepare_calls == 0
+    assert executor.actions == []
+
+
+async def test_worker_reauthorizes_target_before_each_browser_step(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_lens.execution.worker import drain_run
+    from test_lens.identity import target_service
+
+    loop = asyncio.get_running_loop()
+    revoked = threading.Event()
+
+    def revoke_after_open(action: dict[str, Any]) -> None:
+        if action.get("type") == "open" and not revoked.is_set():
+            revoked.set()
+            asyncio.run_coroutine_threadsafe(
+                target_service.delete_target_config("health"), loop
+            ).result(timeout=10)
+
+    executor = _RecordingBrowserExecutor(on_action=revoke_after_open)
+    monkeypatch.setattr(settings, "browser_executor_url", executor.url)
+    monkeypatch.setattr(settings, "browser_executor_token", executor.token)
+    try:
+        build = await _seed_online_run(client)
+        run_id = await _create_single_browser_run(client, build["id"], "runtime-worker-mid-run")
+        await drain_run(run_id)
+    finally:
+        executor.close()
+
+    assert revoked.is_set()
+    trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+    assert len(trials) == 1
+    assert (trials[0]["verdict"], trials[0]["reason"]) == ("UNKNOWN", "TARGET_NOT_CONFIGURED")
+    detail = (await client.get(f"/api/v1/trials/{trials[0]['id']}")).json()
+    assert detail["attempts"][0]["dispatched_ms"] is not None
+    assert [action["type"] for action in executor.actions] == ["open"]
