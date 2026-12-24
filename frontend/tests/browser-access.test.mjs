@@ -8,6 +8,8 @@ import { promisify } from 'node:util'
 import { launchChromium } from '../../runner/lib/browser.js'
 import { loadHistorySamples } from '../../runner/lib/history-samples.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
+import { PlatformClient } from '../../runner/lib/platform.js'
+import { browserHealthTemplateSpec } from '../src/lib/browser-health-template.ts'
 import { serveFrontend } from './serve.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -115,6 +117,45 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
   assert.equal(await page.getByText('免登录', { exact: true }).count(), 1)
   assert.equal(await page.getByText('手动登录', { exact: true }).count(), 1)
+
+  // 普通用户提交前只读取公开站点摘要，不调用管理员配置详情。
+  const aliceApi = new PlatformClient(platform.baseUrl)
+  await aliceApi.signIn({ username: 'alice', password: 'alice-password-1' })
+  await aliceApi.createSystem({ id: 'access-run', name: '访问运行' })
+  await aliceApi.createBuild('access-run', { build: 'v1' })
+  await aliceApi.saveSuiteVersion('access-browser', browserHealthTemplateSpec())
+  await aliceApi.request('POST', '/api/v1/environments', {
+    body: { id: 'site-a-env', name: '站点甲环境', adapter: 'browser', config: { target_id: 'site-a' } },
+    expect: [201],
+  })
+  const runRequests = []
+  page.on('request', (request) => {
+    try {
+      runRequests.push(new URL(request.url()).pathname)
+    } catch {
+      // Ignore non-URL internal requests.
+    }
+  })
+  await page.goto(`${root}runs?suiteId=access-browser&suiteVersion=1`)
+  const runPreview = page.locator('section[aria-label="提交前核对"]')
+  await runPreview.filter({ hasText: 'access-browser v1' }).waitFor()
+  await page.getByLabel('被测对象', { exact: true }).selectOption('access-run')
+  await runPreview.filter({ hasText: '站点甲（site-a）' }).waitFor()
+  const runPreviewText = await runPreview.innerText()
+  assert.match(runPreviewText, /平台执行/)
+  assert.match(runPreviewText, /站点甲（site-a）/)
+  assert.match(runPreviewText, /https:\/\/site-a\.example\/app\//)
+  assert.match(runPreviewText, /样例数\s*3 个样例/)
+  assert.ok(runRequests.includes('/api/v1/browser-targets'))
+  assert.equal(
+    runRequests.some(
+      (pathname) =>
+        pathname.includes('browser-login-credentials') ||
+        pathname.startsWith('/api/v1/catalog-targets') ||
+        /^\/api\/v1\/browser-targets\/[^/]+/.test(pathname),
+    ),
+    false,
+  )
 
   await page.goto(`${root}targets`)
   await page.getByRole('link', { name: '探索该站点' }).first().click()

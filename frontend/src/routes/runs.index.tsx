@@ -46,8 +46,14 @@ import { formatMs, shortId } from '@/lib/format'
 import { isExternal } from '@/lib/regression'
 import {
   activePollInterval,
+  collectFailedPairs,
   isActive,
+  resolveEnvironmentSelection,
+  resolveOptionSelection,
+  runReadinessIssues,
   runStateMeta,
+  summarizeRunScope,
+  summarizeRunTarget,
   type RunSelection,
   type RunState,
 } from '@/lib/run-status'
@@ -216,6 +222,7 @@ function RunsPage() {
       : [],
   )
   const [parentRunId, setParentRunId] = useState('')
+  const [ignoreInvalidSuite, setIgnoreInvalidSuite] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RunField, string>>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const stateFilter = search.state ?? ''
@@ -248,10 +255,30 @@ function RunsPage() {
       unwrap(await api.GET('/api/v1/suites', { params: { query: { limit: 100 } } })),
   })
 
-  const systemIds = systems.data?.items.map((item) => item.id) ?? []
+  const systemItems = systems.data?.items ?? []
+  const systemIds = systemItems.map((item) => item.id)
   const suiteIds = suites.data?.items.map((item) => item.id) ?? []
-  const effectiveSystemId = systemIds.includes(systemId) ? systemId : (systemIds[0] ?? '')
-  const effectiveSuiteId = suiteId || (search.invalidSuite ? '' : (suiteIds[0] ?? ''))
+  const systemResolution = resolveOptionSelection({
+    selectedId: systemId,
+    items: systemItems,
+    total: systems.data?.total,
+    pending: systems.isPending,
+  })
+  const effectiveSystemId = systemResolution.value
+  const effectiveSystem = systemResolution.item
+
+  const rawSuiteResolution = resolveOptionSelection({
+    selectedId: suiteId,
+    items: suites.data?.items ?? [],
+    total: suites.data?.total,
+    pending: suites.isPending,
+  })
+  const suiteResolution =
+    search.invalidSuite && !ignoreInvalidSuite
+      ? { ...rawSuiteResolution, status: 'invalid' as const, value: '', item: null }
+      : rawSuiteResolution
+  const effectiveSuiteId = suiteResolution.value
+  const effectiveSuite = suiteResolution.item
 
   const buildsQuery = useQuery({
     queryKey: ['systems', effectiveSystemId, 'builds'],
@@ -264,9 +291,14 @@ function RunsPage() {
     enabled: effectiveSystemId !== '',
   })
   const builds = buildsQuery.data?.items ?? []
-  const effectiveBuildId = builds.some((item) => item.id === buildId)
-    ? buildId
-    : (builds[0]?.id ?? '')
+  const buildResolution = resolveOptionSelection({
+    selectedId: buildId,
+    items: builds,
+    total: buildsQuery.data?.total,
+    pending: effectiveSystemId !== '' && buildsQuery.isPending,
+  })
+  const effectiveBuildId = buildResolution.value
+  const effectiveBuild = buildResolution.item
 
   const suiteDetailQuery = useQuery({
     queryKey: ['suites', effectiveSuiteId],
@@ -279,8 +311,26 @@ function RunsPage() {
     enabled: effectiveSuiteId !== '',
   })
   const suiteVersions = suiteDetailQuery.data?.versions ?? []
-  const effectiveSuiteVersion = suiteVersion || String(suiteDetailQuery.data?.latest_version ?? '')
-  const versionSpecQuery = useSuiteVersion(effectiveSuiteId, Number(effectiveSuiteVersion))
+  const suiteVersionItems = suiteVersions.map((item) => ({
+    id: String(item.version),
+    name: item.name,
+    version: item.version,
+  }))
+  const suiteVersionResolution = resolveOptionSelection({
+    selectedId: suiteVersion,
+    items: suiteVersionItems,
+    total: suiteVersionItems.length,
+    pending: effectiveSuiteId !== '' && suiteDetailQuery.isPending,
+  })
+  const effectiveSuiteVersion = suiteVersionResolution.value
+  const specVersionConfirmed =
+    suiteVersionResolution.status === 'valid' ||
+    suiteVersionResolution.status === 'defaulted' ||
+    suiteVersionResolution.status === 'incomplete'
+  const versionSpecQuery = useSuiteVersion(
+    effectiveSuiteId,
+    specVersionConfirmed ? Number(effectiveSuiteVersion) : 0,
+  )
   const selectedSpec = versionSpecQuery.data
   const checklist = useMemo(
     () => (selectedSpec ? parseChecklistTemplate(selectedSpec.spec) : null),
@@ -298,18 +348,24 @@ function RunsPage() {
     () => (selectedSpec ? parseBrowserHealthTemplate(selectedSpec.spec) : null),
     [selectedSpec],
   )
-  const compatibleEnvironments = useMemo(() => {
-    const requiredAdapter = requiresCatalog ? 'catalog' : requiresBrowser ? 'browser' : null
-    return (environments.data?.items ?? []).filter(
-      (env) => !requiredAdapter || env.adapter === requiredAdapter,
-    )
-  }, [environments.data, requiresCatalog, requiresBrowser])
+  const requiredAdapter = requiresCatalog ? 'catalog' : requiresBrowser ? 'browser' : null
+  const environmentResolution = resolveEnvironmentSelection({
+    selectedId: environmentId,
+    environments: environments.data?.items ?? [],
+    total: environments.data?.total,
+    pending: environments.isPending,
+    requiredAdapter,
+  })
+  const effectiveEnvironmentId = environmentResolution.value
+  const effectiveEnvironment = environmentResolution.item
+  const compatibleEnvironments = useMemo(
+    () =>
+      (environments.data?.items ?? []).filter(
+        (env) => !requiredAdapter || env.adapter === requiredAdapter,
+      ),
+    [environments.data, requiredAdapter],
+  )
   const environmentIds = compatibleEnvironments.map((item) => item.id)
-  const effectiveEnvironmentId = environmentIds.includes(environmentId)
-    ? environmentId
-    : (environmentIds[0] ?? '')
-  const effectiveSystem = systems.data?.items.find((item) => item.id === effectiveSystemId)
-  const effectiveBuild = builds.find((item) => item.id === effectiveBuildId)
   const suiteRows = useMemo<SelectionRow[]>(() => {
     if (!selectedSpec) return []
     return selectedSpec.spec.cases.flatMap((testCase) =>
@@ -322,9 +378,21 @@ function RunsPage() {
       })),
     )
   }, [selectedSpec])
+  const catalogQuerySystems = useMemo(() => {
+    const systemsList: string[] = []
+    for (const testCase of selectedSpec?.spec.cases ?? []) {
+      for (const row of testCase.rows) {
+        const value = row.values.system_id
+        if (typeof value === 'string' && value !== '' && !systemsList.includes(value)) {
+          systemsList.push(value)
+        }
+      }
+    }
+    return systemsList
+  }, [selectedSpec])
   const hasSteps = suiteRows.some((row) => !row.external)
   const hasExternal = suiteRows.some((row) => row.external)
-  const selectedRows = selectionKind === 'selected' && selectionKeys.length
+  const selectedRows = selectionKind === 'selected'
     ? suiteRows.filter((row) => selectionKeys.includes(`${row.caseId}/${row.rowId}`))
     : suiteRows
   const external = selectionKind !== 'failed' && selectedRows.some((row) => row.external)
@@ -381,9 +449,137 @@ function RunsPage() {
       ),
     [parentRunsQuery.data, effectiveSystemId, effectiveSuiteId, effectiveSuiteVersion],
   )
-  const effectiveParentId = parentOptions.some((run) => run.id === parentRunId)
-    ? parentRunId
-    : ''
+  const parentOptionsIncomplete =
+    parentRunsQuery.data !== undefined &&
+    parentRunsQuery.data.total > parentRunsQuery.data.items.length
+  const parentResolution = resolveOptionSelection({
+    selectedId: parentRunId,
+    items: parentOptions,
+    total: parentOptionsIncomplete ? parentOptions.length + 1 : parentOptions.length,
+    pending: parentRunsQuery.isPending,
+    allowDefault: false,
+  })
+  const effectiveParentId = parentResolution.value
+  const effectiveParent = parentResolution.item
+
+  const browserTargetsQuery = useQuery({
+    queryKey: ['browser-targets'],
+    queryFn: async () => unwrap(await api.GET('/api/v1/browser-targets')),
+    enabled: Boolean(selectedSpec) && requiresBrowser && !external,
+  })
+
+  const failedTrialsQuery = useQuery({
+    queryKey: [
+      'run-check',
+      'failed-trials',
+      effectiveParentId,
+      effectiveSuiteId,
+      effectiveSuiteVersion,
+    ],
+    queryFn: async ({ signal }) => {
+      const data = await collectFailedPairs(
+        async (offset, limit) => {
+          const page = await unwrap(
+            await api.GET('/api/v1/runs/{run_id}/trials', {
+              params: {
+                path: { run_id: effectiveParentId },
+                query: { offset, limit, verdict: 'FAIL' },
+              },
+              signal,
+            }),
+          )
+          return page
+        },
+        { limit: 100, signal },
+      )
+      return data
+    },
+    enabled: selectionKind === 'failed' && effectiveParentId !== '',
+    retry: false,
+  })
+
+  const scope = summarizeRunScope({
+    rows: suiteRows,
+    selectionKind,
+    selectionKeys,
+    failedPairs: failedTrialsQuery.data,
+    repeats,
+  })
+
+  const targetSummary = summarizeRunTarget({
+    mode: external && !mixed ? 'export' : 'live',
+    environment: effectiveEnvironment,
+    browserTargets: browserTargetsQuery.data?.items,
+    browserTargetsPending: browserTargetsQuery.isPending && requiresBrowser,
+    browserTargetsUnavailable: browserTargetsQuery.isError && requiresBrowser,
+    catalogQuerySystems,
+  })
+
+  const readinessIssues = runReadinessIssues({
+    mode: targetSummary.mode,
+    system: { status: systemResolution.status, systemId: effectiveSystemId },
+    build: { status: buildResolution.status, systemId: effectiveSystemId },
+    suite: { status: suiteResolution.status },
+    suiteVersion: { status: suiteVersionResolution.status, suiteId: effectiveSuiteId },
+    environment: {
+      status: environmentResolution.status,
+      adapter: effectiveEnvironment?.adapter ?? requiredAdapter,
+    },
+    target: targetSummary,
+    environmentRequired: !external && !mixed,
+    requiredAdapter,
+  })
+
+  const systemLabel = effectiveSystem
+    ? `${effectiveSystem.name}（${effectiveSystem.id}）`
+    : effectiveSystemId || '未选择'
+  const buildLabel = effectiveBuild
+    ? `${effectiveBuild.build}（${effectiveBuild.id}）`
+    : effectiveBuildId || '未选择'
+  const suiteVersionLabel = effectiveSuiteVersion
+    ? `${effectiveSuiteId ? `${effectiveSuiteId} ` : ''}v${effectiveSuiteVersion}${effectiveSuite?.name ? `（${effectiveSuite.name}）` : ''}`
+    : '未选择'
+  let targetSummaryText: string
+  if (targetSummary.status === 'import') {
+    targetSummaryText = '导入评测不访问运行环境；观测记录由服务端按测试集标准判定。'
+  } else if (targetSummary.status === 'export') {
+    targetSummaryText = '外部事实用例由项目脚本执行；不创建平台运行。'
+  } else if (!targetSummary.environment) {
+    targetSummaryText = '未选择运行环境'
+  } else if (targetSummary.adapter === 'browser') {
+    const envLabel = `${targetSummary.environment.name}（${targetSummary.environment.id}）`
+    if (targetSummary.status === 'ready' && targetSummary.browserTarget) {
+      targetSummaryText = `运行环境：${envLabel} · 授权站点：${targetSummary.browserTarget.name}（${targetSummary.browserTarget.id}） · 入口：${targetSummary.browserTarget.entry_url}`
+    } else if (targetSummary.status === 'target-pending') {
+      targetSummaryText = `运行环境：${envLabel} · 正在读取授权站点摘要…`
+    } else if (targetSummary.status === 'target-unavailable') {
+      targetSummaryText = `运行环境：${envLabel} · 无法读取授权站点摘要，请稍后重试`
+    } else if (targetSummary.status === 'target-unconfigured') {
+      targetSummaryText = `运行环境：${envLabel} · 未关联授权站点（缺少 target_id）`
+    } else {
+      targetSummaryText = `运行环境：${envLabel} · 关联站点 ${targetSummary.targetId ?? ''} 已失效或未授权`
+    }
+  } else if (targetSummary.adapter === 'catalog') {
+    const envLabel = `${targetSummary.environment.name}（${targetSummary.environment.id}）`
+    const queryObjects = targetSummary.catalogQuerySystems.length
+      ? targetSummary.catalogQuerySystems.join('、')
+      : '未声明'
+    targetSummaryText = `运行环境：${envLabel} · 查询对象：${queryObjects} · 配置状态：提交时由服务端核对（不读取管理员配置详情）`
+  } else {
+    targetSummaryText = `运行环境：${targetSummary.environment.name}（${targetSummary.environment.id}，适配器 ${targetSummary.environment.adapter}）`
+  }
+  const scopeText =
+    selectionKind === 'failed'
+      ? `${scope.scopeLabel}（${scope.rowCount} 条）`
+      : selectionKind === 'selected'
+        ? `${scope.scopeLabel}（局部范围${scope.allRowsSelected ? '，即使全选也属于局部' : ''}）`
+        : scope.scopeLabel
+  const failedScopePending = selectionKind === 'failed' && failedTrialsQuery.isPending
+  const failedScopeUnavailable = selectionKind === 'failed' && failedTrialsQuery.isError
+  const specLoading =
+    (specVersionConfirmed || suiteVersionResolution.status === 'pending') &&
+    versionSpecQuery.isPending
+  const specUnavailable = specVersionConfirmed && versionSpecQuery.isError
 
   function clearFieldError(field: RunField) {
     setFieldErrors((prev) => {
@@ -403,9 +599,13 @@ function RunsPage() {
   }
 
   function toggleSelection(key: string) {
-    setSelectionKeys((prev) =>
-      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
-    )
+    setSelectionKeys((prev) => {
+      const validKeys = new Set(suiteRows.map((row) => `${row.caseId}/${row.rowId}`))
+      const valid = prev.filter((item) => validKeys.has(item))
+      return valid.includes(key)
+        ? valid.filter((item) => item !== key)
+        : [...valid, key]
+    })
     clearFieldError('selection')
   }
 
@@ -415,9 +615,12 @@ function RunsPage() {
     setParentRunId('')
     clearFieldError('systemId')
     clearFieldError('buildId')
+    clearFieldError('parentId')
+    if (requiresBrowser && !external) void browserTargetsQuery.refetch()
   }
 
   function handleSuiteChange(next: string) {
+    setIgnoreInvalidSuite(true)
     setSuiteId(next)
     handleSuiteVersionChange('')
     clearFieldError('suiteId')
@@ -436,6 +639,7 @@ function RunsPage() {
   function handleParentChange(next: string) {
     setParentRunId(next)
     clearFieldError('parentId')
+    clearFieldError('selection')
     const parent = parentOptions.find((run) => run.id === next)
     if (parent) {
       setRepeats(String(parent.repeats))
@@ -508,28 +712,63 @@ function RunsPage() {
     if (!selectedSpec || mixed) return
     setFormError(null)
     const errors: Partial<Record<RunField, string>> = {}
-    if (!effectiveSystemId) errors.systemId = '请选择被测对象'
-    if (!effectiveBuildId) errors.buildId = '请选择被测版本'
-    if (!external && !effectiveEnvironmentId) {
-      errors.environmentId = requiresCatalog
-        ? '请选择 catalog 运行环境'
-        : requiresBrowser
-          ? '请选择浏览器运行环境'
-          : '请选择运行环境'
+    const blocking = (field: (typeof readinessIssues)[number]['field']) =>
+      readinessIssues.find((issue) => issue.field === field && issue.blocking)
+    const systemIssue = blocking('system')
+    if (systemIssue) errors.systemId = systemIssue.message
+    else if (!effectiveSystemId) errors.systemId = '请选择被测对象'
+    const buildIssue = blocking('build')
+    if (buildIssue) errors.buildId = buildIssue.message
+    else if (!effectiveBuildId) errors.buildId = '请选择被测版本'
+    const suiteIssue = blocking('suite')
+    if (suiteIssue) errors.suiteId = suiteIssue.message
+    else if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
+    const versionIssue = blocking('suiteVersion')
+    if (versionIssue) errors.suiteVersion = versionIssue.message
+    else if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
+    if (!external && !mixed) {
+      const envIssue = blocking('environment') ?? blocking('target')
+      if (envIssue) errors.environmentId = envIssue.message
+      else if (!effectiveEnvironmentId) {
+        errors.environmentId = requiresCatalog
+          ? '请选择 catalog 运行环境'
+          : requiresBrowser
+            ? '请选择浏览器运行环境'
+            : '请选择运行环境'
+      }
     }
-    if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
-    if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
     const repeatsNumber = Number(repeats)
     if (!Number.isInteger(repeatsNumber) || repeatsNumber < 1 || repeatsNumber > 10) {
       errors.repeats = '重复次数必须是 1 到 10 之间的整数'
-    } else if (external && selectedRows.length * repeatsNumber > 1000) {
+    } else if (scope.tooManyTrials) {
       errors.repeats = '选中样例数乘以重复次数不能超过 1000'
     }
-    if (selectionKind === 'selected' && selectionKeys.length === 0) {
-      errors.selection = '请至少选择一个样例'
+    if (selectionKind === 'selected' && scope.pairs.length === 0) {
+      errors.selection = scope.staleKeys.length
+        ? '预填的样例引用已失效，请重新选择样例'
+        : '请至少选择一个样例'
     }
-    if (selectionKind === 'failed' && !effectiveParentId) {
-      errors.parentId = '请选择原运行'
+    if (selectionKind === 'failed') {
+      if (!effectiveParentId) {
+        errors.parentId =
+          parentResolution.status === 'invalid'
+            ? '所选原运行已失效，请重新选择'
+            : parentResolution.status === 'pending'
+              ? '正在加载原运行列表…'
+              : '请选择原运行'
+      } else if (failedTrialsQuery.isPending) {
+        errors.selection = '正在读取原运行失败样例…'
+      } else if (failedTrialsQuery.isError) {
+        errors.selection = '读取原运行失败样例失败，请重查后再提交'
+      } else if (scope.rowCount === 0) {
+        errors.selection = '原运行没有失败样例可供复测'
+      } else if (
+        effectiveParent &&
+        Number.isInteger(repeatsNumber) &&
+        repeatsNumber !== effectiveParent.repeats
+      ) {
+        errors.repeats = `复测失败样例需沿用原运行重复次数（${effectiveParent.repeats} 次）`
+      }
     }
     const firstField = (Object.keys(errors) as RunField[])[0]
     if (firstField) {
@@ -541,7 +780,7 @@ function RunsPage() {
     if (selectionKind === 'selected') {
       selection = {
         kind: 'selected',
-        pairs: selectedRows.map((row) => ({ case_id: row.caseId, row_id: row.rowId })),
+        pairs: scope.pairs,
       }
     } else if (selectionKind === 'failed') {
       selection = { kind: 'failed', parent_run_id: effectiveParentId }
@@ -635,12 +874,28 @@ function RunsPage() {
                   aria-invalid={fieldErrors.systemId ? true : undefined}
                   onChange={(event) => handleSystemChange(event.target.value)}
                 >
-                  {systemIds.length === 0 && (
+                  {effectiveSystemId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {systems.isPending ? '加载中…' : '暂无被测对象'}
+                      {systemResolution.status === 'invalid'
+                        ? `已失效：${systemId}，请重新选择`
+                        : systemResolution.status === 'pending'
+                          ? '加载中…'
+                          : '暂无被测对象'}
                     </NativeSelectOption>
                   )}
-                  {systems.data?.items.map((item) => (
+                  {systemResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={systemId}>
+                      {systemId}（未在已加载选项中）
+                    </NativeSelectOption>
+                  )}
+                  {systemResolution.status === 'pending' &&
+                    systemId &&
+                    !systemItems.some((item) => item.id === systemId) && (
+                      <NativeSelectOption value={systemId}>
+                        {systemId}（加载中…）
+                      </NativeSelectOption>
+                    )}
+                  {systemItems.map((item) => (
                     <NativeSelectOption key={item.id} value={item.id}>
                       {item.name}（{item.id}）
                     </NativeSelectOption>
@@ -671,11 +926,27 @@ function RunsPage() {
                     clearFieldError('buildId')
                   }}
                 >
-                  {builds.length === 0 && (
+                  {effectiveBuildId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {buildsQuery.isPending && effectiveSystemId ? '加载中…' : '暂无被测版本'}
+                      {buildResolution.status === 'invalid'
+                        ? `已失效：${buildId}，请重新选择`
+                        : buildsQuery.isPending && effectiveSystemId
+                          ? '加载中…'
+                          : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
+                  {buildResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={buildId}>
+                      {buildId}（未在已加载选项中）
+                    </NativeSelectOption>
+                  )}
+                  {buildResolution.status === 'pending' &&
+                    buildId &&
+                    !builds.some((item) => item.id === buildId) && (
+                      <NativeSelectOption value={buildId}>
+                        {buildId}（加载中…）
+                      </NativeSelectOption>
+                    )}
                   {builds.map((item) => (
                     <NativeSelectOption key={item.id} value={item.id}>
                       {item.build}
@@ -709,14 +980,27 @@ function RunsPage() {
                   aria-invalid={fieldErrors.suiteId ? true : undefined}
                   onChange={(event) => handleSuiteChange(event.target.value)}
                 >
-                  {suiteId && !suiteIds.includes(suiteId) && (
+                  {suiteResolution.status === 'incomplete' && (
                     <NativeSelectOption value={suiteId}>
-                      {suiteDetailQuery.data?.name}（{suiteId}）
+                      {suiteId}（未在已加载选项中）
                     </NativeSelectOption>
                   )}
+                  {suiteResolution.status === 'pending' &&
+                    suiteId &&
+                    !(suites.data?.items ?? []).some((item) => item.id === suiteId) && (
+                      <NativeSelectOption value={suiteId}>
+                        {suiteId}（加载中…）
+                      </NativeSelectOption>
+                    )}
                   {!effectiveSuiteId && (
                     <NativeSelectOption value="" disabled>
-                      {suites.isPending ? '加载中…' : suiteIds.length ? '请选择测试集' : '暂无测试集'}
+                      {suiteResolution.status === 'invalid'
+                        ? `已失效：${suiteId || '链接中的测试集'}，请重新选择`
+                        : suites.isPending
+                          ? '加载中…'
+                          : suiteIds.length
+                            ? '请选择测试集'
+                            : '暂无测试集'}
                     </NativeSelectOption>
                   )}
                   {suites.data?.items.map((suite) => (
@@ -747,14 +1031,25 @@ function RunsPage() {
                   aria-invalid={fieldErrors.suiteVersion ? true : undefined}
                   onChange={(event) => handleSuiteVersionChange(event.target.value)}
                 >
-                  {suiteVersion && !suiteVersions.some((v) => String(v.version) === suiteVersion) && (
-                    <NativeSelectOption value={suiteVersion}>v{suiteVersion}</NativeSelectOption>
-                  )}
                   {!effectiveSuiteVersion && (
                     <NativeSelectOption value="" disabled>
-                      {suiteDetailQuery.isPending && effectiveSuiteId ? '加载中…' : '暂无版本'}
+                      {suiteVersionResolution.status === 'invalid'
+                        ? `已失效：v${suiteVersion}，请重新选择`
+                        : suiteDetailQuery.isPending && effectiveSuiteId
+                          ? '加载中…'
+                          : '暂无版本'}
                     </NativeSelectOption>
                   )}
+                  {suiteVersionResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={suiteVersion}>v{suiteVersion}（未在已加载选项中）</NativeSelectOption>
+                  )}
+                  {suiteVersionResolution.status === 'pending' &&
+                    suiteVersion &&
+                    !suiteVersionItems.some((item) => item.id === suiteVersion) && (
+                      <NativeSelectOption value={suiteVersion}>
+                        v{suiteVersion}（加载中…）
+                      </NativeSelectOption>
+                    )}
                   {suiteVersions.map((version) => (
                     <NativeSelectOption key={version.version} value={String(version.version)}>
                       {`v${version.version} · ${version.name}${version.version === suiteDetailQuery.data?.latest_version ? '（最新）' : ''}`}
@@ -776,24 +1071,38 @@ function RunsPage() {
                     id="run-environment"
                     className="w-full"
                     value={effectiveEnvironmentId}
-                    disabled={environmentIds.length === 0}
+                    disabled={compatibleEnvironments.length === 0}
                     aria-invalid={fieldErrors.environmentId ? true : undefined}
                     onChange={(event) => {
                       setEnvironmentId(event.target.value)
                       clearFieldError('environmentId')
                     }}
                   >
-                    {environmentIds.length === 0 && (
+                    {effectiveEnvironmentId === '' && (
                       <NativeSelectOption value="" disabled>
-                        {environments.isPending
-                          ? '加载中…'
-                          : requiresCatalog
-                            ? '暂无 catalog 环境'
-                            : requiresBrowser
-                              ? '暂无浏览器环境'
-                              : '暂无运行环境'}
+                        {environmentResolution.status === 'invalid'
+                          ? `已失效或不适用：${environmentId}，请重新选择`
+                          : environments.isPending
+                            ? '加载中…'
+                            : requiresCatalog
+                              ? '暂无 catalog 环境'
+                              : requiresBrowser
+                                ? '暂无浏览器环境'
+                                : '暂无运行环境'}
                       </NativeSelectOption>
                     )}
+                    {environmentResolution.status === 'incomplete' && (
+                      <NativeSelectOption value={environmentId}>
+                        {environmentId}（未在已加载选项中）
+                      </NativeSelectOption>
+                    )}
+                    {environmentResolution.status === 'pending' &&
+                      environmentId &&
+                      !(environments.data?.items ?? []).some((item) => item.id === environmentId) && (
+                        <NativeSelectOption value={environmentId}>
+                          {environmentId}（加载中…）
+                        </NativeSelectOption>
+                      )}
                     {compatibleEnvironments.map((env) => (
                       <NativeSelectOption key={env.id} value={env.id}>
                         {env.name}（{env.adapter}）
@@ -991,7 +1300,7 @@ function RunsPage() {
                   ) : (
                     <>
                       <p className="px-2 pb-1 text-xs text-muted-foreground">
-                        已选 {selectionKeys.length} 个样例
+                        已选 {scope.pairs.length} 个样例
                       </p>
                       {suiteRows.map((row, index) => {
                         const key = `${row.caseId}/${row.rowId}`
@@ -1031,12 +1340,19 @@ function RunsPage() {
                     </>
                   )}
                 </div>
+                {scope.staleKeys.length > 0 && (
+                  <ErrorAlert>
+                    预填的样例引用已失效：{scope.staleKeys.join('、')}。请重新选择样例。
+                  </ErrorAlert>
+                )}
                 <FieldError>{fieldErrors.selection}</FieldError>
               </Field>
             )}
 
             {selectionKind === 'failed' && (
-              <Field data-invalid={fieldErrors.parentId ? true : undefined}>
+              <Field
+                data-invalid={fieldErrors.parentId || fieldErrors.selection ? true : undefined}
+              >
                 <FieldLabel htmlFor="run-parent">原运行（必选）</FieldLabel>
                 <NativeSelect
                   id="run-parent"
@@ -1045,7 +1361,23 @@ function RunsPage() {
                   aria-invalid={fieldErrors.parentId ? true : undefined}
                   onChange={(event) => handleParentChange(event.target.value)}
                 >
-                  <NativeSelectOption value="">请选择原运行</NativeSelectOption>
+                  <NativeSelectOption value="">
+                    {parentResolution.status === 'invalid'
+                      ? `已失效：${parentRunId}，请重新选择`
+                      : '请选择原运行'}
+                  </NativeSelectOption>
+                  {parentResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={parentRunId}>
+                      {shortId(parentRunId)}（未在已加载选项中）
+                    </NativeSelectOption>
+                  )}
+                  {parentResolution.status === 'pending' &&
+                    parentRunId &&
+                    !parentOptions.some((item) => item.id === parentRunId) && (
+                      <NativeSelectOption value={parentRunId}>
+                        {shortId(parentRunId)}（加载中…）
+                      </NativeSelectOption>
+                    )}
                   {parentOptions.map((run) => (
                     <NativeSelectOption key={run.id} value={run.id}>
                       {`${shortId(run.id)} · ${run.build.build} · ${formatMs(run.created_ms)}`}
@@ -1058,7 +1390,31 @@ function RunsPage() {
                 {parentOptions.length === 0 && (
                   <FieldDescription>当前条件下没有可作为原运行的已结束运行。</FieldDescription>
                 )}
-                <FieldError>{fieldErrors.parentId}</FieldError>
+                {parentOptionsIncomplete && (
+                  <FieldDescription>
+                    原运行列表尚未加载完整（共 {parentRunsQuery.data?.total ?? 0} 条）；当前保留已选编号，不会自动切换。
+                  </FieldDescription>
+                )}
+                {effectiveParentId && failedTrialsQuery.isPending && (
+                  <LoadingState label="读取原运行失败样例…" />
+                )}
+                {effectiveParentId && failedTrialsQuery.isError && (
+                  <ErrorAlert
+                    action={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void failedTrialsQuery.refetch()}
+                      >
+                        重查
+                      </Button>
+                    }
+                  >
+                    读取原运行失败样例失败：{formatApiError(failedTrialsQuery.error)}。输入已保留。
+                  </ErrorAlert>
+                )}
+                <FieldError>{fieldErrors.parentId ?? fieldErrors.selection}</FieldError>
               </Field>
             )}
 
@@ -1066,11 +1422,146 @@ function RunsPage() {
               <ErrorAlert>链接中的测试集或测试集版本无效，请重新选择。</ErrorAlert>
             )}
             {suiteDetailQuery.isError ? (
-              <ErrorAlert>{formatApiError(suiteDetailQuery.error)}</ErrorAlert>
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void suiteDetailQuery.refetch()}
+                  >
+                    重查测试集
+                  </Button>
+                }
+              >
+                {formatApiError(suiteDetailQuery.error)}
+              </ErrorAlert>
             ) : versionSpecQuery.isError && (
-              <ErrorAlert>{formatApiError(versionSpecQuery.error)}</ErrorAlert>
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void versionSpecQuery.refetch()}
+                  >
+                    重查测试集定义
+                  </Button>
+                }
+              >
+                {formatApiError(versionSpecQuery.error)}
+              </ErrorAlert>
+            )}
+            {browserTargetsQuery.isError && requiresBrowser && !external && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void browserTargetsQuery.refetch()}
+                  >
+                    重查站点摘要
+                  </Button>
+                }
+              >
+                读取授权站点摘要失败：{formatApiError(browserTargetsQuery.error)}。输入已保留。
+              </ErrorAlert>
             )}
             {versionSpecQuery.isLoading && <LoadingState label="加载测试集定义…" />}
+            {!mixed && readinessIssues.length > 0 && (
+              <div className="flex flex-col gap-2">
+                {readinessIssues.map((issue) => (
+                  <Alert
+                    key={`${issue.field}-${issue.kind}`}
+                    variant={issue.blocking ? 'destructive' : 'default'}
+                  >
+                    <AlertTitle>
+                      {issue.kind === 'incomplete' ? '选择尚未确认' : '尚未准备好'}
+                    </AlertTitle>
+                    <AlertDescription>
+                      {issue.message}
+                      {issue.href && issue.linkLabel && (
+                        <>
+                          {' '}
+                          <a href={issue.href} className="underline underline-offset-4">
+                            {issue.linkLabel}
+                          </a>
+                        </>
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                ))}
+              </div>
+            )}
+            {!mixed && (
+              <section
+                aria-label="提交前核对"
+                className="rounded-lg border p-4 text-sm"
+              >
+                <h3 className="font-medium">提交前核对</h3>
+                <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-muted-foreground">被测对象</dt>
+                    <dd>{systemLabel}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">被测版本</dt>
+                    <dd>{buildLabel}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">测试集版本</dt>
+                    <dd>{suiteVersionLabel}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">执行方式</dt>
+                    <dd>{targetSummary.modeLabel}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">目标摘要</dt>
+                    <dd>{targetSummaryText}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">范围</dt>
+                    <dd>{scopeText}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">重复次数</dt>
+                    <dd>
+                      {scope.repeatsNumber > 0 ? `${scope.repeatsNumber} 次` : repeats || '未填写'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">样例数</dt>
+                    <dd>
+                      {specLoading
+                        ? '正在加载测试集定义…'
+                        : specUnavailable
+                          ? '无法读取测试集定义'
+                          : failedScopePending
+                            ? '正在读取原运行失败样例…'
+                            : failedScopeUnavailable
+                              ? '待重查后确定'
+                              : `${scope.rowCount} 个样例`}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">计划次数</dt>
+                    <dd>
+                      {specLoading
+                        ? '正在加载测试集定义…'
+                        : specUnavailable
+                          ? '无法读取测试集定义'
+                          : failedScopePending
+                            ? '正在读取原运行失败样例…'
+                            : failedScopeUnavailable
+                              ? '待重查后确定'
+                              : `${scope.plannedCount} 次`}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+            )}
             {mixed ? (
               <ErrorAlert>平台执行步骤和外部证据用例需分开运行。请用“指定样例”选择同一类用例。</ErrorAlert>
             ) : external ? regression.fields : selectedSpec && (

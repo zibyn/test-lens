@@ -3,7 +3,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { EmptyState, ErrorAlert } from '@/components/feedback'
+import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { RunLink } from '@/components/run-link'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -18,7 +18,15 @@ import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
-import type { RunSelection } from '@/lib/run-status'
+import {
+  collectFailedPairs,
+  resolveOptionSelection,
+  runReadinessIssues,
+  summarizeRunScope,
+  summarizeRunTarget,
+  type RunSelection,
+} from '@/lib/run-status'
+import { useSuiteVersion } from '@/lib/use-suite-version'
 
 type ImportRunRequest = components['schemas']['ImportRunRequest']
 type Observation = components['schemas']['Observation']
@@ -168,10 +176,25 @@ function ImportRunPage() {
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/suites', { params: { query: { limit: 100 } } })),
   })
-  const systemIds = systems.data?.items.map((item) => item.id) ?? []
+  const systemItems = systems.data?.items ?? []
+  const systemIds = systemItems.map((item) => item.id)
   const suiteIds = suites.data?.items.map((item) => item.id) ?? []
-  const effectiveSystemId = systemIds.includes(systemId) ? systemId : (systemIds[0] ?? '')
-  const effectiveSuiteId = suiteIds.includes(suiteId) ? suiteId : (suiteIds[0] ?? '')
+  const systemResolution = resolveOptionSelection({
+    selectedId: systemId,
+    items: systemItems,
+    total: systems.data?.total,
+    pending: systems.isPending,
+  })
+  const effectiveSystemId = systemResolution.value
+  const effectiveSystem = systemResolution.item
+  const suiteResolution = resolveOptionSelection({
+    selectedId: suiteId,
+    items: suites.data?.items ?? [],
+    total: suites.data?.total,
+    pending: suites.isPending,
+  })
+  const effectiveSuiteId = suiteResolution.value
+  const effectiveSuite = suiteResolution.item
 
   const buildsQuery = useQuery({
     queryKey: ['systems', effectiveSystemId, 'builds'],
@@ -184,9 +207,14 @@ function ImportRunPage() {
     enabled: effectiveSystemId !== '',
   })
   const builds = buildsQuery.data?.items ?? []
-  const effectiveBuildId = builds.some((item) => item.id === buildId)
-    ? buildId
-    : (builds[0]?.id ?? '')
+  const buildResolution = resolveOptionSelection({
+    selectedId: buildId,
+    items: builds,
+    total: buildsQuery.data?.total,
+    pending: effectiveSystemId !== '' && buildsQuery.isPending,
+  })
+  const effectiveBuildId = buildResolution.value
+  const effectiveBuild = buildResolution.item
 
   const suiteDetailQuery = useQuery({
     queryKey: ['suites', effectiveSuiteId],
@@ -199,27 +227,26 @@ function ImportRunPage() {
     enabled: effectiveSuiteId !== '',
   })
   const suiteVersions = suiteDetailQuery.data?.versions ?? []
-  const effectiveSuiteVersion = suiteVersions.some(
-    (item) => String(item.version) === suiteVersion,
-  )
-    ? suiteVersion
-    : String(suiteDetailQuery.data?.latest_version ?? '')
-
-  const versionSpecQuery = useQuery({
-    queryKey: ['suites', effectiveSuiteId, 'versions', effectiveSuiteVersion],
-    queryFn: async () =>
-      unwrap(
-        await api.GET('/api/v1/suites/{suite_id}/versions/{version}', {
-          params: {
-            path: {
-              suite_id: effectiveSuiteId,
-              version: Number(effectiveSuiteVersion),
-            },
-          },
-        }),
-      ),
-    enabled: selectionKind === 'selected' && effectiveSuiteVersion !== '',
+  const suiteVersionItems = suiteVersions.map((item) => ({
+    id: String(item.version),
+    name: item.name,
+    version: item.version,
+  }))
+  const suiteVersionResolution = resolveOptionSelection({
+    selectedId: suiteVersion,
+    items: suiteVersionItems,
+    total: suiteVersionItems.length,
+    pending: effectiveSuiteId !== '' && suiteDetailQuery.isPending,
   })
+  const effectiveSuiteVersion = suiteVersionResolution.value
+  const specVersionConfirmed =
+    suiteVersionResolution.status === 'valid' ||
+    suiteVersionResolution.status === 'defaulted' ||
+    suiteVersionResolution.status === 'incomplete'
+  const versionSpecQuery = useSuiteVersion(
+    effectiveSuiteId,
+    specVersionConfirmed ? Number(effectiveSuiteVersion) : 0,
+  )
   const suiteRows = useMemo<SelectionRow[]>(() => {
     const spec = versionSpecQuery.data
     if (!spec) return []
@@ -263,9 +290,91 @@ function ImportRunPage() {
       ),
     [parentRunsQuery.data, effectiveSystemId, effectiveSuiteId, effectiveSuiteVersion],
   )
-  const effectiveParentId = parentOptions.some((run) => run.id === parentRunId)
-    ? parentRunId
-    : ''
+  const parentOptionsIncomplete =
+    parentRunsQuery.data !== undefined &&
+    parentRunsQuery.data.total > parentRunsQuery.data.items.length
+  const parentResolution = resolveOptionSelection({
+    selectedId: parentRunId,
+    items: parentOptions,
+    total: parentOptionsIncomplete ? parentOptions.length + 1 : parentOptions.length,
+    pending: parentRunsQuery.isPending,
+    allowDefault: false,
+  })
+  const effectiveParentId = parentResolution.value
+  const effectiveParent = parentResolution.item
+
+  const failedTrialsQuery = useQuery({
+    queryKey: [
+      'run-check',
+      'failed-trials',
+      effectiveParentId,
+      effectiveSuiteId,
+      effectiveSuiteVersion,
+    ],
+    queryFn: async ({ signal }) => {
+      const data = await collectFailedPairs(
+        async (offset, limit) => {
+          const page = await unwrap(
+            await api.GET('/api/v1/runs/{run_id}/trials', {
+              params: {
+                path: { run_id: effectiveParentId },
+                query: { offset, limit, verdict: 'FAIL' },
+              },
+              signal,
+            }),
+          )
+          return page
+        },
+        { limit: 100, signal },
+      )
+      return data
+    },
+    enabled: selectionKind === 'failed' && effectiveParentId !== '',
+    retry: false,
+  })
+
+  const scope = summarizeRunScope({
+    rows: suiteRows,
+    selectionKind,
+    selectionKeys,
+    failedPairs: failedTrialsQuery.data,
+    repeats,
+  })
+  const targetSummary = summarizeRunTarget({ mode: 'imported', environment: null })
+  const targetSummaryText =
+    '导入评测不访问运行环境；观测记录由服务端按测试集标准判定。'
+  const readinessIssues = runReadinessIssues({
+    mode: targetSummary.mode,
+    system: { status: systemResolution.status, systemId: effectiveSystemId },
+    build: { status: buildResolution.status, systemId: effectiveSystemId },
+    suite: { status: suiteResolution.status },
+    suiteVersion: { status: suiteVersionResolution.status, suiteId: effectiveSuiteId },
+    environment: { status: 'empty', adapter: null },
+    target: targetSummary,
+    environmentRequired: false,
+    requiredAdapter: null,
+  })
+  const systemLabel = effectiveSystem
+    ? `${effectiveSystem.name}（${effectiveSystem.id}）`
+    : effectiveSystemId || '未选择'
+  const buildLabel = effectiveBuild
+    ? `${effectiveBuild.build}（${effectiveBuild.id}）`
+    : effectiveBuildId || '未选择'
+  const suiteVersionLabel = effectiveSuiteVersion
+    ? `${effectiveSuiteId ? `${effectiveSuiteId} ` : ''}v${effectiveSuiteVersion}${effectiveSuite?.name ? `（${effectiveSuite.name}）` : ''}`
+    : '未选择'
+  const scopeText =
+    selectionKind === 'failed'
+      ? `${scope.scopeLabel}（${scope.rowCount} 条）`
+      : selectionKind === 'selected'
+        ? `${scope.scopeLabel}（局部范围${scope.allRowsSelected ? '，即使全选也属于局部' : ''}）`
+        : scope.scopeLabel
+  const failedScopePending = selectionKind === 'failed' && failedTrialsQuery.isPending
+  const failedScopeUnavailable = selectionKind === 'failed' && failedTrialsQuery.isError
+  const specLoading =
+    (specVersionConfirmed || suiteVersionResolution.status === 'pending') &&
+    versionSpecQuery.isPending
+  const specUnavailable = specVersionConfirmed && versionSpecQuery.isError
 
   function clearFieldError(field: ImportField) {
     setFieldErrors((prev) => {
@@ -277,9 +386,13 @@ function ImportRunPage() {
   }
 
   function toggleSelection(key: string) {
-    setSelectionKeys((prev) =>
-      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
-    )
+    setSelectionKeys((prev) => {
+      const validKeys = new Set(suiteRows.map((row) => `${row.caseId}/${row.rowId}`))
+      const valid = prev.filter((item) => validKeys.has(item))
+      return valid.includes(key)
+        ? valid.filter((item) => item !== key)
+        : [...valid, key]
+    })
     clearFieldError('selection')
   }
 
@@ -315,19 +428,52 @@ function ImportRunPage() {
     event.preventDefault()
     setFormError(null)
     const errors: Partial<Record<ImportField, string>> = {}
-    if (!effectiveSystemId) errors.systemId = '请选择被测对象'
-    if (!effectiveBuildId) errors.buildId = '请选择被测版本'
-    if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
-    if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
+    const blocking = (field: (typeof readinessIssues)[number]['field']) =>
+      readinessIssues.find((issue) => issue.field === field && issue.blocking)
+    const systemIssue = blocking('system')
+    if (systemIssue) errors.systemId = systemIssue.message
+    else if (!effectiveSystemId) errors.systemId = '请选择被测对象'
+    const buildIssue = blocking('build')
+    if (buildIssue) errors.buildId = buildIssue.message
+    else if (!effectiveBuildId) errors.buildId = '请选择被测版本'
+    const suiteIssue = blocking('suite')
+    if (suiteIssue) errors.suiteId = suiteIssue.message
+    else if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
+    const versionIssue = blocking('suiteVersion')
+    if (versionIssue) errors.suiteVersion = versionIssue.message
+    else if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
     const repeatsNumber = Number(repeats)
     if (!Number.isInteger(repeatsNumber) || repeatsNumber < 1 || repeatsNumber > 10) {
       errors.repeats = '重复次数必须是 1 到 10 之间的整数'
+    } else if (scope.tooManyTrials) {
+      errors.repeats = '选中样例数乘以重复次数不能超过 1000'
     }
-    if (selectionKind === 'selected' && selectionKeys.length === 0) {
-      errors.selection = '请至少选择一个样例'
+    if (selectionKind === 'selected' && scope.pairs.length === 0) {
+      errors.selection = scope.staleKeys.length
+        ? '预填的样例引用已失效，请重新选择样例'
+        : '请至少选择一个样例'
     }
-    if (selectionKind === 'failed' && !effectiveParentId) {
-      errors.parentId = '请选择原运行'
+    if (selectionKind === 'failed') {
+      if (!effectiveParentId) {
+        errors.parentId =
+          parentResolution.status === 'invalid'
+            ? '所选原运行已失效，请重新选择'
+            : parentResolution.status === 'pending'
+              ? '正在加载原运行列表…'
+              : '请选择原运行'
+      } else if (failedTrialsQuery.isPending) {
+        errors.selection = '正在读取原运行失败样例…'
+      } else if (failedTrialsQuery.isError) {
+        errors.selection = '读取原运行失败样例失败，请重查后再提交'
+      } else if (scope.rowCount === 0) {
+        errors.selection = '原运行没有失败样例可供复测'
+      } else if (
+        effectiveParent &&
+        Number.isInteger(repeatsNumber) &&
+        repeatsNumber !== effectiveParent.repeats
+      ) {
+        errors.repeats = `复测失败样例需沿用原运行重复次数（${effectiveParent.repeats} 次）`
+      }
     }
     if (!sourceLabel.trim()) {
       errors.sourceLabel = '请填写来源标识'
@@ -360,16 +506,11 @@ function ImportRunPage() {
     if (selectionKind === 'selected') {
       selection = {
         kind: 'selected',
-        pairs: selectionKeys
-          .map((key) => {
-            const slash = key.indexOf('/')
-            return { case_id: key.slice(0, slash), row_id: key.slice(slash + 1) }
-          })
-          .sort((a, b) =>
-            a.case_id === b.case_id
-              ? a.row_id.localeCompare(b.row_id)
-              : a.case_id.localeCompare(b.case_id),
-          ),
+        pairs: [...scope.pairs].sort((a, b) =>
+          a.case_id === b.case_id
+            ? a.row_id.localeCompare(b.row_id)
+            : a.case_id.localeCompare(b.case_id),
+        ),
       }
     } else if (selectionKind === 'failed') {
       selection = { kind: 'failed', parent_run_id: effectiveParentId }
@@ -445,12 +586,28 @@ function ImportRunPage() {
                     clearFieldError('systemId')
                   }}
                 >
-                  {systemIds.length === 0 && (
+                  {effectiveSystemId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {systems.isPending ? '加载中…' : '暂无被测对象'}
+                      {systemResolution.status === 'invalid'
+                        ? `已失效：${systemId}，请重新选择`
+                        : systemResolution.status === 'pending'
+                          ? '加载中…'
+                          : '暂无被测对象'}
                     </NativeSelectOption>
                   )}
-                  {systems.data?.items.map((item) => (
+                  {systemResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={systemId}>
+                      {systemId}（未在已加载选项中）
+                    </NativeSelectOption>
+                  )}
+                  {systemResolution.status === 'pending' &&
+                    systemId &&
+                    !systemItems.some((item) => item.id === systemId) && (
+                      <NativeSelectOption value={systemId}>
+                        {systemId}（加载中…）
+                      </NativeSelectOption>
+                    )}
+                  {systemItems.map((item) => (
                     <NativeSelectOption key={item.id} value={item.id}>
                       {item.name}（{item.id}）
                     </NativeSelectOption>
@@ -471,11 +628,27 @@ function ImportRunPage() {
                     clearFieldError('buildId')
                   }}
                 >
-                  {builds.length === 0 && (
+                  {effectiveBuildId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {buildsQuery.isPending && effectiveSystemId ? '加载中…' : '暂无被测版本'}
+                      {buildResolution.status === 'invalid'
+                        ? `已失效：${buildId}，请重新选择`
+                        : buildsQuery.isPending && effectiveSystemId
+                          ? '加载中…'
+                          : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
+                  {buildResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={buildId}>
+                      {buildId}（未在已加载选项中）
+                    </NativeSelectOption>
+                  )}
+                  {buildResolution.status === 'pending' &&
+                    buildId &&
+                    !builds.some((item) => item.id === buildId) && (
+                      <NativeSelectOption value={buildId}>
+                        {buildId}（加载中…）
+                      </NativeSelectOption>
+                    )}
                   {builds.map((item) => (
                     <NativeSelectOption key={item.id} value={item.id}>
                       {item.build}
@@ -501,9 +674,27 @@ function ImportRunPage() {
                     clearFieldError('suiteId')
                   }}
                 >
-                  {suiteIds.length === 0 && (
+                  {suiteResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={suiteId}>
+                      {suiteId}（未在已加载选项中）
+                    </NativeSelectOption>
+                  )}
+                  {suiteResolution.status === 'pending' &&
+                    suiteId &&
+                    !(suites.data?.items ?? []).some((item) => item.id === suiteId) && (
+                      <NativeSelectOption value={suiteId}>
+                        {suiteId}（加载中…）
+                      </NativeSelectOption>
+                    )}
+                  {!effectiveSuiteId && (
                     <NativeSelectOption value="" disabled>
-                      {suites.isPending ? '加载中…' : '暂无测试集'}
+                      {suiteResolution.status === 'invalid'
+                        ? `已失效：${suiteId}，请重新选择`
+                        : suites.isPending
+                          ? '加载中…'
+                          : suiteIds.length
+                            ? '请选择测试集'
+                            : '暂无测试集'}
                     </NativeSelectOption>
                   )}
                   {suites.data?.items.map((suite) => (
@@ -529,11 +720,27 @@ function ImportRunPage() {
                     clearFieldError('suiteVersion')
                   }}
                 >
-                  {suiteVersions.length === 0 && (
+                  {!effectiveSuiteVersion && (
                     <NativeSelectOption value="" disabled>
-                      {suiteDetailQuery.isPending && effectiveSuiteId ? '加载中…' : '暂无版本'}
+                      {suiteVersionResolution.status === 'invalid'
+                        ? `已失效：v${suiteVersion}，请重新选择`
+                        : suiteDetailQuery.isPending && effectiveSuiteId
+                          ? '加载中…'
+                          : '暂无版本'}
                     </NativeSelectOption>
                   )}
+                  {suiteVersionResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={suiteVersion}>
+                      v{suiteVersion}（未在已加载选项中）
+                    </NativeSelectOption>
+                  )}
+                  {suiteVersionResolution.status === 'pending' &&
+                    suiteVersion &&
+                    !suiteVersionItems.some((item) => item.id === suiteVersion) && (
+                      <NativeSelectOption value={suiteVersion}>
+                        v{suiteVersion}（加载中…）
+                      </NativeSelectOption>
+                    )}
                   {suiteVersions.map((version) => (
                     <NativeSelectOption key={version.version} value={String(version.version)}>
                       {`v${version.version} · ${version.name}${version.version === suiteDetailQuery.data?.latest_version ? '（最新）' : ''}`}
@@ -610,16 +817,18 @@ function ImportRunPage() {
                   tabIndex={-1}
                   className="max-h-56 overflow-auto rounded-lg border p-2"
                 >
-                  {versionSpecQuery.isPending ? (
+                  {specLoading ? (
                     <p className="px-2 py-1.5 text-sm text-muted-foreground">正在加载测试集定义…</p>
-                  ) : versionSpecQuery.isError ? (
+                  ) : specUnavailable ? (
                     <ErrorAlert>{formatApiError(versionSpecQuery.error)}</ErrorAlert>
+                  ) : !specVersionConfirmed ? (
+                    <EmptyState title="请先选择有效的测试集版本" compact />
                   ) : suiteRows.length === 0 ? (
                     <EmptyState title="该测试集版本没有可选样例" compact />
                   ) : (
                     <>
                       <p className="px-2 pb-1 text-xs text-muted-foreground">
-                        已选 {selectionKeys.length} 个样例
+                        已选 {scope.pairs.length} 个样例
                       </p>
                       {suiteRows.map((row, index) => {
                         const key = `${row.caseId}/${row.rowId}`
@@ -654,12 +863,19 @@ function ImportRunPage() {
                     </>
                   )}
                 </div>
+                {scope.staleKeys.length > 0 && (
+                  <ErrorAlert>
+                    预填的样例引用已失效：{scope.staleKeys.join('、')}。请重新选择样例。
+                  </ErrorAlert>
+                )}
                 <FieldError>{fieldErrors.selection}</FieldError>
               </Field>
             )}
 
             {selectionKind === 'failed' && (
-              <Field data-invalid={fieldErrors.parentId ? true : undefined}>
+              <Field
+                data-invalid={fieldErrors.parentId || fieldErrors.selection ? true : undefined}
+              >
                 <FieldLabel htmlFor="import-parent">原运行（必选）</FieldLabel>
                 <NativeSelect
                   id="import-parent"
@@ -669,6 +885,7 @@ function ImportRunPage() {
                   onChange={(event) => {
                     setParentRunId(event.target.value)
                     clearFieldError('parentId')
+                    clearFieldError('selection')
                     const parent = parentOptions.find((run) => run.id === event.target.value)
                     if (parent) {
                       setRepeats(String(parent.repeats))
@@ -676,7 +893,23 @@ function ImportRunPage() {
                     }
                   }}
                 >
-                  <NativeSelectOption value="">请选择原运行</NativeSelectOption>
+                  <NativeSelectOption value="">
+                    {parentResolution.status === 'invalid'
+                      ? `已失效：${parentRunId}，请重新选择`
+                      : '请选择原运行'}
+                  </NativeSelectOption>
+                  {parentResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={parentRunId}>
+                      {shortId(parentRunId)}（未在已加载选项中）
+                    </NativeSelectOption>
+                  )}
+                  {parentResolution.status === 'pending' &&
+                    parentRunId &&
+                    !parentOptions.some((item) => item.id === parentRunId) && (
+                      <NativeSelectOption value={parentRunId}>
+                        {shortId(parentRunId)}（加载中…）
+                      </NativeSelectOption>
+                    )}
                   {parentOptions.map((run) => (
                     <NativeSelectOption key={run.id} value={run.id}>
                       {`${shortId(run.id)} · ${run.source.kind === 'imported' ? run.source.source_label : ''} · ${formatMs(run.created_ms)}`}
@@ -686,7 +919,31 @@ function ImportRunPage() {
                 <FieldDescription>
                   仅列出同被测对象、同测试集版本且已完成的导入评测运行；复测失败样例会沿用原运行重复次数。
                 </FieldDescription>
-                <FieldError>{fieldErrors.parentId}</FieldError>
+                {parentOptionsIncomplete && (
+                  <FieldDescription>
+                    原运行列表尚未加载完整（共 {parentRunsQuery.data?.total ?? 0} 条）；当前保留已选编号，不会自动切换。
+                  </FieldDescription>
+                )}
+                {effectiveParentId && failedTrialsQuery.isPending && (
+                  <LoadingState label="读取原运行失败样例…" />
+                )}
+                {effectiveParentId && failedTrialsQuery.isError && (
+                  <ErrorAlert
+                    action={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void failedTrialsQuery.refetch()}
+                      >
+                        重查
+                      </Button>
+                    }
+                  >
+                    读取原运行失败样例失败：{formatApiError(failedTrialsQuery.error)}。输入已保留。
+                  </ErrorAlert>
+                )}
+                <FieldError>{fieldErrors.parentId ?? fieldErrors.selection}</FieldError>
               </Field>
             )}
 
@@ -712,6 +969,96 @@ function ImportRunPage() {
               />
               <FieldError>{fieldErrors.observations}</FieldError>
             </Field>
+
+            {readinessIssues.length > 0 && (
+              <div className="flex flex-col gap-2">
+                {readinessIssues.map((issue) => (
+                  <Alert
+                    key={`${issue.field}-${issue.kind}`}
+                    variant={issue.blocking ? 'destructive' : 'default'}
+                  >
+                    <AlertTitle>
+                      {issue.kind === 'incomplete' ? '选择尚未确认' : '尚未准备好'}
+                    </AlertTitle>
+                    <AlertDescription>
+                      {issue.message}
+                      {issue.href && issue.linkLabel && (
+                        <>
+                          {' '}
+                          <a href={issue.href} className="underline underline-offset-4">
+                            {issue.linkLabel}
+                          </a>
+                        </>
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                ))}
+              </div>
+            )}
+
+            <section aria-label="提交前核对" className="rounded-lg border p-4 text-sm">
+              <h3 className="font-medium">提交前核对</h3>
+              <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+                <div>
+                  <dt className="text-muted-foreground">被测对象</dt>
+                  <dd>{systemLabel}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">被测版本</dt>
+                  <dd>{buildLabel}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">测试集版本</dt>
+                  <dd>{suiteVersionLabel}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">执行方式</dt>
+                  <dd>{targetSummary.modeLabel}</dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className="text-muted-foreground">目标摘要</dt>
+                  <dd>{targetSummaryText}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">范围</dt>
+                  <dd>{scopeText}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">重复次数</dt>
+                  <dd>
+                    {scope.repeatsNumber > 0 ? `${scope.repeatsNumber} 次` : repeats || '未填写'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">样例数</dt>
+                  <dd>
+                    {specLoading
+                      ? '正在加载测试集定义…'
+                      : specUnavailable
+                        ? '无法读取测试集定义'
+                        : failedScopePending
+                          ? '正在读取原运行失败样例…'
+                          : failedScopeUnavailable
+                            ? '待重查后确定'
+                            : `${scope.rowCount} 个样例`}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">计划次数</dt>
+                  <dd>
+                    {specLoading
+                      ? '正在加载测试集定义…'
+                      : specUnavailable
+                        ? '无法读取测试集定义'
+                        : failedScopePending
+                          ? '正在读取原运行失败样例…'
+                          : failedScopeUnavailable
+                            ? '待重查后确定'
+                            : `${scope.plannedCount} 次`}
+                  </dd>
+                </div>
+              </dl>
+            </section>
 
             <div>
               <Button type="submit" disabled={createImport.isPending}>

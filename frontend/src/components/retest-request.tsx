@@ -23,7 +23,15 @@ import {
 } from '@/components/ui/table'
 import { formatMs } from '@/lib/format'
 import { isExternal } from '@/lib/regression'
-import { activePollInterval, isActive, runStateMeta, selectionLabel } from '@/lib/run-status'
+import {
+  activePollInterval,
+  isActive,
+  resolveOptionSelection,
+  runStateMeta,
+  selectionLabel,
+  summarizeRunScope,
+  summarizeRunTarget,
+} from '@/lib/run-status'
 import { useSuiteVersion } from '@/lib/use-suite-version'
 
 type Run = components['schemas']['Run']
@@ -74,11 +82,14 @@ export function RetestRequest({
   })
   const builds = buildsQuery.data?.items ?? []
   const [buildId, setBuildId] = useState(run.build.id)
-  const effectiveBuildId = builds.some((item) => item.id === buildId)
-    ? buildId
-    : builds.some((item) => item.id === run.build.id)
-      ? run.build.id
-      : (builds[0]?.id ?? '')
+  const buildResolution = resolveOptionSelection({
+    selectedId: buildId,
+    items: builds,
+    total: buildsQuery.data?.total,
+    pending: buildsQuery.isPending,
+  })
+  const effectiveBuildId = buildResolution.value
+  const effectiveBuild = buildResolution.item
 
   const [selectedRowKey, setSelectedRowKey] = useState('')
   const effectiveRowKey = failedRows.some(
@@ -91,6 +102,13 @@ export function RetestRequest({
   const selectedRow = failedRows.find(
     (row) => `${row.case_id}/${row.row_id}` === effectiveRowKey,
   )
+  const scope = summarizeRunScope({
+    rows: failedRows.map((row) => ({ caseId: row.case_id, rowId: row.row_id })),
+    selectionKind: 'selected',
+    selectionKeys: selectedRow ? [`${selectedRow.case_id}/${selectedRow.row_id}`] : [],
+    repeats: run.repeats,
+  })
+  const targetSummary = summarizeRunTarget({ mode: 'retest', environment: null })
 
   const regression = useRegressionExport('导出复测请求')
 
@@ -183,9 +201,18 @@ export function RetestRequest({
                   disabled={builds.length === 0}
                   onChange={(event) => setBuildId(event.target.value)}
                 >
-                  {builds.length === 0 && (
+                  {effectiveBuildId === '' && (
                     <NativeSelectOption value="" disabled>
-                      {buildsQuery.isPending ? '加载中…' : '暂无被测版本'}
+                      {buildResolution.status === 'invalid'
+                        ? `已失效：${buildId}，请重新选择`
+                        : buildsQuery.isPending
+                          ? '加载中…'
+                          : '暂无被测版本'}
+                    </NativeSelectOption>
+                  )}
+                  {buildResolution.status === 'incomplete' && (
+                    <NativeSelectOption value={buildId}>
+                      {buildId}（未在已加载选项中）
                     </NativeSelectOption>
                   )}
                   {builds.map((item) => (
@@ -198,7 +225,58 @@ export function RetestRequest({
                 <FieldError>{buildsQuery.isError ? formatApiError(buildsQuery.error) : null}</FieldError>
               </Field>
             </FieldGroup>
-            {effectiveBuildId && regression.fields}
+            <section aria-label="提交前核对" className="rounded-lg border p-4 text-sm">
+              <h3 className="font-medium">提交前核对</h3>
+              <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+                <div>
+                  <dt className="text-muted-foreground">被测对象</dt>
+                  <dd>
+                    {run.system.name}（{run.system.id}）
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">被测版本</dt>
+                  <dd>
+                    {effectiveBuild
+                      ? `${effectiveBuild.build}（${effectiveBuild.id}）`
+                      : effectiveBuildId || '未选择'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">测试集版本</dt>
+                  <dd>
+                    {run.suite.name} v{run.suite.version}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">执行方式</dt>
+                  <dd>{targetSummary.modeLabel}</dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className="text-muted-foreground">目标摘要</dt>
+                  <dd>外部事实用例由项目脚本执行；不创建平台运行。</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">范围</dt>
+                  <dd>指定样例（局部范围）</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">重复次数</dt>
+                  <dd>{run.repeats} 次</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">样例数</dt>
+                  <dd>{scope.rowCount} 个样例</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">计划次数</dt>
+                  <dd>{scope.plannedCount} 次</dd>
+                </div>
+              </dl>
+            </section>
+            {effectiveBuildId ? regression.fields : (
+              <ErrorAlert>请选择有效的被测版本后导出复测请求。</ErrorAlert>
+            )}
           </form>
         )}
 

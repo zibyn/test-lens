@@ -86,6 +86,527 @@ export const sourceKindLabels: Record<RunSource['kind'], string> = {
   imported: '导入评测',
 }
 
+export type OptionStatus = 'empty' | 'pending' | 'valid' | 'defaulted' | 'invalid' | 'incomplete'
+
+export interface OptionResolution<T extends { id: string }> {
+  status: OptionStatus
+  value: string
+  item: T | null
+  selectedId: string
+  total: number
+  optionsIncomplete: boolean
+}
+
+export function resolveOptionSelection<T extends { id: string }>(input: {
+  selectedId: string
+  items: T[]
+  total?: number | null
+  pending?: boolean
+  allowDefault?: boolean
+}): OptionResolution<T> {
+  const { selectedId, items, pending = false, allowDefault = true } = input
+  const total = input.total ?? items.length
+  const optionsIncomplete = total > items.length
+  const base = { selectedId, total, optionsIncomplete }
+  if (selectedId !== '') {
+    const found = items.find((item) => item.id === selectedId) ?? null
+    if (found) return { ...base, status: 'valid', value: found.id, item: found }
+    if (pending) return { ...base, status: 'pending', value: selectedId, item: null }
+    if (optionsIncomplete) {
+      return { ...base, status: 'incomplete', value: selectedId, item: null }
+    }
+    return { ...base, status: 'invalid', value: '', item: null }
+  }
+  if (pending) return { ...base, status: 'pending', value: '', item: null }
+  if (allowDefault && items.length > 0) {
+    return { ...base, status: 'defaulted', value: items[0].id, item: items[0] }
+  }
+  return { ...base, status: 'empty', value: '', item: null }
+}
+
+export interface EnvironmentLike {
+  id: string
+  name: string
+  adapter: string
+  config: Record<string, unknown>
+}
+
+export function resolveEnvironmentSelection(input: {
+  selectedId: string
+  environments: EnvironmentLike[]
+  total?: number | null
+  pending?: boolean
+  requiredAdapter: string | null
+}): OptionResolution<EnvironmentLike> & { incompatible: boolean } {
+  const { selectedId, environments, pending = false, requiredAdapter } = input
+  const total = input.total ?? environments.length
+  const optionsIncomplete = total > environments.length
+  const base = { selectedId, total, optionsIncomplete }
+  if (selectedId !== '') {
+    const found = environments.find((item) => item.id === selectedId) ?? null
+    if (found) {
+      if (requiredAdapter && found.adapter !== requiredAdapter) {
+        return {
+          ...base,
+          status: 'invalid',
+          value: '',
+          item: null,
+          incompatible: true,
+        }
+      }
+      return { ...base, status: 'valid', value: found.id, item: found, incompatible: false }
+    }
+    if (pending) {
+      return {
+        ...base,
+        status: 'pending',
+        value: selectedId,
+        item: null,
+        incompatible: false,
+      }
+    }
+    if (optionsIncomplete) {
+      return {
+        ...base,
+        status: 'incomplete',
+        value: selectedId,
+        item: null,
+        incompatible: false,
+      }
+    }
+    return { ...base, status: 'invalid', value: '', item: null, incompatible: false }
+  }
+  if (pending) return { ...base, status: 'pending', value: '', item: null, incompatible: false }
+  const compatible = environments.filter(
+    (item) => !requiredAdapter || item.adapter === requiredAdapter,
+  )
+  if (compatible.length > 0) {
+    return {
+      ...base,
+      status: 'defaulted',
+      value: compatible[0].id,
+      item: compatible[0],
+      incompatible: false,
+    }
+  }
+  return { ...base, status: 'empty', value: '', item: null, incompatible: false }
+}
+
+export interface FailedTrialPair {
+  case_id: string
+  row_id: string
+}
+
+export async function collectFailedPairs(
+  loadPage: (
+    offset: number,
+    limit: number,
+  ) => Promise<{ items: FailedTrialPair[]; total: number }>,
+  options: { limit?: number; signal?: AbortSignal; maxPages?: number } = {},
+): Promise<FailedTrialPair[]> {
+  const limit = options.limit ?? 100
+  const maxPages = options.maxPages ?? 1000
+  const seen = new Map<string, FailedTrialPair>()
+  let offset = 0
+  let pageCount = 0
+  while (true) {
+    if (options.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    const page = await loadPage(offset, limit)
+    pageCount += 1
+    for (const item of page.items) {
+      const key = `${item.case_id}/${item.row_id}`
+      if (!seen.has(key)) {
+        seen.set(key, { case_id: item.case_id, row_id: item.row_id })
+      }
+    }
+    offset += page.items.length
+    if (page.items.length === 0 || offset >= page.total) break
+    if (pageCount >= maxPages) {
+      throw new Error('失败样例列表分页过多，已停止读取')
+    }
+  }
+  return [...seen.values()]
+}
+
+export type RunCheckMode = 'live' | 'imported' | 'export' | 'retest'
+
+export type RunTargetStatus =
+  | 'import'
+  | 'export'
+  | 'environment-missing'
+  | 'ready'
+  | 'target-unconfigured'
+  | 'target-pending'
+  | 'target-unavailable'
+  | 'target-invalid'
+
+export interface BrowserTargetSummary {
+  id: string
+  name: string
+  entry_url: string
+  login_mode?: string
+}
+
+export interface RunTargetSummary {
+  mode: RunCheckMode
+  modeLabel: string
+  status: RunTargetStatus
+  environment: EnvironmentLike | null
+  adapter: string | null
+  targetId: string | null
+  browserTarget: BrowserTargetSummary | null
+  catalogQuerySystems: string[]
+  catalogConfigState: 'server-check' | null
+}
+
+const MODE_LABELS: Record<RunCheckMode, string> = {
+  live: '平台执行',
+  imported: '导入评测',
+  export: '导出回归测试请求',
+  retest: '导出复测请求',
+}
+
+export function summarizeRunTarget(input: {
+  mode: RunCheckMode
+  environment?: EnvironmentLike | null
+  browserTargets?: BrowserTargetSummary[] | null
+  browserTargetsPending?: boolean
+  browserTargetsUnavailable?: boolean
+  catalogQuerySystems?: string[]
+}): RunTargetSummary {
+  const { mode } = input
+  const base: RunTargetSummary = {
+    mode,
+    modeLabel: MODE_LABELS[mode],
+    status: 'ready',
+    environment: null,
+    adapter: null,
+    targetId: null,
+    browserTarget: null,
+    catalogQuerySystems: [],
+    catalogConfigState: null,
+  }
+  if (mode === 'imported') return { ...base, status: 'import' }
+  if (mode === 'export' || mode === 'retest') return { ...base, status: 'export' }
+  const environment = input.environment ?? null
+  if (!environment) return { ...base, status: 'environment-missing' }
+  const withEnv = { ...base, environment, adapter: environment.adapter }
+  if (environment.adapter === 'browser') {
+    const raw = environment.config.target_id
+    const targetId = typeof raw === 'string' && raw !== '' ? raw : null
+    if (!targetId) return { ...withEnv, status: 'target-unconfigured' }
+    if (input.browserTargetsPending) {
+      return { ...withEnv, status: 'target-pending', targetId }
+    }
+    if (input.browserTargetsUnavailable || !input.browserTargets) {
+      return { ...withEnv, status: 'target-unavailable', targetId }
+    }
+    const browserTarget =
+      input.browserTargets.find((target) => target.id === targetId) ?? null
+    if (!browserTarget) return { ...withEnv, status: 'target-invalid', targetId }
+    return { ...withEnv, status: 'ready', targetId, browserTarget }
+  }
+  if (environment.adapter === 'catalog') {
+    const systems: string[] = []
+    for (const raw of input.catalogQuerySystems ?? []) {
+      if (typeof raw === 'string' && raw !== '' && !systems.includes(raw)) systems.push(raw)
+    }
+    return {
+      ...withEnv,
+      status: 'ready',
+      catalogQuerySystems: systems,
+      catalogConfigState: 'server-check',
+    }
+  }
+  return withEnv
+}
+
+export type ReadinessField =
+  | 'system'
+  | 'build'
+  | 'suite'
+  | 'suiteVersion'
+  | 'environment'
+  | 'target'
+
+export type ReadinessIssueKind = 'missing' | 'invalid' | 'incomplete' | 'pending' | 'error'
+
+export interface ReadinessIssue {
+  field: ReadinessField
+  kind: ReadinessIssueKind
+  message: string
+  blocking: boolean
+  href: string | null
+  linkLabel: string | null
+}
+
+function optionIssue(
+  field: ReadinessField,
+  status: OptionStatus,
+  labels: {
+    subject: string
+    missing: string
+    invalid: string
+    loading: string
+    href: string
+    linkLabel: string
+  },
+): ReadinessIssue | null {
+  if (status === 'valid' || status === 'defaulted') return null
+  if (status === 'pending') {
+    return {
+      field,
+      kind: 'pending',
+      message: labels.loading,
+      blocking: true,
+      href: null,
+      linkLabel: null,
+    }
+  }
+  if (status === 'incomplete') {
+    return {
+      field,
+      kind: 'incomplete',
+      message: `${labels.subject}选项尚未加载完整，当前保留所选编号且不会自动切换到首项；请确认或重新选择。`,
+      blocking: false,
+      href: labels.href,
+      linkLabel: labels.linkLabel,
+    }
+  }
+  if (status === 'invalid') {
+    return {
+      field,
+      kind: 'invalid',
+      message: labels.invalid,
+      blocking: true,
+      href: labels.href,
+      linkLabel: labels.linkLabel,
+    }
+  }
+  return {
+    field,
+    kind: 'missing',
+    message: labels.missing,
+    blocking: true,
+    href: labels.href,
+    linkLabel: labels.linkLabel,
+  }
+}
+
+export function runReadinessIssues(input: {
+  mode: RunCheckMode
+  system: { status: OptionStatus; systemId: string }
+  build: { status: OptionStatus; systemId: string }
+  suite: { status: OptionStatus }
+  suiteVersion: { status: OptionStatus; suiteId: string }
+  environment: { status: OptionStatus; adapter: string | null }
+  target: RunTargetSummary
+  environmentRequired: boolean
+  requiredAdapter: string | null
+}): ReadinessIssue[] {
+  const issues: ReadinessIssue[] = []
+  const systemUsable =
+    input.system.status === 'valid' ||
+    input.system.status === 'defaulted' ||
+    input.system.status === 'incomplete'
+  const systemIssue = optionIssue('system', input.system.status, {
+    subject: '被测对象',
+    missing: '缺少被测对象：还没有可选的被测对象，请先创建被测对象。',
+    invalid: '所选被测对象已失效或不存在，请重新选择。',
+    loading: '正在加载被测对象…',
+    href: '/systems',
+    linkLabel: '前往被测对象',
+  })
+  if (systemIssue) issues.push(systemIssue)
+
+  if (systemUsable) {
+    const buildHref = input.build.systemId ? `/systems/${input.build.systemId}` : '/systems'
+    const buildIssue = optionIssue('build', input.build.status, {
+      subject: '被测版本',
+      missing: '缺少被测版本：当前被测对象还没有登记被测版本，请先登记被测版本。',
+      invalid: '所选被测版本已失效或不属于当前被测对象，请重新选择。',
+      loading: '正在加载被测版本…',
+      href: buildHref,
+      linkLabel: '前往被测对象',
+    })
+    if (buildIssue) issues.push(buildIssue)
+  }
+
+  const suiteUsable =
+    input.suite.status === 'valid' ||
+    input.suite.status === 'defaulted' ||
+    input.suite.status === 'incomplete'
+  const suiteIssue = optionIssue('suite', input.suite.status, {
+    subject: '测试集',
+    missing: '缺少测试集标准：还没有已发布的测试集，请先创建并发布测试集版本。',
+    invalid: '所选测试集已失效，请重新选择。',
+    loading: '正在加载测试集…',
+    href: '/suites',
+    linkLabel: '前往测试集',
+  })
+  if (suiteIssue) issues.push(suiteIssue)
+
+  if (suiteUsable) {
+    const versionHref = input.suiteVersion.suiteId
+      ? `/suites/${input.suiteVersion.suiteId}`
+      : '/suites'
+    const versionIssue = optionIssue('suiteVersion', input.suiteVersion.status, {
+      subject: '测试集版本',
+      missing: '缺少测试集标准：该测试集还没有已发布版本，请先发布测试集版本。',
+      invalid: '所选测试集版本已失效，请重新选择。',
+      loading: '正在加载测试集版本…',
+      href: versionHref,
+      linkLabel: '前往测试集',
+    })
+    if (versionIssue) issues.push(versionIssue)
+  }
+
+  if (input.environmentRequired) {
+    const adapter = input.requiredAdapter
+    const missingEnv =
+      adapter === 'catalog'
+        ? '缺少运行环境：请先新增适配器为 catalog 的运行环境。'
+        : adapter === 'browser'
+          ? '缺少运行环境：请先新增适配器为 browser 的浏览器运行环境。'
+          : '缺少运行环境：请先新增运行环境。'
+    const envIssue = optionIssue('environment', input.environment.status, {
+      subject: '运行环境',
+      missing: missingEnv,
+      invalid: '所选运行环境已失效或不适用于当前测试集，请重新选择。',
+      loading: '正在加载运行环境…',
+      href: '/environments',
+      linkLabel: '前往运行环境',
+    })
+    if (envIssue) issues.push(envIssue)
+
+    const envUsable =
+      input.environment.status === 'valid' ||
+      input.environment.status === 'defaulted' ||
+      input.environment.status === 'incomplete'
+    if (envUsable) {
+      if (input.target.status === 'target-invalid') {
+        issues.push({
+          field: 'target',
+          kind: 'invalid',
+          message:
+            '授权站点已失效或未授权：运行环境关联的站点不存在，请重新选择运行环境；不会自动改用其他站点。',
+          blocking: true,
+          href: '/targets',
+          linkLabel: '查看站点',
+        })
+      } else if (input.target.status === 'target-unconfigured') {
+        issues.push({
+          field: 'target',
+          kind: 'missing',
+          message: '运行环境未关联授权站点，请选择配置了 target_id 的浏览器环境。',
+          blocking: true,
+          href: '/environments',
+          linkLabel: '前往运行环境',
+        })
+      } else if (input.target.status === 'target-pending') {
+        issues.push({
+          field: 'target',
+          kind: 'pending',
+          message: '正在读取授权站点摘要…',
+          blocking: true,
+          href: null,
+          linkLabel: null,
+        })
+      } else if (input.target.status === 'target-unavailable') {
+        issues.push({
+          field: 'target',
+          kind: 'error',
+          message: '无法读取授权站点摘要，请稍后重试。',
+          blocking: true,
+          href: null,
+          linkLabel: null,
+        })
+      }
+    }
+  }
+  return issues
+}
+
+export interface ScopeRow {
+  caseId: string
+  rowId: string
+}
+
+export interface RunScopeSummary {
+  kind: RunSelection['kind']
+  scopeLabel: string
+  scopeNote: string
+  pairs: Array<{ case_id: string; row_id: string }>
+  rowCount: number
+  plannedCount: number
+  staleKeys: string[]
+  repeatsNumber: number
+  allRowsSelected: boolean
+  tooManyTrials: boolean
+}
+
+const SCOPE_NOTES: Record<RunSelection['kind'], string> = {
+  all: '全量测试覆盖当前测试集版本的全部样例。',
+  selected: '指定样例属于局部范围，即使选全也属于局部，不能代替全量测试。',
+  failed: '复测失败样例只取原运行中失败过的样例（只出现无法判定的样例不入选），沿用重复次数。',
+}
+
+export function summarizeRunScope(input: {
+  rows: ScopeRow[]
+  selectionKind: RunSelection['kind']
+  selectionKeys?: string[]
+  failedPairs?: Array<{ case_id: string; row_id: string }>
+  repeats: number | string
+}): RunScopeSummary {
+  const { rows, selectionKind } = input
+  const rowByKey = new Map(rows.map((row) => [`${row.caseId}/${row.rowId}`, row]))
+  let pairs: Array<{ case_id: string; row_id: string }>
+  let staleKeys: string[] = []
+  let allRowsSelected = false
+
+  if (selectionKind === 'selected') {
+    const wanted = new Set<string>()
+    const stale = new Set<string>()
+    for (const key of input.selectionKeys ?? []) {
+      if (rowByKey.has(key)) wanted.add(key)
+      else stale.add(key)
+    }
+    staleKeys = [...stale]
+    pairs = rows
+      .filter((row) => wanted.has(`${row.caseId}/${row.rowId}`))
+      .map((row) => ({ case_id: row.caseId, row_id: row.rowId }))
+    allRowsSelected = rows.length > 0 && pairs.length === rows.length
+  } else if (selectionKind === 'failed') {
+    const failed = new Set(
+      (input.failedPairs ?? []).map((pair) => `${pair.case_id}/${pair.row_id}`),
+    )
+    pairs = rows
+      .filter((row) => failed.has(`${row.caseId}/${row.rowId}`))
+      .map((row) => ({ case_id: row.caseId, row_id: row.rowId }))
+  } else {
+    pairs = rows.map((row) => ({ case_id: row.caseId, row_id: row.rowId }))
+  }
+
+  const repeatsNumber = Number(input.repeats)
+  const validRepeats =
+    Number.isInteger(repeatsNumber) && repeatsNumber >= 1 && repeatsNumber <= 10
+  const plannedCount = validRepeats ? pairs.length * repeatsNumber : 0
+  return {
+    kind: selectionKind,
+    scopeLabel: selectionKindLabels[selectionKind],
+    scopeNote: SCOPE_NOTES[selectionKind],
+    pairs,
+    rowCount: pairs.length,
+    plannedCount,
+    staleKeys,
+    repeatsNumber: validRepeats ? repeatsNumber : 0,
+    allRowsSelected,
+    tooManyTrials: plannedCount > 1000,
+  }
+}
+
 export function selectionLabel(selection: RunSelection): string {
   if (selection.kind === 'selected') {
     return `${selectionKindLabels.selected}（${selection.pairs.length} 个样例）`
