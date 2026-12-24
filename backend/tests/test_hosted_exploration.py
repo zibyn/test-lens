@@ -1899,6 +1899,116 @@ async def test_read_value_survives_missing_capture(
     assert "失败动作" in rejected_notes
 
 
+async def test_exploration_missing_screenshot_marks_attachment_and_keeps_facts(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    origin = "http://fake.test"
+    target = {
+        "id": "missing-shot-site",
+        "name": "缺图探索站",
+        "entry_url": f"{origin}/app",
+        "allowed_origins": [origin],
+        "dependency_origins": [],
+        "login_mode": "none",
+        "capture": {"region": "body", "mask_selectors": [], "sensitive_page_selectors": []},
+    }
+    await seed_browser_targets([target])
+    fake = _FakeExplorationExecutor()
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+    fake.action_results = [{"text": "READ-4242"}, {"text": "READ-4242"}]
+    fake.observe_sequence = [
+        {
+            "ok": True,
+            "url": f"{origin}/app",
+            "path": "/app",
+            "title": "应用",
+            "text": "应用页面 READ-4242",
+            "elements": [
+                {
+                    "index": 0,
+                    "tag": "button",
+                    "label": "读取反馈值",
+                    "target": {"testid": "read"},
+                }
+            ],
+        },
+        None,
+    ]
+
+    def responder(body: dict[str, Any]) -> str:
+        prompt = body["messages"][-1]["content"]
+        start = prompt.find("{")
+        state = json.loads(prompt[start:]) if start >= 0 else {}
+        if any(
+            isinstance(entry, dict) and entry.get("action") == "read"
+            for entry in state.get("recent_actions", [])
+        ):
+            return json.dumps(
+                {
+                    "action": "finish",
+                    "goal_reached": True,
+                    "conclusion": "读取到反馈值",
+                    "basis": "页面显示 READ-4242",
+                    "findings": [{"text": "读取到反馈值 READ-4242", "steps": [2]}],
+                },
+                ensure_ascii=False,
+            )
+        return json.dumps({"action": "read", "index": 0}, ensure_ascii=False)
+
+    model_server.responder = responder
+    try:
+        saved = await _save_request(
+            client,
+            "screenshot-missing-preserved-facts-001",
+            {
+                "url": f"{origin}/app",
+                "goal": "读取反馈值",
+                "authorized_origins": [origin],
+                "target_id": "missing-shot-site",
+                "budget": {"max_steps": 4, "max_model_calls": 3, "max_duration_ms": 20_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+        )
+        assert lease is not None
+        await process_exploration_lease(lease)
+    finally:
+        fake.close()
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    open_step = next(step for step in exploration["steps"] if step["facts"].get("action") == "open")
+    read_step = next(step for step in exploration["steps"] if step["facts"].get("action") == "read")
+    assert open_step["attachment_ref"] is None and open_step["missing_reason"], open_step
+    assert open_step["missing_target"] == "attachment", open_step
+    assert open_step["facts"]["path"] == "/app", open_step
+    assert read_step["attachment_ref"] is None, read_step
+    assert read_step["missing_reason"], read_step
+    assert read_step["missing_target"] == "attachment", read_step
+    assert read_step["facts"]["text"] == "READ-4242", read_step
+    report = exploration["report"]
+    read_ref = report["findings"][0]["evidence"][0]
+    assert read_ref["step"] == read_step["step"]
+    assert read_ref["attachment_status"] == "MISSING"
+    assert read_ref["read_value"] == "READ-4242"
+    assert read_ref["result_material"] is True
+
+
 async def test_dispatched_lease_reclaim_marks_unknown_without_replay(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -3534,6 +3644,7 @@ async def test_hosted_exploration_auto_login_credential_missing_keeps_gap(
     assert open_step["object"] == "/login"
     assert open_step["attachment_ref"] is None
     assert open_step["missing_reason"] == "自动登录，未保存登录页面截图"
+    assert open_step["missing_target"] == "attachment"
     assert exploration["artifacts"] == []
     assert model_server.requests == []
     assert health_site.stats()["writes"] == []
@@ -3830,6 +3941,7 @@ async def test_auto_login_landing_missing_replaces_stale_action_screenshot(
     assert facts.get("capture_code") == "CAPTURE_FAILED", facts
     assert open_step["attachment_ref"] is None, open_step
     assert open_step["missing_reason"] == "登录后落地页截图失败", open_step
+    assert open_step["missing_target"] == "attachment", open_step
     assert exploration["artifacts"] == [], exploration["artifacts"]
     assert len(deleted_keys) == 1, deleted_keys
 
@@ -4003,6 +4115,7 @@ async def test_auto_login_landing_evidence_after_ask_user_without_pending_action
     assert isinstance(facts.get("media_note"), str) and facts["media_note"], facts
     assert facts.get("redacted") is True, facts
     assert landing_step["missing_reason"] is None, landing_step
+    assert "missing_target" not in landing_step, landing_step
     attachment_ref = landing_step["attachment_ref"]
     assert isinstance(attachment_ref, str) and attachment_ref, landing_step
     artifact_by_id = {item["id"]: item for item in exploration["artifacts"]}

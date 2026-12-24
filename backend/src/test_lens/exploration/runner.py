@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import time
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
 
 from pydantic import ValidationError
@@ -1961,6 +1961,7 @@ class HostedExplorationRunner:
                     "facts": facts,
                     "attachment_ref": attachment_ref,
                     "missing_reason": missing_reason,
+                    "missing_target": "attachment" if missing_reason is not None else None,
                 }
             ).model_dump(mode="json")
         except ValidationError:
@@ -2000,6 +2001,7 @@ class HostedExplorationRunner:
                     "facts": facts,
                     "attachment_ref": attachment_ref,
                     "missing_reason": missing_reason,
+                    "missing_target": "attachment" if missing_reason is not None else None,
                 }
             ).model_dump(mode="json")
         except ValidationError:
@@ -2041,6 +2043,7 @@ class HostedExplorationRunner:
         attachment_ref: str | None,
         missing_reason: str | None,
         extra_facts: dict[str, Any],
+        missing_target: Literal["fact", "attachment"] | None = None,
     ) -> int | None:
         step_no = len(self.evidence) + 1
         path = (self.current_path or "/")[:256]
@@ -2064,6 +2067,7 @@ class HostedExplorationRunner:
                     "facts": facts,
                     "attachment_ref": attachment_ref,
                     "missing_reason": missing_reason,
+                    "missing_target": missing_target,
                 }
             ).model_dump(mode="json")
         except ValidationError:
@@ -2321,6 +2325,7 @@ class HostedExplorationRunner:
             attachment_ref=attachment_ref,
             missing_reason=missing_reason,
             extra_facts=action_facts,
+            missing_target="attachment" if missing_reason is not None else None,
         )
         read_value = None
         if action_name == "read":
