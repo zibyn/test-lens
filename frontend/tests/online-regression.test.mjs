@@ -106,13 +106,14 @@ async function startCatalogServer() {
   }
 }
 
-async function seedDeployment(databaseUrl) {
+async function seedDeployment(databaseUrl, catalogTargets) {
   const python = path.resolve(import.meta.dirname, '../../backend/.venv/bin/python')
-  const script = `import asyncio, os
+  const script = `import asyncio, json, os
 import asyncpg
 
 async def main():
     url = os.environ["DB_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+    targets = json.loads(os.environ["CATALOG_SEED"])
     conn = await asyncpg.connect(url)
     try:
         await conn.execute(
@@ -123,13 +124,18 @@ async def main():
             "INSERT INTO builds (id, system_id, build, commit, created_ms) VALUES ($1, $2, $3, $4, $5)",
             "bld_deploy_v1", "deploy-app", "deploy-v1", None, 2,
         )
+        for index, (build_id, entry) in enumerate(targets.items()):
+            await conn.execute(
+                "INSERT INTO catalog_targets (build_id, base_url, systems, created_ms, updated_ms) VALUES ($1, $2, $3::jsonb, $4, $5)",
+                build_id, entry["base_url"], json.dumps(entry["systems"]), 10 + index, 10 + index,
+            )
     finally:
         await conn.close()
 
 asyncio.run(main())
 `
   await execFileAsync(python, ['-c', script], {
-    env: { ...process.env, DB_URL: databaseUrl },
+    env: { ...process.env, DB_URL: databaseUrl, CATALOG_SEED: JSON.stringify(catalogTargets) },
   })
 }
 
@@ -161,14 +167,14 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
     env: {
       ...process.env,
       TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
-      CATALOG_TARGETS: JSON.stringify({
+    },
+    prepare: ({ databaseUrl }) =>
+      seedDeployment(databaseUrl, {
         [DEPLOY_BUILD_ID]: {
           base_url: catalog.baseUrl,
           systems: ['sample-system'],
         },
       }),
-    },
-    prepare: ({ databaseUrl }) => seedDeployment(databaseUrl),
   })
   t.after(() => platform.stop())
   const api = new PlatformClient(platform.baseUrl)

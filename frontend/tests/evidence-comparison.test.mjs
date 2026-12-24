@@ -104,13 +104,14 @@ async function startCatalogServer({ forbiddenSystems = [] } = {}) {
   }
 }
 
-async function seedDeployment(databaseUrl) {
+async function seedDeployment(databaseUrl, catalogTargets) {
   const python = path.resolve(import.meta.dirname, '../../backend/.venv/bin/python')
-  const script = `import asyncio, os
+  const script = `import asyncio, json, os
 import asyncpg
 
 async def main():
     url = os.environ["DB_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+    targets = json.loads(os.environ["CATALOG_SEED"])
     conn = await asyncpg.connect(url)
     try:
         await conn.execute(
@@ -122,13 +123,18 @@ async def main():
             "bld_deploy_v1", "deploy-app", "deploy-v1", None, 2,
             "bld_deploy_v2", "deploy-app", "deploy-v2", None, 3,
         )
+        for index, (build_id, entry) in enumerate(targets.items()):
+            await conn.execute(
+                "INSERT INTO catalog_targets (build_id, base_url, systems, created_ms, updated_ms) VALUES ($1, $2, $3::jsonb, $4, $5)",
+                build_id, entry["base_url"], json.dumps(entry["systems"]), 10 + index, 10 + index,
+            )
     finally:
         await conn.close()
 
 asyncio.run(main())
 `
   await execFileAsync(python, ['-c', script], {
-    env: { ...process.env, DB_URL: databaseUrl },
+    env: { ...process.env, DB_URL: databaseUrl, CATALOG_SEED: JSON.stringify(catalogTargets) },
   })
 }
 
@@ -168,12 +174,12 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
     env: {
       ...process.env,
       TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
-      CATALOG_TARGETS: JSON.stringify({
+    },
+    prepare: ({ databaseUrl }) =>
+      seedDeployment(databaseUrl, {
         [DEPLOY_V1]: { base_url: baselineCatalog.baseUrl, systems: ['system-a', 'system-b'] },
         [DEPLOY_V2]: { base_url: candidateCatalog.baseUrl, systems: ['system-a', 'system-b'] },
       }),
-    },
-    prepare: ({ databaseUrl }) => seedDeployment(databaseUrl),
   })
   t.after(() => platform.stop())
   const api = new PlatformClient(platform.baseUrl)
