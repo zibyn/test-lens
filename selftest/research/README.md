@@ -39,3 +39,9 @@ node selftest/research/review.mjs \
 ## 当前验证状态
 
 本仓库尚未取得真实参与者样本，因此真实运行的无样本输出为 `unverified`。规则由 `selftest/research/decisions.test.mjs` 中的合成输入验证；若之后取得真实样本，应另附脱敏复核记录，并确保由参与者本人完成，不用脚本代替作答。
+
+## 首次使用者两条路径任务单
+
+[first-user/task-sheet.json](first-user/task-sheet.json) 与[参与者版任务单](first-user/task-sheet.md)复用同一组 `decision-task-sheet` 与匿名记录格式，观察首次使用者的入口选择、手抄编号次数、是否把局部通过误判为可发布，以及能否说出甲的退化与丁的证据缺口。主持人冻结策略与记录口径见[首次使用者报告](first-user/report.md)。`decisions.mjs` 以白名单保留 `entry_choice` 与 `manual_copy_count`，不复制姓名、账号或其他额外字段；没有真实参与者时 `review_status` 为 `unverified`，所有比例为 `null`，不填写通过率。
+
+两条路径的工程验收（自动化与连接 Chrome 的隔离走查）见[工作台两条路径验收记录](workbench-acceptance.md)，不与真人理解混记。

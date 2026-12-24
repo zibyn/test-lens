@@ -1,451 +1,178 @@
 # 见微领域设计
 
-原始领域设计草案，2026-12-18。以下背景描述重构前的问题。后续的多维测评设计见[从见微自测开始](evaluation.md)。
+**2026-12-24 · 领域边界设计（建议稿，已标注当前实装）**　本文规定建议采用的业务边界和协作方式；第 2–3 节的业务规则已由当前运行、报告和页面实现，第 4 节的模块/表归属仍是建议，未按此表搬迁目录或数据库。当前页面与已验证范围见[测试人员指南](testing-workflow.md)，实际代码分布见[当前架构](architecture.md)，用词统一查[领域词表](../GLOSSARY.md)。[历史草案](history/domain-design-legacy.md)仅用于追溯。
 
-本文定义见微的业务上下文边界、核心对象、不变量、接口形态，以及从当前实现迁移的路径。本文是解释性设计文档，接口字段以未来实现的 OpenAPI 为准。
+## 1. 先说清要验证的事
 
-## 背景与问题
+> 团队要验证「请求超时后重试，最终只创建一条研究任务」。在业务系统里，可以由测试人员点击重试。在研究助手里，可以由助手调用工具。两个入口都需要查同一笔业务操作实际产生了几条记录。
 
-重构前的实现按数据表和 API 资源组织模块，`targets`、`suites`、`runs`、`trials` 直接成为用户概念。这套结构把存储与执行所需的机制提升成了业务对象，页面上难以解释的字段都来自这里。
+这件事里有三个不同的责任。**测试设计**规定“应有一条”，**测试执行**取得“实际有两条”的记录，**结果判定**据此给出失败。谁来修、修好没有、能否通过发布检查，分别从问题和报告中回答。
 
-具体表现如下。
+本方案采用以下假设，后续可按真实项目调整。九类边界是逻辑职责，不要求菜单、目录或表数量与之相等；工作台已按用户任务组合「开始测试」「导入评测」「探索网页」「查看结果」四个入口，复用现有页面与接口。
 
-- `Target` 混合了三个概念。`backend/src/test_lens/schemas.py` 的 `Target` 包含 `name`、`profile`、`build`。`id` 是被测系统的身份，`profile` 是执行器的运行环境与连接策略，`build` 是被测系统的构建版本。`profile` 在 `worker.py` 中作为 `allowed_connections` 传给执行器，在 `compiler.py` 中决定 live 执行能否通过校验。三个概念生命周期不同，却共用一个修订。
-- 修订号成为业务主键。`targets` 和 `suites` 以 `(id, rev)` 存储不可变修订，用户需要理解「修订」才能修改一个构建号。不可变修订是保障可复现性的存储机制，不应该成为用户操作的对象。
-- `Run` 混合了执行与导入。`StartRun` 同时包含 `mode=live|import`、`scope=all|selected|failed`、`observations`、`basis_id`、`parent_id`。worker 里 live 与 import 走两条不同路径。前端创建运行的表单因此需要按条件展示观测 JSON 和父运行。
-- 判定混入了发布门禁。`Summary.decision` 的 `BLOCKED`、`INCOMPLETE`、`REGRESSION`、`FAILED`、`CLEAR` 同时表达测试统计结果和发布结论。指标计算与门禁策略没有分开。
-- 模块按技术层堆放。`models.py` 放全部表，`application.py` 放全部用例，`worker.py` 同时负责调度、租约、执行器、导入、报告封存和守护循环。前端路由逐一对齐 API 资源。没有模块对一个业务上下文负责。
-- 早期验收样例把特定业务字段带进了通用模型。构建、执行和判定应围绕平台可核验的事实设计。
+- 软件与智能体采用同一套测试运行、证据和判定模型。被测智能体负责完成业务任务，探索智能体协助寻找路径，检查规则负责评价。模型自述不能替代独立业务记录。
+- 业务任务先用目标描述。相同目标可以有多个用例，跨入口可共享验收要求。暂不新增通用“任务”表。等到团队确实要跨多个测试集统一维护业务目标、负责人和覆盖率时，再评估是否需要独立的业务任务编号。
+- 沿用单团队、单应用、同一个 PostgreSQL 数据库。下文每个“上下文”表示一组有明确维护方的业务规则。菜单可以跨上下文组合，部署、代码目录和菜单数量均不必与之相等。
 
-## 设计目标
+### 哪种变化应该生成新记录
 
-- 按业务上下文划分模块。每个上下文拥有自己的对象、持久化表和写入路径。
-- 用户只看到业务对象。被测系统、构建版本、运行环境和测试集版本都是用户能说出口的概念。
-- 非法组合在类型上不可表达。live 运行不能携带观测数据，选定范围的运行必须携带选中项，失败复跑必须指向父运行。
-- 保留现有可靠性机制。不可变版本、冻结清单、幂等创建、租约、尝试记录、报告封存都继续使用，只是退到实现层。
-- 为当前 v1 提供可执行的迁移路径。不要求一次重写完所有模块。
+| 发生了什么 | 应该做什么 | 保留什么 |
+| --- | --- | --- |
+| 助手换了模型或提示词，团队将其作为新版交付 | 在同一被测对象下登记新被测版本，记录本次变更 | 固定原测试集版本。当前模型和提示词元数据需由接入方追踪 |
+| 沿用同一版产品，修改了输入、步骤或验收条件 | 发布新测试集版本 | 旧标准和旧报告保留。需要比较时，两版产品都用新标准重测 |
+| 只改了授权网址、凭据或可访问范围 | 修改测试接入配置，并重新校验授权 | 不替换历史记录。执行条件可能变化，先确认是否可比 |
+| 改版后重新测，或修复后只测原失败样例 | 创建新测试运行，复验时关联原问题 | 原运行及其报告只读 |
+| 提交响应丢失，或后台重新领取未派发的工作 | 先查原记录，按原请求标识恢复。后台领取仍属于原样例测试 | 不增加运行、覆盖样例或计划次数。已派发且效果未知的写操作不能盲目重放 |
 
-本文不涉及鉴权、多租户、真实浏览器与 HTTP 适配器的实现，也不展开具体页面布局。
+## 2. 三组业务问题，九个上下文
 
-## 上下文地图
+1. **准备测试。** 谁能操作平台、测哪个版本、可以访问哪些资源，分别由身份与权限、被测对象、测试接入负责。
+2. **设计和执行。** 探索与复核找线索，测试设计规定怎样验收，测试执行组织本次工作。
+3. **判定和改进。** 结果判定核实每个样例，报告与发布检查判断整轮结果，问题与复验跟踪具体失败。
 
-| 上下文 | 核心对象 | 职责 | 不负责 |
-| --- | --- | --- | --- |
-| 个人身份 | `User`、`Session`、`BrowserTarget`、`BrowserLoginCredential` | 管理个人账号、可撤销会话、管理员角色、授权站点与自动登录凭据 | 运行执行、catalog 目标、判定 |
-| 被测资产 | `System`、`Environment`、`Build`、`CatalogTarget` | 管理被测系统、运行环境配置、不可变构建版本与构建历史核验目标 | 测试定义、执行调度、判定 |
-| 测试资产 | `Suite`、`SuiteVersion`、`Case`、`Row`、`Step`、`Check`、操作契约 | 编写测试定义，校验引用、类型与操作能力 | 运行状态、环境连接、判定汇总 |
-| 执行 | `Run`、`Trial`、`Attempt`、`Lease`、`Artifact` | 冻结一次运行的计划，调度并执行 live 试验 | 判定规则、分数计算、门禁策略 |
-| 评测结果 | `Observation`、`TrialResult`、`Verdict`、`Score`、`Summary` | 根据事实与检查项计算判定、分数和统计，接收外部观测导入 | 任务调度、环境连接、发布结论 |
-| 对比与报告 | `Comparison`、`Delta`、`GatePolicy`、`GateDecision`、`Report` | 基线对比、门禁判断、报告渲染与封存 | 原始试验执行、判定公式 |
+每行只指定一个维护方。看得见数据、能够引用数据、可以修改数据，是三种不同权限。
 
-上下文依赖方向如下。
+| 业务问题 | 上下文 | 独立决定和维护 | 交给其他上下文的内容 | 边界 |
+| --- | --- | --- | --- | --- |
+| 谁能测 | 身份与权限 | 平台账号、管理员角色、会话撤销 | 当前操作者身份和权限 | 站点登录凭据归测试接入 |
+| 测谁 | 被测对象 | 登记软件或智能体及其被测版本，校验版本归属 | 对象编号、版本编号、展示信息 | 登记版本不执行部署，也不决定访问地址 |
+| 在哪测 | 测试接入 | 运行环境、授权站点、测试账号凭据、查询配置、临时登录控制 | 可用能力、授权范围、配置摘要及授权检查结果 | 不决定测试预期，凭据明文不得进入测试记录 |
+| 哪些路径值得测 | 探索与复核 | 探索目标、交互、探索记录、人工复核历史 | 最新复核决定、来源编号、可回放的脱敏动作 | 确认发现不会自动发布测试集、建立测试问题或改变发布检查 |
+| 怎么才算对 | 测试设计 | 测试集、草稿、用例、样例、步骤或证据要求、检查项和评分项 | 固定的测试集版本及所需操作能力 | 只定义标准，不选择本次被测版本、不执行 |
+| 本次测哪些 | 测试执行 | 测试运行、范围、重复数、样例测试、执行尝试、取消与结束 | 固定的运行清单、采集到的事实和附件引用、执行状态 | 不裁定通过或失败。导入也要建立一轮运行 |
+| 实际符合标准吗 | 结果判定 | 校验观测记录，逐项判定，评分和统计 | 样例测试结果、缺证原因、结果汇总 | 不决定发布检查，不把缺证当成零条业务记录 |
+| 新版变差了吗 | 报告与发布检查 | 单次报告、对照运行、可比条件、版本差异与发布检查策略 | 单次结论、对比结论及其依据 | 对比不改原报告。通过当前检查也不会触发产品发布 |
+| 原问题修好了吗 | 问题与复验 | 从具体失败建立问题、关联后续运行、计算目标样例复验状态 | 原失败依据、复验历史及最新状态 | 只回答目标样例的情况，整轮结论仍由发布检查给出 |
+
+### 业务信息怎样流动
+
+箭头表示传递的业务信息。身份与权限供所有需要鉴权的操作使用，图中只画出授权检查的一条路径。
 
 ```mermaid
-flowchart LR
-    Catalog[被测资产] --> Exec[执行]
-    Suites[测试资产] --> Exec
-    Exec --> Eval[评测结果]
-    Suites --> Eval
-    Eval --> Report[对比与报告]
-    Exec --> Report
-    Catalog --> Report
+flowchart TD
+    User[身份与权限] -->|操作者与权限| Access[测试接入]
+    Access -->|授权站点| Explore[探索与复核]
+    Explore -->|可选的已确认来源| Design[测试设计]
+    Target[被测对象] -->|被测版本| Run[测试执行]
+    Design -->|测试集版本| Run
+    Access -->|执行能力与授权| Run
+    Run -->|计划与实际记录| Judge[结果判定]
+    Judge -->|逐项结果与汇总| Report[报告与发布检查]
+    Run -->|范围和执行条件| Report
+    Report -->|原报告与失败依据| Issue[问题与复验]
+    Run -->|新的运行编号| Issue
 ```
 
-写操作只由对象所属上下文负责。其他上下文通过 ID 引用对象，不直接修改它的表。运行创建时，执行上下文读取被测资产与测试资产的数据并写入冻结清单。查询页面可以读取跨上下文投影，但不获得写权限。
+**核心业务**是确定标准、组织测试、依据证据判定、比较版本和验证修复。探索与复核为测试设计提供一种输入。被测对象、测试接入和身份与权限支撑前述流程。浏览器执行器、任务队列、文件存储和实时画面提供技术能力，不再各自引入一套“任务”或“结果”。
 
-## 上下文定义
+## 3. 最容易混用的边界
 
-### 被测资产
+### 被测对象和测试接入
 
-这个上下文回答两个问题：被测的是哪个系统，测试在哪个环境运行。
+登记的被测版本必须属于选中的被测对象。浏览器环境通过站点编号找到入口，站点仅在配置了对象或版本限制时校验相应绑定。选对版本不保证目标网址已经部署该版本。构建历史查询中还有另一个编号，指被查的样例记录，不能拿它代替本次被测版本。
 
-对象如下。
+运行清单保存当时的配置依据。真正访问资源时仍须检查有效授权。管理员撤权后，旧快照不能继续授予访问权。平台账号与测试账号分开，普通用户能选用授权站点，不因此获得维护站点和凭据的权限。
 
-| 对象 | 字段 | 说明 |
+### 探索和正式测试
+
+探索从网址与目标开始，可以没有被测版本和测试集。请求编号跟踪这轮探索，结果编号定位探索记录，复核编号标识某次人工决定。确认后由测试设计保存草稿，发布时重新校验来源仍是最新确认。选择浏览器回放还要求有可回放的动作，登录输入不进入步骤。新的复核决定不重写已发布的测试集版本。
+
+原始目标也可以直接进入测试设计。是否经过探索，不影响正式测试的判定标准。
+
+### 测试设计和测试执行
+
+用例声明如何取得事实，一轮运行说明这批事实实际从哪里来。两者必须分开。下表按单个用例说明，具体以本次入选样例为准。
+
+| 用例要求 | 平台执行 `live` | 导入评测 `imported` |
 | --- | --- | --- |
-| `System` | `id`、`name`、`description`、`created_ms` | 被测系统的稳定身份。`id` 创建后不可修改，名称可以更新。 |
-| `Build` | `id`、`system_id`、`build`、`commit`、`created_ms` | 被测系统的一个不可变构建版本。`(system_id, build)` 唯一。 |
-| `Environment` | `id`、`name`、`adapter`、`config`、`created_ms` | 运行环境配置。`adapter` 选择执行器驱动，例如 `sandbox` 或 `http`。`config` 由对应适配器校验。 |
-| `CatalogTarget` | `build_id`、`base_url`、`systems`、`created_ms`、`updated_ms` | 构建历史核验目标：按平台侧 `build_id` 映射部署侧 `base_url` 与允许查询的 `systems`。 |
+| 执行步骤 `steps` | 需要兼容的运行环境，后台执行并采集事实 | 可导入已有的步骤事实，按步骤编号核对 |
+| 外部证据来源 `external_sources` | 当前不能由平台直接执行 | 由项目脚本或外部评测工具采集，按声明的来源提供证据 |
 
-规则如下。
+**例子**　一个用例有四个样例，各重复三次。提交一次就产生 1 次测试运行、4 个不同样例、12 次计划内的样例测试。每次可以有多项检查。导入记录也按这个计划核对，缺了一次就记录一次无法判定，分母仍为 12。后台执行尝试单独记录，导入不会伪造执行尝试。
 
-- `System` 长期存在，一个系统有多个 `Build`，例如 `v1`、`v2`、`v3`。新增构建不会生成新的系统。
-- `Build` 不可变。构建号 `build` 是业务标识，可以是 `v2` 或 CI 构建号。执行器只读运行冻结的构建字段，构建名称不决定通过或失败。
-- `Environment` 是工作区内可复用的运行配置，不是构建版本的属性。连接地址、认证引用和连接白名单都属于 `config` 或环境策略。
-- 运行创建时，`Run` 冻结 `System`、`Build`、`Environment` 的展示信息与配置快照。之后修改系统名称或环境配置不会改变历史运行的输入。
-- 适配器注册表属于执行上下文。环境只保存适配器名称与配置，不保存适配器实现。
-- 构建历史核验目标的配置行、校验与查询归被测资产（`catalog`）上下文，存于 `catalog_targets`，仅管理员可维护；超时、分页与响应上限等标量仍来自部署配置。运行时每次核验从数据库解析，执行适配器只接收已解析的目标。
+### 结果判定和发布检查
 
-### 测试资产
-
-这个上下文保存测试定义，并把定义编译成可执行的运行计划。
-
-对象如下。
-
-| 对象 | 说明 |
-| --- | --- |
-| `Suite` | 测试集身份与名称。 |
-| `SuiteVersion` | 测试集的不可变版本，包含名称、用例、数据行、步骤与检查项。版本号在内部保证可复现，在界面上作为版本历史展示。 |
-| `Case` | 一组共享数据行、步骤与检查项的用例。 |
-| `Row` | 一次试验的输入数据。 |
-| `Step` | 调用某个操作契约的步骤，包含角色、参数与超时。 |
-| `Check` | 对步骤输出的事实做值检查或评分检查。 |
-| 操作契约 | 步骤可以调用的操作及其版本、参数、输出与允许角色。 |
-
-规则如下。
-
-- `SuiteVersion` 一经保存不可修改。版本包含的用例、检查项与操作版本进入运行清单。
-- 操作契约是测试定义与执行适配器之间的端口。`suites` 用契约校验参数、输出类型与引用。执行适配器实现契约。`suites/registry.py` 声明了当前只读的构建字段读取和文本检查操作。
-- 测试资产不判断当前环境是否支持某个检查项。环境与操作能力是否匹配由执行上下文在运行编译时校验。
-- 运行编译依赖的 `Case`、`Step`、`Check` 结构继续保存在不可变版本中，运行清单冻结实际使用的用例与操作版本。
-
-### 执行
-
-这个上下文负责把一次评测运行稳定地执行完。
-
-对象如下。
-
-| 对象 | 说明 |
-| --- | --- |
-| `Run` | 一次评测运行。保存冻结计划、来源、选择范围、重复次数、状态与幂等键。 |
-| `Trial` | 计划中的一个执行单元，由 `case_id`、`row_id`、`rep` 唯一确定。保存执行状态、当前 epoch 与租约。 |
-| `Attempt` | 某个 `Trial` 的一次尝试。保存执行 worker、派发时间、结束时间与错误码。 |
-| `Lease` | 执行 worker 对 `Trial` 的限时占用，与 `Attempt` 同生命周期管理。 |
-| `Artifact` | 某次尝试产出的证据文件元数据，文件体存入对象存储。 |
-
-`Run` 用明确的关系替代散落字段。
-
-```text
-Run
-  plan: PlanSnapshot
-    system: SystemSnapshot
-    build: BuildRef
-    environment: EnvironmentSnapshot | None
-    suite: SuiteVersionRef
-    repeats: int
-  selection: RunSelection
-  source: RunSource
-  state: RunState
-  idempotency_key: str
-  manifest_sha: str
-  created_ms: int
-  ended_ms: int | None
-
-RunSelection =
-  | All
-  | Selected(pairs: list<SelectionPair>)
-  | Failed(parent_run_id: RunId)
-
-RunSource =
-  | Live
-  | Imported(source_label: str)
-```
-
-规则如下。
-
-- 新建 live 运行时必须提供被测系统、构建版本、运行环境、测试集版本、重复次数和选择范围。`Run` 冻结这些对象的快照与编译结果。
-- `RunSelection` 是判别联合。`Selected` 必须携带至少一行，`Failed` 必须携带父运行。不存在「范围为 all 却带 `parent_id`」或「范围为 failed 却没有父运行」的状态。
-- `RunSource` 区分执行来源。`Live` 运行在计划中冻结环境快照，创建 `Trial` 与 `Attempt`，由 worker 使用环境配置调用适配器。`Imported` 运行没有环境快照，不创建尝试，也不持有租约，试验事实由评测结果上下文提供。
-- `Run` 继续使用 `QUEUED`、`RUNNING`、`CANCELLING`、`FINISHED`、`CANCELLED` 状态机，取消宽限、租约回收和封存扫描保持现有语义。
-- 幂等键与请求摘要保留。相同幂等键与相同请求返回同一运行，相同键与不同请求返回冲突。
-- 父运行关系属于 `RunSelection.Failed`。基线运行不属于执行上下文，它属于对比与报告。
-- `Trial` 只负责执行状态。判定、检查结果与事实属于评测结果上下文的 `TrialResult`，通过 `trial_id` 关联。
-
-### 评测结果
-
-这个上下文把事实变成判定、分数和汇总。它同时承接 live 执行产生的事实与外部导入的观测。
-
-对象如下。
-
-| 对象 | 说明 |
-| --- | --- |
-| `Observation` | 一次试验获得的输入事实，包含 `case_id`、`row_id`、`rep`、`source_id` 与 `facts`。 |
-| `TrialResult` | 一个试验的评测结果，包含判定、原因、检查结果、事实快照、来源 ID 与阻断标记。 |
-| `Verdict` | `PASS`、`FAIL` 或 `UNKNOWN`。 |
-| `Score` | 某个评分检查项在当前运行中的均值、样本数与缺失数。 |
-| `Summary` | 本次运行的通过、失败、未知、阻断与稳定性统计，以及按用例统计与评分汇总。 |
-
-规则如下。
-
-- 判定函数保持纯函数。输入是测试资产中的检查项与数据行，加上事实，输出 `Verdict`、原因和检查结果。
-- live 执行结束后，worker 把步骤事实交给评测上下文计算并保存 `TrialResult`。
-- 外部导入由评测结果上下文负责。导入请求提供观测列表与来源标识。上下文校验观测键属于本次计划范围，拒绝重复的观测键和重复的来源 ID，并把结果保存为同一份 `TrialResult` 结构。
-- 没有观测记录的导入试验记为 `DONE`、`UNKNOWN`、`MISSING_RECORD`，与当前行为保持一致。
-- `Summary` 只包含度量。是否回归、是否阻断发布不属于这里。
-- 计算版本作为 `Summary` 字段保存，例如 `metric_version = "v1"`，保证历史快照可解释。
-
-### 对比与报告
-
-这个上下文在运行封存后回答「与基线相比有没有退化」和「这次结果是否足以发布」。
-
-对象如下。
-
-| 对象 | 说明 |
-| --- | --- |
-| `Comparison` | 当前运行与基线运行之间的对比结果，包含 `basis_run_id`、对比口径指纹和按用例、数据行计算的 `Delta`。 |
-| `Delta` | 同一逻辑试验在基线与当前运行之间的稳定性变化，取值为 `STABLE`、`UNSTABLE`、`INCOMPLETE`。 |
-| `GatePolicy` | 发布门禁策略与版本，定义阻断、回归和完整的判定规则。 |
-| `GateDecision` | 按策略计算出的结论，例如 `CLEAR`、`REGRESSION`、`FAILED`、`INCOMPLETE`、`BLOCKED`。 |
-| `Report` | 已封存运行的展示快照，包含测试报告与分析报告的 Markdown 文本与生成时间。 |
-
-规则如下。
-
-- 基线是显式的对比输入。`Comparison` 保存 `basis_run_id`，并继续校验两次运行的对比口径指纹一致。
-- 对比与门禁都基于已封存的 `Summary` 与 `TrialResult` 计算，不修改运行状态。
-- 当前 `Summary.decision` 的实现迁移为默认 `GatePolicy` 的结果。指标字段与门禁结论分属两个上下文，后续修改门禁阈值不会改变历史指标含义。
-- 测试报告与分析报告都由同一份封存快照渲染。证据附件仍由执行上下文维护，报告只引用附件元数据。
-- 报告生成发生在运行封存阶段，封存后不可修改。
-
-### 个人身份与站点授权
-
-这个上下文负责个人账号、可撤销会话，以及由管理员维护的授权站点与自动登录凭据。
-
-对象如下。
-
-| 对象 | 字段 / 说明 |
-| --- | --- |
-| `User` | 个人账号，含 `username`、`password_hash`、`disabled` 与管理员标记 `is_admin`。 |
-| `Session` | 可撤销的网页/CLI 会话，绑定用户、有效期与防伪令牌。 |
-| `BrowserTarget` | 授权站点配置，存于 `browser_targets`：入口、允许来源、登录策略、截图采集、可选系统/构建绑定与重置/清理钩子。 |
-| `BrowserLoginCredential` | 自动登录凭据，存于 `browser_login_credentials`：`credential_ref`、账号与加密后的密码密文。 |
-
-规则如下。
-
-- 管理员由 `users.is_admin` 标识，可通过 CLI（`create-user --admin`、`grant-admin`、`revoke-admin`）维护；每次鉴权读取数据库当前角色，授权或撤销在下一次请求即生效；隔离测试模式的主体视为管理员。
-- 授权站点、自动登录凭据与构建历史核验目标由管理员在「站点」页面（`/targets` 及其子页面）以结构化表单维护；普通登录账号只读可见站点摘要列表（`GET /api/v1/browser-targets`），写接口与非摘要读接口对非管理员返回 `403 FORBIDDEN`。
-- 自动登录凭据密码使用 `APP_ENCRYPTION_KEY`（32 字节 URL-safe Base64）做 AES-256-GCM 加密，密文格式 `v1:<base64url(nonce || ciphertext)>`；接口与页面只写不读，永不返回密码或密文，编辑时密码留空保留原密码。backend/worker 在每次自动登录时解密，经私有控制协议按次传给执行器，明文不进入目标策略快照、证据、日志或模型输入；密钥缺失/非法时写入返回 `503 CONFIGURATION_ERROR`，解密失败按 `LOGIN_CREDENTIALS_INVALID` 处理。
-- 运行时不做进程内缓存：站点列表、探索创建、每步再授权、运行创建冻结策略版本、worker 再校验与直播/接管每次直接读库。配置修改对新请求与新登录立即生效，无需重启；已冻结的运行/探索快照不变，删除站点或收窄来源会在下一次再授权时阻止进行中的动作。
-- 空站点表允许启动（`HOSTED_BROWSER_ENABLED=true` 时仅记录告警），运行时返回 `TARGET_NOT_CONFIGURED`。旧环境变量 `BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 仅由一次性导入命令 `make import-config` 读取，运行时无兜底且不自动导入。
-
-## 跨上下文主流程
-
-### live 运行
-
-1. 用户在被测资产中已有 `System`、`Build` 与 `Environment`，在测试资产中已有 `SuiteVersion`。
-2. 客户端提交创建 live 运行请求，携带被测对象引用、测试集版本、重复次数与 `RunSelection.All` 或 `Selected`。
-3. 执行上下文加载被测资产和测试资产，校验引用、范围、操作版本与环境能力，生成冻结清单和全部 `Trial`。
-4. 服务端在事务内写入 `Run` 和 `Trial`，提交后发送 Taskiq 唤醒提示。幂等与冲突处理保持现有语义。
-5. Worker 通过租约领取 `Trial`，创建 `Attempt`，在 `dispatched_ms` 落库后启动独立执行进程。
-6. 执行适配器按环境配置执行步骤，产出事实与附件。执行上下文记录尝试结果与附件索引。
-7. 评测结果上下文根据测试集检查项计算 `TrialResult`。全部试验终态后生成 `Summary`。
-8. 对比与报告上下文按需计算 `Comparison` 与 `GateDecision`，并在封存事务内写入报告快照。
-
-### 导入评测
-
-1. 客户端提交导入请求，提供被测对象引用、测试集版本、重复次数、选择范围与观测列表。这个流程不需要环境或 worker。
-2. 执行上下文创建 `Run`，`source` 为 `Imported`，冻结计划并生成 `Trial`。
-3. 评测结果上下文校验观测键与来源 ID，计算每个 `Trial` 的 `TrialResult`。缺少观测的试验记为 `UNKNOWN`。
-4. 运行封存后生成 `Summary` 与报告，后续对比、门禁和查询流程与 live 运行一致。
-
-### 对比与门禁
-
-1. 运行封存后，客户端选择一次已完成运行作为基线。
-2. 对比上下文校验口径指纹，计算 `Delta` 并保存 `Comparison`。
-3. 门禁上下文使用指定版本的 `GatePolicy` 计算 `GateDecision`。
-4. 报告渲染可以引用 `Comparison` 与 `GateDecision`，生成新的报告版本，不修改原始运行快照。
-
-## 接口形态
-
-接口使用业务语言，资源边界与上下文一致。错误响应继续使用 `{"code","message","field","retryable"}`。
-
-| 方法与路径 | 上下文 | 用途 |
+| 判断层次 | 依据和规则 | 一个容易误读的例子 |
 | --- | --- | --- |
-| `GET /api/v1/systems`、`POST /api/v1/systems` | 被测资产 | 列出或创建被测系统 |
-| `GET /api/v1/systems/{system_id}`、`PATCH /api/v1/systems/{system_id}` | 被测资产 | 读取或修改系统展示信息 |
-| `GET /api/v1/systems/{system_id}/builds`、`POST /api/v1/systems/{system_id}/builds` | 被测资产 | 列出或登记不可变构建版本 |
-| `GET /api/v1/environments`、`POST /api/v1/environments` | 被测资产 | 管理运行环境配置 |
-| `GET /api/v1/suites`、`POST /api/v1/suites/{suite_id}/versions` | 测试资产 | 列出测试集或追加不可变版本 |
-| `POST /api/v1/runs` | 执行 | 创建 live 运行 |
-| `POST /api/v1/runs/import` | 执行与评测结果 | 创建导入评测运行 |
-| `GET /api/v1/runs/{run_id}`、`POST /api/v1/runs/{run_id}/cancel` | 执行 | 查询进度或请求取消 |
-| `GET /api/v1/runs/{run_id}/trials`、`GET /api/v1/trials/{trial_id}` | 执行与评测结果 | 查询试验与结果明细 |
-| `GET /api/v1/runs/{run_id}/summary` | 评测结果 | 读取已封存度量快照 |
-| `POST /api/v1/runs/{run_id}/comparisons` | 对比与报告 | 基于指定基线计算对比 |
-| `GET /api/v1/runs/{run_id}/reports/{kind}` | 对比与报告 | 读取已封存报告 |
-| `GET /api/v1/artifacts/{artifact_id}` | 执行 | 下载证据附件 |
-| `GET /api/v1/browser-targets` | 个人身份 | 所有登录账号只读查看站点摘要列表 |
-| `POST/GET/PUT/DELETE /api/v1/browser-targets...` | 个人身份 | 管理员维护授权站点完整配置 |
-| `GET/POST/PUT/DELETE /api/v1/browser-login-credentials...` | 个人身份 | 管理员维护自动登录凭据（密码只写不读） |
-| `GET/POST/PUT/DELETE /api/v1/catalog-targets...` | 被测资产 | 管理员维护构建历史核验目标 |
+| 检查项 | 比较实际值和预期值。评分项另计 | 实际创建 0 条和不知道创建数量是两种事实 |
+| 一次样例测试 | 有明确失败就判失败，否则缺少必需证据就无法判定，其余通过 | 同时一项失败、一项缺证，统计为失败 1 次、无法判定 0 次，但仍有 1 项缺证 |
+| 单次发布检查 | 关键失败优先阻断，其次检查取消和缺证，再看普通失败，最后才通过 | 上一行如果只是普通失败，单次结论为依据不完整。局部通过只对所选范围成立 |
+| 版本对比 | 先检查可比条件，再逐样例比较次数。对比结论还考虑对照侧缺证、是否双方全量和是否退化 | 总通过数上升时，个别样例仍可能从通过变为失败。不可比时没有对比结论 |
 
-创建 live 运行的请求示例。
+版本对比允许更换被测版本。被测对象、测试集版本、样例集合、重复数、运行来源和已记录的执行条件必须匹配。页面与助手即使在完成同一个业务任务，条件不同也只能并列分析。导入方需记录并核实平台未采集的条件。
 
-```json
-{
-  "system_id": "test-lens",
-  "build_id": "bld_example",
-  "environment_id": "sandbox",
-  "suite": {
-    "id": "metadata",
-    "version": 2
-  },
-  "repeats": 1,
-  "selection": {
-    "kind": "all"
-  }
-}
-```
+### 对照、复测和问题复验
 
-失败复跑的 `selection` 示例。
-
-```json
-{
-  "kind": "failed",
-  "parent_run_id": "run_0123456789abcdef"
-}
-```
-
-导入评测的请求使用独立入口，避免把 `observations` 作为 live 请求的可选字段。
-
-```json
-{
-  "system_id": "test-lens",
-  "build_id": "bld_example",
-  "suite": {
-    "id": "metadata",
-    "version": 2
-  },
-  "repeats": 1,
-  "selection": {
-    "kind": "all"
-  },
-  "source_label": "ci-import-2026-12-18",
-  "observations": [
-    {
-      "case_id": "metadata",
-      "row_id": "build",
-      "rep": 1,
-      "source_id": "obs-1",
-      "facts": {"read": {"text": "dev"}, "inspect": {"present": true, "length": 3}}
-    }
-  ]
-}
-```
-
-接口规则如下。
-
-- 不再提供 `targets` 资源。运行创建直接引用 `system_id`、`build_id` 与 `environment_id`。
-- 创建 live 运行的请求不需要 `observations`、`parent_id`、`basis_id`。导入请求不需要 `environment_id`。互斥字段由请求模型表达，客户端不再拼装条件字段。
-- 基线只出现在对比请求中，不再写入创建运行的请求。
-- 运行响应可以返回冻结对象的展示快照，例如系统名称、构建号和环境名称，方便列表与详情展示。
-- 接口继续使用 `/api/v1` 前缀。当前项目尚未对外发布，直接以新契约替换旧契约，不保留并行版本。
-
-## 后端模块结构
-
-后端按上下文组织为垂直模块。每个模块拥有自己的模型、请求模型、用例、路由和纯函数。
-
-```text
-backend/src/test_lens/
-  catalog/
-    models.py       System, Environment, Build
-    schemas.py      请求与响应模型
-    service.py      创建、修改、查询用例
-    api.py          /systems, /environments 路由
-  suites/
-    models.py       Suite, SuiteVersion
-    schemas.py      SuiteVersion 定义
-    compiler.py     定义校验与运行编译
-    registry.py     操作契约
-    service.py      版本保存与查询
-    api.py          /suites 路由
-  execution/
-    models.py       Run, Trial, Attempt, Artifact
-    schemas.py      运行创建与查询模型
-    scheduler.py    租约领取、续租、回收与封存扫描
-    worker.py       Supervisor 与任务处理
-    runners/live.py 独立进程执行
-    adapters/       环境适配器与 sandbox 实现
-    service.py      创建运行、取消、查询
-    api.py          /runs 路由
-  evaluation/
-    results.py      纯函数判定、评分与汇总
-    models.py       Observation, TrialResult, Summary
-    service.py      live 结果落库与导入校验
-    api.py          /summary 与导入路由
-  reporting/
-    comparison.py   基线与 Delta 计算
-    gate.py         门禁策略与结论
-    reports.py      Markdown 渲染
-    models.py       Comparison, Report
-    service.py      封存与报告读取
-    api.py          /comparisons 与 /reports 路由
-  shared/
-    db.py
-    clock.py
-    ids.py
-    errors.py
-    storage.py
-    task_broker.py
-```
-
-模块规则如下。
-
-- `application.py` 拆散到各上下文的 `service.py`。路由只做 HTTP 映射和错误转换，不写业务规则。
-- `models.py` 按上下文拆分，共享 `Base` 与数据库会话工厂。跨上下文只保存 ID 引用，需要外键时由所属上下文提供稳定 ID。
-- `domain/` 中的纯函数按归属移动。`compiler.py` 与 `registry.py` 进入 `suites`，`evaluation.py` 进入 `evaluation`，`reports.py` 与对比逻辑进入 `reporting`，`states.py` 中各类状态枚举跟随所属对象。
-- `worker.py` 拆成调度、执行和适配器。Taskiq 入口只负责唤醒，具体租约与执行逻辑由 `execution` 模块负责。
-- `tasks.py` 保持为队列入口与唤醒提示，不保存业务判定。
-- 环境适配器实现 `suites` 定义的操作契约。适配器不再从 `target.spec` 读取 `profile` 与 `build`，而是接收环境配置与构建信息。
-- `SUPPORTED_PROFILES` 被环境适配器能力查询替代。运行编译向执行上下文询问某个环境是否支持计划中的操作与连接白名单。
-
-## 前端信息架构
-
-前端页面按业务任务组织，不再逐页对应接口资源。
-
-- 主导航保留被测系统、测试集和运行。原来的目标页改为被测系统列表。系统详情展示系统信息、构建版本历史和新增构建操作。
-- 运行环境作为独立配置维护。当前只有 `sandbox` 时，系统使用默认环境，不在新建系统流程中要求用户填写环境名称。接入真实环境后，环境和适配器配置出现在设置或运行创建选择器中。
-- 新建运行先选择被测系统，再选择该系统的构建版本、运行环境与测试集版本。选择范围用三种明确模式展示，失败复跑时再选择父运行。
-- 导入评测作为独立入口，展示观测列表与来源标识，不与 live 运行共用同一组条件字段。
-- 版本历史放在对象详情中。列表页展示每个对象的最新状态，不展示一条版本一行。
-
-## 从现有模型迁移
-
-迁移保留现有数据与报告，不重写历史快照。现有运行清单已经冻结了目标与测试集信息，历史运行可以继续按原快照渲染。
-
-### 数据映射
-
-| 现有数据 | 新对象 | 映射规则 |
+| 引用 | 用途 | 不能推断的事 |
 | --- | --- | --- |
-| `targets` 中相同 `id` 的多条修订 | `System` | 每个 `id` 生成一个系统。名称取最新修订的 `spec.name`，创建时间取最早修订。 |
-| `targets` 中不同的 `spec.build` | `Build` | 按 `(system_id, build)` 生成不可变构建。相同构建号只保留一条记录。 |
-| `targets` 中不同的 `spec.profile` | `Environment` | 按 profile 值生成环境。`adapter` 取 profile 值，当前数据生成一个 `sandbox` 环境。 |
-| 历史 `targets` 修订 | 迁移映射表 | 保留 `(target_id, target_rev)` 到 `(system_id, build_id, environment_id)` 的映射，供历史运行与报告解释。 |
-| `suites` | `Suite` 与 `SuiteVersion` | 按 `(id, rev)` 保留版本与版本号，内容不变。 |
-| `runs` | `Run` | 目标引用改为系统、构建、环境三个引用，同时保留原清单快照。`scope` 映射到 `RunSelection`。`mode=import` 映射到 `RunSource.Imported`。 |
-| `runs.manifest.observations` | `Observation` | 导入运行的观测从清单搬到评测结果上下文，原清单继续保留只读快照。 |
-| `trials` 的状态与租约字段 | `Trial` | 保留执行状态、epoch 与租约字段。 |
-| `trials` 的 `verdict`、`reason`、`result` | `TrialResult` | 按 `trial_id` 迁入评测结果表，判定与检查结构不变。 |
-| `runs.basis_id` | `Comparison` | 已完成的对比生成基线记录。缺少对比数据的旧运行保持只读。 |
-| `Summary.decision` | `GateDecision` | 按当前规则生成默认策略 `v1` 的结论，保留原值以便历史查询。 |
-| `reports` | `Report` | 表结构保持不变，报告内容继续引用原快照。 |
+| 原运行 `parent_run_id` | 从已结束运行选出失败样例。只有未知结果的样例不入选 | 这次复测不自动成为版本对比，也不自动建立问题 |
+| 对照运行 `basis_run_id` | 在报告中选择另一次运行，比较相同样例 | 选为对照不表示历史版本合格 |
+| 问题来源 `origin_run_id + origin_trial_id + origin_check_id` | 精确指向报告中的失败检查，普通失败也可以建问题 | 未知、未评分和探索线索均不能直接认定为测试失败 |
+| 复验关联 `finding_id + run_id` | 关联包含目标样例的新运行，可改变范围。相同关联只保存一次 | 目标样例通过不表示其他样例都通过，也不表示已获发布批准 |
 
-### 迁移阶段
+复验按目标样例全部重复的结果计算。即使另一条检查失败，也只能说“目标样例仍失败”，不能断言原缺陷的根因相同。导入复验须使用问题建立之后的新运行。关联失败仅重试关联，不能为补一个关联重复执行业务动作。
 
-每个阶段结束时，现有后端集成测试应在对应新接口上通过。阶段之间通过兼容读取或适配层衔接，不长期保留双写。
+## 4. 对照现有代码，明确数据归属
 
-1. 建立新上下文骨架与迁移表。新增 `catalog` 的 `System`、`Build`、`Environment` 和 `(target_id, target_rev)` 映射。从 `targets` 回填数据。此阶段保持 `/api/v1` 行为不变。
-2. 拆分被测资产接口并切换运行创建。实现 `/systems` 与 `/environments`，创建运行改用系统、构建、环境三个引用。前端切换系统页与运行创建页后，删除 `targets` 写入接口。
-3. 重组测试资产。移动编译与操作契约到 `suites`，删除编译期对 `profile` 的校验，把环境能力校验交给执行适配器注册表。测试集版本接口保持不变或按新接口版本升级。
-4. 拆分执行与评测结果。拆出 `TrialResult` 与 `Observation` 表，worker 执行结束后调用评测上下文落库。把导入流程移到评测结果入口，从 live 请求模型删除 `observations`。
-5. 拆分对比与门禁。把 `basis_id` 移到 `Comparison`，把 `Summary.decision` 移到 `GateDecision`。报告封存时按默认策略写入结论。
-6. 切换前端信息架构并清理旧实现。删除 `targets` 表、旧路由与旧请求模型，`/api/v1` 直接由新模型提供。
+以下为**建议的业务归属**。每张表只列一次。接口按路径前缀归类，省略 `/api/v1`，较具体的路径优先。职责归属不要求立即移动文件或数据库表；截至本轮改造，代码和数据库仍按“当前实现位置”列分布，未按维护方整体搬迁。
 
-### 必须保留的不变量
+| 维护方 | 当前数据库表 | 接口范围 | 当前实现位置 |
+| --- | --- | --- | --- |
+| 身份与权限 | `users`、`sessions` | `/session` | [identity](../backend/src/test_lens/identity) 的账号、角色与会话 |
+| 被测对象 | `systems`、`builds` | `/systems` | [catalog](../backend/src/test_lens/catalog) 的系统和构建 |
+| 测试接入 | `environments`、`catalog_targets`、`browser_targets`、`browser_login_credentials`、`browser_login_sessions` | `/environments`、`/catalog-targets`、`/browser-targets`、`/browser-login-credentials`、`/browser-sessions` | 分散在 catalog、[站点配置](../backend/src/test_lens/identity/target_service.py)、execution 和[临时控制](../backend/src/test_lens/browser_handoff.py) |
+| 探索与复核 | `exploration_requests`、`exploration_executions`、`explorations`、`exploration_reviews`、`exploration_interactions`、`exploration_browser_sessions`、`exploration_artifacts` | `/exploration-requests`、`/explorations` | [exploration](../backend/src/test_lens/exploration) |
+| 测试设计 | `suites`、`suite_drafts`、`suite_versions` | `/suites`、`/suite-drafts` | [suites](../backend/src/test_lens/suites) 的定义校验、草稿和版本发布 |
+| 测试执行 | `runs`、`trials`、`attempts`、`browser_sessions`、`artifacts` | `/runs`、`/runs/import`、`/trials` | [execution](../backend/src/test_lens/execution) 和[运行计划编译](../backend/src/test_lens/suites/compiler.py) |
+| 结果判定 | `observations`、`trial_results`、`summaries` | `/runs/{run_id}/summary` | [evaluation](../backend/src/test_lens/evaluation) |
+| 报告与发布检查 | `reports`、`comparisons` | `/runs/{run_id}/reports`、`/runs/{run_id}/comparisons`、`/runs/{run_id}/gate-decision` | [reporting](../backend/src/test_lens/reporting) 中的报告、比较与策略 |
+| 问题与复验 | `findings`、`finding_retests` | `/findings` | [reporting/findings.py](../backend/src/test_lens/reporting/findings.py) |
 
-- `SuiteVersion` 与 `Build` 创建后不可修改。数据库继续用触发器或等价约束阻止更新和删除。
-- 运行创建在单个事务内写入冻结清单和全部试验。幂等键与请求摘要保证重复提交返回同一运行。
-- worker 租约、尝试唯一性、派发标记只写一次、终态不可修改、取消宽限和过期回收保持当前语义。
-- 报告封存要求全部试验终态，且结构化快照与 Markdown 同时写入。封存后运行进入终态。
-- 证据附件校验大小与 SHA-256，对象键唯一，下载时再次校验。
+两个读取入口不单独划领域。`/api/health` 是基础设施检查。`/api/v1/artifacts/{artifact_id}` 统一读取探索和测试运行附件，按所属记录查找，附件仍归产生它的上下文。临时登录控制可服务两种浏览器会话，登录控制结束不代表业务任务完成。
 
-## 未决问题
+### 跨上下文怎样合作
 
-以下问题不影响上下文边界，在进入实现前需要确认。
+其他上下文可按编号查询、使用已固定的快照或组合只读页面。改变数据时，由维护方校验并写入。多个维护方可共用数据库事务，尤其要保证导入和报告封存各自完整提交。图中的箭头不要求改成异步消息。
 
-- 测试集接口使用 `version` 还是继续保留 `rev` 字段名。设计倾向在新接口使用 `version`，迁移映射层保留 `rev` 到 `version` 的对应关系。
-- `Environment` 是否始终工作区共享，还是需要按系统绑定。当前设计按工作区共享，运行清单冻结环境快照。若真实系统需要同一环境名对应不同系统地址，应增加系统级环境绑定。
-- 构建版本由用户手动登记还是由 CI 回调创建。领域模型只要求 `Build` 不可变，创建入口可以后续扩展。
-- 门禁策略由谁配置。设计把策略与指标分开，默认策略 `v1` 复现当前 `Summary.decision` 规则，后续支持按项目选择策略。
-- 导入评测是否需要独立的聚合根。当前设计把它放在 `RunSource.Imported`，以便复用报告与对比能力。如果导入数据量或来源管理继续增长，可以提升为独立 `ImportBatch` 聚合。
-- 已确认接口保持 `/api/v1`：当前项目尚未对外发布，直接一次性替换旧契约，不引入 `/api/v2`。
+| 操作 | 当前交叉点 | 目标约定与不能破坏的行为 |
+| --- | --- | --- |
+| 从探索发布标准 | [测试集服务](../backend/src/test_lens/suites/service.py)直接查探索和复核表 | 探索与复核提供有效的确认记录与允许回放的动作。测试设计校验预期、草稿修订和发布版本。来源过期时禁止发布，原草稿可查 |
+| 编排测试运行 | [编译器](../backend/src/test_lens/suites/compiler.py)同时校验用例和本次范围 | 定义及步骤参数校验归测试设计。执行前校验版本、环境能力、样例选择和重复数归测试执行。复用同一份操作定义，编译和判定保持纯函数 |
+| 观测导入 | [导入路由](../backend/src/test_lens/evaluation/api.py)调用[创建导入运行](../backend/src/test_lens/execution/service.py) | 测试执行负责一次提交和运行编号，结果判定负责证据格式、对象匹配与计算。无效证据整体拒绝，有效数据中漏掉的计划项保留为未知。运行、结果和报告同事务提交 |
+| 结束运行 | [报告服务](../backend/src/test_lens/reporting/service.py)协调汇总、写报告、设置运行终态 | 测试执行检查计划完成、未结束的尝试和取消状态，结果判定提供汇总，报告与发布检查保存报告及单次结论。三方共用封存事务，不能先显示已结束再补报告 |
+| 比较与复验 | [比较条件](../backend/src/test_lens/reporting/comparison.py)同时用于对照运行筛选和复验 | 报告与发布检查维护一份可比条件定义。问题与复验明确允许样例范围不同，另查目标样例是否在内。创建复验关联不修改原报告 |
+
+**技术边界**　保留现有数据库约束、权限、幂等和附件保留策略。后台调度只负责领取工作并提交事实。任务队列只唤醒执行，不能作为运行成功的依据。前端、下载报告和命令行应使用同一术语与服务端结论。可共享证据格式和编号类型，避免在通用工具里复制业务规则。
+
+## 5. 落地次序和验收
+
+已确认的 12 项工单、依赖和分批验收见[领域与使用流程改造方案](domain-refactor-plan.md)。2026-12-24 在 `feat/target-config-db` 上已按 A → B → C 批次落地 01–12 的改动：用词统一、失败与缺证分开、提交前核对、封存与可比条件、复测自动关联、助手模板与按样例导入，以及按用户任务组织的工作台。下表按验证主题归纳，可观察边界已由公开接口与浏览器自动化/受控样例核对，**不能证明的内容仍未验证**，详见[测试人员指南](testing-workflow.md)与[工作台两条路径验收记录](../selftest/research/workbench-acceptance.md)。
+
+- **已由自动化/受控样例验证**：同一幂等键不重复创建、跨对象与越权拒绝、失败与缺证分别统计、局部复测与全量复验分离、旧报告字节保持不变；系统路径可见一项版本不符和一项无权读取，仅复测失败样例时排除只出现未知的样例；助手路径从模板到两批导入、对比、建问题、局部与全量复验使用四条合成样例。
+- **未验证**：真实授权站点、真实模型端点、另一台电脑与真实业务材料；首次使用者的入口选择、手抄编号次数、对局部通过与缺证的解释。相关任务单[首次使用者任务单](../selftest/research/first-user/task-sheet.md)与[报告](../selftest/research/first-user/report.md)标记为 `unverified`，不填写虚构通过率，也不把自动化通过记成真人效果。
+
+| 顺序 | 变更与验收 | 能观察到的边界 | 不能证明的内容 | 测试先行 |
+| --- | --- | --- | --- | --- |
+| 1 | 统一页面、下载报告和命令行用词。让测试人员指出被测版本、测试集版本、覆盖样例和未核实部分 | 用[合成助手记录](../backend/tests/fixtures/assistant-outcomes.json)检查同一轮在各处表达一致，回归测试和版本退化不混用 | 自动化不能证明真人理解，需另做无提示走查 | 否，文案与人工理解核验 |
+| 2 | 保持标准发布和目标接入独立。旧复核不得发布，站点撤权后不得继续使用旧授权 | [草稿与版本](../backend/tests/test_suite_drafts.py)、[运行时授权](../backend/tests/test_browser_target_runtime.py)的公开接口 | 不覆盖实际第三方站点的登录行为 | 是，先固定授权与发布规则 |
+| 3 | 用平台执行和导入分别验证一次运行。同键重试只有一轮，缺证不消失，封存失败不产生终态 | [运行工作流](../backend/tests/test_workflow.py)、[后台执行](../backend/tests/test_worker.py)、[助手结果](../backend/tests/test_assistant_outcomes.py) | 不证明某个真实助手的效果 | 是，先固定运行、证据与事务规则 |
+| 4 | 保持版本对比与问题复验独立。目标样例通过、其他样例阻断时，应同时显示两个结论 | [问题复验](../backend/tests/test_findings.py)和[发布策略](../backend/tests/test_domain.py) | 不替代团队最终上线审批 | 是，先固定可比性及状态推导 |
+
+从仓库根目录验证当前行为。测试会清理专用测试库和 Redis DB 15，使用独立测试环境运行。
+
+```bash
+make infra
+cd backend
+uv run pytest -q tests/test_domain.py tests/test_api.py tests/test_identity_admin.py \
+  tests/test_target_admin.py tests/test_catalog_lookup.py tests/test_exploration_requests.py \
+  tests/test_suite_drafts.py tests/test_assistant_outcomes.py tests/test_workflow.py \
+  tests/test_findings.py tests/test_worker.py tests/test_browser_target_runtime.py
+```
+
+调整网页交互时在仓库根目录运行 `make test-ux`（工作台与两条路径的定向验证：`node --test --test-concurrency=1 frontend/tests/acceptance-path.test.mjs frontend/tests/assistant-outcomes.test.mjs frontend/tests/finding-retest.test.mjs frontend/tests/run-list.test.mjs`），首次使用者记录规则运行 `node --test selftest/research/decisions.test.mjs`；修改接口模型时按项目要求执行 `make openapi`。
+
+## 6. 为什么这样划分
+
+- **共识。** [领域边界](https://martinfowler.com/bliki/BoundedContext.html)和[业务领域分析](https://learn.microsoft.com/en-us/azure/architecture/microservices/model/domain-analysis)都强调在明确的业务范围内保持词义一致，并说明范围之间的关系。本项目以“谁有权改变这件事”划界。
+- **差异。** [Azure Test Plans](https://learn.microsoft.com/en-us/azure/devops/test/repeat-test-with-different-data)将多组参数放在同一用例下逐组执行。[LangSmith](https://docs.langchain.com/langsmith/evaluation-concepts)用实验汇总特定版本在数据集上的表现。[Inspect](https://inspect.aisi.org.uk/#hello-inspect)区分样例、作答与评分。
+- **本项目的取舍。** 沿用测试集、用例、样例、测试运行这组通用叫法。强制区分测试者、被测对象和判定依据。外部工具里的“实验”“任务”“调用”按各自含义映射，不额外增加一套平行术语。

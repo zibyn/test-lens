@@ -12,6 +12,10 @@
       { "name": "consent", "type": "boolean", "required": true, "description": "未同意（false 或缺失）不进入统计" },
       { "name": "status", "type": "enum", "values": ["answered", "no_answer", "technical_interruption", "abandoned", "unable_to_determine"], "required": true }
     ],
+    "first_user_fields": [
+      { "name": "entry_choice", "type": "string", "required": false, "description": "首次选择的工作台入口，如 start_test / import_eval / explore_web / view_results" },
+      { "name": "manual_copy_count", "type": "integer", "minimum": 0, "required": false, "description": "手抄编号次数；复制按钮不计" }
+    ],
     "answered_fields": [
       { "name": "decision", "type": "enum", "values": ["release", "block", "insufficient"], "required": true },
       { "name": "basis", "type": "array<string>", "required": true, "description": "取自任务单 basis options 的事实编号" },

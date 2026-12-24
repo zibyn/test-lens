@@ -666,3 +666,91 @@ test("匿名作答导入支持 JSON 数组和逐行 JSONL", () => {
     /第 2 行/,
   );
 });
+
+test("首次使用者字段按白名单保留，未提供时不补默认值", () => {
+  const review = reviewDecisions({
+    verification,
+    policy: policyFor(),
+    answers: [
+      answered({
+        participant_id: "p01",
+        entry_choice: "start_test",
+        manual_copy_count: 2,
+      }),
+      answered({ participant_id: "p02" }),
+    ],
+  });
+  const p01 = review.responses.find((item) => item.participant_id === "p01");
+  assert.equal(p01.entry_choice, "start_test");
+  assert.equal(p01.manual_copy_count, 2);
+  const p02 = review.responses.find((item) => item.participant_id === "p02");
+  assert.equal(p02.entry_choice, null);
+  assert.equal(p02.manual_copy_count, null);
+  const invalid = reviewDecisions({
+    verification,
+    policy: policyFor(),
+    answers: [answered({ participant_id: "p03", manual_copy_count: -1 })],
+  });
+  assert.equal(invalid.responses[0].manual_copy_count, null);
+});
+
+test("首次使用者任务单在无样本时显示未验证且不填写通过率", async () => {
+  const sheet = JSON.parse(
+    await readFile(new URL("./first-user/task-sheet.json", import.meta.url), "utf8"),
+  );
+  assert.equal(sheet.kind, "decision-task-sheet");
+  assert.equal(sheet.status, "unverified");
+  assert.deepEqual(
+    sheet.tasks.map((task) => task.id),
+    ["first-user-system-path", "first-user-agent-path"],
+  );
+  const fields = new Map(sheet.response_fields.map((field) => [field.id, field]));
+  for (const id of [
+    "entry_choice",
+    "manual_copy_count",
+    "decision",
+    "basis",
+    "next_step",
+    "assistance",
+    "confidence",
+  ]) {
+    assert.ok(fields.has(id), `缺少字段 ${id}`);
+  }
+  assert.deepEqual(
+    fields.get("entry_choice").options.map((option) => option.id).sort(),
+    ["explore_web", "import_eval", "start_test", "view_results"],
+  );
+  const basis = fields.get("basis").options.map((option) => option.id);
+  for (const id of [
+    "partial_scope",
+    "still_requires_full_regression",
+    "jia_new_failure",
+    "ding_evidence_gap",
+  ]) {
+    assert.ok(basis.includes(id), `缺少依据选项 ${id}`);
+  }
+  for (const [taskId, expectedDecision, requiredBasis] of [
+    ["first-user-system-path", "block", ["partial_scope", "still_requires_full_regression"]],
+    ["first-user-agent-path", "block", ["jia_new_failure", "ding_evidence_gap"]],
+  ]) {
+    const review = reviewDecisions({
+      verification,
+      policy: {
+        ...policyFor({ expectedDecision, requiredBasis }),
+        policy_id: taskId,
+        task: { id: taskId, version: 1, goal: "首次使用者任务单" },
+      },
+      answers: [],
+    });
+    assert.equal(review.review_status, "unverified");
+    assert.equal(review.human_samples, 0);
+    for (const group of review.groups) {
+      for (const metric of Object.values(group.metrics)) {
+        assert.equal(metric.numerator, 0);
+        assert.equal(metric.denominator, 0);
+        assert.equal(metric.rate, null);
+      }
+    }
+    assert.ok(review.notes.some((note) => note.includes("未验证")));
+  }
+});

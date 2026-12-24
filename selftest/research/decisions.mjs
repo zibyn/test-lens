@@ -272,6 +272,13 @@ export function reviewDecisions({ verification, policy, answers = [] }) {
       condition: record.condition ?? null,
       attempt: record.attempt ?? null,
       status: record.status ?? null,
+      entry_choice:
+        typeof record.entry_choice === "string" ? record.entry_choice : null,
+      manual_copy_count:
+        Number.isInteger(record.manual_copy_count) &&
+        record.manual_copy_count >= 0
+          ? record.manual_copy_count
+          : null,
       decision: record.decision ?? null,
       basis: record.basis ?? null,
       basis_note: record.basis_note ?? null,

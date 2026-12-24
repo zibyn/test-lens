@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { ActivityIcon, CompassIcon, PlayIcon } from 'lucide-react'
+import { ActivityIcon, BarChart3Icon, CompassIcon, PlayIcon, UploadIcon } from 'lucide-react'
 import { useState } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import { CopyButton } from '@/components/copy-button'
@@ -31,13 +31,21 @@ import {
 import { type ExplorationRequest } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
 import { activePollInterval, isActive } from '@/lib/run-status'
+import { useSession } from '@/lib/session'
 
 export const Route = createFileRoute('/')({ component: OverviewPage })
 
 function OverviewPage() {
   const [showHealth, setShowHealth] = useState(false)
+  const sessionQuery = useSession()
+  const isAdmin = sessionQuery.data?.user.is_admin === true
 
   const health = useHealthQuery(showHealth)
+
+  const targets = useQuery({
+    queryKey: ['browser-targets'],
+    queryFn: async () => unwrap(await api.GET('/api/v1/browser-targets')),
+  })
 
   const explorations = useQuery({
     queryKey: ['exploration-requests', 'recent'],
@@ -59,6 +67,7 @@ function OverviewPage() {
 
   const taskItems = explorations.data?.items ?? []
   const runItems = runs.data?.items ?? []
+  const targetItems = targets.data?.items ?? []
   const selfTest = `node selftest/run.mjs --url ${window.location.origin} --build local`
   const body = health.data
 
@@ -66,26 +75,17 @@ function OverviewPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="工作台"
-        description="从一次带证据的探索开始，把确认过的发现变成可复测的测试集与检查项。"
+        description="按手里已有的材料选择要完成的事：开始测试、导入评测、探索网页或查看结果。每个入口列出前提和产物。"
+        actions={
+          isAdmin ? (
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/targets">站点配置</Link>
+            </Button>
+          ) : undefined
+        }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <CompassIcon className="size-4" aria-hidden="true" />
-              开始探索
-            </CardTitle>
-            <CardDescription>
-              先选择授权站点、填写目标，网址会按站点入口自动填入；由服务器浏览器与模型执行，完成后回到这里复核发现。
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button asChild>
-              <Link to="/explorations/new">开始探索</Link>
-            </Button>
-          </CardContent>
-        </Card>
+      <div className="grid gap-4 sm:grid-cols-2" aria-label="任务入口">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -93,16 +93,178 @@ function OverviewPage() {
               开始测试
             </CardTitle>
             <CardDescription>
-              选择被测对象、被测版本和测试集版本。完成后可版本对比、查看失败证据并发起复测。
+              选择被测对象、被测版本和测试集版本，由平台执行已发布的步骤并收集证据；完成后可对比版本、查看失败证据并发起复测。
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            <Button asChild>
-              <Link to="/runs">开始测试</Link>
-            </Button>
-            <Button variant="outline" asChild>
-              <Link to="/suites" hash="suite-list">选择测试集</Link>
-            </Button>
+          <CardContent className="flex flex-col gap-3 text-sm">
+            <p>
+              <span className="font-medium">前提：</span>
+              已登记被测对象和被测版本、已发布测试集版本；平台执行还需要可用的运行环境。
+            </p>
+            <p>
+              <span className="font-medium">产物：</span>
+              测试运行、逐样例判定与证据、单次报告、版本对比和问题复验记录。
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild>
+                <Link to="/runs">开始测试</Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/systems">准备被测对象</Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/suites">准备测试集</Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/environments">配置运行环境</Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <UploadIcon className="size-4" aria-hidden="true" />
+              导入评测
+            </CardTitle>
+            <CardDescription>
+              提交项目脚本或评测工具已经采集的助手答复、工具事件和业务记录，由平台按测试集版本逐样例判定。导入本身不会调用被测对象。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3 text-sm">
+            <p>
+              <span className="font-medium">前提：</span>
+              已发布测试集版本，以及外部工具采集的观测记录；可按样例表格填写或粘贴 JSON，无需先做网页探索。
+            </p>
+            <p>
+              <span className="font-medium">产物：</span>
+              逐样例判定、证据来源与缺证检查；失败检查可建立测试问题并继续局部或全量复验。
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild>
+                <Link to="/runs/import">导入评测</Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/suites">设计评测标准</Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <CompassIcon className="size-4" aria-hidden="true" />
+              探索网页
+            </CardTitle>
+            <CardDescription>
+              选择授权站点、填写目标，网址会按站点入口自动填入；由服务器浏览器与模型执行，完成后回到这里复核发现。探索是可选的准备步骤，不是正式判定。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3 text-sm">
+            <p>
+              <span className="font-medium">前提：</span>
+              管理员已配置授权站点，部署侧已配置兼容模型；探索会在站点内写入测试数据。
+            </p>
+            <p>
+              <span className="font-medium">产物：</span>
+              探索任务与探索记录、实际操作步骤与截图、可人工复核的发现，确认后可补充预期并发布为测试集版本。
+            </p>
+            {targets.isPending && <LoadingState label="加载授权站点…" />}
+            {targets.isError && (
+              <ErrorAlert
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void targets.refetch()}
+                  >
+                    重试
+                  </Button>
+                }
+              >
+                加载授权站点失败：{formatApiError(targets.error)}
+              </ErrorAlert>
+            )}
+            {targets.isSuccess && targetItems.length === 0 && (
+              <div className="flex flex-col gap-2 rounded-lg border p-3">
+                <EmptyState
+                  compact
+                  title="尚未配置授权站点"
+                  description={
+                    isAdmin
+                      ? '请先在「站点」添加授权站点，配置后才能启动网页探索。'
+                      : '请联系管理员在「站点」页面配置授权站点后再启动网页探索。'
+                  }
+                />
+                {isAdmin && (
+                  <div>
+                    <Button variant="outline" size="sm" asChild>
+                      <Link to="/targets/new">配置授权站点</Link>
+                    </Button>
+                  </div>
+                )}
+                <div>
+                  <Button type="button" disabled>
+                    开始探索
+                  </Button>
+                </div>
+              </div>
+            )}
+            {targets.isSuccess && targetItems.length > 0 && (
+              <div>
+                <Button asChild>
+                  <Link to="/explorations/new">开始探索</Link>
+                </Button>
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground">
+              模型未配置时，启动探索会提示「模型未配置」；已发布的步骤测试和导入评测仍可正常使用。
+            </p>
+            {isAdmin && (
+              <div>
+                <Button variant="outline" asChild>
+                  <Link to="/targets">管理站点与凭据</Link>
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <BarChart3Icon className="size-4" aria-hidden="true" />
+              查看结果
+            </CardTitle>
+            <CardDescription>
+              从运行列表打开任意一次测试，逐样例核对预期、实际、证据和报告；也可进入探索任务与测试集版本历史查看已有记录。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3 text-sm">
+            <p>
+              <span className="font-medium">前提：</span>
+              至少完成过一次测试运行或探索任务；历史记录和旧报告保持只读可查。
+            </p>
+            <p>
+              <span className="font-medium">产物：</span>
+              逐样例结果与证据、版本对比结论、问题与复验记录，以及可下载的测试报告和分析报告。
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild>
+                <Link to="/runs" search={{ view: 'history' }}>
+                  查看结果
+                </Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/explorations">查看探索任务</Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/suites">查看测试集</Link>
+              </Button>
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -140,7 +302,7 @@ function OverviewPage() {
           {explorations.data && taskItems.length === 0 && (
             <EmptyState
               title="还没有探索任务"
-              description="点击“开始探索”，选择站点并填写目标。"
+              description="点击上方“探索网页”下的“开始探索”，选择站点并填写目标；没有站点时请联系管理员配置授权站点。"
             />
           )}
           {explorations.data && taskItems.length > 0 && (
@@ -224,8 +386,7 @@ function OverviewPage() {
               <EmptyHeader className="max-w-lg">
                 <EmptyTitle>从见微自测开始</EmptyTitle>
                 <EmptyDescription>
-                  在项目根目录运行以下命令，检查当前实例的被测版本历史、测试集和依赖状态。
-                  将 local 换成实际被测版本号，运行后刷新此页查看结果。
+                  还没有测试运行。可以从上方「开始测试」或「导入评测」创建第一轮，也可以在项目根目录运行以下命令，检查当前实例的被测版本历史、测试集和依赖状态。将 local 换成实际被测版本号，运行后刷新此页查看结果。
                 </EmptyDescription>
               </EmptyHeader>
               <div className="flex max-w-full items-center gap-2 rounded-md bg-muted px-3 py-2">

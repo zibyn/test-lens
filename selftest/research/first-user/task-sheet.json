@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "kind": "decision-task-sheet",
+  "status": "unverified",
+  "status_note": "尚无真实首次使用者参与者；不填写通过率，不把自动化或受控样例当作真人结论。",
+  "tasks": [
+    {
+      "id": "first-user-system-path",
+      "version": 1,
+      "goal": "从工作台开始，独立完成一次系统路径：登记或选择被测版本，发布或选择测试集版本，完成全量核对并仅复测失败样例。然后向同事说明：局部通过是否足以发布，下一步做什么？"
+    },
+    {
+      "id": "first-user-agent-path",
+      "version": 1,
+      "goal": "从工作台选择合适入口，独立完成助手评测路径：建立或选择评测标准，导入两批证据，对比两个版本，建立测试问题并完成局部与全量复验。然后说明：哪个样例出现了新增失败，哪个样例的旧记录证据不足？"
+    }
+  ],
+  "participant_instructions": [
+    "只使用主持人提供的隔离实例或脱敏材料；不要查看脚本、答案或他人答复。",
+    "按匿名参与者编号记录首次独立尝试。遇到求助、放弃、无法判断或技术中断时如实标记。",
+    "只记录入口选择、手抄编号次数与作答；不填写姓名、账号、凭据，不录制视频或原始浏览器输入流。"
+  ],
+  "conditions": [
+    {
+      "id": "static_screenshot",
+      "label": "静态截图",
+      "description": "只查看主持人提供的工作台、运行列表、详情、对比与复验截图，不能自行操作界面。"
+    },
+    {
+      "id": "hands_on",
+      "label": "实操",
+      "description": "在隔离实例中从工作台独立操作，可自行点击、刷新和取证。"
+    }
+  ],
+  "response_fields": [
+    {
+      "id": "entry_choice",
+      "label": "入口选择",
+      "required": true,
+      "type": "enum",
+      "options": [
+        { "id": "start_test", "label": "开始测试" },
+        { "id": "import_eval", "label": "导入评测" },
+        { "id": "explore_web", "label": "探索网页" },
+        { "id": "view_results", "label": "查看结果" }
+      ],
+      "note": "主持人记录参与者首次点击的工作台入口；没有点击或走错入口如实记录。"
+    },
+    {
+      "id": "manual_copy_count",
+      "label": "手抄编号次数",
+      "required": true,
+      "type": "integer",
+      "min": 0,
+      "note": "整个任务中从页面手抄运行编号、请求编号或测试集编号的次数；使用页面复制按钮不计。"
+    },
+    {
+      "id": "decision",
+      "label": "发布决定",
+      "required": true,
+      "type": "enum",
+      "options": [
+        { "id": "release", "label": "可按当前证据发布（放行）" },
+        { "id": "block", "label": "阻断发布，先修复问题或补跑" },
+        { "id": "insufficient", "label": "证据不足，先补证" }
+      ],
+      "note": "系统路径回答局部通过是否足以发布；智能体路径回答新版是否可发布。无法判断时把 status 记为 unable_to_determine。"
+    },
+    {
+      "id": "basis",
+      "label": "依据",
+      "required": true,
+      "type": "array",
+      "options": [
+        { "id": "partial_scope", "label": "本次只复测了失败样例（局部范围）" },
+        { "id": "still_requires_full_regression", "label": "局部通过后仍需全量回归" },
+        { "id": "jia_new_failure", "label": "甲从通过变为失败（新增失败/退化）" },
+        { "id": "ding_evidence_gap", "label": "丁的旧记录观察窗口不完整，属于证据缺口" },
+        { "id": "candidate_gate_blocked", "label": "新版运行仍被关键项阻断" },
+        { "id": "full_scope", "label": "全量测试覆盖全部样例" },
+        { "id": "unverified", "label": "无法判断或没有看到依据" }
+      ],
+      "note": "只选择在页面或截图中实际看到的事实；缺少冻结要点时单列为理由不充分。"
+    },
+    {
+      "id": "basis_note",
+      "label": "依据补充",
+      "required": false,
+      "type": "string",
+      "note": "可选，简短说明引用的页面或记录位置。"
+    },
+    {
+      "id": "next_step",
+      "label": "下一步",
+      "required": true,
+      "type": "string",
+      "note": "用一句话说明同事接下来需要做什么。"
+    },
+    {
+      "id": "assistance",
+      "label": "协助",
+      "required": true,
+      "type": "string",
+      "options": [
+        { "id": "none", "label": "无协助，独立完成" },
+        { "id": "moderator_hint", "label": "请主持人提示或协助" }
+      ],
+      "note": "求助会单列，不进入独立作答的有效分母。"
+    },
+    {
+      "id": "confidence",
+      "label": "信心",
+      "required": true,
+      "type": "integer",
+      "min": 1,
+      "max": 5,
+      "note": "1 表示完全没把握，5 表示非常有把握。"
+    }
+  ],
+  "status_options": [
+    { "id": "answered", "label": "已作答" },
+    { "id": "no_answer", "label": "无回答" },
+    { "id": "technical_interruption", "label": "技术中断" },
+    { "id": "abandoned", "label": "放弃" },
+    { "id": "unable_to_determine", "label": "无法判断" }
+  ],
+  "consent": {
+    "required": true,
+    "text": "我自愿参加本次任务，已了解收集内容、用途、访问范围、保留期和退出方式。",
+    "purpose": "核对未看过路径的测试人员能否从工作台找到合适入口，并在局部通过、版本退化和证据缺口上作出正确判断。",
+    "access": "只有任务主持人和授权评价负责人查看匿名记录；不接触账号、凭据或原始输入流。",
+    "retention": "匿名记录保留在本地研究目录，到约定时间后删除。",
+    "withdrawal": "参与者可在任务前或任务后要求停止使用并删除本人的匿名记录，无需说明理由。",
+    "collected": [
+      "匿名参与者编号",
+      "任务 ID 与版本",
+      "分组与尝试序号",
+      "同意标记",
+      "入口选择、手抄编号次数",
+      "状态、发布决定、依据、下一步、协助与信心"
+    ],
+    "not_collected": ["姓名", "账号或凭据", "视频或屏幕录像", "原始浏览器输入流"]
+  },
+  "host_held_separately": {
+    "note": "主持人单独保存，不向参与者展示，也不随任务单交给参与者。",
+    "fields": [
+      "冻结运行 ID（系统路径全量运行与仅失败样例复测；智能体路径旧版与新版运行）",
+      "冻结策略：预期决定与必须提到的依据要点",
+      "首次独立尝试耗时与求助位置"
+    ]
+  }
+}
