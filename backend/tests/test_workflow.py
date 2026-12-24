@@ -2114,6 +2114,23 @@ async def test_evidence_comparability(client: AsyncClient) -> None:
     assert compared.status_code == 200, compared.text
     assert compared.json()["comparison"]["changes"] == []
 
+    # A different build version remains comparable when execution conditions match.
+    other_build = await create_build(client, "repeat-system", "v3")
+    other_build_run = await _import_repeat_run(
+        client,
+        other_build["id"],
+        _repeat_observations(set(), label="other-build", object_prefix="tmp-run-v3"),
+        label="other-build",
+        key="compat-build-01",
+    )
+    build_compared = await client.post(
+        f"/api/v1/runs/{other_build_run['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert build_compared.status_code == 200, build_compared.text
+    assert build_compared.json()["comparison"]["changes"] == []
+    assert build_compared.json()["comparison_decision"]["decision"] == "CLEAR"
+
     # Partial rerun passes on its own but cannot release a full change.
     partial = await _import_repeat_run(
         client,
@@ -2132,6 +2149,24 @@ async def test_evidence_comparability(client: AsyncClient) -> None:
     assert partial_body["sealed_decision"]["decision"] == "CLEAR"
     assert partial_body["comparison_decision"]["decision"] == "INCOMPLETE"
     assert partial_body["gate_decision"]["decision"] == "INCOMPLETE"
+
+    # A partial baseline also prevents a full candidate from releasing.
+    partial_basis = await _import_repeat_run(
+        client,
+        build["id"],
+        _repeat_observations(set(), label="partial-basis", object_prefix="tmp-run-pb"),
+        label="partial-basis",
+        key="compat-partial-basis-01",
+        selection={"kind": "selected", "pairs": [{"case_id": "repeat", "row_id": "row"}]},
+    )
+    reverse_compared = await client.post(
+        f"/api/v1/runs/{same_conditions['id']}/comparisons",
+        json={"basis_run_id": partial_basis["id"]},
+    )
+    assert reverse_compared.status_code == 200, reverse_compared.text
+    reverse_body = reverse_compared.json()
+    assert reverse_body["sealed_decision"]["decision"] == "CLEAR"
+    assert reverse_body["comparison_decision"]["decision"] == "INCOMPLETE"
 
     # Unknown evidence is never counted as passing and cannot release.
     candidate_unknown = await _import_repeat_run(
@@ -2224,6 +2259,22 @@ async def test_evidence_comparability(client: AsyncClient) -> None:
         assert res.json()["code"] == "BASIS_MISMATCH"
         assert label in res.json()["message"]
         assert field_name in res.json()["message"]
+
+    # Another system is incompatible even with identical suite and conditions.
+    await create_system(client, "repeat-other")
+    other_system_build = await create_build(client, "repeat-other", "v2")
+    other_system = await import_with_condition(
+        {"system_id": "repeat-other", "build_id": other_system_build["id"]}, "compat-system-01"
+    )
+    system_mismatch = await client.post(
+        f"/api/v1/runs/{other_system['id']}/comparisons",
+        json={"basis_run_id": baseline["id"]},
+    )
+    assert system_mismatch.status_code == 422, system_mismatch.text
+    assert system_mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert system_mismatch.json()["field"] == "basis_run_id"
+    assert "被测对象" in system_mismatch.json()["message"]
+    assert "system_id" in system_mismatch.json()["message"]
 
     # Different repeat count is incompatible and explained.
     fewer_reps = await _import_repeat_run(
@@ -2355,11 +2406,62 @@ async def test_evidence_comparability(client: AsyncClient) -> None:
     listed = {item["id"]: item for item in options.json()["items"]}
     assert listed[partial["id"]]["mismatches"] == []
     assert listed[partial["id"]]["outcome"]["decision"] == "CLEAR"
+    assert listed[partial_basis["id"]]["mismatches"] == []
+    assert listed[other_build_run["id"]]["mismatches"] == []
+    assert listed[other_system["id"]]["mismatches"] == ["被测对象"]
     assert listed[candidate_unknown["id"]]["outcome"]["unknown"] == 1
     assert listed[new_version["id"]]["mismatches"] == ["测试集版本"]
     assert listed[full["id"]]["mismatches"] == ["测试集", "样例", "重复次数"]
     assert "数据种子" in [label for run in listed.values() for label in run["mismatches"]]
     assert "seed-2" not in options.text
+
+
+async def test_comparison_source_kind_mismatch(client: AsyncClient) -> None:
+    builds = await _seed_metadata(client)
+    live_created = await _start_live(
+        client, _live_payload(builds["v2"]["id"]), "comparison-source-live"
+    )
+    assert live_created.status_code == 202, live_created.text
+    live_run = live_created.json()
+    await drain_run(live_run["id"])
+    imported = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "test-lens",
+            "build_id": builds["v2"]["id"],
+            "suite": {"id": "metadata", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "imported-same-rows",
+            "observations": [
+                {
+                    "case_id": "metadata",
+                    "row_id": row_id,
+                    "rep": 1,
+                    "source_id": f"source-kind-{row_id}",
+                    "facts": {"inspect": {"present": True, "length": 10}},
+                }
+                for row_id in ("system_id", "commit", "build")
+            ],
+        },
+        headers={"Idempotency-Key": "comparison-source-import"},
+    )
+    assert imported.status_code == 202, imported.text
+    imported_run = imported.json()
+
+    mismatch = await client.post(
+        f"/api/v1/runs/{imported_run['id']}/comparisons",
+        json={"basis_run_id": live_run["id"]},
+    )
+    assert mismatch.status_code == 422, mismatch.text
+    assert mismatch.json()["code"] == "BASIS_MISMATCH"
+    assert mismatch.json()["field"] == "basis_run_id"
+    assert "执行方式" in mismatch.json()["message"]
+    assert "source_kind" in mismatch.json()["message"]
+
+    options = await client.get("/api/v1/runs", params={"baseline_for": live_run["id"]})
+    listed = {item["id"]: item["mismatches"] for item in options.json()["items"]}
+    assert listed[imported_run["id"]] == ["执行方式", "运行环境", "执行策略连接白名单"]
 
 
 async def test_discovery_review_to_version(client: AsyncClient) -> None:

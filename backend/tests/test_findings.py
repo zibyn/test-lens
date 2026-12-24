@@ -392,6 +392,17 @@ async def test_retest_scope_and_replay(client: AsyncClient) -> None:
         "finding-old-fix-01",
         observations=_row_observations("oldfix", [0, 0], [0, 0]),
     )
+    old_other_only = await _import_run(
+        client,
+        builds["v2"]["id"],
+        "old-other-only",
+        "finding-old-other-only-01",
+        selection={"kind": "selected", "pairs": [{"case_id": "checks", "row_id": "other"}]},
+        observations=[
+            _observation("other", "sample-other", 0, 1, "oldother-other-1"),
+            _observation("other", "sample-other", 0, 2, "oldother-other-2"),
+        ],
+    )
     origin_trials = await _trials(client, origin["id"])
     target_trial = next(
         trial for trial in origin_trials if trial["row_id"] == "target" and trial["rep"] == 1
@@ -497,11 +508,29 @@ async def test_retest_scope_and_replay(client: AsyncClient) -> None:
     assert condition_mismatch.json()["code"] == "RETEST_MISMATCH"
     assert "种子" in condition_mismatch.json()["message"]
 
-    # 导入来源只能关联问题创建后的新交付。
+    other_device = await _import_run(
+        client,
+        builds["v2"]["id"],
+        "other-device-fix",
+        "finding-other-device-01",
+        selection=_selected_target(),
+        observations=_target_observations("device", [0, 0]),
+        extra={"device": "mobile"},
+    )
+    device_mismatch = await _associate(client, finding_id, other_device["id"])
+    assert device_mismatch.status_code == 422, device_mismatch.text
+    assert device_mismatch.json()["code"] == "RETEST_MISMATCH"
+    assert "设备" in device_mismatch.json()["message"]
+
+    # 导入来源只能关联问题创建后的新交付；先检查目标样例是否在范围内。
     old_delivery = await _associate(client, finding_id, old_fix["id"])
     assert old_delivery.status_code == 422, old_delivery.text
     assert old_delivery.json()["code"] == "RETEST_MISMATCH"
     assert "新交付" in old_delivery.json()["message"]
+    old_missing_target = await _associate(client, finding_id, old_other_only["id"])
+    assert old_missing_target.status_code == 422, old_missing_target.text
+    assert old_missing_target.json()["code"] == "RETEST_MISMATCH"
+    assert "目标" in old_missing_target.json()["message"]
 
     # 局部选定行复测通过：局部未复现且待全量。
     local_fix = await _import_run(
@@ -807,6 +836,75 @@ async def test_retest_import_accepts_same_source_label(client: AsyncClient) -> N
     assert res.status_code == 201, res.text
     assert res.json()["source_label"] == "ci-nightly"
     assert res.json()["state"] == "PARTIAL_NOT_REPRODUCED"
+
+
+async def test_retest_rejects_different_source_kind(client: AsyncClient) -> None:
+    await create_system(client, "retest-source-sys")
+    builds = {
+        "v1": await create_build(client, "retest-source-sys", "v1"),
+        "v2": await create_build(client, "retest-source-sys", "v2"),
+    }
+    await create_environment(client, "retest-sandbox")
+    await save_suite(client, "retest-steps", fixture("build-suite"))
+    origin_res = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "retest-source-sys",
+            "build_id": builds["v1"]["id"],
+            "suite": {"id": "retest-steps", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "origin-source-kind",
+            "observations": [
+                {
+                    "case_id": "metadata",
+                    "row_id": row_id,
+                    "rep": 1,
+                    "source_id": f"origin-source-{row_id}",
+                    "facts": {"inspect": {"present": True, "length": 0}},
+                }
+                for row_id in ("system_id", "commit", "build")
+            ],
+        },
+        headers={"Idempotency-Key": "retest-source-kind-origin-01"},
+    )
+    assert origin_res.status_code == 202, origin_res.text
+    origin = origin_res.json()
+    failed_trial = next(
+        trial for trial in await _trials(client, origin["id"]) if trial["verdict"] == "FAIL"
+    )
+    created = await client.post(
+        "/api/v1/findings",
+        json={
+            "run_id": origin["id"],
+            "trial_id": failed_trial["id"],
+            "check_id": "length",
+            "title": "来源类型不符不能关联",
+        },
+    )
+    assert created.status_code == 201, created.text
+    finding = created.json()
+    live_res = await client.post(
+        "/api/v1/runs",
+        json={
+            "system_id": "retest-source-sys",
+            "build_id": builds["v2"]["id"],
+            "environment_id": "retest-sandbox",
+            "suite": {"id": "retest-steps", "version": 1},
+            "repeats": 1,
+            "selection": {
+                "kind": "selected",
+                "pairs": [{"case_id": "metadata", "row_id": failed_trial["row_id"]}],
+            },
+        },
+        headers={"Idempotency-Key": "retest-source-kind-live-01"},
+    )
+    assert live_res.status_code == 202, live_res.text
+    mismatch = await _associate(client, finding["id"], live_res.json()["id"])
+    assert mismatch.status_code == 422, mismatch.text
+    assert mismatch.json()["code"] == "RETEST_MISMATCH"
+    assert "执行方式" in mismatch.json()["message"]
+    assert "source_kind" in mismatch.json()["message"]
 
 
 async def test_findings_list_query_count_bounded(client: AsyncClient) -> None:

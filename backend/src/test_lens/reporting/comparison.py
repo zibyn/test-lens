@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from test_lens.evaluation.results import row_summaries
@@ -143,8 +143,8 @@ COMPARISON_DIMENSIONS: tuple[tuple[str, str], ...] = (
     ("suite_id", "测试集"),
     ("suite_version", "测试集版本"),
     ("rows", "样例"),
-    ("repeats", "重复次数"),
     ("source_kind", "执行方式"),
+    ("repeats", "重复次数"),
     ("operations", "执行入口"),
     ("environment_adapter", "运行环境"),
     ("target_policy_version", "授权站点策略"),
@@ -161,12 +161,17 @@ COMPARISON_DIMENSIONS: tuple[tuple[str, str], ...] = (
 
 
 def compare_conditions(
-    current_manifest: dict[str, Any], basis_manifest: dict[str, Any]
+    current_manifest: dict[str, Any],
+    basis_manifest: dict[str, Any],
+    *,
+    exclude: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     current = comparison_conditions(current_manifest)
     baseline = comparison_conditions(basis_manifest)
     mismatches: list[dict[str, Any]] = []
     for key, label in COMPARISON_DIMENSIONS:
+        if key in exclude:
+            continue
         if baseline.get(key) != current.get(key):
             mismatches.append(
                 {
@@ -183,15 +188,22 @@ def _plain(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def mismatch_message(mismatches: Sequence[dict[str, Any]]) -> str:
+def mismatch_message(
+    mismatches: Sequence[dict[str, Any]],
+    *,
+    prefix: str = "对照运行与本次运行的执行条件不一致：",
+    baseline_label: str = "对照运行",
+    candidate_label: str = "本次",
+) -> str:
     parts: list[str] = []
     for mismatch in mismatches:
         baseline = _plain(mismatch["baseline"])
         candidate = _plain(mismatch["candidate"])
         parts.append(
-            f"{mismatch['label']}({mismatch['key']})：对照运行 {baseline}，本次 {candidate}"
+            f"{mismatch['label']}({mismatch['key']})："
+            f"{baseline_label} {baseline}，{candidate_label} {candidate}"
         )
-    return "对照运行与本次运行的执行条件不一致：" + "；".join(parts)
+    return prefix + "；".join(parts)
 
 
 def build_rule_evidence(

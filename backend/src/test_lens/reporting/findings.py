@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -13,7 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
 from test_lens.execution.models import ArtifactModel, RunModel, TrialModel
 from test_lens.identity.principal import Principal
-from test_lens.reporting.comparison import COMPARISON_DIMENSIONS, comparison_conditions
+from test_lens.reporting.comparison import (
+    compare_conditions,
+    comparison_conditions,
+    mismatch_message,
+)
 from test_lens.reporting.models import FindingModel, FindingRetestModel, ReportModel
 from test_lens.reporting.schemas import (
     Finding,
@@ -582,10 +585,6 @@ async def list_findings(
     return FindingList(items=items, total=int(total or 0))
 
 
-def _plain(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
-
-
 async def _validate_retest(
     session: AsyncSession,
     finding: FindingModel,
@@ -594,46 +593,16 @@ async def _validate_retest(
 ) -> None:
     if run.id == origin_run.id:
         raise ApiError(422, "RETEST_MISMATCH", "不能关联原运行自身", "run_id")
-    if run.system_id != origin_run.system_id:
-        raise ApiError(422, "RETEST_MISMATCH", "关联运行与被测对象不同", "run_id")
-    if run.suite_id != origin_run.suite_id or run.suite_version != origin_run.suite_version:
-        raise ApiError(
-            422,
-            "RETEST_MISMATCH",
-            f"关联运行与测试集版本不同：原 {origin_run.suite_id}@v{origin_run.suite_version}，"
-            f"本次 {run.suite_id}@v{run.suite_version}",
-            "run_id",
-        )
-    if run.source_kind != origin_run.source_kind:
-        raise ApiError(
-            422,
-            "RETEST_MISMATCH",
-            f"关联运行执行方式不一致：原 {origin_run.source_kind}，本次 {run.source_kind}",
-            "run_id",
-        )
-    if run.repeats != origin_run.repeats:
-        raise ApiError(
-            422,
-            "RETEST_MISMATCH",
-            f"关联运行重复次数不一致：原 {origin_run.repeats}，本次 {run.repeats}",
-            "run_id",
-        )
-    origin_conditions = comparison_conditions(origin_run.manifest)
-    run_conditions = comparison_conditions(run.manifest)
-    mismatches = []
-    for key, label in COMPARISON_DIMENSIONS:
-        if key == "rows":
-            continue
-        if origin_conditions.get(key) != run_conditions.get(key):
-            mismatches.append(
-                f"{label}({key})：原 {_plain(origin_conditions.get(key))}，"
-                f"本次 {_plain(run_conditions.get(key))}"
-            )
+    mismatches = compare_conditions(run.manifest, origin_run.manifest, exclude=("rows",))
     if mismatches:
         raise ApiError(
             422,
             "RETEST_MISMATCH",
-            "关联运行与被测执行条件不一致：" + "；".join(mismatches),
+            mismatch_message(
+                mismatches,
+                prefix="关联运行与被测执行条件不一致：",
+                baseline_label="原",
+            ),
             "run_id",
         )
     target_trials = list(
