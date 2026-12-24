@@ -1,22 +1,21 @@
-"""Suite validation and run-manifest compilation.
+"""Pure test-definition validation.
 
 Everything here is pure: no database, clock, filesystem or network access. The
-service layer loads immutable records and hands them in as plain data.
+test-design side validates columns, references, sources/steps exclusivity,
+operation arguments and check conditions independently of any run environment.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Any, Literal, NoReturn
+from dataclasses import dataclass
+from typing import Any, NoReturn
 
-from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.errors import CompileError
 from test_lens.suites.registry import (
     MAX_FILL_VALUE_LENGTH,
     MAX_OPTION_TEXT_LENGTH,
     USES_PATTERN,
-    AdapterCapabilities,
     OpSpec,
     Registry,
     valid_key_sequence,
@@ -26,97 +25,32 @@ from test_lens.suites.registry import registry as default_registry
 
 
 @dataclass(frozen=True)
-class SystemSnapshot:
-    id: str
-    name: str
-    description: str = ""
+class ValidatedCase:
+    rows: dict[str, dict[str, Any]]
+    steps: dict[str, OpSpec]
+    step_order: tuple[dict[str, Any], ...]
+    checks: tuple[dict[str, Any], ...]
+    pools: tuple[str, ...]
+    sources: dict[str, dict[str, str]]
+    external: bool
+    operations: tuple[str, ...]
 
 
 @dataclass(frozen=True)
-class BuildSnapshot:
-    id: str
-    system_id: str
-    build: str
-    commit: str | None = None
+class ValidatedSuite:
+    cases: dict[str, ValidatedCase]
+    rows: tuple[tuple[str, str], ...]
 
+    def operations_for(self, case_ids: list[str]) -> tuple[str, ...]:
+        return tuple(
+            sorted({uses for case_id in case_ids for uses in self.cases[case_id].operations})
+        )
 
-@dataclass(frozen=True)
-class EnvironmentSnapshot:
-    id: str
-    name: str
-    adapter: str
-    config: dict[str, Any]
+    def case_pools(self, case_ids: list[str]) -> dict[str, list[str]]:
+        return {case_id: list(self.cases[case_id].pools) for case_id in case_ids}
 
-
-@dataclass(frozen=True)
-class SuiteVersionData:
-    id: str
-    version: int
-    name: str
-    spec: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class ParentInfo:
-    id: str
-    state: str
-    system_id: str
-    suite_id: str
-    suite_version: int
-    source_kind: str
-    repeats: int
-    failed_rows: tuple[tuple[str, str], ...]
-
-
-@dataclass(frozen=True)
-class SelectionInput:
-    kind: Literal["all", "selected", "failed"]
-    pairs: tuple[tuple[str, str], ...] = ()
-    parent_run_id: str | None = None
-
-    def wire(self) -> dict[str, Any]:
-        if self.kind == "all":
-            return {"kind": "all"}
-        if self.kind == "selected":
-            return {
-                "kind": "selected",
-                "pairs": [{"case_id": case_id, "row_id": row_id} for case_id, row_id in self.pairs],
-            }
-        return {"kind": "failed", "parent_run_id": self.parent_run_id}
-
-
-@dataclass(frozen=True)
-class SourceInput:
-    kind: Literal["live", "imported"]
-    source_label: str | None = None
-
-    def wire(self) -> dict[str, Any]:
-        if self.kind == "live":
-            return {"kind": "live"}
-        return {"kind": "imported", "source_label": self.source_label}
-
-
-@dataclass(frozen=True)
-class CompilePolicy:
-    trial_timeout_ms: int = 180_000
-    evaluator_version: str = "v1"
-    metric_version: str = "v1"
-    device: str | None = None
-    data_seed: int | str | None = None
-
-
-@dataclass(frozen=True)
-class PlannedTrial:
-    case_id: str
-    row_id: str
-    rep: int
-
-
-@dataclass(frozen=True)
-class CompiledRun:
-    manifest: dict[str, Any]
-    trials: tuple[PlannedTrial, ...]
-    comparison_sha: str
+    def has_external(self, case_ids: list[str]) -> bool:
+        return any(self.cases[case_id].external for case_id in case_ids)
 
 
 FACT_ID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
@@ -231,17 +165,6 @@ def _validate_browser_args(uses: str, args: dict[str, Any], field_path: str) -> 
                 )
 
 
-@dataclass
-class _CaseMeta:
-    rows: dict[str, dict[str, Any]]
-    steps: dict[str, OpSpec]
-    step_order: list[dict[str, Any]]
-    checks: list[dict[str, Any]]
-    pools: set[str] = field(default_factory=set)
-    sources: dict[str, dict[str, str]] = field(default_factory=dict)
-    external: bool = False
-
-
 def _fail(code: str, message: str, field_path: str | None = None) -> NoReturn:
     raise CompileError(code, message, field_path)
 
@@ -318,13 +241,13 @@ def _is_var_ref(value: Any) -> bool:
     return isinstance(value, dict) and set(value.keys()) == {"$"}
 
 
-def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> dict[str, _CaseMeta]:
-    """Validate a suite definition; returns per-case metadata for compilation."""
+def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> ValidatedSuite:
+    """Validate a suite definition; returns validated cases for planning."""
     cases = spec.get("cases", [])
     if not cases:
         _fail("VALIDATION_ERROR", "测试集至少需要一个用例", "spec.cases")
     seen_cases: set[str] = set()
-    metas: dict[str, _CaseMeta] = {}
+    metas: dict[str, ValidatedCase] = {}
 
     for ci, case in enumerate(cases):
         cfield = f"spec.cases[{ci}]"
@@ -572,251 +495,15 @@ def validate_suite(spec: dict[str, Any], reg: Registry = default_registry) -> di
                 f"{cfield}.checks",
             )
         row_map = {row["id"]: row for row in rows}
-        metas[case_id] = _CaseMeta(
+        metas[case_id] = ValidatedCase(
             rows=row_map,
             steps=all_steps,
-            step_order=steps,
-            checks=checks,
-            pools=pools,
+            step_order=tuple(steps),
+            checks=tuple(checks),
+            pools=tuple(sorted(pools)),
             sources=sources,
             external=external,
+            operations=tuple(sorted({step["uses"] for step in steps})),
         )
-    return metas
-
-
-def compile_run(
-    *,
-    system: SystemSnapshot,
-    build: BuildSnapshot,
-    environment: EnvironmentSnapshot | None,
-    suite: SuiteVersionData,
-    selection: SelectionInput,
-    source: SourceInput,
-    repeats: int,
-    parent: ParentInfo | None = None,
-    capabilities: AdapterCapabilities | None = None,
-    reg: Registry = default_registry,
-    policy: CompilePolicy | None = None,
-    target: dict[str, Any] | None = None,
-    owner_user_id: str | None = None,
-) -> CompiledRun:
-    policy = policy or CompilePolicy()
-    spec = suite.spec
-    metas = validate_suite(spec, reg)
-
-    if source.kind == "live":
-        if environment is None or capabilities is None:
-            _fail("VALIDATION_ERROR", "live 运行必须指定运行环境", "environment_id")
-        if environment.adapter == "browser" and target is None:
-            _fail("VALIDATION_ERROR", "浏览器运行必须冻结站点授权策略", "environment_id")
-    else:
-        if environment is not None or capabilities is not None:
-            _fail("VALIDATION_ERROR", "导入运行不能指定运行环境", "environment_id")
-        if target is not None:
-            _fail("VALIDATION_ERROR", "导入运行不能指定目标站点策略", "environment_id")
-
-    all_rows: list[tuple[str, str]] = []
-    for case in spec["cases"]:
-        for row in case["rows"]:
-            all_rows.append((case["id"], row["id"]))
-    all_row_set = set(all_rows)
-
-    if selection.kind == "all":
-        if selection.pairs or selection.parent_run_id is not None:
-            _fail("VALIDATION_ERROR", "selection=all 不允许附带其他字段", "selection")
-        selected_pairs = sorted(all_rows)
-    elif selection.kind == "selected":
-        if selection.parent_run_id is not None:
-            _fail("VALIDATION_ERROR", "selection=selected 不允许 parent_run_id", "selection")
-        if not selection.pairs:
-            _fail("EMPTY_SCOPE", "selection 不能为空", "selection.pairs")
-        wanted: set[tuple[str, str]] = set()
-        for pair in selection.pairs:
-            if pair in wanted:
-                _fail("VALIDATION_ERROR", "selection 包含重复项", "selection.pairs")
-            if pair not in all_row_set:
-                _fail(
-                    "INVALID_REFERENCE",
-                    f"selection 引用了不存在的用例行: {pair[0]}/{pair[1]}",
-                    "selection.pairs",
-                )
-            wanted.add(pair)
-        selected_pairs = sorted(wanted)
-    elif selection.kind == "failed":
-        if selection.pairs:
-            _fail("VALIDATION_ERROR", "selection=failed 不允许 pairs", "selection")
-        if selection.parent_run_id is None:
-            _fail(
-                "VALIDATION_ERROR",
-                "selection=failed 必须指定 parent_run_id",
-                "selection.parent_run_id",
-            )
-        parent_info = parent
-        if parent_info is None:
-            _fail(
-                "INVALID_REFERENCE",
-                f"父运行不存在: {selection.parent_run_id}",
-                "selection.parent_run_id",
-            )
-        assert parent_info is not None
-        if parent_info.state != "FINISHED":
-            _fail("INVALID_REFERENCE", "父运行尚未完成", "selection.parent_run_id")
-        if parent_info.system_id != system.id:
-            _fail("VALIDATION_ERROR", "parent 必须属于同一被测系统", "selection.parent_run_id")
-        if parent_info.suite_id != suite.id or parent_info.suite_version != suite.version:
-            _fail("VALIDATION_ERROR", "parent 必须属于同一测试集版本", "selection.parent_run_id")
-        if parent_info.source_kind != source.kind:
-            _fail("VALIDATION_ERROR", "parent 必须属于同一运行来源", "selection.parent_run_id")
-        if parent_info.repeats != repeats:
-            _fail("VALIDATION_ERROR", "复测必须沿用父运行的重复次数", "repeats")
-        failed = sorted({pair for pair in parent_info.failed_rows if pair in all_row_set})
-        if not failed:
-            _fail("EMPTY_SCOPE", "父运行没有失败行可供复测", "selection")
-        selected_pairs = failed
-    else:
-        _fail("VALIDATION_ERROR", f"未知选择范围: {selection.kind}", "selection")
-
-    expected = len(selected_pairs) * repeats
-    if expected == 0:
-        _fail("EMPTY_SCOPE", "运行范围为 0 条试验", "selection")
-    if expected > 1000:
-        _fail("LIMIT_EXCEEDED", "单批试验数不能超过 1000", "repeats")
-
-    planned: list[PlannedTrial] = []
-    for case_id, row_id in selected_pairs:
-        for rep in range(1, repeats + 1):
-            planned.append(PlannedTrial(case_id, row_id, rep))
-
-    selected_case_ids = sorted({case_id for case_id, _ in selected_pairs})
-    if source.kind == "live" and any(metas[case_id].external for case_id in selected_case_ids):
-        _fail(
-            "VALIDATION_ERROR",
-            "外部事实用例只能通过导入评测运行",
-            "suite",
-        )
-    op_versions = sorted(
-        {step["uses"] for case_id in selected_case_ids for step in metas[case_id].step_order}
-    )
-    if capabilities is not None:
-        unsupported = [uses for uses in op_versions if uses not in capabilities.operations]
-        if unsupported:
-            _fail(
-                "UNSUPPORTED_OPERATION",
-                f"运行环境不支持操作: {', '.join(unsupported)}",
-                "environment_id",
-            )
-
-    case_pools = {case_id: sorted(metas[case_id].pools) for case_id in selected_case_ids}
-    environment_wire = (
-        {
-            "id": environment.id,
-            "name": environment.name,
-            "adapter": environment.adapter,
-            "config": environment.config,
-        }
-        if environment is not None
-        else None
-    )
-    environment_adapter = environment.adapter if environment is not None else None
-    observation_window = {"trial_timeout_ms": policy.trial_timeout_ms}
-    environment_config = environment.config if environment is not None else None
-    allowed_connections = list(capabilities.allowed_connections) if capabilities else []
-    target_policy_version = target.get("policy_version") if isinstance(target, dict) else None
-    browser_version = target.get("browser_version") if isinstance(target, dict) else None
-    executor_version = target.get("executor_version") if isinstance(target, dict) else None
-    comparison_payload = {
-        "system_id": system.id,
-        "suite_id": suite.id,
-        "suite_version": suite.version,
-        "rows": [[case_id, row_id] for case_id, row_id in selected_pairs],
-        "repeats": repeats,
-        "source_kind": source.kind,
-        "environment_adapter": environment_adapter,
-        "environment_config": environment_config,
-        "operations": op_versions,
-        "allowed_connections": allowed_connections,
-        "owner_user_id": owner_user_id,
-        "target_policy_version": target_policy_version,
-        "browser_version": browser_version,
-        "executor_version": executor_version,
-        "device": policy.device,
-        "data_seed": policy.data_seed,
-        "evaluator_version": policy.evaluator_version,
-        "metric_version": policy.metric_version,
-        "observation_window": observation_window,
-    }
-    comparison_sha = canonical_sha(comparison_payload)
-    environment_fingerprint = canonical_sha(
-        {
-            "environment_adapter": environment_adapter,
-            "environment_config": environment_config,
-            "allowed_connections": allowed_connections,
-            "target_policy_version": target_policy_version,
-            "browser_version": browser_version,
-            "executor_version": executor_version,
-            "device": policy.device,
-            "data_seed": policy.data_seed,
-            "evaluator_version": policy.evaluator_version,
-            "metric_version": policy.metric_version,
-            "observation_window": observation_window,
-        }
-    )
-    if selection.kind == "selected":
-        selection_wire: dict[str, Any] = {
-            "kind": "selected",
-            "pairs": [{"case_id": case_id, "row_id": row_id} for case_id, row_id in selected_pairs],
-        }
-    elif selection.kind == "failed":
-        selection_wire = {"kind": "failed", "parent_run_id": selection.parent_run_id}
-    else:
-        selection_wire = {"kind": "all"}
-    manifest: dict[str, Any] = {
-        "plan": {
-            "system": {
-                "id": system.id,
-                "name": system.name,
-                "description": system.description,
-            },
-            "build": {
-                "id": build.id,
-                "system_id": build.system_id,
-                "build": build.build,
-                "commit": build.commit,
-            },
-            "environment": environment_wire,
-            "suite": {"id": suite.id, "version": suite.version, "name": suite.name},
-            "repeats": repeats,
-        },
-        "selection": selection_wire,
-        "selection_rows": [
-            {"case_id": case_id, "row_id": row_id} for case_id, row_id in selected_pairs
-        ],
-        "source": source.wire(),
-        "operations": op_versions,
-        "case_pools": case_pools,
-        "allowed_connections": allowed_connections,
-        "owner_user_id": owner_user_id,
-        "target": target,
-        "device": policy.device,
-        "data_seed": policy.data_seed,
-        "environment_fingerprint": environment_fingerprint,
-        "evaluator_version": policy.evaluator_version,
-        "metric_version": policy.metric_version,
-        "observation_window": observation_window,
-        "comparison_sha": comparison_sha,
-    }
-    return CompiledRun(
-        manifest=manifest,
-        trials=tuple(planned),
-        comparison_sha=comparison_sha,
-    )
-
-
-def resolve_path(ctx: dict[str, Any], path: str) -> tuple[bool, Any]:
-    """Resolve a dotted path; returns (found, value). Explicit null is found."""
-    value: Any = ctx
-    for key in path.split("."):
-        if not isinstance(value, dict) or key not in value:
-            return False, None
-        value = value[key]
-    return True, value
+    all_rows = tuple((case["id"], row["id"]) for case in cases for row in case["rows"])
+    return ValidatedSuite(cases=metas, rows=all_rows)

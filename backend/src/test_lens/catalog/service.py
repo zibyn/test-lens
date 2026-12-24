@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from test_lens.catalog.models import BuildModel, EnvironmentModel, SystemModel
 from test_lens.catalog.schemas import (
@@ -22,6 +26,68 @@ from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory, is_lock_error, set_lock_timeout
 from test_lens.shared.errors import ApiError
 from test_lens.shared.ids import new_id
+
+
+@dataclass(frozen=True)
+class SystemSnapshot:
+    id: str
+    name: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class BuildSnapshot:
+    id: str
+    system_id: str
+    build: str
+    commit: str | None = None
+
+
+@dataclass(frozen=True)
+class EnvironmentSnapshot:
+    id: str
+    name: str
+    adapter: str
+    config: dict[str, Any]
+
+
+async def load_system_snapshot(session: AsyncSession, system_id: str) -> SystemSnapshot:
+    row = await session.get(SystemModel, system_id)
+    if row is None:
+        raise ApiError(422, "INVALID_REFERENCE", f"被测系统不存在: {system_id}", "system_id")
+    return SystemSnapshot(id=row.id, name=row.name, description=row.description)
+
+
+async def load_build_snapshot(
+    session: AsyncSession, build_id: str, system_id: str
+) -> BuildSnapshot:
+    row = await session.get(BuildModel, build_id)
+    if row is None:
+        raise ApiError(422, "INVALID_REFERENCE", f"构建版本不存在: {build_id}", "build_id")
+    if row.system_id != system_id:
+        raise ApiError(422, "INVALID_REFERENCE", "构建版本不属于该被测系统", "build_id")
+    return BuildSnapshot(
+        id=row.id,
+        system_id=row.system_id,
+        build=row.build,
+        commit=row.commit,
+    )
+
+
+async def load_environment_snapshot(
+    session: AsyncSession, environment_id: str
+) -> EnvironmentSnapshot:
+    row = await session.get(EnvironmentModel, environment_id)
+    if row is None:
+        raise ApiError(
+            422, "INVALID_REFERENCE", f"运行环境不存在: {environment_id}", "environment_id"
+        )
+    return EnvironmentSnapshot(
+        id=row.id,
+        name=row.name,
+        adapter=row.adapter,
+        config=row.config,
+    )
 
 
 def _system(row: SystemModel) -> SystemSchema:

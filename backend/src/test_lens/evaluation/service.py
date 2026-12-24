@@ -19,11 +19,11 @@ from test_lens.evaluation.results import (
 )
 from test_lens.evaluation.schemas import Summary
 from test_lens.execution.models import RunModel, TrialModel
+from test_lens.execution.plan import PlannedTrial
 from test_lens.identity.principal import Principal
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
 from test_lens.shared.errors import ApiError
-from test_lens.suites.compiler import PlannedTrial
 
 
 @dataclass(frozen=True)

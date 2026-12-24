@@ -4,26 +4,23 @@ from typing import Any
 import pytest
 from conftest import fixture
 
+from test_lens.catalog.service import BuildSnapshot, EnvironmentSnapshot, SystemSnapshot
 from test_lens.evaluation.results import evaluate, summarize
 from test_lens.execution.adapters import get_adapter
-from test_lens.reporting.comparison import compare_items, regression_count
-from test_lens.reporting.gate import GateConclusion, GateInputs, decide
-from test_lens.shared.errors import CompileError
-from test_lens.suites.compiler import (
-    AdapterCapabilities,
-    BuildSnapshot,
+from test_lens.execution.plan import (
     CompilePolicy,
-    EnvironmentSnapshot,
     ParentInfo,
     SelectionInput,
     SourceInput,
     SuiteVersionData,
-    SystemSnapshot,
-    compile_run,
-    validate_suite,
+    compile_plan,
 )
-from test_lens.suites.registry import registry
+from test_lens.reporting.comparison import compare_items, regression_count
+from test_lens.reporting.gate import GateConclusion, GateInputs, decide
+from test_lens.shared.errors import CompileError
+from test_lens.suites.registry import AdapterCapabilities, registry
 from test_lens.suites.schemas import SuiteDefinition
+from test_lens.suites.validation import validate_suite
 
 
 def _suite_spec(name: str) -> dict:
@@ -331,7 +328,7 @@ def test_suite_and_run_compile_validation() -> None:
     assert exc.value.code == "INVALID_REFERENCE"
 
     suite = _suite()
-    compiled = compile_run(
+    compiled = compile_plan(
         system=_system(),
         build=_build("v2"),
         environment=_environment(),
@@ -351,7 +348,7 @@ def test_suite_and_run_compile_validation() -> None:
     assert compiled.manifest["source"] == {"kind": "live"}
 
     # Build changes are comparison variables, not the comparison fingerprint.
-    compiled_v3 = compile_run(
+    compiled_v3 = compile_plan(
         system=_system(),
         build=_build("v3"),
         environment=_environment(),
@@ -365,7 +362,7 @@ def test_suite_and_run_compile_validation() -> None:
     assert compiled_v3.comparison_sha == compiled.comparison_sha
 
     # A selected subset has a different comparison fingerprint.
-    compiled_subset = compile_run(
+    compiled_subset = compile_plan(
         system=_system(),
         build=_build("v2"),
         environment=_environment(),
@@ -382,7 +379,7 @@ def test_suite_and_run_compile_validation() -> None:
     config_env = EnvironmentSnapshot(
         id="sandbox", name="Sandbox", adapter="sandbox", config={"device": "desktop"}
     )
-    compiled_config = compile_run(
+    compiled_config = compile_plan(
         system=_system(),
         build=_build("v2"),
         environment=config_env,
@@ -394,7 +391,7 @@ def test_suite_and_run_compile_validation() -> None:
         policy=CompilePolicy(),
     )
     assert compiled_config.comparison_sha != compiled.comparison_sha
-    compiled_device = compile_run(
+    compiled_device = compile_plan(
         system=_system(),
         build=_build("v2"),
         environment=config_env,
@@ -405,7 +402,7 @@ def test_suite_and_run_compile_validation() -> None:
         capabilities=_capabilities(),
         policy=CompilePolicy(device="desktop"),
     )
-    compiled_other_device = compile_run(
+    compiled_other_device = compile_plan(
         system=_system(),
         build=_build("v2"),
         environment=config_env,
@@ -417,7 +414,7 @@ def test_suite_and_run_compile_validation() -> None:
         policy=CompilePolicy(device="mobile"),
     )
     assert compiled_device.comparison_sha != compiled_other_device.comparison_sha
-    compiled_other_evaluator = compile_run(
+    compiled_other_evaluator = compile_plan(
         system=_system(),
         build=_build("v2"),
         environment=_environment(),
@@ -429,7 +426,7 @@ def test_suite_and_run_compile_validation() -> None:
         policy=CompilePolicy(evaluator_version="v2"),
     )
     assert compiled_other_evaluator.comparison_sha != compiled.comparison_sha
-    compiled_other_window = compile_run(
+    compiled_other_window = compile_plan(
         system=_system(),
         build=_build("v2"),
         environment=_environment(),
@@ -453,7 +450,7 @@ def test_suite_and_run_compile_validation() -> None:
         repeats=1,
         failed_rows=(("metadata", "commit"),),
     )
-    retest = compile_run(
+    retest = compile_plan(
         system=_system(),
         build=_build("v3"),
         environment=_environment(),
@@ -478,7 +475,7 @@ def test_suite_and_run_compile_validation() -> None:
         failed_rows=parent.failed_rows,
     )
     with pytest.raises(CompileError) as exc:
-        compile_run(
+        compile_plan(
             system=_system(),
             build=_build("v3"),
             environment=_environment(),
@@ -502,7 +499,7 @@ def test_suite_and_run_compile_validation() -> None:
         failed_rows=(),
     )
     with pytest.raises(CompileError) as exc:
-        compile_run(
+        compile_plan(
             system=_system(),
             build=_build("v3"),
             environment=_environment(),
@@ -517,7 +514,7 @@ def test_suite_and_run_compile_validation() -> None:
 
     # Environment capability mismatch is rejected during compilation.
     with pytest.raises(CompileError) as exc:
-        compile_run(
+        compile_plan(
             system=_system(),
             build=_build("v2"),
             environment=_environment(),

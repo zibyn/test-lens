@@ -15,7 +15,14 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from test_lens.catalog import target_service as catalog_target_service
-from test_lens.catalog.models import BuildModel, EnvironmentModel, SystemModel
+from test_lens.catalog.service import (
+    BuildSnapshot,
+    EnvironmentSnapshot,
+    SystemSnapshot,
+    load_build_snapshot,
+    load_environment_snapshot,
+    load_system_snapshot,
+)
 from test_lens.config import settings
 from test_lens.evaluation import service as evaluation_service
 from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
@@ -30,6 +37,14 @@ from test_lens.execution.models import (
     BrowserSessionModel,
     RunModel,
     TrialModel,
+)
+from test_lens.execution.plan import (
+    CompilePolicy,
+    ParentInfo,
+    SelectionInput,
+    SourceInput,
+    SuiteVersionData,
+    compile_plan,
 )
 from test_lens.execution.schemas import (
     TERMINAL_RUN_STATES,
@@ -59,17 +74,6 @@ from test_lens.shared.db import async_session_factory, is_lock_error, set_lock_t
 from test_lens.shared.errors import ApiError, CompileError
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
-from test_lens.suites.compiler import (
-    BuildSnapshot,
-    CompilePolicy,
-    EnvironmentSnapshot,
-    ParentInfo,
-    SelectionInput,
-    SourceInput,
-    SuiteVersionData,
-    SystemSnapshot,
-    compile_run,
-)
 from test_lens.suites.models import SuiteVersionModel
 from test_lens.suites.schemas import Row
 
@@ -129,36 +133,20 @@ async def _load_plan_inputs(
     ParentInfo | None,
     Any,
 ]:
-    system = await session.get(SystemModel, system_id)
-    if system is None:
-        raise ApiError(422, "INVALID_REFERENCE", f"被测系统不存在: {system_id}", "system_id")
-    build = await session.get(BuildModel, build_id)
-    if build is None:
-        raise ApiError(422, "INVALID_REFERENCE", f"构建版本不存在: {build_id}", "build_id")
-    if build.system_id != system_id:
-        raise ApiError(422, "INVALID_REFERENCE", "构建版本不属于该被测系统", "build_id")
+    system = await load_system_snapshot(session, system_id)
+    build = await load_build_snapshot(session, build_id, system_id)
     environment: EnvironmentSnapshot | None = None
     capabilities = None
     if environment_id is not None:
-        env_row = await session.get(EnvironmentModel, environment_id)
-        if env_row is None:
-            raise ApiError(
-                422, "INVALID_REFERENCE", f"运行环境不存在: {environment_id}", "environment_id"
-            )
-        adapter = get_adapter(env_row.adapter)
+        environment = await load_environment_snapshot(session, environment_id)
+        adapter = get_adapter(environment.adapter)
         if adapter is None:
             raise ApiError(
                 422,
                 "VALIDATION_ERROR",
-                f"未知的适配器: {env_row.adapter}",
+                f"未知的适配器: {environment.adapter}",
                 "environment_id",
             )
-        environment = EnvironmentSnapshot(
-            id=env_row.id,
-            name=env_row.name,
-            adapter=env_row.adapter,
-            config=env_row.config,
-        )
         capabilities = adapter.capabilities()
     suite_row = await session.get(SuiteVersionModel, (suite_id, suite_version))
     if suite_row is None:
@@ -200,13 +188,8 @@ async def _load_plan_inputs(
                 failed_rows=tuple((row.case_id, row.row_id) for row in failed_rows),
             )
     return (
-        SystemSnapshot(id=system.id, name=system.name, description=system.description),
-        BuildSnapshot(
-            id=build.id,
-            system_id=build.system_id,
-            build=build.build,
-            commit=build.commit,
-        ),
+        system,
+        build,
         environment,
         SuiteVersionData(
             id=suite_row.suite_id,
@@ -646,7 +629,7 @@ async def create_live_run(
     if environment is not None and environment.adapter == "browser":
         target_snapshot = await _resolve_browser_target(build, environment.config)
     try:
-        compiled = compile_run(
+        compiled = compile_plan(
             system=system,
             build=build,
             environment=environment,
@@ -782,7 +765,7 @@ async def create_import_run(
             user_id=principal.user_id,
         )
     try:
-        compiled = compile_run(
+        compiled = compile_plan(
             system=system,
             build=build,
             environment=None,

@@ -34,6 +34,7 @@ from test_lens.execution.adapters.browser import (
 )
 from test_lens.execution.heartbeat import heartbeat
 from test_lens.execution.models import RunModel, TrialModel
+from test_lens.execution.plan import resolve_path
 from test_lens.execution.scheduler import (
     ClaimCandidate,
     Lease,
@@ -64,7 +65,6 @@ from test_lens.shared.db import async_session_factory
 from test_lens.shared.errors import ProtocolError
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
-from test_lens.suites.compiler import resolve_path
 from test_lens.suites.models import SuiteVersionModel
 from test_lens.suites.registry import registry, validate_output
 

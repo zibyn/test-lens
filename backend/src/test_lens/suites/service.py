@@ -18,7 +18,6 @@ from test_lens.shared.db import async_session_factory, is_lock_error, set_lock_t
 from test_lens.shared.errors import ApiError, CompileError
 from test_lens.shared.ids import new_id
 from test_lens.shared.schemas import ID_PATTERN
-from test_lens.suites.compiler import validate_suite
 from test_lens.suites.models import SuiteDraftModel, SuiteModel, SuiteVersionModel
 from test_lens.suites.registry import (
     MAX_FILL_VALUE_LENGTH,
@@ -50,6 +49,7 @@ from test_lens.suites.schemas import (
     UpdateSuiteDraft,
     VersionSource,
 )
+from test_lens.suites.validation import validate_suite
 
 CHECKLIST_CASE_ID = "history"
 CHECKLIST_CASE_NAME = "按编号核对构建历史"
