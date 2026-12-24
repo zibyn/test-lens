@@ -644,7 +644,7 @@ async def test_live_browser_policy_freeze_blocks_comparison(
     )
     assert compared.status_code == 422, compared.text
     assert compared.json()["code"] == "BASIS_MISMATCH"
-    assert "站点授权策略" in compared.json()["message"]
+    assert "授权站点策略" in compared.json()["message"]
     assert "target_policy_version" in compared.json()["message"]
 
 
