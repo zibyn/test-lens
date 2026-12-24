@@ -1033,7 +1033,7 @@ async function runRep({
 
 export async function runRegression(request, options = {}) {
   const env = options.env || process.env;
-  const runRoot = options.runRoot || env.TEST_LENS_RUN_ROOT || DEFAULT_RUN_ROOT;
+  const runRoot = path.resolve(options.runRoot || env.TEST_LENS_RUN_ROOT || DEFAULT_RUN_ROOT);
   const validated = validateRegressionRequest(request);
   const effectiveApiUrl = validated.apiUrl || env.TEST_LENS_API_URL || "http://localhost:8010";
   const scriptSha256 = sha256Hex(await readFile(validated.scriptPath));
