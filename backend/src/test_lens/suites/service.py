@@ -9,8 +9,11 @@ from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from test_lens.exploration.models import ExplorationModel, ExplorationReviewModel
-from test_lens.exploration.service import replay_safe_actions as safe_actions_for_source
+from test_lens.exploration.service import (
+    require_confirmed_source,
+    require_replay_source,
+    validate_source_records,
+)
 from test_lens.identity.principal import Principal
 from test_lens.shared.canonical import canonical_json, canonical_sha
 from test_lens.shared.clock import now_ms
@@ -79,52 +82,17 @@ def _source_of(row: SuiteVersionModel) -> VersionSource | None:
     )
 
 
-async def _load_source_records(session, source: VersionSource) -> ExplorationReviewModel:
-    exploration = await session.get(ExplorationModel, source.exploration_id)
-    if exploration is None:
-        raise ApiError(422, "INVALID_REFERENCE", "探索记录不存在", "source.exploration_id")
-    review = await session.get(ExplorationReviewModel, source.review_id)
-    if review is None or review.exploration_id != source.exploration_id:
-        raise ApiError(422, "INVALID_REFERENCE", "复核记录不存在", "source.review_id")
-    return review
-
-
-async def _validate_source_records(
+async def _validate_draft_source(
     session,
     source: VersionSource | None,
+    content: Any,
 ) -> None:
     if source is None:
         return
-    await _load_source_records(session, source)
-
-
-async def _validate_replay_source(
-    session,
-    source: VersionSource,
-) -> ExplorationReviewModel:
-    exploration = await session.get(ExplorationModel, source.exploration_id)
-    review = await _load_source_records(session, source)
-    latest_id = await session.scalar(
-        select(ExplorationReviewModel.id)
-        .where(ExplorationReviewModel.exploration_id == source.exploration_id)
-        .order_by(ExplorationReviewModel.created_ms.desc(), ExplorationReviewModel.id.desc())
-        .limit(1)
-    )
-    if review.decision != "CONFIRMED" or latest_id != review.id:
-        raise ApiError(
-            409,
-            "REVIEW_NOT_CONFIRMED",
-            "只有最新的确认复核才能创建回放草稿",
-            "source.review_id",
-        )
-    if exploration is not None and not safe_actions_for_source(exploration.steps, review.decision):
-        raise ApiError(
-            409,
-            "REPLAY_SOURCE_UNVERIFIABLE",
-            "确认的探索记录没有可回放的浏览器动作",
-            "source.exploration_id",
-        )
-    return review
+    if isinstance(content, DiscoveryDraftContent) and content.binding == "steps":
+        await require_replay_source(session, source.exploration_id, source.review_id)
+    else:
+        await validate_source_records(session, source.exploration_id, source.review_id)
 
 
 async def _validate_discovery_source(
@@ -135,22 +103,9 @@ async def _validate_discovery_source(
     if source is None:
         return
     if spec.execution_binding is ExecutionBinding.STEPS:
-        await _validate_replay_source(session, source)
+        await require_replay_source(session, source.exploration_id, source.review_id)
     else:
-        review = await _load_source_records(session, source)
-        latest_id = await session.scalar(
-            select(ExplorationReviewModel.id)
-            .where(ExplorationReviewModel.exploration_id == source.exploration_id)
-            .order_by(ExplorationReviewModel.created_ms.desc(), ExplorationReviewModel.id.desc())
-            .limit(1)
-        )
-        if review.decision != "CONFIRMED" or latest_id != review.id:
-            raise ApiError(
-                409,
-                "REVIEW_NOT_CONFIRMED",
-                "只有最新的确认复核才能生成任务版本",
-                "source.review_id",
-            )
+        await require_confirmed_source(session, source.exploration_id, source.review_id)
     goal = spec.goal
     if not isinstance(goal, str) or not goal.strip():
         raise ApiError(422, "VALIDATION_ERROR", "从发现发布时必须明确任务目标", "spec.goal")
@@ -1148,14 +1103,7 @@ async def create_draft(payload: CreateSuiteDraft, principal: Principal) -> Suite
         async with async_session_factory() as session:
             async with session.begin():
                 await set_lock_timeout(session)
-                await _validate_source_records(session, payload.source)
-                if (
-                    payload.kind == DraftKind.DISCOVERY
-                    and payload.source is not None
-                    and isinstance(payload.content, DiscoveryDraftContent)
-                    and payload.content.binding == "steps"
-                ):
-                    await _validate_replay_source(session, payload.source)
+                await _validate_draft_source(session, payload.source, payload.content)
                 session.add(row)
     except DBAPIError as exc:
         if is_lock_error(exc):
@@ -1235,14 +1183,7 @@ async def update_draft(
                 ):
                     raise _invalid("content", "草稿类型不匹配")
                 _check_draft_source(payload.source, row.kind)
-                await _validate_source_records(session, payload.source)
-                if (
-                    row.kind == DraftKind.DISCOVERY
-                    and payload.source is not None
-                    and isinstance(payload.content, DiscoveryDraftContent)
-                    and payload.content.binding == "steps"
-                ):
-                    await _validate_replay_source(session, payload.source)
+                await _validate_draft_source(session, payload.source, payload.content)
                 row.content = content_wire
                 row.target_suite_id = payload.target_suite_id
                 row.base_version = payload.base_version

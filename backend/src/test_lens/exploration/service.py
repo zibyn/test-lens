@@ -208,6 +208,60 @@ def _safe_actions(
     return replay_safe_actions(steps, latest)
 
 
+async def _load_source_records(
+    session: Any, exploration_id: str, review_id: str
+) -> tuple[ExplorationModel, ExplorationReviewModel]:
+    exploration = await session.get(ExplorationModel, exploration_id)
+    if exploration is None:
+        raise ApiError(422, "INVALID_REFERENCE", "探索记录不存在", "source.exploration_id")
+    review = await session.get(ExplorationReviewModel, review_id)
+    if review is None or review.exploration_id != exploration_id:
+        raise ApiError(422, "INVALID_REFERENCE", "复核记录不存在", "source.review_id")
+    return exploration, review
+
+
+async def validate_source_records(session: Any, exploration_id: str, review_id: str) -> None:
+    """Confirm a source's exploration record and review exist and belong together."""
+    await _load_source_records(session, exploration_id, review_id)
+
+
+async def require_confirmed_source(session: Any, exploration_id: str, review_id: str) -> None:
+    """Require the source's review to be the exploration's latest confirmed decision."""
+    _, review = await _load_source_records(session, exploration_id, review_id)
+    latest = await _latest_review(session, exploration_id)
+    if review.decision != "CONFIRMED" or latest is None or latest.id != review.id:
+        raise ApiError(
+            409,
+            "REVIEW_NOT_CONFIRMED",
+            "只有最新的确认复核才能生成任务版本",
+            "source.review_id",
+        )
+
+
+async def require_replay_source(
+    session: Any, exploration_id: str, review_id: str
+) -> list[SafeAction]:
+    """Require a latest confirmed source and return its replayable browser actions."""
+    exploration, review = await _load_source_records(session, exploration_id, review_id)
+    latest = await _latest_review(session, exploration_id)
+    if review.decision != "CONFIRMED" or latest is None or latest.id != review.id:
+        raise ApiError(
+            409,
+            "REVIEW_NOT_CONFIRMED",
+            "只有最新的确认复核才能创建回放草稿",
+            "source.review_id",
+        )
+    actions = replay_safe_actions(exploration.steps, review.decision)
+    if not actions:
+        raise ApiError(
+            409,
+            "REPLAY_SOURCE_UNVERIFIABLE",
+            "确认的探索记录没有可回放的浏览器动作",
+            "source.exploration_id",
+        )
+    return actions
+
+
 _REPORT_TEXT_LIMIT = 500
 _MAX_REPORT_FINDINGS = 20
 _REPORT_PAGE_SOURCES = frozenset({"ui", "browser"})
