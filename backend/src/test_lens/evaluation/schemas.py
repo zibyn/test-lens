@@ -65,4 +65,5 @@ class Summary(StrictModel):
     totals: Counts
     by_case: dict[str, Counts]
     scores: list[Score]
+    unknown_checks: int | None = Field(default=None, ge=0)
     metric_version: Literal["v1"]

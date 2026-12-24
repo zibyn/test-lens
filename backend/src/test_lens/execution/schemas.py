@@ -138,6 +138,7 @@ class RunOutcome(StrictModel):
     passed: int = Field(ge=0)
     failed: int = Field(ge=0)
     unknown: int = Field(ge=0)
+    unknown_checks: int | None = Field(default=None, ge=0)
 
 
 class RunListItem(Run):
@@ -211,3 +212,4 @@ class TrialDetail(StrictModel):
     evidence: list[Evidence] = Field(default_factory=list)
     attempts: list[Attempt]
     artifacts: list[Artifact]
+    unknown_checks: int | None = Field(default=None, ge=0)

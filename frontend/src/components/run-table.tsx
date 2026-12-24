@@ -104,6 +104,8 @@ export function RunConclusion({ run }: { run: RunListItem }) {
   }
 
   const partialPass = outcome.decision === 'CLEAR' && run.selection.kind !== 'all'
+  const unknownChecks =
+    typeof outcome.unknown_checks === 'number' ? outcome.unknown_checks : null
   return (
     <div className="flex max-w-48 flex-col items-start gap-1 whitespace-normal">
       <div className="flex items-center gap-2 text-xs tabular-nums">
@@ -112,11 +114,28 @@ export function RunConclusion({ run }: { run: RunListItem }) {
           ? `${outcome.failed}/${expected} 失败`
           : `${outcome.passed}/${expected} 通过`}
       </div>
-      {outcome.failed > 0 && (
-        <span className="text-xs text-destructive">失败 {outcome.failed} 次</span>
-      )}
-      {outcome.unknown > 0 && (
-        <span className="text-xs text-warning">无法判定 {outcome.unknown} 次</span>
+      <span
+        className={
+          outcome.failed > 0 ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'
+        }
+      >
+        失败 {outcome.failed} 次
+      </span>
+      <span
+        className={
+          outcome.unknown > 0 ? 'text-xs text-warning' : 'text-xs text-muted-foreground'
+        }
+      >
+        无法判定 {outcome.unknown} 次
+      </span>
+      {unknownChecks !== null && (
+        <span
+          className={
+            unknownChecks > 0 ? 'text-xs text-warning' : 'text-xs text-muted-foreground'
+          }
+        >
+          缺证检查 {unknownChecks} 项
+        </span>
       )}
       {partialPass ? (
         <span className="text-xs text-warning">{runOutcomeNextStep(run, outcome)}</span>

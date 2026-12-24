@@ -139,6 +139,56 @@ def _stability_label(stability: Any, counts: dict[str, Any] | None = None) -> st
     return _labeled(_STABILITY_LABELS, stability)
 
 
+def _unknown_checks_count(summary: dict[str, Any], trials: list[dict[str, Any]]) -> int:
+    value = summary.get("unknown_checks")
+    if isinstance(value, int):
+        return value
+    return sum(
+        1
+        for trial in trials
+        for check in ((trial.get("result") or {}).get("checks") or [])
+        if check.get("status") == "UNKNOWN"
+    )
+
+
+def _missing_check_entries(
+    trials: list[dict[str, Any]],
+) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    entries: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for trial in trials:
+        result = trial.get("result") or {}
+        missing = [check for check in result.get("checks", []) if check["status"] == "UNKNOWN"]
+        if missing:
+            entries.append((trial, missing))
+    return entries
+
+
+def _unverified_without_checks(trials: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for trial in trials:
+        result = trial.get("result") or {}
+        has_unknown_check = any(check["status"] == "UNKNOWN" for check in result.get("checks", []))
+        if trial.get("verdict") == "UNKNOWN" and not has_unknown_check:
+            entries.append(trial)
+    return entries
+
+
+def _separate_counts_line(totals: dict[str, Any], unknown_checks: int) -> str:
+    return (
+        f"- 失败 {totals['failed']} 次，无法判定 {totals['unknown']} 次，"
+        f"缺证检查 {unknown_checks} 项（缺证检查项按已保存的 UNKNOWN 检查记录计项，"
+        "与无法判定样例测试次数分开统计，不能相加）。"
+    )
+
+
+def _check_location_text(checks: list[dict[str, Any]]) -> str:
+    return "、".join(f"{code(c['id'])}（{_reason_label(c.get('reason'))}）" for c in checks)
+
+
+def _trial_path(trial: dict[str, Any]) -> str:
+    return f"{code(trial['case_id'])} / {code(trial['row_id'])}#{code(trial['rep'])}"
+
+
 def _plan_lines(run: dict[str, Any]) -> list[str]:
     plan = run["plan"]
     system = plan["system"]
@@ -169,6 +219,10 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
     totals = summary["totals"]
     selection = run["selection"]
     source = run["source"]
+    trials = details["trials"]
+    unknown_checks = _unknown_checks_count(summary, trials)
+    missing_checks = _missing_check_entries(trials)
+    unverified_without_checks = _unverified_without_checks(trials)
     notice = "" if selection["kind"] == "all" else "。" + _selection_notice(selection["kind"])
     lines: list[str] = [
         f"# 测试报告 · {code(summary['run_id'])}",
@@ -199,12 +253,30 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         f"以计划次数为分母，无法判定 {totals['unknown']} 次不计为通过。",
         f"- 已判定覆盖：{_percent(totals['passed'] + totals['failed'], totals['planned'])}，"
         "仅代表本次运行清单。",
-        "",
-        "## 样例测试明细",
+        _separate_counts_line(totals, unknown_checks),
         "",
     ]
+    if missing_checks or unverified_without_checks:
+        lines.extend(["## 缺证检查项定位", ""])
+        if missing_checks:
+            for trial, missing in missing_checks:
+                lines.append(
+                    f"- 样例测试 {code(trial['id'])}：{_trial_path(trial)}；"
+                    f"缺证检查项：{_check_location_text(missing)}"
+                )
+        else:
+            lines.append("- 缺证检查项：无")
+        if unverified_without_checks:
+            lines.append("- 无检查明细的未判定样例测试：")
+            for trial in unverified_without_checks:
+                lines.append(
+                    f"  - 样例测试 {code(trial['id'])}：{_trial_path(trial)}；"
+                    f"原因 {_reason_label(trial.get('reason'))}"
+                )
+        lines.append("")
+    lines.extend(["## 样例测试明细", ""])
 
-    for trial in details["trials"]:
+    for trial in trials:
         result = trial.get("result")
         verdict = trial.get("verdict")
         verdict_text = _labeled(_VERDICT_LABELS, verdict) if verdict else "未判定"
@@ -271,6 +343,17 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         )
         lines.append("")
 
+    steps: list[str] = []
+    if totals["failed"] or totals["blocked"]:
+        steps.append("修复失败或关键项阻断涉及的检查项及行为，然后重新运行。")
+    if missing_checks or unverified_without_checks:
+        steps.append("补充缺失的观测证据或补跑无法判定的样例测试，使缺证检查项得到明确结论。")
+    if steps:
+        lines.extend(["## 下一步", ""])
+        for index, step in enumerate(steps, 1):
+            lines.append(f"{index}. {step}")
+        lines.append("")
+
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -287,16 +370,9 @@ def render_analysis(
     selection_kind = selection.get("kind", "")
     trials = details["trials"]
     delta_changes = changes or []
-    missing_entries: list[tuple[dict[str, Any], list[str]]] = []
-    for trial in trials:
-        result = trial.get("result") or {}
-        missing = [
-            f"{code(c['id'])}（{_reason_label(c.get('reason'))}）"
-            for c in result.get("checks", [])
-            if c["status"] == "UNKNOWN"
-        ]
-        if missing or trial.get("verdict") == "UNKNOWN":
-            missing_entries.append((trial, missing))
+    unknown_checks = _unknown_checks_count(summary, trials)
+    missing_checks = _missing_check_entries(trials)
+    unverified_without_checks = _unverified_without_checks(trials)
 
     lines: list[str] = [
         f"# 分析报告 · {code(summary['run_id'])}",
@@ -326,12 +402,21 @@ def render_analysis(
             f"运行被取消：{len(cancelled_trials)} 次样例测试未执行或未完成，"
             "未执行项仍计入计划次数。"
         )
-    if missing_entries:
+    if missing_checks:
         not_run.append(
             "存在缺证检查项："
             + "、".join(
                 f"{code(t['case_id'])}/{code(t['row_id'])}#{code(t['rep'])}"
-                for t, _ in missing_entries
+                for t, _ in missing_checks
+            )
+        )
+    if unverified_without_checks:
+        not_run.append(
+            "无检查明细的未判定样例测试："
+            + "、".join(
+                f"{code(t['case_id'])}/{code(t['row_id'])}#{code(t['rep'])}"
+                f"（原因 {_reason_label(t.get('reason'))}）"
+                for t in unverified_without_checks
             )
         )
     if not not_run:
@@ -347,6 +432,7 @@ def render_analysis(
             "",
             f"- 单次结论：{_labeled(_DECISION_LABELS, decision)}",
             "- 对比结论：未包含在本次单次报告中；版本对比需显式指定对照运行后单独读取。",
+            _separate_counts_line(totals, unknown_checks),
         ]
     )
     blocking_trials = [t for t in trials if t.get("result") and t["result"].get("blocked")]
@@ -426,15 +512,26 @@ def render_analysis(
     lines.append("")
 
     lines.extend(["## 缺证检查项及影响范围", ""])
-    if missing_entries:
-        for trial, missing in missing_entries:
+    if missing_checks or unverified_without_checks:
+        for trial, missing in missing_checks:
             lines.append(
                 f"- 样例测试 {code(trial['id'])}：{code(trial['case_id'])} / "
                 f"{code(trial['row_id'])}#{code(trial['rep'])}，"
                 f"原因 {_reason_label(trial.get('reason'))}；"
-                f"缺证检查项：{('、'.join(missing)) or '无明细'}"
+                f"缺证检查项：{_check_location_text(missing)}"
             )
-        affected_rows = sorted({(t["case_id"], t["row_id"]) for t, _ in missing_entries})
+        if unverified_without_checks:
+            lines.append("- 无检查明细的未判定样例测试（不计入缺证检查项）：")
+            for trial in unverified_without_checks:
+                lines.append(
+                    f"  - 样例测试 {code(trial['id'])}：{code(trial['case_id'])} / "
+                    f"{code(trial['row_id'])}#{code(trial['rep'])}，"
+                    f"原因 {_reason_label(trial.get('reason'))}"
+                )
+        affected_rows = sorted(
+            {(t["case_id"], t["row_id"]) for t, _ in missing_checks}
+            | {(t["case_id"], t["row_id"]) for t in unverified_without_checks}
+        )
         lines.append(
             "- 影响范围："
             + "、".join(f"{code(c)}/{code(r)}" for c, r in affected_rows)
@@ -496,7 +593,7 @@ def render_analysis(
             + "、".join(f"{code(c['case_id'])}/{code(c['row_id'])}" for c in regression_changes)
             + " 并重新对比。"
         )
-    if missing_entries:
+    if missing_checks or unverified_without_checks:
         steps.append("恢复缺失的观测来源或补跑无法判定的样例测试，确保缺证检查项得到明确结论。")
     if totals["failed"] and decision not in ("BLOCKED", "REGRESSION"):
         steps.append("修复失败检查项对应的行为后重新运行。")

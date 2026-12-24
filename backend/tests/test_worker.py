@@ -237,6 +237,15 @@ async def test_cancel_running_and_ready_trials_e10(client: AsyncClient) -> None:
     assert summary["totals"]["planned"] == 3
     assert summary["totals"]["passed"] == 0
     assert summary["totals"]["unknown"] == 3
+    assert summary["unknown_checks"] == 0
+    listed = {run["id"]: run for run in (await client.get("/api/v1/runs")).json()["items"]}
+    assert listed[run_id]["outcome"]["unknown"] == 3
+    assert listed[run_id]["outcome"]["unknown_checks"] == 0
+    cancelled_trial = next(trial for trial in trials if trial["state"] == "CANCELLED")
+    cancelled_detail = (await client.get(f"/api/v1/trials/{cancelled_trial['id']}")).json()
+    assert cancelled_detail["trial"]["reason"] == "CANCELLED"
+    assert cancelled_detail["result"]["checks"] == []
+    assert cancelled_detail["unknown_checks"] == 0
     gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
     assert gate["decision"] == "INCOMPLETE"
 

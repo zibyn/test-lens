@@ -13,7 +13,8 @@ export function runOutcomeNextStep(
     outcome.decision === 'BLOCKED' ||
     outcome.decision === 'FAILED' ||
     outcome.decision === 'REGRESSION'
-  const gap = outcome.unknown > 0 || outcome.decision === 'INCOMPLETE'
+  const gap =
+    outcome.unknown > 0 || (outcome.unknown_checks ?? 0) > 0 || outcome.decision === 'INCOMPLETE'
   if (violation && gap) {
     return partial ? '修复失败项、补充缺证，并运行全量测试' : '修复失败项并补充缺证'
   }

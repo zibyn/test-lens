@@ -8638,6 +8638,18 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Unknown"
+          },
+          "unknown_checks": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Checks"
           }
         },
         "additionalProperties": false,
@@ -9667,6 +9679,18 @@
             "type": "array",
             "title": "Scores"
           },
+          "unknown_checks": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Checks"
+          },
           "metric_version": {
             "type": "string",
             "const": "v1",
@@ -10071,6 +10095,18 @@
             },
             "type": "array",
             "title": "Artifacts"
+          },
+          "unknown_checks": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Checks"
           }
         },
         "additionalProperties": false,

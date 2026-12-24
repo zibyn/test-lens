@@ -2546,6 +2546,8 @@ export interface components {
             failed: number;
             /** Unknown */
             unknown: number;
+            /** Unknown Checks */
+            unknown_checks?: number | null;
         };
         /**
          * RunState
@@ -2838,6 +2840,8 @@ export interface components {
             };
             /** Scores */
             scores: components["schemas"]["Score"][];
+            /** Unknown Checks */
+            unknown_checks?: number | null;
             /**
              * Metric Version
              * @constant
@@ -2949,6 +2953,8 @@ export interface components {
             attempts: components["schemas"]["Attempt"][];
             /** Artifacts */
             artifacts: components["schemas"]["Artifact"][];
+            /** Unknown Checks */
+            unknown_checks?: number | null;
         };
         /** TrialList */
         TrialList: {

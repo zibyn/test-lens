@@ -550,6 +550,21 @@ function RunDetailPage({ runId }: { runId: string }) {
                   </AlertDescription>
                 </Alert>
               )}
+              {summaryQuery.data &&
+                typeof summaryQuery.data.unknown_checks === 'number' &&
+                summaryQuery.data.unknown_checks > 0 && (
+                  <Alert className="border-warning/30">
+                    <AlertTitle className="text-warning">存在缺证检查项</AlertTitle>
+                    <AlertDescription>
+                      本次运行有 {summaryQuery.data.unknown_checks}{' '}
+                      项检查缺少必要证据。即使样例测试已因其他检查失败，也需在修复失败项的同时补充证据；请在
+                      <a href="#trials" className="mx-1 font-medium underline underline-offset-4">
+                        样例测试列表
+                      </a>
+                      展开带“缺证检查项”标记的样例定位具体检查项。
+                    </AlertDescription>
+                  </Alert>
+                )}
               {!terminal && (
                 <p className="text-sm text-muted-foreground">
                   运行尚未结束，进入终态后自动加载汇总与报告。
@@ -644,7 +659,7 @@ function RunDetailPage({ runId }: { runId: string }) {
 
           {terminal && <FindingPanel run={run} />}
 
-          <Card>
+          <Card id="trials">
             <CardHeader>
               <CardTitle>样例测试列表</CardTitle>
               <CardDescription>
@@ -715,6 +730,9 @@ function RunDetailPage({ runId }: { runId: string }) {
                       {trialsQuery.data.items.map((trial) => {
                         const isSelected = selectedTrialId === trial.id
                         const display = trialDisplay(trial)
+                        const missingChecks = (trial.result?.checks ?? []).filter(
+                          (check) => check.status === 'UNKNOWN',
+                        ).length
                         return (
                           <Fragment key={trial.id}>
                             <TableRow
@@ -761,6 +779,11 @@ function RunDetailPage({ runId }: { runId: string }) {
                                   <StatusBadge meta={verdictMeta} code={trial.verdict} />
                                 ) : (
                                   <span className="text-muted-foreground">—</span>
+                                )}
+                                {missingChecks > 0 && (
+                                  <div className="mt-1 text-xs text-warning">
+                                    缺证检查 {missingChecks} 项
+                                  </div>
                                 )}
                               </TableCell>
                               <TableCell
@@ -931,12 +954,15 @@ function RunResultSummary({
   gate: GateDecision | undefined
 }) {
   const totals = summary.totals
+  const unknownChecks =
+    typeof summary.unknown_checks === 'number' ? summary.unknown_checks : null
   const nextStep = gate
     ? runOutcomeNextStep(run, {
         decision: gate.decision,
         passed: totals.passed,
         failed: totals.failed,
         unknown: totals.unknown,
+        unknown_checks: unknownChecks,
       })
     : '等待单次结论…'
   return (
@@ -948,6 +974,7 @@ function RunResultSummary({
           失败：{totals.failed} 次（关键项阻断 {totals.blocked} 次）
         </span>
         <span>无法判定：{totals.unknown} 次</span>
+        {unknownChecks !== null && <span>缺证检查：{unknownChecks} 项</span>}
       </div>
       <p className="mt-2 text-muted-foreground">下一步：{nextStep}</p>
     </div>
@@ -1698,6 +1725,8 @@ function ChangeDetail({
 function SummaryView({ summary }: { summary: Summary }) {
   const { totals } = summary
   const byCase = Object.entries(summary.by_case)
+  const unknownChecks =
+    typeof summary.unknown_checks === 'number' ? summary.unknown_checks : null
 
   return (
     <div className="flex flex-col gap-5">
@@ -1717,6 +1746,26 @@ function SummaryView({ summary }: { summary: Summary }) {
               </CardContent>
             </Card>
           ))}
+          {unknownChecks !== null && (
+            <Card size="sm">
+              <CardContent className="flex flex-col gap-1">
+                <div
+                  className="cursor-help text-xs text-muted-foreground"
+                  title="缺证检查项数（按已保存的 UNKNOWN 检查记录计项，与无法判定次数分开统计）"
+                >
+                  缺证检查项
+                </div>
+                <div
+                  className={cn(
+                    'text-xl font-semibold tabular-nums',
+                    unknownChecks > 0 && 'text-warning',
+                  )}
+                >
+                  {unknownChecks}
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </div>
       </Section>
 
@@ -2121,6 +2170,9 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                 来源 <span className="font-mono">{result.source_id ?? '—'}</span>
               </span>
               <span>关键项阻断：{result.blocked ? '是' : '否'}</span>
+              {typeof detail.unknown_checks === 'number' && (
+                <span>缺证检查项：{detail.unknown_checks} 项</span>
+              )}
             </div>
             {result.checks.length === 0 ? (
               <EmptyState title="无检查项" compact />

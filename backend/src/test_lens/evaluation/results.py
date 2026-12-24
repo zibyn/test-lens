@@ -165,6 +165,11 @@ def counts(items: Sequence[dict[str, Any]]) -> dict[str, int]:
     }
 
 
+def count_unknown_checks(check_lists: Iterable[Sequence[Mapping[str, Any]]]) -> int:
+    """Count saved UNKNOWN check records; missing records and UNSCORED add none."""
+    return sum(check.get("status") == "UNKNOWN" for checks in check_lists for check in checks)
+
+
 def summarize(
     run_id: str,
     items: Sequence[dict[str, Any]],
@@ -204,6 +209,7 @@ def summarize(
         "totals": totals,
         "by_case": by_case,
         "scores": scores,
+        "unknown_checks": count_unknown_checks(item["result"].get("checks", []) for item in items),
         "metric_version": METRIC_VERSION,
     }
 

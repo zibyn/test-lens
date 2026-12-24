@@ -6,17 +6,19 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
 from test_lens.evaluation.results import (
+    count_unknown_checks,
     evaluate,
     minimal_result,
     normalize_observations,
     summarize,
 )
 from test_lens.evaluation.schemas import Summary
-from test_lens.execution.models import RunModel
+from test_lens.execution.models import RunModel, TrialModel
 from test_lens.identity.principal import Principal
 from test_lens.shared.clock import now_ms
 from test_lens.shared.db import async_session_factory
@@ -175,12 +177,22 @@ async def get_summary(run_id: str, principal: Principal) -> Summary:
         row = await session.get(SummaryModel, run_id)
         if row is None:
             raise ApiError(409, "REPORT_PENDING", "汇总尚未生成", retryable=True)
+        saved_checks = list(
+            (
+                await session.scalars(
+                    select(TrialResultModel.checks)
+                    .join(TrialModel, TrialModel.id == TrialResultModel.trial_id)
+                    .where(TrialModel.run_id == run_id)
+                )
+            ).all()
+        )
         return Summary.model_validate(
             {
                 "run_id": row.run_id,
                 "totals": row.totals,
                 "by_case": row.by_case,
                 "scores": row.scores,
+                "unknown_checks": count_unknown_checks(saved_checks),
                 "metric_version": row.metric_version,
             }
         )

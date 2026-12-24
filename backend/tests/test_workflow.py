@@ -1158,12 +1158,41 @@ async def test_mixed_failure_and_unknown_gates(
     clean = await import_run(
         "clean", [_evidence("before", 1, "suite-1", 0), _evidence("after", 2, "suite-1", 1)]
     )
-    totals = (await client.get(f"/api/v1/runs/{mixed}/summary")).json()["totals"]
+    summary = (await client.get(f"/api/v1/runs/{mixed}/summary")).json()
+    totals = summary["totals"]
     assert totals["failed"] == 1 and totals["unknown"] == 0
+    assert summary["unknown_checks"] == 1
+    listed = {run["id"]: run for run in (await client.get("/api/v1/runs")).json()["items"]}
+    assert listed[mixed]["outcome"] == {
+        "decision": expected,
+        "passed": 0,
+        "failed": 1,
+        "unknown": 0,
+        "unknown_checks": 1,
+    }
+    assert listed[clean]["outcome"]["unknown_checks"] == 0
+    mixed_trial = (await client.get(f"/api/v1/runs/{mixed}/trials")).json()["items"][0]
+    mixed_detail = (await client.get(f"/api/v1/trials/{mixed_trial['id']}")).json()
+    assert mixed_detail["trial"]["verdict"] == "FAIL"
+    assert {check["id"]: check["status"] for check in mixed_detail["result"]["checks"]} == {
+        "before_empty": "FAIL",
+        "after_published": "UNKNOWN",
+    }
+    assert mixed_detail["unknown_checks"] == 1
     gate = (await client.get(f"/api/v1/runs/{mixed}/gate-decision")).json()
     assert gate["decision"] == expected
+    test_report = await client.get(f"/api/v1/runs/{mixed}/reports/test")
+    assert "失败 1 次，无法判定 0 次，缺证检查 1 项" in test_report.text
+    assert "缺证检查项定位" in test_report.text
+    assert "`history` / `ok`#`1`" in test_report.text
+    assert "`after_published`" in test_report.text
+    assert "修复" in test_report.text and "补充" in test_report.text
     analysis = await client.get(f"/api/v1/runs/{mixed}/reports/analysis")
+    assert "失败 1 次，无法判定 0 次，缺证检查 1 项" in analysis.text
     assert "存在缺证检查项：`history`/`ok`#`1`" in analysis.text
+    assert "`history` / `ok`#`1`" in analysis.text
+    assert "`after_published`" in analysis.text
+    assert "修复" in analysis.text and "恢复缺失" in analysis.text
     assert "缺少事实（`MISSING_FACT`）" in analysis.text
 
     for candidate, baseline, decision in ((clean, mixed, "INCOMPLETE"), (mixed, clean, expected)):
@@ -1178,6 +1207,115 @@ async def test_mixed_failure_and_unknown_gates(
             "UNKNOWN",
         }
         assert body["comparison_decision"]["decision"] == decision
+
+
+async def test_mixed_failure_and_unknown_gates_multiple_checks(client: AsyncClient) -> None:
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
+    spec = {
+        "name": "多项缺证",
+        "cases": [
+            {
+                "id": "gaps",
+                "name": "多项缺证",
+                "rows": [
+                    {"id": "mixed", "values": {"note": "mixed"}},
+                    {"id": "gaponly", "values": {"note": "gap"}},
+                ],
+                "sources": {
+                    "base": {"count": "int"},
+                    "missing_one": {"count": "int"},
+                    "missing_two": {"count": "int"},
+                    "rating": {"value": "number"},
+                },
+                "checks": [
+                    {
+                        "id": "base_zero",
+                        "actual": "facts.base.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": False,
+                    },
+                    {
+                        "id": "gap_one",
+                        "actual": "facts.missing_one.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    },
+                    {
+                        "id": "gap_two",
+                        "actual": "facts.missing_two.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    },
+                    {"id": "rating", "actual": "facts.rating.value", "op": "score"},
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "gaps", spec)
+    observations = [
+        {
+            "case_id": "gaps",
+            "row_id": "mixed",
+            "rep": 1,
+            "evidence": [_evidence("base", 1, "suite-1", 1)],
+        },
+        {
+            "case_id": "gaps",
+            "row_id": "gaponly",
+            "rep": 1,
+            "evidence": [_evidence("base", 1, "suite-1", 0)],
+        },
+    ]
+    response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "test-lens",
+            "build_id": build["id"],
+            "suite": {"id": "gaps", "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "multiple-gaps",
+            "observations": observations,
+        },
+        headers={"Idempotency-Key": "multiple-gaps-01"},
+    )
+    assert response.status_code == 202, response.text
+    run_id = response.json()["id"]
+    summary = (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
+    expected_counts = {
+        "planned": 2,
+        "passed": 0,
+        "failed": 1,
+        "unknown": 1,
+        "blocked": 0,
+        "stable": 0,
+        "rows": 2,
+    }
+    assert summary["totals"] == expected_counts
+    assert summary["by_case"] == {"gaps": expected_counts}
+    assert summary["unknown_checks"] == 4
+    listed = {run["id"]: run for run in (await client.get("/api/v1/runs")).json()["items"]}
+    assert listed[run_id]["outcome"]["unknown_checks"] == 4
+    assert listed[run_id]["outcome"]["unknown"] == 1
+    trials = (await client.get(f"/api/v1/runs/{response.json()['id']}/trials")).json()["items"]
+    for trial in trials:
+        detail = (await client.get(f"/api/v1/trials/{trial['id']}")).json()
+        assert detail["unknown_checks"] == 2
+        assert [c["status"] for c in detail["result"]["checks"]] == [
+            "PASS" if trial["row_id"] == "gaponly" else "FAIL",
+            "UNKNOWN",
+            "UNKNOWN",
+            "UNSCORED",
+        ]
+    analysis = await client.get(f"/api/v1/runs/{response.json()['id']}/reports/analysis")
+    assert "失败 1 次，无法判定 1 次，缺证检查 4 项" in analysis.text
+    assert "`gaps` / `mixed`#`1`" in analysis.text
+    assert "`gaps` / `gaponly`#`1`" in analysis.text
+    assert "`gap_one`" in analysis.text and "`gap_two`" in analysis.text
 
 
 async def test_observation_evidence_is_bounded(client: AsyncClient) -> None:
@@ -1346,11 +1484,18 @@ async def test_run_list_outcomes_and_baseline_candidates(client: AsyncClient) ->
     by_id = {run["id"]: run for run in runs["items"]}
     assert all(run["mismatches"] == [] for run in runs["items"])
     assert by_id[pending["id"]]["outcome"] is None
+    pending_summary = await client.get(f"/api/v1/runs/{pending['id']}/summary")
+    assert pending_summary.status_code == 409
+    assert pending_summary.json()["code"] == "REPORT_PENDING"
+    pending_report = await client.get(f"/api/v1/runs/{pending['id']}/reports/test")
+    assert pending_report.status_code == 409
+    assert pending_report.json()["code"] == "REPORT_PENDING"
     assert by_id[candidate["id"]]["outcome"] == {
         "decision": "BLOCKED",
         "passed": 1,
         "failed": 4,
         "unknown": 0,
+        "unknown_checks": 0,
     }
     assert by_id[baseline["id"]]["outcome"]["decision"] == "CLEAR"
     detail = (await client.get(f"/api/v1/runs/{candidate['id']}")).json()
@@ -1370,6 +1515,96 @@ async def test_run_list_outcomes_and_baseline_candidates(client: AsyncClient) ->
     active = await client.get("/api/v1/runs", params={"baseline_for": pending["id"]})
     assert active.status_code == 409
     assert active.json()["code"] == "REPORT_PENDING"
+
+
+async def test_run_list_outcomes_unknown_checks_beyond_first_page(client: AsyncClient) -> None:
+    await create_system(client, "test-lens")
+    build = await create_build(client, "test-lens", "v1")
+    rows = [f"r{index:02d}" for index in range(1, 7)]
+    spec = {
+        "name": "超一页缺证",
+        "cases": [
+            {
+                "id": "many",
+                "name": "超一页缺证",
+                "rows": [{"id": row_id, "values": {"note": row_id}} for row_id in rows],
+                "sources": {"audit": {"count": "int"}},
+                "checks": [
+                    {
+                        "id": "no_issue",
+                        "actual": "facts.audit.count",
+                        "op": "eq",
+                        "expected": 0,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "many", spec)
+
+    def run_observations(missing: set[tuple[str, int]]) -> list[dict[str, Any]]:
+        observations = []
+        for row_id in rows:
+            for rep in range(1, 11):
+                observations.append(
+                    {
+                        "case_id": "many",
+                        "row_id": row_id,
+                        "rep": rep,
+                        "evidence": (
+                            []
+                            if (row_id, rep) in missing
+                            else [_evidence("audit", 1, f"suite-{row_id}-{rep}", 0)]
+                        ),
+                    }
+                )
+        return observations
+
+    async def import_many(missing: set[tuple[str, int]], key: str) -> str:
+        response = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": "test-lens",
+                "build_id": build["id"],
+                "suite": {"id": "many", "version": 1},
+                "repeats": 10,
+                "selection": {"kind": "all"},
+                "source_label": key,
+                "observations": run_observations(missing),
+            },
+            headers={"Idempotency-Key": key},
+        )
+        assert response.status_code == 202, response.text
+        return response.json()["id"]
+
+    one_missing = await import_many({("r06", 10)}, "many-one-missing")
+    history_summary = (await client.get(f"/api/v1/runs/{one_missing}/summary")).json()
+    history_reports = {
+        kind: (await client.get(f"/api/v1/runs/{one_missing}/reports/{kind}")).content
+        for kind in ("test", "analysis")
+    }
+    assert history_summary["unknown_checks"] == 1
+    two_missing = await import_many({("r05", 10), ("r06", 10)}, "many-two-missing")
+    pages = [
+        (await client.get("/api/v1/runs", params={"limit": 1, "offset": offset})).json()
+        for offset in (0, 1)
+    ]
+    listed = {item["id"]: item for page in pages for item in page["items"]}
+    assert set(listed) == {one_missing, two_missing}
+    assert listed[one_missing]["outcome"]["unknown_checks"] == 1
+    assert listed[one_missing]["outcome"]["unknown"] == 1
+    assert listed[two_missing]["outcome"]["unknown_checks"] == 2
+    assert listed[two_missing]["outcome"]["unknown"] == 2
+    summaries = {
+        run_id: (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
+        for run_id in (one_missing, two_missing)
+    }
+    assert summaries[one_missing] == history_summary
+    assert summaries[two_missing]["unknown_checks"] == 2
+    for kind, content in history_reports.items():
+        report = await client.get(f"/api/v1/runs/{one_missing}/reports/{kind}")
+        assert report.content == content
 
 
 async def test_repeat_change_within_unstable(client: AsyncClient) -> None:
@@ -1456,6 +1691,28 @@ async def test_missing_trial_record_has_rule_evidence(client: AsyncClient) -> No
             "after_counts": {"planned": 5, "passed": 4, "failed": 0, "unknown": 1},
         }
     ]
+    summary = (await client.get(f"/api/v1/runs/{candidate['id']}/summary")).json()
+    assert summary["totals"]["unknown"] == 1
+    assert summary["unknown_checks"] == 0
+    listed = {run["id"]: run for run in (await client.get("/api/v1/runs")).json()["items"]}
+    assert listed[candidate["id"]]["outcome"]["unknown"] == 1
+    assert listed[candidate["id"]]["outcome"]["unknown_checks"] == 0
+    candidate_trials = (await client.get(f"/api/v1/runs/{candidate['id']}/trials")).json()["items"]
+    missing_trial = next(trial for trial in candidate_trials if trial["rep"] == 5)
+    missing_detail = (await client.get(f"/api/v1/trials/{missing_trial['id']}")).json()
+    assert missing_detail["trial"]["verdict"] == "UNKNOWN"
+    assert missing_detail["trial"]["reason"] == "MISSING_RECORD"
+    assert missing_detail["result"]["checks"] == []
+    assert missing_detail["unknown_checks"] == 0
+    analysis = await client.get(f"/api/v1/runs/{candidate['id']}/reports/analysis")
+    assert "失败 0 次，无法判定 1 次，缺证检查 0 项" in analysis.text
+    assert "存在缺证检查项：`" not in analysis.text
+    assert "无检查明细的未判定样例测试" in analysis.text
+    assert "`repeat`/`row`#`5`" in analysis.text
+    assert "缺少记录（`MISSING_RECORD`）" in analysis.text
+    test_report = await client.get(f"/api/v1/runs/{candidate['id']}/reports/test")
+    assert "失败 0 次，无法判定 1 次，缺证检查 0 项" in test_report.text
+    assert "缺少记录（`MISSING_RECORD`）" in test_report.text
     missing = [
         entry
         for entry in body["comparison"]["rule_evidence"]

@@ -19,7 +19,7 @@ from test_lens.catalog.models import BuildModel, EnvironmentModel, SystemModel
 from test_lens.config import settings
 from test_lens.evaluation import service as evaluation_service
 from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
-from test_lens.evaluation.results import minimal_result
+from test_lens.evaluation.results import count_unknown_checks, minimal_result
 from test_lens.evaluation.schemas import ImportRunRequest
 from test_lens.execution.adapters import get_adapter
 from test_lens.execution.adapters.browser import ExecutorClientError, check_executor_ready
@@ -941,15 +941,38 @@ async def list_runs(
             )
             .scalar_subquery()
         )
-        rows = await session.execute(
-            select(RunModel, settled, ReportModel.gate_decision, SummaryModel.totals)
-            .outerjoin(ReportModel, ReportModel.run_id == RunModel.id)
-            .outerjoin(SummaryModel, SummaryModel.run_id == RunModel.id)
-            .where(*filters)
-            .order_by(RunModel.created_ms.desc(), RunModel.id.asc())
-            .offset(offset)
-            .limit(limit)
+        rows = list(
+            (
+                await session.execute(
+                    select(RunModel, settled, ReportModel.gate_decision, SummaryModel.totals)
+                    .outerjoin(ReportModel, ReportModel.run_id == RunModel.id)
+                    .outerjoin(SummaryModel, SummaryModel.run_id == RunModel.id)
+                    .where(*filters)
+                    .order_by(RunModel.created_ms.desc(), RunModel.id.asc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
         )
+        outcome_runs = [
+            run.id for run, _, gate, totals in rows if gate is not None and totals is not None
+        ]
+        unknown_counts: dict[str, int] = {}
+        if outcome_runs:
+            count_rows = await session.execute(
+                text(
+                    """
+                    SELECT t.run_id AS run_id, count(*) AS total
+                    FROM trial_results r
+                    JOIN trials t ON t.id = r.trial_id
+                    CROSS JOIN LATERAL jsonb_array_elements(r.checks) AS item(value)
+                    WHERE t.run_id = ANY(:run_ids) AND item.value->>'status' = 'UNKNOWN'
+                    GROUP BY t.run_id
+                    """
+                ),
+                {"run_ids": outcome_runs},
+            )
+            unknown_counts = {row.run_id: int(row.total) for row in count_rows}
         items = []
         for run, count, gate, totals in rows:
             outcome = None
@@ -959,6 +982,7 @@ async def list_runs(
                     passed=totals["passed"],
                     failed=totals["failed"],
                     unknown=totals["unknown"],
+                    unknown_checks=unknown_counts.get(run.id, 0),
                 )
             mismatches = []
             if candidate is not None:
@@ -1214,6 +1238,9 @@ async def get_trial(trial_id: str, principal: Principal) -> TrialDetail:
                 )
                 for a in artifacts
             ],
+            unknown_checks=(
+                count_unknown_checks([result_row.checks]) if result_row is not None else None
+            ),
         )
 
 
