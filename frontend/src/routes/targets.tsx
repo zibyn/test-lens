@@ -18,6 +18,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { useSession } from '@/lib/session'
 
 type BrowserTarget = components['schemas']['BrowserTarget']
 
@@ -34,12 +35,7 @@ function TargetsPage() {
   const [deleteTarget, setDeleteTarget] = useState<BrowserTarget | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
-  const sessionQuery = useQuery({
-    queryKey: ['session'],
-    queryFn: async () => unwrap(await api.GET('/api/v1/session')),
-    retry: false,
-    staleTime: 30_000,
-  })
+  const sessionQuery = useSession()
   const isAdmin = sessionQuery.data?.user.is_admin === true
 
   const targets = useQuery({
