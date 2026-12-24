@@ -15,15 +15,17 @@ export function runOutcomeNextStep(
     outcome.decision === 'REGRESSION'
   const gap = outcome.unknown > 0 || outcome.decision === 'INCOMPLETE'
   if (violation && gap) {
-    return partial ? '修复违规项、补充缺证并完成全量回归' : '修复违规项并补充缺证'
+    return partial ? '修复失败项、补充缺证，并运行全量测试' : '修复失败项并补充缺证'
   }
   if (violation) {
-    return partial ? '修复违规项并完成全量回归' : '修复违规项后重新运行'
+    return partial ? '修复失败项，并运行全量测试' : '修复失败项后重新运行'
   }
   if (gap) {
-    return partial ? '补充证据并完成全量回归' : '补充证据后重新运行'
+    return partial ? '补充证据，并运行全量测试' : '补充证据后重新运行'
   }
-  if (partial) return '仍需全量回归'
-  if (outcome.decision === 'CLEAR') return '单次通过；选择基线确认版本变化'
-  return '选择基线进行版本对比'
+  if (partial) {
+    return run.selection.kind === 'failed' ? '复测失败样例仍需全量测试' : '指定样例仍需全量测试'
+  }
+  if (outcome.decision === 'CLEAR') return '单次通过；选择对照运行确认版本变化'
+  return '选择对照运行进行版本对比'
 }

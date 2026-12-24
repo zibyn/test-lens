@@ -34,7 +34,7 @@ function parseArgs(argv) {
 }
 
 const USAGE = `用法:
-  node runner/bin/compare.js --run <候选运行ID> --baseline <基线运行ID> [--api-url http://localhost:8010] [--json] [--output 结论.json]`;
+  node runner/bin/compare.js --run <候选运行ID> --baseline <对照运行ID> [--api-url http://localhost:8010] [--json] [--output 结论.json]`;
 
 function errorResult({
   runId,
@@ -100,7 +100,7 @@ async function runComparison(args) {
           runId,
           basisRunId,
           code: "NOT_A_RELEASE_RUN",
-          message: `探索记录 ${runId} 不能作为发布依据；只有正式运行的封存结果可以对比`,
+          message: `探索记录 ${runId} 不能作为发布依据；只有测试运行的单次报告可以对比`,
           status: 404,
         });
       }
@@ -136,7 +136,7 @@ async function runComparison(args) {
       runId,
       basisRunId,
       code: error.code || "NETWORK_ERROR",
-      message: `基线运行不可用: ${error.message}`,
+      message: `对照运行不可用: ${error.message}`,
       status: error.status || null,
     });
   }
@@ -145,7 +145,7 @@ async function runComparison(args) {
       runId,
       basisRunId,
       code: "BASELINE_UNAVAILABLE",
-      message: `基线运行未完成（状态 ${basis.state}），不能作为对比基线`,
+      message: `对照运行未完成（状态 ${basis.state}），不能作为对照运行`,
     });
   }
   let body;
@@ -185,8 +185,10 @@ async function runComparison(args) {
     comparable: Boolean(comparison),
   });
   const changes = comparison?.changes || [];
-  const partialScope =
-    run.selection?.kind !== "all" || basis.selection?.kind !== "all";
+  const partialKinds = [run.selection?.kind, basis.selection?.kind].filter(
+    (kind) => kind && kind !== "all",
+  );
+  const partialScope = partialKinds.length > 0;
   const baselineIncomplete = (comparison?.rule_evidence || []).some(
     (entry) => entry.side === "baseline" && entry.status === "UNKNOWN",
   );
@@ -203,6 +205,7 @@ async function runComparison(args) {
     comparisonPolicy: comparisonDecisionDetail.policy_version,
     comparison,
     partialScope,
+    partialKinds,
     baselineIncomplete,
     candidateUnknown,
   });

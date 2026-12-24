@@ -149,7 +149,7 @@ function RootLayout() {
               activeProps={{ className: navActive }}
               inactiveProps={{ className: navIdle }}
             >
-              被测系统
+              被测对象
             </Link>
             <Link
               to="/suites"

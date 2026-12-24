@@ -1029,7 +1029,7 @@ function LiveBrowserStream({
               <Badge variant="outline">历史截图</Badge>
             </div>
             <p className="text-sm text-muted-foreground">
-              浏览器会话已结束，不能恢复直播；历史截图请展开试验查看“步骤截图与媒体证据”。
+              浏览器会话已结束，不能恢复直播；历史截图请展开样例测试查看“步骤截图与媒体证据”。
             </p>
           </div>
         )}
@@ -1093,11 +1093,11 @@ export function BrowserLivePanel({
   )
   const endedDescription =
     target.kind === 'run'
-      ? '浏览器会话已结束，不能恢复直播；历史截图请展开试验查看“步骤截图与媒体证据”。'
+      ? '浏览器会话已结束，不能恢复直播；历史截图请展开样例测试查看“步骤截图与媒体证据”。'
       : '探索会话已结束，不能恢复直播；历史截图请打开探索记录查看观察记录。'
   const waitingDescription =
     target.kind === 'run'
-      ? '运行已开始，浏览器会话就绪后会自动显示实时画面。'
+      ? '测试运行已开始，浏览器会话就绪后会自动显示实时画面。'
       : '探索已开始，浏览器会话就绪后会自动显示实时画面。'
 
   if (!active) {

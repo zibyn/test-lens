@@ -264,11 +264,11 @@ async function startRunFromWeb({ root, page, systemId, buildId, suiteId, version
   await page.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=${version}`, {
     waitUntil: "domcontentloaded",
   });
-  await page.getByLabel("被测系统", { exact: true }).selectOption(systemId);
-  await page.getByLabel("构建版本", { exact: true }).selectOption(buildId);
+  await page.getByLabel("被测对象", { exact: true }).selectOption(systemId);
+  await page.getByLabel("被测版本", { exact: true }).selectOption(buildId);
   await page.getByLabel("运行环境", { exact: true }).selectOption(environmentId);
-  await page.getByRole("radio", { name: "全部", exact: true }).click();
-  await page.getByRole("button", { name: "开始运行", exact: true }).click();
+  await page.getByRole("radio", { name: "全量测试", exact: true }).click();
+  await page.getByRole("button", { name: "开始测试", exact: true }).click();
   await page.waitForURL(/\/runs\/run_[0-9a-f]+/);
   return page.url().split("/").pop();
 }
@@ -430,7 +430,7 @@ async function main() {
       ["VERIFIED", "UNVERIFIED"].includes(exploration.report.conclusion.status),
       "缺少智能体结论状态",
     );
-    await page.getByText("探索报告", { exact: true }).first().waitFor();
+    await page.getByText("探索记录", { exact: true }).first().waitFor();
     await page.getByText("智能体结论", { exact: true }).first().waitFor();
     await page.getByText("复核状态", { exact: true }).first().waitFor();
 
@@ -439,7 +439,7 @@ async function main() {
     await page.getByText("目标到达", { exact: true }).first().waitFor();
     await page.getByRole("link", { name: "打开探索记录并复核", exact: true }).click();
     await page.waitForURL(new RegExp(`/explorations/exp_`));
-    await page.getByText("探索报告", { exact: true }).first().waitFor();
+    await page.getByText("探索记录", { exact: true }).first().waitFor();
     await page.getByText("人工复核", { exact: true }).waitFor();
     await page.getByText("观察记录", { exact: true }).waitFor();
     const image = page.locator('img[alt^="步骤 step-"]').first();
@@ -451,7 +451,7 @@ async function main() {
     );
     await page.locator("#review-reason").fill("已核对展开后的三项状态");
     await page.getByRole("button", { name: "确认并生成草稿", exact: true }).click();
-    await page.getByText("已确认", { exact: true }).first().waitFor();
+    await page.getByText("已确认发现", { exact: true }).first().waitFor();
     const reviewed = await api
       .request("GET", `/api/v1/explorations/${finished.result.id}`)
       .then((res) => res.data);
@@ -565,12 +565,12 @@ async function main() {
     });
     await page.locator("#draft-steps").waitFor();
     await page.getByLabel("测试集 ID").fill(replaySuiteId);
-    await page.getByLabel("任务名称").fill("真实探索回放");
-    const expectedInput = page.getByLabel("验收条件 1 预期值");
+    await page.getByLabel("测试集名称").fill("真实探索回放");
+    const expectedInput = page.getByLabel("检查项 1 预期值");
     await expectedInput.waitFor();
     await expectedInput.fill("正常");
-    await page.getByRole("button", { name: "发布任务版本", exact: true }).click();
-    await page.getByText("任务版本已发布", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "发布测试集版本", exact: true }).click();
+    await page.getByText("测试集版本已发布", { exact: true }).waitFor();
     const version = await api.getSuiteVersion(replaySuiteId, 1);
     assert.equal(version.status, 200, version.text);
     assert.deepEqual(version.data.source, {

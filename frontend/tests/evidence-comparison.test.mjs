@@ -326,8 +326,8 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
   const candidateListText = await listRow(candidate).innerText()
   assert.match(candidateListText, /阻断/)
   assert.match(candidateListText, /全量/)
-  assert.match(candidateListText, /已确认违规\s*1\s*次/)
-  assert.match(candidateListText, /未核实项\s*1\s*次/)
+  assert.match(candidateListText, /失败\s*1\s*次/)
+  assert.match(candidateListText, /无法判定\s*1\s*次/)
   assert.match(candidateListText, /下一步：/)
 
   await page.goto(root + 'runs/' + candidate.id)
@@ -335,29 +335,29 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
   const resultSummary = page.locator('div').filter({ hasText: /^本次结果摘要/ }).first()
   const resultSummaryText = await resultSummary.innerText()
   assert.match(resultSummaryText, /范围：全量/)
-  assert.match(resultSummaryText, /已确认违规：1 次（阻断 1 次）/)
-  assert.match(resultSummaryText, /未核实项：1 次/)
+  assert.match(resultSummaryText, /失败：1 次（关键项阻断 1 次）/)
+  assert.match(resultSummaryText, /无法判定：1 次/)
   assert.match(resultSummaryText, /下一步：/)
   await page.getByText('尚未比较', { exact: true }).waitFor()
-  assert.equal(await page.getByText('基线对比结论（对照基线）').count(), 0)
+  assert.equal(await page.getByText('对比结论').count(), 0)
 
-  const select = page.getByLabel('基线运行', { exact: true })
+  const select = page.getByLabel('对照运行', { exact: true })
   await select.waitFor()
   const optionTexts = await select.locator('option').allInnerTexts()
   assert.ok(
     optionTexts.some(
-      (text) => text.includes(baseline.id.slice(0, 12)) && text.includes('不同部署对照'),
+      (text) => text.includes(baseline.id.slice(0, 12)) && text.includes('不同版本对比'),
     ),
     '不同部署的基线应标注为不同部署对照',
   )
   assert.ok(
     optionTexts.some(
-      (text) => text.includes(rerun.id.slice(0, 12)) && text.includes('同部署复跑'),
+      (text) => text.includes(rerun.id.slice(0, 12)) && text.includes('同版本对比'),
     ),
     '相同构建的基线应标注为同部署复跑',
   )
-  await page.getByText(/查看不可比较的运行/).click()
-  await page.getByText(/不可比较原因：重复数不一致/).waitFor()
+  await page.getByText(/查看不可对比的运行/).click()
+  await page.getByText(/不可对比原因：重复次数不一致/).waitFor()
   assert.ok(
     await page.getByText(shorter.id.slice(0, 12)).first().isVisible(),
     '不可比较的运行应在原因列表中列出',
@@ -365,23 +365,23 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
 
   await select.selectOption(baseline.id)
   await page.getByRole('button', { name: '计算对比' }).click()
-  await page.getByText('新增违规（1 行）', { exact: true }).waitFor()
-  await page.getByText('缺证增加（1 行）', { exact: true }).waitFor()
-  await page.getByText(/对照方式：不同部署对照/).waitFor()
+  await page.getByText('新增失败（1 个样例）', { exact: true }).waitFor()
+  await page.getByText('缺证增加（1 个样例）', { exact: true }).waitFor()
+  await page.getByText(/对比方式：不同版本对比/).waitFor()
   await page
     .getByText(
-      /sample-fail：基线 通过 1\/1，失败 0，未知 0 → 当前 通过 0\/1，失败 1，未知 0/,
+      /sample-fail：对照 通过 1\/1，失败 0，无法判定 0 → 当前 通过 0\/1，失败 1，无法判定 0/,
     )
     .waitFor()
   await page
-    .getByText(/sample-gap：基线 通过 1\/1，失败 0，未知 0 → 当前 通过 0\/1，失败 0，未知 1/)
+    .getByText(/sample-gap：对照 通过 1\/1，失败 0，无法判定 0 → 当前 通过 0\/1，失败 0，无法判定 1/)
     .waitFor()
-  await page.getByText(/下一步：明确阻断仍优先/).waitFor()
+  await page.getByText(/下一步：关键项阻断优先/).waitFor()
   await page.getByText(/同时补齐列出的缺证/).waitFor()
 
   await page.getByRole('row', { name: /差异 history\/sample-fail/ }).click()
-  await page.getByText('试验详情', { exact: true }).waitFor()
-  await page.getByRole('columnheader', { name: '字段（检查）' }).waitFor()
+  await page.getByText('样例测试详情', { exact: true }).waitFor()
+  await page.getByRole('columnheader', { name: '检查项', exact: true }).waitFor()
   await page.getByText(new RegExp(`所属运行 候选 ${candidate.id}`)).waitFor()
   await page.getByRole('cell', { name: 'v-changed', exact: true }).first().waitFor()
   await page.getByText('查询范围与缺口', { exact: true }).waitFor()
@@ -398,26 +398,26 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
 
   await select.selectOption(rerun.id)
   await page.getByText('尚未比较', { exact: true }).waitFor()
-  assert.equal(await page.getByText('新增违规（1 行）', { exact: true }).count(), 0)
-  assert.equal(await page.getByText('基线对比结论（对照基线）').count(), 0)
+  assert.equal(await page.getByText('新增失败（1 个样例）', { exact: true }).count(), 0)
+  assert.equal(await page.getByText('对比结论').count(), 0)
   await page.getByRole('button', { name: '计算对比' }).click()
-  await page.getByText(/对照方式：同部署复跑/).waitFor()
+  await page.getByText(/对比方式：同版本对比/).waitFor()
 
   await page.goto(root + 'runs/' + gapCandidate.id)
   await page.getByText('本次结果摘要', { exact: true }).waitFor()
-  await page.getByText(/已确认违规：0 次/).waitFor()
-  await page.getByText(/未核实项：1 次/).waitFor()
-  await page.getByLabel('基线运行', { exact: true }).selectOption(gapBaseline.id)
+  await page.getByText(/失败：0 次/).waitFor()
+  await page.getByText(/无法判定：1 次/).waitFor()
+  await page.getByLabel('对照运行', { exact: true }).selectOption(gapBaseline.id)
   await page.getByRole('button', { name: '计算对比' }).click()
-  await page.getByText('新增违规（0 行）', { exact: true }).waitFor()
-  await page.getByText('缺证增加（1 行）', { exact: true }).waitFor()
+  await page.getByText('新增失败（0 个样例）', { exact: true }).waitFor()
+  await page.getByText('缺证增加（1 个样例）', { exact: true }).waitFor()
   await page
-    .getByText(/缺证增加：补充缺失证据或补跑未验证项（补证），结论保持未核实/)
+    .getByText(/缺证增加：补充缺失证据或补跑无法判定的样例测试（补证），结论保持依据不完整/)
     .waitFor()
-  assert.equal(await page.getByText(/明确阻断仍优先/).count(), 0)
+  assert.equal(await page.getByText(/关键项阻断优先/).count(), 0)
   await page
-    .getByText('基线对比结论（对照基线）')
+    .getByText('对比结论')
     .locator('..')
-    .getByText('不完整')
+    .getByText('依据不完整')
     .waitFor()
 })

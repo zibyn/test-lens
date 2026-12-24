@@ -116,10 +116,10 @@ function EnvironmentsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="运行环境"
-        description="工作区共享的运行配置，供创建实时运行时选择。当前可选 sandbox、catalog 与 browser 适配器。"
+        description="工作区共享的运行配置，供开始测试时选择。当前可选 sandbox、catalog 与 browser 适配器。"
         actions={
           <Button variant="outline" asChild>
-            <Link to="/systems">返回被测系统</Link>
+            <Link to="/systems">返回被测对象</Link>
           </Button>
         }
       />
@@ -183,9 +183,9 @@ function EnvironmentsPage() {
                 </NativeSelect>
                 <FieldDescription>
                   {adapter === 'catalog'
-                    ? '只读构建历史核验。目标地址与允许查询的系统由维护者部署配置提供，此环境无需填写 JSON。'
+                    ? '只读构建历史查询。目标地址与允许查询的被测对象由维护者部署配置提供，此环境无需填写 JSON。'
                     : adapter === 'browser'
-                      ? '服务器浏览器步骤。配置填写 {"target_id":"站点 ID"}，站点、系统、构建关联与执行器由部署管理员配置。'
+                      ? '服务器浏览器步骤。配置填写 {"target_id":"授权站点 ID"}，授权站点、被测对象、被测版本关联与执行器由部署管理员配置。'
                       : '执行器驱动名称，由执行上下文注册。'}
                 </FieldDescription>
               </Field>

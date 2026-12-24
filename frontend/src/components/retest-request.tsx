@@ -130,31 +130,31 @@ export function RetestRequest({
       <CardHeader>
         <CardTitle>导出复测请求</CardTitle>
         <CardDescription>
-          保留任务版本 {run.suite.id} v{run.suite.version}、指定目标构建与失败行范围，交给受信任项目执行器复测并导回结果。
+          保留测试集版本 {run.suite.id} v{run.suite.version}、目标被测版本与失败样例范围，交给受信任项目执行器复测并导回结果。
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <Alert>
-          <AlertTitle>局部复测通过后仍需全量回归</AlertTitle>
+          <AlertTitle>局部复测通过后仍需全量复测</AlertTitle>
           <AlertDescription>
-            复测只验证所选失败行；即使局部通过，也不能代替覆盖全部用例行的全量回归与发布判断。
+            复测只验证所选失败样例；即使局部通过，也不能代替覆盖全部样例的全量测试与发布检查。
           </AlertDescription>
         </Alert>
 
         {version.isPending ? (
-          <LoadingState label="加载任务版本…" />
+          <LoadingState label="加载测试集版本…" />
         ) : version.isError ? (
           <ErrorAlert>{formatApiError(version.error)}</ErrorAlert>
         ) : failedRows.length === 0 ? (
           <EmptyState
-            title="本次对比没有可复测的外部事实失败行"
-            description="步骤用例可在运行页选择失败复跑。"
+            title="本次对比没有可复测的外部事实失败样例"
+            description="步骤用例可在运行页选择“复测失败样例”。"
           />
         ) : (
           <form onSubmit={handleExport} onChange={regression.clear} className="flex flex-col gap-4">
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
               <Field>
-                <FieldLabel htmlFor="retest-row">复测失败行</FieldLabel>
+                <FieldLabel htmlFor="retest-row">复测失败样例</FieldLabel>
                 <NativeSelect
                   id="retest-row"
                   className="w-full"
@@ -171,11 +171,11 @@ export function RetestRequest({
                   })}
                 </NativeSelect>
                 <FieldDescription>
-                  任务版本与重复次数沿用候选运行（{run.repeats} 次）。
+                  测试集版本与重复次数沿用候选运行（{run.repeats} 次）。
                 </FieldDescription>
               </Field>
               <Field>
-                <FieldLabel htmlFor="retest-build">目标构建</FieldLabel>
+                <FieldLabel htmlFor="retest-build">目标被测版本</FieldLabel>
                 <NativeSelect
                   id="retest-build"
                   className="w-full"
@@ -185,7 +185,7 @@ export function RetestRequest({
                 >
                   {builds.length === 0 && (
                     <NativeSelectOption value="" disabled>
-                      {buildsQuery.isPending ? '加载中…' : '暂无构建版本'}
+                      {buildsQuery.isPending ? '加载中…' : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
                   {builds.map((item) => (
@@ -207,7 +207,7 @@ export function RetestRequest({
             <div>
               <h3 className="text-sm font-medium">查看返回结果</h3>
               <p className="text-xs text-muted-foreground">
-                同测试集的最近运行；复测导入后出现的新运行可直接打开查看判定与证据。
+                同测试集的最近运行；复测导入后出现的新运行可直接打开查看样例测试结果与证据。
               </p>
             </div>
             <Button
@@ -231,7 +231,7 @@ export function RetestRequest({
               <TableHeader>
                 <TableRow>
                   <TableHead>运行</TableHead>
-                  <TableHead>构建</TableHead>
+                  <TableHead>被测版本</TableHead>
                   <TableHead>范围</TableHead>
                   <TableHead>状态</TableHead>
                   <TableHead>单次结论</TableHead>

@@ -153,11 +153,11 @@ async def test_frozen_build_metadata_retest_and_comparison(client: AsyncClient) 
     assert test_report.headers["content-type"].startswith("text/markdown")
     assert "运行状态：已结束（`FINISHED`）" in test_report.text
     assert "失败（`FAIL`）" in test_report.text
-    assert "断言失败（`ASSERTION_FAILED`）" in test_report.text
+    assert "检查未通过（`ASSERTION_FAILED`）" in test_report.text
     assert "test-lens" in test_report.text and "v2" in test_report.text
     assert commit["id"] in test_report.text
     assert analysis_report.status_code == 200
-    assert "阻断（`BLOCKED`）" in analysis_report.text
+    assert "关键项阻断（`BLOCKED`）" in analysis_report.text
     assert "metadata" in analysis_report.text
     assert "commit" in analysis_report.text
 
@@ -193,7 +193,7 @@ async def test_frozen_build_metadata_retest_and_comparison(client: AsyncClient) 
     assert retest_gate["decision"] == "CLEAR"
     for kind in ("test", "analysis"):
         report = await client.get(f"/api/v1/runs/{retest_run['id']}/reports/{kind}")
-        assert "不能代替全量回归" in report.text
+        assert "不能代替全量测试" in report.text
         assert "无退化" not in report.text
 
     # Original run, trials and reports remain unchanged.
@@ -1163,7 +1163,7 @@ async def test_mixed_failure_and_unknown_gates(
     gate = (await client.get(f"/api/v1/runs/{mixed}/gate-decision")).json()
     assert gate["decision"] == expected
     analysis = await client.get(f"/api/v1/runs/{mixed}/reports/analysis")
-    assert "存在未验证项：`history`/`ok`#`1`" in analysis.text
+    assert "存在缺证检查项：`history`/`ok`#`1`" in analysis.text
     assert "缺少事实（`MISSING_FACT`）" in analysis.text
 
     for candidate, baseline, decision in ((clean, mixed, "INCOMPLETE"), (mixed, clean, expected)):
@@ -1364,7 +1364,7 @@ async def test_run_list_outcomes_and_baseline_candidates(client: AsyncClient) ->
         assert page.json()["total"] == 2
         (item,) = page.json()["items"]
         options[item["id"]] = item["mismatches"]
-    assert options == {baseline["id"]: [], fewer["id"]: ["重复数"]}
+    assert options == {baseline["id"]: [], fewer["id"]: ["重复次数"]}
     missing = await client.get("/api/v1/runs", params={"baseline_for": "not-found"})
     assert missing.status_code == 404
     active = await client.get("/api/v1/runs", params={"baseline_for": pending["id"]})
@@ -1891,7 +1891,7 @@ async def test_evidence_comparability(client: AsyncClient) -> None:
     assert mismatch.status_code == 422
     assert mismatch.json()["code"] == "BASIS_MISMATCH"
     assert mismatch.json()["field"] == "basis_run_id"
-    assert "重复数" in mismatch.json()["message"]
+    assert "重复次数" in mismatch.json()["message"]
     assert "repeats" in mismatch.json()["message"]
 
     # Different task version is incompatible and explained.
@@ -1917,7 +1917,7 @@ async def test_evidence_comparability(client: AsyncClient) -> None:
     )
     assert mismatch.status_code == 422
     assert mismatch.json()["code"] == "BASIS_MISMATCH"
-    assert "任务版本" in mismatch.json()["message"]
+    assert "测试集版本" in mismatch.json()["message"]
     assert "suite_version" in mismatch.json()["message"]
 
     # Different sample rows are incompatible and explained.
@@ -1999,15 +1999,15 @@ async def test_evidence_comparability(client: AsyncClient) -> None:
     )
     assert mismatch.status_code == 422
     assert mismatch.json()["code"] == "BASIS_MISMATCH"
-    assert "样本" in mismatch.json()["message"] or "rows" in mismatch.json()["message"]
+    assert "样例" in mismatch.json()["message"] or "rows" in mismatch.json()["message"]
 
     options = await client.get("/api/v1/runs", params={"baseline_for": baseline["id"]})
     listed = {item["id"]: item for item in options.json()["items"]}
     assert listed[partial["id"]]["mismatches"] == []
     assert listed[partial["id"]]["outcome"]["decision"] == "CLEAR"
     assert listed[candidate_unknown["id"]]["outcome"]["unknown"] == 1
-    assert listed[new_version["id"]]["mismatches"] == ["任务版本"]
-    assert listed[full["id"]]["mismatches"] == ["测试集", "样本行", "重复数"]
+    assert listed[new_version["id"]]["mismatches"] == ["测试集版本"]
+    assert listed[full["id"]]["mismatches"] == ["测试集", "样例", "重复次数"]
     assert "数据种子" in [label for run in listed.values() for label in run["mismatches"]]
     assert "seed-2" not in options.text
 

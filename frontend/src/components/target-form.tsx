@@ -281,7 +281,7 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
             />
             <div className="grid gap-4 sm:grid-cols-2">
               <Field data-invalid={errorAt('system_id') ? true : undefined}>
-                <FieldLabel htmlFor="target-system-id">被测系统 ID</FieldLabel>
+                <FieldLabel htmlFor="target-system-id">被测对象 ID</FieldLabel>
                 <Input
                   id="target-system-id"
                   value={state.system_id}
@@ -290,11 +290,11 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
                   placeholder="可选，例如：portal"
                   autoComplete="off"
                 />
-                <FieldDescription>可选，可先于被测系统登记填写。</FieldDescription>
+                <FieldDescription>可选，可先于被测对象登记填写。</FieldDescription>
                 <FieldError>{errorAt('system_id')}</FieldError>
               </Field>
               <Field data-invalid={errorAt('build_id') ? true : undefined}>
-                <FieldLabel htmlFor="target-build-id">构建 ID</FieldLabel>
+                <FieldLabel htmlFor="target-build-id">被测版本 ID</FieldLabel>
                 <Input
                   id="target-build-id"
                   value={state.build_id}
@@ -303,7 +303,7 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
                   placeholder="可选，例如：bld_001"
                   autoComplete="off"
                 />
-                <FieldDescription>可选，用于按构建记录回查部署。</FieldDescription>
+                <FieldDescription>可选，用于按被测版本记录回查部署。</FieldDescription>
                 <FieldError>{errorAt('build_id')}</FieldError>
               </Field>
             </div>

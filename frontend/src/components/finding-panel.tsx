@@ -38,10 +38,10 @@ type FindingRetest = components['schemas']['FindingRetest']
 
 const findingStateMeta: Record<FindingState, BadgeMeta> = {
   OPEN: { label: '待复验', variant: 'secondary' },
-  STILL_REPRODUCING: { label: '仍复现', variant: 'destructive' },
+  STILL_REPRODUCING: { label: '目标样例仍失败', variant: 'destructive' },
   INSUFFICIENT_EVIDENCE: { label: '证据不足', variant: 'warning' },
-  PARTIAL_NOT_REPRODUCED: { label: '局部未复现（待全量）', variant: 'warning' },
-  FULL_VERIFIED: { label: '全量已核验', variant: 'success' },
+  PARTIAL_NOT_REPRODUCED: { label: '局部通过，待全量', variant: 'warning' },
+  FULL_VERIFIED: { label: '目标样例在全量中通过', variant: 'success' },
 }
 
 function formatValue(value: unknown): string {
@@ -75,7 +75,7 @@ export function FindingCreateForm({
   onCreated?: () => void
 }) {
   const queryClient = useQueryClient()
-  const [title, setTitle] = useState(`检查 ${checkId} 失败`)
+  const [title, setTitle] = useState(`检查项 ${checkId} 失败`)
   const [reviewNote, setReviewNote] = useState('')
   const [assignee, setAssignee] = useState('')
   const keyRef = useRef(newIdempotencyKey())
@@ -113,10 +113,10 @@ export function FindingCreateForm({
       onSubmit={handleSubmit}
       className="flex flex-col gap-4 rounded-lg border bg-background p-4"
     >
-      <div className="text-sm font-medium">从失败检查建立问题</div>
+      <div className="text-sm font-medium">从失败检查项建立测试问题</div>
       <FieldGroup className="grid gap-4 sm:grid-cols-2">
         <Field>
-          <FieldLabel htmlFor={`finding-title-${checkId}`}>问题标题</FieldLabel>
+          <FieldLabel htmlFor={`finding-title-${checkId}`}>测试问题标题</FieldLabel>
           <Input
             id={`finding-title-${checkId}`}
             value={title}
@@ -147,9 +147,9 @@ export function FindingCreateForm({
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="sm" disabled={mutation.isPending}>
           {mutation.isPending && <Spinner data-icon="inline-start" />}
-          保存问题
+          保存测试问题
         </Button>
-        {created && <span className="text-xs text-success">已建立问题 {shortId(created)}</span>}
+        {created && <span className="text-xs text-success">已建立测试问题 {shortId(created)}</span>}
       </div>
       <FieldError>{mutation.isError ? formatApiError(mutation.error) : null}</FieldError>
     </form>
@@ -172,13 +172,13 @@ export function FindingPanel({ run }: { run: Run }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>问题与复验</CardTitle>
+        <CardTitle>测试问题与复验</CardTitle>
         <CardDescription>
-          从原失败与关联运行反查问题，一处回看原始证据、复验取证、派生状态与全量门禁；旧运行、报告与门禁保持只读。
+          从原失败与关联运行反查测试问题，一处回看原始证据、复验取证、派生状态与全量发布检查；旧运行、报告与发布检查保持只读。
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {query.isPending && <LoadingState label="加载问题…" />}
+        {query.isPending && <LoadingState label="加载测试问题…" />}
         {query.isError && (
           <ErrorAlert
             action={
@@ -187,14 +187,14 @@ export function FindingPanel({ run }: { run: Run }) {
               </Button>
             }
           >
-            加载问题失败：{formatApiError(query.error)}
+            加载测试问题失败：{formatApiError(query.error)}
           </ErrorAlert>
         )}
         {query.data && query.data.items.length === 0 && (
           <EmptyState
             compact
-            title="本次运行尚未建立问题"
-            description="在已封存运行的失败检查旁点击“建立问题”，之后可在此关联复验运行。"
+            title="本次运行尚未建立测试问题"
+            description="在已生成单次报告的运行的失败检查项旁点击“建立测试问题”，之后可在此关联复测运行。"
           />
         )}
         {query.data?.items.map((finding) => (
@@ -225,7 +225,7 @@ function EvidenceEntries({ origin }: { origin: FindingOrigin }) {
             <TableRow>
               <TableHead>来源</TableHead>
               <TableHead>步骤</TableHead>
-              <TableHead>观测对象</TableHead>
+              <TableHead>业务对象</TableHead>
               <TableHead>采集时间</TableHead>
               <TableHead>事实</TableHead>
               <TableHead>缺证原因</TableHead>
@@ -319,28 +319,28 @@ function FindingCard({ finding }: { finding: Finding }) {
           </span>
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-          <span>系统 {origin.system_id}</span>
+          <span>被测对象 {origin.system_id}</span>
           <span>
-            测试集 {origin.suite_id} v{origin.suite_version}
+            测试集 {origin.suite_id} · 测试集版本 v{origin.suite_version}
           </span>
-          <span>构建 {origin.build}</span>
+          <span>被测版本 {origin.build}</span>
           <span>
-            来源{' '}
+            执行方式{' '}
             {origin.source === 'imported'
-              ? `导入（${origin.source_label ?? ''}）`
-              : '实时执行'}
+              ? `导入评测（${origin.source_label ?? ''}）`
+              : '平台执行'}
           </span>
-          <span>重复 {origin.repeats} 次</span>
-          <span>原始门禁 {origin.gate_decision ?? '—'}</span>
+          <span>重复次数 {origin.repeats} 次</span>
+          <span>原始单次结论 {origin.gate_decision ?? '—'}</span>
         </div>
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>检查</TableHead>
-              <TableHead>判定</TableHead>
+              <TableHead>检查项</TableHead>
+              <TableHead>结果</TableHead>
               <TableHead>实际</TableHead>
               <TableHead>预期</TableHead>
-              <TableHead>阻断</TableHead>
+              <TableHead>关键检查项</TableHead>
               <TableHead>原因</TableHead>
             </TableRow>
           </TableHeader>
@@ -374,31 +374,31 @@ function FindingCard({ finding }: { finding: Finding }) {
       {finding.full_gate && (
         <Alert>
           <AlertTitle className="flex flex-wrap items-center gap-2">
-            <span>全量门禁</span>
+            <span>全量发布检查</span>
             <StatusBadge meta={decisionMeta} code={finding.full_gate.decision} />
             <RunLink runId={finding.full_gate.run_id} short />
           </AlertTitle>
           <AlertDescription>
-            通过 {finding.full_gate.passed} / 失败 {finding.full_gate.failed} / 未知{' '}
-            {finding.full_gate.unknown} / 阻断 {finding.full_gate.blocked}。其他样例阻断时仍以全量门禁为准，单个问题解决不等于放行。
+            通过 {finding.full_gate.passed} / 失败 {finding.full_gate.failed} / 无法判定{' '}
+            {finding.full_gate.unknown} / 关键项阻断 {finding.full_gate.blocked}。其他样例存在关键项阻断时仍以全量发布检查为准，单个测试问题解决不等于放行。
           </AlertDescription>
         </Alert>
       )}
 
       <section className="flex flex-col gap-2 rounded-md border border-dashed p-3">
-        <div className="text-sm font-medium">发起复测（保留原条件，请选择修复构建）</div>
+        <div className="text-sm font-medium">发起复测（保留原条件，请选择修复后的被测版本）</div>
         <p className="text-xs text-muted-foreground">
-          保留被测系统、测试集版本、目标样例行、来源、重复数 {origin.repeats} 次与可比执行条件；局部复测只选原目标行，全量回归需显式发起。
+          保留被测对象、测试集版本、目标样例、执行方式、重复次数 {origin.repeats} 次与可比执行条件；局部复测只选原目标样例，全量复测需显式发起。
         </p>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" asChild>
             <Link to={retestTarget} search={localSearch}>
-              预填局部复测（目标行）
+              预填局部复测（目标样例）
             </Link>
           </Button>
           <Button variant="outline" size="sm" asChild>
             <Link to={retestTarget} search={fullSearch}>
-              预填全量回归
+              预填全量复测
             </Link>
           </Button>
         </div>
@@ -432,7 +432,7 @@ function FindingCard({ finding }: { finding: Finding }) {
 
       <section className="flex flex-col gap-3">
         <div className="text-sm font-medium">
-          复验关联记录（{finding.retests.length}）
+          问题复验记录（{finding.retests.length}）
         </div>
         {finding.retests.length === 0 ? (
           <p className="text-xs text-muted-foreground">尚未关联复测运行。</p>
@@ -451,14 +451,14 @@ function RetestCard({ retest }: { retest: FindingRetest }) {
         <RunLink runId={retest.run_id} short />
         <StatusBadge meta={findingStateMeta} code={retest.state} />
         <span className="text-xs">
-          构建 {retest.build}
+          被测版本 {retest.build}
           {retest.build_commit ? `（${retest.build_commit}）` : ''}
         </span>
         <span className="text-xs">范围 {selectionKindLabels[retest.scope]}</span>
-        <span className="text-xs">重复 {retest.repeats} 次</span>
+        <span className="text-xs">重复次数 {retest.repeats} 次</span>
         {retest.gate_decision && (
           <span className="flex items-center gap-1 text-xs">
-            单次门禁 <StatusBadge meta={decisionMeta} code={retest.gate_decision} />
+            单次结论 <StatusBadge meta={decisionMeta} code={retest.gate_decision} />
           </span>
         )}
         <span className="text-xs text-muted-foreground">{formatMs(retest.created_ms)}</span>
@@ -467,10 +467,10 @@ function RetestCard({ retest }: { retest: FindingRetest }) {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>重复</TableHead>
-              <TableHead>试验</TableHead>
-              <TableHead>判定</TableHead>
-              <TableHead>检查</TableHead>
+              <TableHead>重复次数</TableHead>
+              <TableHead>样例测试</TableHead>
+              <TableHead>结果</TableHead>
+              <TableHead>检查项</TableHead>
               <TableHead>来源与证据</TableHead>
               <TableHead>附件</TableHead>
             </TableRow>

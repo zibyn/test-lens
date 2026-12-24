@@ -273,8 +273,8 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
                   <TableHeader>
                     <TableRow>
                       <TableHead>草稿</TableHead>
-                      <TableHead>基准版本</TableHead>
-                      <TableHead>修订</TableHead>
+                      <TableHead>基准测试集版本</TableHead>
+                      <TableHead>草稿修订</TableHead>
                       <TableHead>更新时间</TableHead>
                       <TableHead className="text-right">操作</TableHead>
                     </TableRow>
@@ -751,8 +751,8 @@ function SuiteVersionEditorCard({
       <CardHeader>
         <CardTitle>追加测试集版本</CardTitle>
         <CardDescription>
-          当前从 v{base.sourceVersion} 开始修改，发布后会生成新版本 v{base.expectedVersion + 1}，
-          旧版本保持不变。如果期间已有更新的版本，发布会提示冲突并保留当前输入。
+          当前从测试集版本 v{base.sourceVersion} 开始修改，发布后会生成新的测试集版本 v{base.expectedVersion + 1}，
+          旧测试集版本保持不变。如果期间已有更新的版本，发布会提示冲突并保留当前输入。
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -837,7 +837,7 @@ function SuiteVersionEditorCard({
                 )}
                 {preparingPublish || publishDraft.isPending
                   ? '提交中…'
-                  : `发布新版本 v${base.expectedVersion + 1}`}
+                  : `发布测试集版本 v${base.expectedVersion + 1}`}
               </Button>
               {(serverDraft.draftId !== null || serverDraft.dirty) && (
                 <Button type="button" variant="outline" onClick={() => setDiscardOpen(true)}>
@@ -845,7 +845,7 @@ function SuiteVersionEditorCard({
                 </Button>
               )}
               <span className="text-xs text-muted-foreground">
-                发布后追加不可变版本，旧版本保持不变。
+                发布后追加不可变的测试集版本，旧版本保持不变。
               </span>
             </div>
             <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
@@ -853,7 +853,7 @@ function SuiteVersionEditorCard({
                 <AlertDialogHeader>
                   <AlertDialogTitle>放弃当前草稿？</AlertDialogTitle>
                   <AlertDialogDescription>
-                    将删除已保存的草稿并恢复为 v{base.sourceVersion} 的内容，此操作不会创建版本。
+                    将删除已保存的草稿并恢复为测试集版本 v{base.sourceVersion} 的内容，此操作不会创建新的测试集版本。
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>

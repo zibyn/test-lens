@@ -66,7 +66,7 @@ function OverviewPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="工作台"
-        description="从一次带证据的探索开始，把确认过的问题变成可复测任务。"
+        description="从一次带证据的探索开始，把确认过的发现变成可复测的测试集与检查项。"
       />
 
       <div className="grid gap-4 sm:grid-cols-2">
@@ -90,18 +90,18 @@ function OverviewPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <PlayIcon className="size-4" aria-hidden="true" />
-              运行回归
+              开始测试
             </CardTitle>
             <CardDescription>
-              选择系统、构建和测试集版本。完成后可比较基线、查看失败证据并复测。
+              选择被测对象、被测版本和测试集版本。完成后可版本对比、查看失败证据并发起复测。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
             <Button asChild>
-              <Link to="/runs">新建回归运行</Link>
+              <Link to="/runs">开始测试</Link>
             </Button>
             <Button variant="outline" asChild>
-              <Link to="/suites" hash="suite-list">选择正式任务</Link>
+              <Link to="/suites" hash="suite-list">选择测试集</Link>
             </Button>
           </CardContent>
         </Card>
@@ -111,11 +111,11 @@ function OverviewPage() {
         <CardHeader>
           <CardTitle>最近探索任务</CardTitle>
           <CardDescription>
-            最近 5 条探索任务，与任务列表采用同一状态摘要；已关联结果只出现一次。
+            最近 5 个探索任务，与探索任务列表采用同一状态摘要；已关联结果只出现一次。
           </CardDescription>
           <CardAction>
             <Button variant="outline" size="sm" asChild>
-              <Link to="/explorations">查看全部任务</Link>
+              <Link to="/explorations">查看全部探索任务</Link>
             </Button>
           </CardAction>
         </CardHeader>
@@ -148,7 +148,7 @@ function OverviewPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>任务</TableHead>
+                    <TableHead>探索任务</TableHead>
                     <TableHead>网址 / 目标</TableHead>
                     <TableHead>状态 / 结果</TableHead>
                     <TableHead>创建时间</TableHead>
@@ -194,7 +194,7 @@ function OverviewPage() {
       <Card>
         <CardHeader>
           <CardTitle>最近运行</CardTitle>
-          <CardDescription>最近创建的 5 次评测运行。进行中的运行会自动刷新。</CardDescription>
+          <CardDescription>最近创建的 5 次测试运行。进行中的运行会自动刷新。</CardDescription>
           <CardAction>
             <Button variant="outline" size="sm" asChild>
               <Link to="/runs" search={{ view: 'history' }}>查看全部运行</Link>
@@ -224,8 +224,8 @@ function OverviewPage() {
               <EmptyHeader className="max-w-lg">
                 <EmptyTitle>从见微自测开始</EmptyTitle>
                 <EmptyDescription>
-                  在项目根目录运行以下命令，检查当前实例的构建历史、测试集和依赖状态。
-                  将 local 换成实际构建号，运行后刷新此页查看结果。
+                  在项目根目录运行以下命令，检查当前实例的被测版本历史、测试集和依赖状态。
+                  将 local 换成实际被测版本号，运行后刷新此页查看结果。
                 </EmptyDescription>
               </EmptyHeader>
               <div className="flex max-w-full items-center gap-2 rounded-md bg-muted px-3 py-2">

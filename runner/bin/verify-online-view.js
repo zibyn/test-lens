@@ -470,7 +470,7 @@ async function main() {
     }, "运行未按时进入终态", 45_000);
     assert.equal(finished.state, "FINISHED");
     await page.getByText("会话结束", { exact: true }).first().waitFor({ timeout: 20_000 });
-    await page.getByText("本次封存结论（单次报告）").first().waitFor();
+    await page.getByText("单次结论", { exact: true }).first().waitFor();
     await page.getByRole("row").filter({ hasText: "database" }).first().click();
     await page.getByText("步骤截图与媒体证据", { exact: true }).waitFor();
     const historyImage = page.locator('img[alt^="步骤"]').first();

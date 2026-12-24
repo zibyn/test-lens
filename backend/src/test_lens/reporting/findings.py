@@ -66,16 +66,20 @@ def _observation_evidence(
 def _next_actions(state: FindingState) -> list[str]:
     if state == FindingState.OPEN:
         return [
-            "选择修复构建并发起原样例行复测（保留系统、测试集版本、来源、重复数与执行条件）",
-            "局部复测通过后仍需发起全量回归",
+            "选择修复后的被测版本并发起原样样例复测"
+            "（保留被测对象、测试集版本、来源、重复次数与执行条件）",
+            "局部复测通过后仍需发起全量复测",
         ]
     if state == FindingState.STILL_REPRODUCING:
-        return ["问题仍复现：修复后重新复测该样例", "所有相关重复通过前不能判未复现"]
+        return ["目标样例仍失败：修复后重新复测该样例", "所有相关重复通过前不能判为未复现"]
     if state == FindingState.INSUFFICIENT_EVIDENCE:
         return ["证据不足：补齐缺失证据或重跑该样例；所有相关重复通过才算未复现"]
     if state == FindingState.PARTIAL_NOT_REPRODUCED:
-        return ["局部未复现：仍需发起全量回归，局部通过不能放行"]
-    return ["目标样例全量已核验；其他样例阻断时仍以全量门禁为准，单个问题解决不等于放行"]
+        return ["局部通过，待全量：仍需发起全量复测，局部通过不能放行"]
+    return [
+        "目标样例在全量中通过；其他样例存在关键项阻断时仍以全量发布检查为准，"
+        "单个测试问题解决不等于放行"
+    ]
 
 
 @dataclass
@@ -445,30 +449,32 @@ async def _existing_origin(
         raise ApiError(404, "NOT_FOUND", "运行不存在")
     trial = await session.get(TrialModel, payload.trial_id)
     if trial is None:
-        raise ApiError(404, "NOT_FOUND", "试验不存在")
+        raise ApiError(404, "NOT_FOUND", "样例测试不存在")
     if trial.run_id != run.id:
-        raise ApiError(422, "INVALID_REFERENCE", "试验不属于该运行", "trial_id")
+        raise ApiError(422, "INVALID_REFERENCE", "样例测试不属于该运行", "trial_id")
     report = await session.get(ReportModel, run.id)
     if run.state not in ("FINISHED", "CANCELLED") or report is None:
-        raise ApiError(409, "REPORT_PENDING", "运行尚未封存，不能建立问题", retryable=True)
+        raise ApiError(
+            409, "REPORT_PENDING", "运行尚未生成单次报告，不能建立测试问题", retryable=True
+        )
     result = await session.get(TrialResultModel, trial.id)
     if result is None:
-        raise ApiError(409, "REPORT_PENDING", "试验尚无判定结果", retryable=True)
+        raise ApiError(409, "REPORT_PENDING", "样例测试尚无结果", retryable=True)
     check = next((item for item in result.checks if item.get("id") == payload.check_id), None)
     if check is None:
-        raise ApiError(422, "INVALID_REFERENCE", "检查不属于该试验", "check_id")
+        raise ApiError(422, "INVALID_REFERENCE", "检查项不属于该样例测试", "check_id")
     if check.get("status") == "UNKNOWN":
         raise ApiError(
             422,
             "MISSING_EVIDENCE",
-            "该检查为缺证项（UNKNOWN），请先补证后再建立问题",
+            "该检查项为缺证项（UNKNOWN），请先补证后再建立测试问题",
             "check_id",
         )
     if check.get("status") != "FAIL":
         raise ApiError(
             422,
             "CHECK_NOT_FAILED",
-            "只能从真实失败检查建立问题",
+            "只能从失败检查项建立测试问题",
             "check_id",
         )
     return run, trial, result, check
@@ -541,7 +547,7 @@ async def get_finding(finding_id: str, principal: Principal) -> Finding:
     async with async_session_factory() as session:
         row = await session.get(FindingModel, finding_id)
         if row is None:
-            raise ApiError(404, "NOT_FOUND", "问题不存在")
+            raise ApiError(404, "NOT_FOUND", "测试问题不存在")
         return await _finding_response(session, row)
 
 
@@ -589,7 +595,7 @@ async def _validate_retest(
     if run.id == origin_run.id:
         raise ApiError(422, "RETEST_MISMATCH", "不能关联原运行自身", "run_id")
     if run.system_id != origin_run.system_id:
-        raise ApiError(422, "RETEST_MISMATCH", "关联运行与被测系统不同", "run_id")
+        raise ApiError(422, "RETEST_MISMATCH", "关联运行与被测对象不同", "run_id")
     if run.suite_id != origin_run.suite_id or run.suite_version != origin_run.suite_version:
         raise ApiError(
             422,
@@ -602,14 +608,14 @@ async def _validate_retest(
         raise ApiError(
             422,
             "RETEST_MISMATCH",
-            f"关联运行来源不一致：原 {origin_run.source_kind}，本次 {run.source_kind}",
+            f"关联运行执行方式不一致：原 {origin_run.source_kind}，本次 {run.source_kind}",
             "run_id",
         )
     if run.repeats != origin_run.repeats:
         raise ApiError(
             422,
             "RETEST_MISMATCH",
-            f"关联运行重复数不一致：原 {origin_run.repeats}，本次 {run.repeats}",
+            f"关联运行重复次数不一致：原 {origin_run.repeats}，本次 {run.repeats}",
             "run_id",
         )
     origin_conditions = comparison_conditions(origin_run.manifest)
@@ -645,7 +651,7 @@ async def _validate_retest(
         raise ApiError(
             422,
             "RETEST_MISMATCH",
-            f"关联运行未包含目标样例行: {finding.case_id}/{finding.row_id}",
+            f"关联运行未包含目标样例: {finding.case_id}/{finding.row_id}",
             "run_id",
         )
     if origin_run.source_kind == "imported":
@@ -653,7 +659,7 @@ async def _validate_retest(
             raise ApiError(
                 422,
                 "RETEST_MISMATCH",
-                "导入来源只能关联问题创建后的新交付，不能将旧结果重新计为一次执行",
+                "导入评测只能关联测试问题创建后的新交付，不能将旧结果重新计为一次测试",
                 "run_id",
             )
 
@@ -695,7 +701,7 @@ async def associate_retest(
     async with async_session_factory() as session:
         finding = await session.get(FindingModel, finding_id)
         if finding is None:
-            raise ApiError(404, "NOT_FOUND", "问题不存在")
+            raise ApiError(404, "NOT_FOUND", "测试问题不存在")
         run = await session.get(RunModel, payload.run_id)
         if run is None:
             raise ApiError(422, "INVALID_REFERENCE", "关联运行不存在", "run_id")

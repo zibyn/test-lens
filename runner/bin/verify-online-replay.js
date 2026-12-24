@@ -257,15 +257,15 @@ async function createRunViaApi(api, { buildId, selection, key }) {
   return response.data;
 }
 
-async function startRunFromWeb({ root, page, buildId, expectSelection = "全部" }) {
+async function startRunFromWeb({ root, page, buildId, expectSelection = "全量测试" }) {
   await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`, {
     waitUntil: "domcontentloaded",
   });
-  await page.getByLabel("被测系统", { exact: true }).selectOption(SYSTEM_ID);
-  await page.getByLabel("构建版本", { exact: true }).selectOption(buildId);
+  await page.getByLabel("被测对象", { exact: true }).selectOption(SYSTEM_ID);
+  await page.getByLabel("被测版本", { exact: true }).selectOption(buildId);
   await page.getByLabel("运行环境", { exact: true }).selectOption("browser");
   await page.getByRole("radio", { name: expectSelection, exact: true }).click();
-  await page.getByRole("button", { name: "开始运行", exact: true }).click();
+  await page.getByRole("button", { name: "开始测试", exact: true }).click();
   await page.waitForURL(/\/runs\/run_[0-9a-f]+/);
   return page.url().split("/").pop();
 }
@@ -395,14 +395,14 @@ async function main() {
     await page.getByRole("button", { name: "确认并生成草稿", exact: true }).click();
     await page.locator("#draft-steps").waitFor();
     await page.getByLabel("测试集 ID").fill(SUITE_ID);
-    await page.getByLabel("任务名称").fill("回放健康检查");
+    await page.getByLabel("测试集名称").fill("回放健康检查");
     for (let index = 1; index <= 3; index += 1) {
-      await page.getByLabel(`验收条件 ${index} 预期值`).fill("正常");
+      await page.getByLabel(`检查项 ${index} 预期值`).fill("正常");
     }
-    await page.getByRole("button", { name: "添加输入行", exact: true }).click();
+    await page.getByRole("button", { name: "添加样例", exact: true }).click();
     await page.locator("#draft-row-1-id").waitFor();
-    await page.getByRole("button", { name: "发布任务版本", exact: true }).click();
-    await page.getByText("任务版本已发布", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "发布测试集版本", exact: true }).click();
+    await page.getByText("测试集版本已发布", { exact: true }).waitFor();
 
     const reviewed = await api.getExploration(explorationId);
     const confirmedReview = reviewed.reviews.at(-1);
@@ -480,7 +480,7 @@ async function main() {
       assert.ok(actionNames.includes(action), `操作记录缺少 ${action} 动作`);
     }
     await page.goto(`${root}runs/${baselineRunId}`, { waitUntil: "domcontentloaded" });
-    await page.getByText("本次封存结论（单次报告）").waitFor();
+    await page.getByText("单次结论", { exact: true }).first().waitFor();
     console.log("[通过] 关闭模型后从工作台执行已发布回放，两行基线均通过");
 
     // Change the visible text at the same site, keeping the manifest conditions

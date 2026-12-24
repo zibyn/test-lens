@@ -293,7 +293,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="开始探索"
-        description="先选择授权站点、填写目标，网址会按所选站点入口自动填入。单击开始探索会立即进入本轮任务编号，并由这次操作启动一次；刷新或重新打开不会重复创建或启动。"
+        description="先选择授权站点、填写目标，网址会按所选站点入口自动填入。单击开始探索会立即进入本次探索任务编号，并由这次操作启动一次；刷新或重新打开不会重复创建或启动。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/explorations">返回探索任务</Link>
@@ -342,7 +342,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
           <CardContent className="flex flex-col gap-3">
             <EmptyState
               title="禁止启动探索"
-              description="未配置站点时不能填写或启动任务；配置站点后可从首页或站点页进入。"
+              description="未配置授权站点时不能填写或启动探索任务；配置授权站点后可从首页进入。"
             />
             <div>
               <Button type="button" disabled>
@@ -461,7 +461,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                       {shortId(retryId)}
                     </Link>
                     <span className="text-xs text-muted-foreground">
-                      开始后会创建关联原记录的新任务。
+                      开始后会创建关联原记录的新探索任务。
                     </span>
                   </div>
                   {retryRequest && (
@@ -523,7 +523,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                   </Button>
                 )}
                 <span className="text-xs text-muted-foreground">
-                  单击后会立即进入本轮任务地址，并仅由这次操作启动一次；刷新、后退或重复点击不会重复创建或调度。
+                  单击后会立即进入本次探索任务地址，并仅由这次操作启动一次；刷新、后退或重复点击不会重复创建或调度。
                 </span>
               </div>
             </form>
@@ -542,7 +542,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                     </Button>
                   }
                 >
-                  创建探索任务失败：{createError}。保持当前内容在本页重试会沿用同一幂等键，只创建一条任务；修改内容后会按新提交创建。
+                  创建探索任务失败：{createError}。保持当前内容在本页重试会沿用同一幂等键，只创建一个探索任务；修改内容后会按新提交创建。
                 </ErrorAlert>
               </div>
             )}

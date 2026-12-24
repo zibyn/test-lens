@@ -82,18 +82,18 @@ function ArgField({
           }
         >
           <NativeSelectOption value="literal">固定值</NativeSelectOption>
-          <NativeSelectOption value="row">引用行字段</NativeSelectOption>
+          <NativeSelectOption value="row">引用样例字段</NativeSelectOption>
         </NativeSelect>
         {value.source === 'row' ? (
           <NativeSelect
             id={rowId}
-            aria-label={`${controlLabel}引用行字段`}
+            aria-label={`${controlLabel}引用样例字段`}
             size="sm"
             value={value.rowKey}
             onChange={(event) => onChange({ ...value, rowKey: event.target.value })}
           >
             <NativeSelectOption value="">
-              {matchingColumns.length > 0 ? '请选择行字段' : '没有类型匹配的行字段'}
+              {matchingColumns.length > 0 ? '请选择样例字段' : '没有类型匹配的样例字段'}
             </NativeSelectOption>
             {columns.map((column) => (
               <NativeSelectOption
@@ -464,7 +464,7 @@ function StepEditor({
         />
       )}
       <p className="text-xs text-muted-foreground">
-        可用于验收条件的读取值：
+        可用于检查项的读取值：
         {(op?.outputs ?? []).map((output) => (
           <span key={output.name} className="mr-2 font-mono">
             facts.{step.id || '（步骤 ID）'}.{output.name}（{output.label}）
@@ -508,7 +508,7 @@ function CheckEditor({
     }
   }
   const selectedOption = options.find((option) => option.value === check.actual)
-  const label = (key: string) => `用例 ${caseIndex + 1} 验收条件 ${index + 1} ${key}`
+  const label = (key: string) => `用例 ${caseIndex + 1} 检查项 ${index + 1} ${key}`
   const rowColumns = caseItem.columns.filter(
     (column) => column.type === check.expectedType || check.op !== 'eq',
   )
@@ -598,7 +598,7 @@ function CheckEditor({
             >
               <NativeSelectOption value="literal">固定值</NativeSelectOption>
               {check.op === 'eq' && (
-                <NativeSelectOption value="row">引用行字段</NativeSelectOption>
+                <NativeSelectOption value="row">引用样例字段</NativeSelectOption>
               )}
             </NativeSelect>
           </Field>
@@ -607,25 +607,25 @@ function CheckEditor({
           type="button"
           variant="ghost"
           size="sm"
-          aria-label={`删除用例 ${caseIndex + 1} 验收条件 ${index + 1}`}
+          aria-label={`删除用例 ${caseIndex + 1} 检查项 ${index + 1}`}
           onClick={onRemove}
         >
           <Trash2Icon />
-          删除验收条件 {index + 1}
+          删除检查项 {index + 1}
         </Button>
       </div>
       <FieldError>{issueAt(issues, `${idPrefix}.id`, showErrors)}</FieldError>
       <FieldError>{issueAt(issues, `${idPrefix}.actual`, showErrors)}</FieldError>
       {check.expectedSource === 'row' ? (
         <Field data-invalid={issueAt(issues, `${idPrefix}.expected`, showErrors) ? true : undefined}>
-          <FieldLabel htmlFor={`${idPrefix}-expected-row`}>引用行字段</FieldLabel>
+          <FieldLabel htmlFor={`${idPrefix}-expected-row`}>引用样例字段</FieldLabel>
           <NativeSelect
             id={`${idPrefix}-expected-row`}
-            aria-label={label('引用行字段')}
+            aria-label={label('引用样例字段')}
             value={check.expectedRowKey}
             onChange={(event) => onChange({ ...check, expectedRowKey: event.target.value })}
           >
-            <NativeSelectOption value="">请选择行字段</NativeSelectOption>
+            <NativeSelectOption value="">请选择样例字段</NativeSelectOption>
             {rowColumns.map((column) => (
               <NativeSelectOption
                 key={column.key}
@@ -665,14 +665,19 @@ function CheckEditor({
         </Field>
       )}
       <FieldError>{issueAt(issues, `${idPrefix}.expected`, showErrors)}</FieldError>
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox
-          aria-label={label('不满足时判为失败')}
-          checked={check.block}
-          onCheckedChange={(checked) => onChange({ ...check, block: checked === true })}
-        />
-        不满足时判为失败（阻断该行通过）
-      </label>
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            aria-label={label('失败时阻断发布检查')}
+            checked={check.block}
+            onCheckedChange={(checked) => onChange({ ...check, block: checked === true })}
+          />
+          失败时阻断发布检查
+        </label>
+        <span className="text-xs text-muted-foreground">
+          不勾选时仍计为失败，只是不阻断发布检查；评分项单独统计。
+        </span>
+      </div>
     </div>
   )
 }
@@ -793,7 +798,7 @@ function CaseEditor({
             </Button>
           )}
         </div>
-        <Badge variant="outline">案例定义</Badge>
+        <Badge variant="outline">用例定义</Badge>
       </div>
 
       <FieldGroup className="grid gap-4 sm:grid-cols-2">
@@ -832,9 +837,9 @@ function CaseEditor({
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h4 className="text-sm font-medium">输入列与样例行</h4>
+            <h4 className="text-sm font-medium">输入列与样例</h4>
             <p className="text-xs text-muted-foreground">
-              每一行是一组输入。步骤和验收条件可以通过“引用行字段”读取对应列的值。
+              每个样例是一组输入。步骤和检查项可以通过“引用样例字段”读取对应列的值。
             </p>
           </div>
           <div className="flex gap-2">
@@ -852,11 +857,11 @@ function CaseEditor({
               type="button"
               variant="outline"
               size="sm"
-              aria-label={`为用例 ${caseIndex + 1} 添加样例行`}
+              aria-label={`为用例 ${caseIndex + 1} 添加样例`}
               onClick={() => onChange({ ...caseItem, rows: [...caseItem.rows, newEditorRow(caseItem)] })}
             >
               <PlusIcon />
-              添加样例行
+              添加样例
             </Button>
           </div>
         </div>
@@ -866,7 +871,7 @@ function CaseEditor({
             <thead className="bg-muted/40">
               <tr>
                 <th className="min-w-36 px-2 py-2 text-left align-bottom text-xs font-medium">
-                  样例行 ID
+                  样例 ID
                 </th>
                 {caseItem.columns.map((column, columnIndex) => (
                   <th
@@ -929,7 +934,7 @@ function CaseEditor({
                 <tr key={rowIndex} className="border-t">
                   <td className="px-2 py-2">
                     <Input
-                      aria-label={`用例 ${caseIndex + 1} 第 ${rowIndex + 1} 样例行 ID`}
+                      aria-label={`用例 ${caseIndex + 1} 第 ${rowIndex + 1} 个样例 ID`}
                       value={row.id}
                       onChange={(event) => updateRow(rowIndex, { id: event.target.value })}
                       autoComplete="off"
@@ -949,7 +954,7 @@ function CaseEditor({
                   {caseItem.columns.map((column) => {
                     const cellPath = `${casePath}.rows.${rowIndex}.values.${column.key}`
                     const cellError = issueAt(issues, cellPath, showErrors)
-                    const cellLabel = `用例 ${caseIndex + 1} 第 ${rowIndex + 1} 样例行 ${columnLabel(column.key)}`
+                    const cellLabel = `用例 ${caseIndex + 1} 第 ${rowIndex + 1} 个样例 ${columnLabel(column.key)}`
                     return (
                       <td key={column.key} className="px-2 py-2">
                         {column.type === 'bool' ? (
@@ -994,7 +999,7 @@ function CaseEditor({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      aria-label={`删除用例 ${caseIndex + 1} 第 ${rowIndex + 1} 样例行`}
+                      aria-label={`删除用例 ${caseIndex + 1} 第 ${rowIndex + 1} 个样例`}
                       onClick={() =>
                         onChange({
                           ...caseItem,
@@ -1017,7 +1022,7 @@ function CaseEditor({
           <div>
             <h4 className="text-sm font-medium">执行步骤</h4>
             <p className="text-xs text-muted-foreground">
-              按顺序执行；每个步骤的输出会成为验收条件可读取的事实。
+              按顺序执行；每个步骤的输出会成为检查项可读取的事实。
             </p>
           </div>
           <Button
@@ -1056,20 +1061,20 @@ function CaseEditor({
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h4 className="text-sm font-medium">验收条件</h4>
+            <h4 className="text-sm font-medium">检查项</h4>
             <p className="text-xs text-muted-foreground">
-              读取步骤输出并与固定值或行字段比较；不满足时该行判为失败。
+              读取步骤输出并与固定值或样例字段比较；不满足时该样例判为失败。
             </p>
           </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            aria-label={`为用例 ${caseIndex + 1} 添加验收条件`}
+            aria-label={`为用例 ${caseIndex + 1} 添加检查项`}
             onClick={addCheck}
           >
             <PlusIcon />
-            添加验收条件
+            添加检查项
           </Button>
         </div>
         <FieldError>{issueAt(issues, `${casePath}.checks`, showErrors)}</FieldError>
@@ -1141,7 +1146,7 @@ export function SuiteEditor({
           <FieldError>{issueAt(issues, 'name', showErrors)}</FieldError>
         </Field>
         <Field data-invalid={issueAt(issues, 'goal', showErrors) ? true : undefined}>
-          <FieldLabel htmlFor={`${idPrefix}-goal`}>测试目标</FieldLabel>
+          <FieldLabel htmlFor={`${idPrefix}-goal`}>业务任务</FieldLabel>
           <Input
             id={`${idPrefix}-goal`}
             value={state.goal}
@@ -1158,7 +1163,7 @@ export function SuiteEditor({
           <div>
             <h3 className="text-sm font-medium">用例</h3>
             <p className="text-xs text-muted-foreground">
-              一个测试集可以包含多个用例；每个用例有自己的输入列、样例行、执行步骤和验收条件。
+              一个测试集可以包含多个用例；每个用例有自己的输入列、样例、执行步骤和检查项。
             </p>
           </div>
           <Button type="button" variant="outline" size="sm" onClick={addCase}>
@@ -1207,7 +1212,7 @@ export function SuiteEditor({
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="text-left text-muted-foreground">
-                          <th className="pr-3 py-1 font-normal">样例行</th>
+                          <th className="pr-3 py-1 font-normal">样例</th>
                           {caseItem.columns.map((column) => (
                             <th key={column.key} className="pr-3 py-1 font-normal">
                               {columnLabel(column.key)}
@@ -1218,7 +1223,7 @@ export function SuiteEditor({
                       <tbody>
                         {caseItem.rows.map((row, rowIndex) => (
                           <tr key={rowIndex} className="border-t">
-                            <td className="pr-3 py-1 font-mono">{row.id || '（行 ID）'}</td>
+                            <td className="pr-3 py-1 font-mono">{row.id || '（样例 ID）'}</td>
                             {caseItem.columns.map((column) => (
                               <td key={column.key} className="pr-3 py-1 font-mono">
                                 {row.values[column.key] ?? ''}

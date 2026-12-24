@@ -113,13 +113,13 @@ export function RunConclusion({ run }: { run: RunListItem }) {
           : `${outcome.passed}/${expected} 通过`}
       </div>
       {outcome.failed > 0 && (
-        <span className="text-xs text-destructive">已确认违规 {outcome.failed} 次</span>
+        <span className="text-xs text-destructive">失败 {outcome.failed} 次</span>
       )}
       {outcome.unknown > 0 && (
-        <span className="text-xs text-warning">未核实项 {outcome.unknown} 次</span>
+        <span className="text-xs text-warning">无法判定 {outcome.unknown} 次</span>
       )}
       {partialPass ? (
-        <span className="text-xs text-warning">仍需全量回归</span>
+        <span className="text-xs text-warning">{runOutcomeNextStep(run, outcome)}</span>
       ) : (
         <span className="text-xs text-muted-foreground">
           下一步：{runOutcomeNextStep(run, outcome)}
@@ -137,8 +137,8 @@ export function RunTable({ runs }: { runs: RunListItem[] }) {
           <TableHead>运行</TableHead>
           <TableHead>单次结论</TableHead>
           <TableHead>范围</TableHead>
-          <TableHead>被测系统 / 构建</TableHead>
-          <TableHead>测试集 / 来源</TableHead>
+          <TableHead>被测对象 / 被测版本</TableHead>
+          <TableHead>测试集 / 执行方式</TableHead>
           <TableHead>执行进度</TableHead>
           <TableHead>创建时间</TableHead>
         </TableRow>
@@ -157,7 +157,7 @@ export function RunTable({ runs }: { runs: RunListItem[] }) {
               {selectionLabel(run.selection)}
               {run.selection.kind === 'failed' && (
                 <div className="mt-1 text-muted-foreground">
-                  父运行 <RunLink runId={run.selection.parent_run_id} short />
+                  原运行 <RunLink runId={run.selection.parent_run_id} short />
                 </div>
               )}
             </TableCell>

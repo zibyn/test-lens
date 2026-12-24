@@ -6,9 +6,9 @@ import path from "node:path";
 import { captureScreenshot, createIsolatedSession, executeAction, stopSession } from "../runner/lib/browser.js";
 import { defaultPolicy } from "../runner/lib/policy.js";
 
-const PARTIAL_NOTICE = "不能代替全量回归";
-const REMINDER_TEXT = "仍需全量回归";
-const DETAIL_WARNING_TEXT = "局部复测通过后仍需全量回归";
+const PARTIAL_NOTICE = "不能代替全量测试";
+const REMINDER_TEXT = "指定样例仍需全量测试";
+const DETAIL_WARNING_TEXT = "指定样例属于局部范围";
 const PASS_COUNT_PATTERN = /\d+\s*\/\s*\d+\s*(通过|失败)/;
 
 function extractPassCount(text) {
@@ -341,7 +341,7 @@ export async function collectListTargets(page, options = {}) {
 
 export async function waitForDetailSummary(page, runId) {
   await page
-    .getByText("本次封存结论（单次报告）", { exact: true })
+    .getByText("单次结论", { exact: true })
     .first()
     .waitFor({ state: "visible", timeout: 12_000 });
   const link = page.locator(
@@ -365,7 +365,7 @@ export async function collectDetailTargets(page, options = {}) {
       id: "detail_conclusion",
       locator: () =>
         page
-          .getByText("本次封存结论（单次报告）", { exact: true })
+          .getByText("单次结论", { exact: true })
           .locator("..")
           .locator('[data-slot="badge"]')
           .first(),
@@ -397,7 +397,7 @@ export async function collectDetailTargets(page, options = {}) {
 export function analyzeReportText(kind, text, { runId, scope } = {}) {
   const source = typeof text === "string" ? text : "";
   const expectedScope = scope === "all" ? "all" : "selected";
-  const scopeMarker = expectedScope === "all" ? "all（全量）" : "selected（选定行）";
+  const scopeMarker = expectedScope === "all" ? "all（全量测试）" : "selected（指定样例）";
   const file = kind === "test" ? "test.md" : "analysis.md";
   if (typeof text !== "string") {
     return {

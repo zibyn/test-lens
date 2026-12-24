@@ -170,9 +170,9 @@ async def test_claim_vs_outcome(client: AsyncClient) -> None:
     assert run["id"] in test_report
     assert "controlled-baseline" in test_report
     analysis = (await client.get(f"/api/v1/runs/{run['id']}/reports/analysis")).text
-    assert "存在未验证项" in analysis
+    assert "存在缺证检查项" in analysis
     assert "ex-04-missing-window" in analysis
-    assert "阻断项" in analysis
+    assert "关键项阻断" in analysis
     assert "ex-02-created-zero" in analysis
     assert "ex-03-created-twice" in analysis
 

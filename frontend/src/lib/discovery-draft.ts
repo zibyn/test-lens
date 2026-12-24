@@ -467,7 +467,7 @@ export function useServerDraft<C>(
         | components['schemas']['DiscoveryDraftContent']
         | components['schemas']['ManualDraftContent']
       if (kind === 'discovery' && current.source === null) {
-        throw new DraftSaveError('发现草稿必须关联确认来源', false)
+        throw new DraftSaveError('测试集草稿必须关联确认来源', false)
       }
       if (draftIdRef.current === null) {
         if (kind === 'checklist') {

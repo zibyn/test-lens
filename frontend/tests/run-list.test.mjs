@@ -57,13 +57,14 @@ test('列表区分阻断与局部通过，返回保留筛选，可从历史版�
   for (const history of [false, true]) {
     if (history) {
       await page.getByRole('link', { name: '查看全部运行' }).click()
-      await page.getByRole('link', { name: '新建运行' }).waitFor()
+      await page.waitForURL((url) => url.pathname === '/runs')
+      await page.getByText('运行列表', { exact: true }).waitFor()
       assert.ok(await row(blocked).evaluate(el => el.getBoundingClientRect().bottom < innerHeight))
     }
     assert.match(await row(blocked).innerText(), /阻断/)
     assert.match(await row(blocked).innerText(), /4\s*\/\s*5 失败/)
     assert.match(await row(partial).innerText(), /5\s*\/\s*5 通过/)
-    assert.match(await row(partial).innerText(), /仍需全量回归/)
+    assert.match(await row(partial).innerText(), /仍需全量测试/)
     assert.ok(await row(blocked).evaluate(el => {
       const box = el.closest('table').parentElement
       return box.scrollWidth <= box.clientWidth
@@ -76,6 +77,6 @@ test('列表区分阻断与局部通过，返回保留筛选，可从历史版�
   await page.getByRole('link', { name: '测试集', exact: true }).click()
   await page.getByRole('link', { name: '版本历史' }).click()
   await page.getByRole('row').filter({ hasText: 'v1' }).getByRole('link', { name: '运行此版本' }).click()
-  await page.getByRole('button', { name: '导出回归请求' }).waitFor()
+  await page.getByRole('button', { name: '导出回归测试请求' }).waitFor()
   assert.equal(await page.getByLabel('测试集版本', { exact: true }).inputValue(), '1')
 })

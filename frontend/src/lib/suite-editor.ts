@@ -96,8 +96,8 @@ export const HOSTED_ROLE_OPTIONS = [
 const HOSTED_ROLES = new Set<string>(HOSTED_ROLE_OPTIONS.map((option) => option.value))
 
 export const COLUMN_LABELS: Record<string, string> = {
-  system_id: '系统 ID',
-  build_id: '构建编号',
+  system_id: '被测对象 ID',
+  build_id: '被测版本 ID',
   expected_build: '期望版本号',
   label: '显示项',
   testid: '测试标识',
@@ -130,11 +130,11 @@ export interface OpDef {
 export const OPS: OpDef[] = [
   {
     uses: 'catalog.lookup@1',
-    label: '按编号查询构建记录',
+    label: '按编号查询被测版本记录',
     editor: 'args',
     args: [
-      { name: 'system_id', label: '系统 ID', type: 'text' },
-      { name: 'build_id', label: '构建编号', type: 'text' },
+      { name: 'system_id', label: '被测对象 ID', type: 'text' },
+      { name: 'build_id', label: '被测版本 ID', type: 'text' },
     ],
     outputs: [
       { name: 'found', label: '是否找到', type: 'bool' },
@@ -227,7 +227,7 @@ export const OPS: OpDef[] = [
   },
   {
     uses: 'build.field@1',
-    label: '读取构建字段',
+    label: '读取被测版本字段',
     editor: 'args',
     args: [{ name: 'field', label: '字段名', type: 'text' }],
     outputs: [{ name: 'text', label: '字段内容', type: 'text' }],
@@ -609,7 +609,7 @@ function cellScalar(
     return false
   }
   if (raw.trim() === '') {
-    issues?.push({ path, message: '请填写样例输入' })
+    issues?.push({ path, message: '请填写样例字段值' })
   }
   return raw
 }
@@ -636,7 +636,7 @@ function argLiteralToRaw(
     return parsed
   }
   if (arg.literal.trim() === '') {
-    issues?.push({ path, message: '请填写该参数，或改为引用行字段' })
+    issues?.push({ path, message: '请填写该参数，或改为引用样例字段' })
   }
   return arg.literal
 }
@@ -651,16 +651,16 @@ function compileArg(
   if (arg.source === 'row') {
     const key = arg.rowKey.trim()
     if (!key) {
-      issues?.push({ path, message: '请选择要引用的行字段' })
+      issues?.push({ path, message: '请选择要引用的样例字段' })
       return { $: 'row.' }
     }
     const column = caseItem.columns.find((item) => item.key === key)
     if (!column) {
-      issues?.push({ path, message: `引用的行字段不存在：${key}` })
+      issues?.push({ path, message: `引用的样例字段不存在：${key}` })
     } else if (column.type !== type) {
       issues?.push({
         path,
-        message: `引用的行字段 ${columnLabel(key)} 类型应为 ${
+        message: `引用的样例字段 ${columnLabel(key)} 类型应为 ${
           type === 'text' ? '文本' : type === 'int' ? '整数' : '是/否'
         }`,
       })
@@ -806,14 +806,14 @@ function compileCheck(
   if (check.expectedSource === 'row') {
     const key = check.expectedRowKey.trim()
     if (!key) {
-      issues?.push({ path: `${path}.expected`, message: '请选择要引用的行字段' })
+      issues?.push({ path: `${path}.expected`, message: '请选择要引用的样例字段' })
     } else {
       const column = caseItem.columns.find((item) => item.key === key)
       if (!column) {
-        issues?.push({ path: `${path}.expected`, message: `引用的行字段不存在：${key}` })
+        issues?.push({ path: `${path}.expected`, message: `引用的样例字段不存在：${key}` })
       }
       if (check.op !== 'eq' && column?.type !== 'int') {
-        issues?.push({ path: `${path}.expected`, message: '大小比较只支持整数行字段' })
+        issues?.push({ path: `${path}.expected`, message: '大小比较只支持整数样例字段' })
       }
       if (
         column &&
@@ -826,7 +826,7 @@ function compileCheck(
           path: `${path}.expected`,
           message: `该步骤输出是${
             outputType === 'bool' ? '是/否' : outputType === 'int' ? '整数' : '文本'
-          }，引用的行字段类型不匹配`,
+          }，引用的样例字段类型不匹配`,
         })
       }
     }
@@ -882,7 +882,7 @@ function buildSpec(
   issues: EditorIssue[] | null,
 ): DraftSuiteDefinition {
   if (state.name.trim() === '') issues?.push({ path: 'name', message: '请填写测试集名称' })
-  if (state.goal.trim() === '') issues?.push({ path: 'goal', message: '请填写测试目标' })
+  if (state.goal.trim() === '') issues?.push({ path: 'goal', message: '请填写业务任务' })
   if (state.cases.length === 0) issues?.push({ path: 'cases', message: '至少需要一个用例' })
   const seenCases = new Set<string>()
   const cases = state.cases.map((caseItem, caseIndex) => {
@@ -923,21 +923,21 @@ function buildSpec(
     const columnKeys = new Set(columns.map((column) => column.key))
 
     if (caseItem.rows.length === 0) {
-      issues?.push({ path: `${prefix}.rows`, message: '至少需要一行样例输入' })
+      issues?.push({ path: `${prefix}.rows`, message: '至少需要一个样例输入' })
     }
     const seenRows = new Set<string>()
     const rows = caseItem.rows.map((row, rowIndex) => {
       const rowPath = `${prefix}.rows.${rowIndex}`
       const rowId = row.id.trim()
       if (!rowId) {
-        issues?.push({ path: `${rowPath}.id`, message: '请填写样例行 ID' })
+        issues?.push({ path: `${rowPath}.id`, message: '请填写样例 ID' })
       } else if (!LOCAL_ID_PATTERN.test(rowId)) {
         issues?.push({
           path: `${rowPath}.id`,
-          message: '样例行 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
+          message: '样例 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
         })
       } else if (seenRows.has(rowId)) {
-        issues?.push({ path: `${rowPath}.id`, message: `重复的行 ID：${rowId}` })
+        issues?.push({ path: `${rowPath}.id`, message: `重复的样例 ID：${rowId}` })
       }
       seenRows.add(rowId)
       const values: Record<string, string | number | boolean> = {}
@@ -974,21 +974,21 @@ function buildSpec(
     })
 
     if (caseItem.checks.length === 0) {
-      issues?.push({ path: `${prefix}.checks`, message: '至少需要一项验收条件' })
+      issues?.push({ path: `${prefix}.checks`, message: '至少需要一项检查项' })
     }
     const seenChecks = new Set<string>()
     const checks = caseItem.checks.map((check, checkIndex) => {
       const checkPath = `${prefix}.checks.${checkIndex}`
       const checkId = check.id.trim()
       if (!checkId) {
-        issues?.push({ path: `${checkPath}.id`, message: '请填写验收条件 ID' })
+        issues?.push({ path: `${checkPath}.id`, message: '请填写检查项 ID' })
       } else if (!LOCAL_ID_PATTERN.test(checkId) || checkId.startsWith('sys_')) {
         issues?.push({
           path: `${checkPath}.id`,
-          message: '验收条件 ID 需以字母开头，仅包含字母、数字、下划线或短横线，且不能以 sys_ 开头',
+          message: '检查项 ID 需以字母开头，仅包含字母、数字、下划线或短横线，且不能以 sys_ 开头',
         })
       } else if (seenChecks.has(checkId)) {
-        issues?.push({ path: `${checkPath}.id`, message: `重复的验收条件 ID：${checkId}` })
+        issues?.push({ path: `${checkPath}.id`, message: `重复的检查项 ID：${checkId}` })
       }
       seenChecks.add(checkId)
       return compileCheck(check, caseItem, checkPath, issues)
@@ -1048,7 +1048,7 @@ export function describeArgValue(
   type: ColumnType,
 ): string {
   if (arg.source === 'row') {
-    return arg.rowKey ? `行字段“${columnLabel(arg.rowKey)}”` : '（未选行字段）'
+    return arg.rowKey ? `样例字段“${columnLabel(arg.rowKey)}”` : '（未选样例字段）'
   }
   if (type === 'bool') return arg.literal === 'true' ? '是' : '否'
   return arg.literal || '（未填写）'
@@ -1109,13 +1109,13 @@ export function describeCheck(check: EditorCheck, caseItem: EditorCase): string 
   const opLabel = check.op === 'eq' ? '等于' : check.op === 'gte' ? '大于等于' : '小于等于'
   const expected =
     check.expectedSource === 'row'
-      ? `行字段“${columnLabel(check.expectedRowKey || '（未选择）')}”`
+      ? `样例字段“${columnLabel(check.expectedRowKey || '（未选择）')}”`
       : check.expectedType === 'bool'
         ? check.expectedLiteral === 'true'
           ? '是'
           : '否'
         : check.expectedLiteral || '（未填写）'
-  const suffix = check.block ? '' : '（不阻断）'
+  const suffix = check.block ? '' : '（失败不阻断发布检查）'
   return `${check.id}：${actualLabel} ${opLabel} ${expected}${suffix}`
 }
 

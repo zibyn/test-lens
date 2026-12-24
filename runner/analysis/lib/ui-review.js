@@ -24,11 +24,11 @@ async function fileExists(file) {
 }
 
 const DECISION_LABELS = {
-  CLEAR: "通过",
-  BLOCKED: "阻断",
-  INCOMPLETE: "不完整",
-  REGRESSION: "回归",
-  FAILED: "失败",
+  CLEAR: "当前范围通过",
+  BLOCKED: "关键项阻断",
+  INCOMPLETE: "依据不完整",
+  REGRESSION: "出现退化",
+  FAILED: "未通过",
 };
 
 function isObject(value) {
@@ -94,9 +94,10 @@ function runDataFingerprint(run) {
 }
 
 function expectedScopeLabel(run, scope) {
-  if (scope === "all") return "全量";
+  if (scope === "all") return "全量测试";
+  if (scope === "failed") return "复测失败样例";
   const pairs = Array.isArray(run.selection?.pairs) ? run.selection.pairs.length : 0;
-  return `选定行（${pairs} 行）`;
+  return `指定样例（${pairs} 个样例）`;
 }
 
 function expectedPassText(counts) {
@@ -341,7 +342,7 @@ function reportOutcome({ kind, run, scope, observations, partial }) {
     const issues = [];
     if (report.run_id_present !== true) issues.push("缺少运行 ID");
     if (report.scope_label !== expectedScope) issues.push("范围标记不符");
-    if ((report.partial_notice === true) !== partial) issues.push("全量回归提示与范围不符");
+    if ((report.partial_notice === true) !== partial) issues.push("全量测试提示与范围不符");
     return {
       ...base,
       status: "FAIL",
@@ -445,7 +446,7 @@ export function buildUiReview({ verification, observations } = {}) {
       key: "detail_conclusion",
       expectedPresent: null,
       expectedText: decisionLabel,
-      unknownReason: decisionLabel ? null : "门禁结论未知或缺失，无法核对详情结论",
+      unknownReason: decisionLabel ? null : "单次结论未知或缺失，无法核对详情结论",
     }),
     targetOutcome({
       id: "detail_scope",

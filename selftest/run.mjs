@@ -165,11 +165,11 @@ async function checkRunPage({ browser, origin, isolated }, result, { testReport 
     await act({ type: "navigate", url: origin + "/runs?view=history" });
     const link = `a[href="/runs/${runId}"]`;
     const row = page.locator("tbody tr").filter({ has: page.locator(link) });
-    await row.getByText("通过", { exact: true }).waitFor();
+    await row.getByText("当前范围通过", { exact: true }).waitFor();
     assert.ok((await row.innerText()).includes(`${trials.length}/${trials.length} 通过`));
     step = "list-scope";
-    await row.getByText(partial ? "选定行（1 行）" : "全量", { exact: true }).waitFor();
-    const reminder = row.getByText("仍需全量回归", { exact: true });
+    await row.getByText(partial ? "指定样例（1 个样例）" : "全量测试", { exact: true }).waitFor();
+    const reminder = row.getByText("指定样例仍需全量测试", { exact: true });
     if (partial) await reminder.waitFor();
     else assert.equal(await reminder.count(), 0);
     if (isolated) {
@@ -189,12 +189,12 @@ async function checkRunPage({ browser, origin, isolated }, result, { testReport 
 
     step = "detail-conclusion";
     await act({ type: "click", selector: link, href: origin + "/runs/" + runId });
-    await page.getByText("本次封存结论（单次报告）").locator("..").getByText("通过").waitFor();
+    await page.getByText("单次结论", { exact: true }).locator("..").getByText("当前范围通过").waitFor();
     assert.equal(new URL(page.url()).pathname, "/runs/" + runId);
     step = "detail-scope";
-    await page.getByText(partial ? "范围 选定行（1 行）" : "范围 全量", { exact: true }).waitFor();
+    await page.getByText(partial ? "范围 指定样例（1 个样例）" : "范围 全量测试", { exact: true }).waitFor();
     step = "detail-warning";
-    const warning = page.getByText("局部复测通过后仍需全量回归", { exact: true });
+    const warning = page.getByText("指定样例属于局部范围", { exact: true });
     if (partial) await warning.waitFor();
     else assert.equal(await warning.count(), 0);
     if (isolated) {
@@ -231,7 +231,7 @@ async function checkRunPage({ browser, origin, isolated }, result, { testReport 
       await writeFile(path.join(dir, "run-evidence.png"), bytes);
       outcome.files.push({ name: "run-evidence.png", bytes: bytes.length, sha256: sha256Hex(bytes) });
     }
-    console.log(`页面核对通过 · ${partial ? "局部复测，仍需全量回归" : "全量"} · 运行列表 → 详情 → 构建证据`);
+    console.log(`页面核对通过 · ${partial ? "指定样例，仍需全量测试" : "全量测试"} · 运行列表 → 详情 → 被测版本证据`);
   } catch (error) {
     outcome.status = "FAIL";
     outcome.failure = { step, message: error.message || String(error) };
@@ -258,7 +258,7 @@ async function checkRegression(project, request, showLink) {
   let failure = null;
   try {
     if (runId) {
-      const scope = request.selection.kind === "all" ? "全量" : "选定行，仅限局部";
+      const scope = request.selection.kind === "all" ? "全量测试" : "指定样例，仅限局部";
       console.log(`运行 ${runId}（${scope}），单次结论 ${readback?.gate_decision?.decision ?? "未读取"}`);
       if (showLink) console.log(`查看运行详情 ${project.origin}/runs/${runId}`);
       test = await project.platform.getReport(runId, "test");
@@ -267,14 +267,14 @@ async function checkRegression(project, request, showLink) {
       await writeFile(path.join(dir, "analysis.md"), analysis);
       assert.ok(test.includes(runId) && analysis.includes(runId), "报告的运行 ID 不符");
       const partial = request.selection.kind === "selected";
-      const selection = partial ? "selected（选定行）" : "all（全量）";
+      const selection = partial ? "selected（指定样例）" : "all（全量测试）";
       for (const report of [test, analysis]) {
         assert.ok(report.includes("`" + selection + "`"), "报告中的运行范围不符");
-        assert.equal(report.includes("不能代替全量回归"), partial, "报告的局部提示与范围不符");
+        assert.equal(report.includes("不能代替全量测试"), partial, "报告的局部提示与范围不符");
       }
       if (readback?.gate_decision) {
         assert.ok(test.includes("运行状态：`" + readback.run.state + "`"), "测试报告与运行终态不符");
-        assert.ok(analysis.includes("本次封存结论：`" + readback.gate_decision.decision + "`"), "分析报告与门禁不符");
+        assert.ok(analysis.includes("单次结论：") && analysis.includes("（`" + readback.gate_decision.decision + "`）"), "分析报告与发布检查不符");
       }
     }
     for (const rep of result.reps) {

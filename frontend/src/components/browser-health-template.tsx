@@ -20,7 +20,7 @@ export function BrowserHealthReadable({ template }: { template: ParsedBrowserHea
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>样例行</TableHead>
+            <TableHead>样例</TableHead>
             <TableHead>显示项</TableHead>
             <TableHead>稳定测试标识</TableHead>
             <TableHead>期望显示</TableHead>

@@ -39,7 +39,7 @@ export default async function run(ctx) {
   }
 
   await ctx.act({ type: "navigate", url: ctx.target.url });
-  await ctx.textContent('button:text-is("登记构建")');
+  await ctx.textContent('button:text-is("登记被测版本")');
   const name = await ctx.textContent("h1");
   const system = await ctx.queryAudit(`/api/v1/systems/${ctx.build.system_id}`);
   ctx.setObject(system.id);

@@ -112,8 +112,8 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
   await page.getByRole('button', { name: '添加依赖来源', exact: true }).click()
   await page.getByLabel('依赖来源 1', { exact: true }).fill('https://cdn.example.com')
 
-  await page.getByLabel('被测系统 ID', { exact: true }).fill('sys_demo')
-  await page.getByLabel('构建 ID', { exact: true }).fill('bld_demo')
+  await page.getByLabel('被测对象 ID', { exact: true }).fill('sys_demo')
+  await page.getByLabel('被测版本 ID', { exact: true }).fill('bld_demo')
 
   await page.getByRole('radio', { name: '自动登录', exact: true }).click()
   await page.getByRole('button', { name: '添加登录页路径', exact: true }).click()
@@ -250,8 +250,8 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
     await page.getByLabel('清理地址', { exact: true }).inputValue(),
     'https://app.example.com/cleanup',
   )
-  assert.equal(await page.getByLabel('被测系统 ID', { exact: true }).inputValue(), 'sys_demo')
-  assert.equal(await page.getByLabel('构建 ID', { exact: true }).inputValue(), 'bld_demo')
+  assert.equal(await page.getByLabel('被测对象 ID', { exact: true }).inputValue(), 'sys_demo')
+  assert.equal(await page.getByLabel('被测版本 ID', { exact: true }).inputValue(), 'bld_demo')
   const originValues = await page
     .locator('input[aria-label^="授权来源 "]')
     .evaluateAll((inputs) => inputs.map((input) => input.value))

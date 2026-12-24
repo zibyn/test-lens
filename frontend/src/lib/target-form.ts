@@ -239,14 +239,14 @@ export function validateTargetForm(state: TargetFormState): TargetFormIssue[] {
   if (systemId && !ID_PATTERN.test(systemId)) {
     issues.push({
       field: 'system_id',
-      message: '被测系统 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
+      message: '被测对象 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
     })
   }
   const buildId = state.build_id.trim()
   if (buildId && !ID_PATTERN.test(buildId)) {
     issues.push({
       field: 'build_id',
-      message: '构建 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
+      message: '被测版本 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
     })
   }
 

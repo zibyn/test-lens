@@ -53,7 +53,7 @@ export function newIdempotencyKey(): string {
 export const reviewDecisionMeta: Record<ReviewDecision, BadgeMeta> = {
   REJECTED: { label: '已驳回', variant: 'destructive' },
   NEEDS_EVIDENCE: { label: '需补证', variant: 'warning' },
-  CONFIRMED: { label: '已确认', variant: 'success' },
+  CONFIRMED: { label: '已确认发现', variant: 'success' },
 }
 
 export const pendingReviewMeta: BadgeMeta = { label: '待复核', variant: 'secondary' }

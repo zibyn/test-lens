@@ -302,7 +302,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
               {result && (
                 <div className="flex flex-col gap-2 rounded-lg border p-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">探索结果</span>
+                    <span className="text-sm font-medium">探索记录</span>
                     <Badge
                       variant={stopReasonMeta(result.stop_reason).variant}
                       title={result.stop_reason}
@@ -312,7 +312,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                   </div>
                   {result.stop_reason !== 'GOAL_REACHED' && (
                     <p className="text-sm text-muted-foreground">
-                      收到结果不代表目标达成，请打开报告核对发现与未核实项。
+                      收到结果不代表目标达成，请打开探索记录核对发现与无法判定项。
                     </p>
                   )}
                   {stopDetail && <div className="text-xs text-muted-foreground">{stopDetail}</div>}
@@ -420,7 +420,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                     </Badge>
                   </div>
                   <p className="text-muted-foreground">
-                    任务已保存但尚未启动，不会自动执行。刷新、后退或从列表打开都不会创建或启动任务；点击“开始探索”只会为本轮编号建立一次执行。
+                    探索任务已保存但尚未启动，不会自动执行。刷新、后退或从列表打开都不会创建或启动探索任务；点击“开始探索”只会为本轮编号建立一次执行。
                   </p>
                 </div>
               )}
@@ -456,10 +456,10 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                   }
                 >
                   {startOutcome.kind === 'failed'
-                    ? `启动探索失败：${startOutcome.message}。本轮任务已保存但未启动，重试只启动本编号，不会重复创建。`
+                    ? `启动探索失败：${startOutcome.message}。本次探索任务已保存但未启动，重试只启动本编号，不会重复创建。`
                     : `启动结果未确认：${startOutcome.message}${
                         startOutcome.queryError
-                          ? `；查询任务状态失败：${startOutcome.queryError}`
+                          ? `；查询探索任务状态失败：${startOutcome.queryError}`
                           : ''
                       }。请先重新查询本编号，确认未启动后再重试，不会重复创建。`}
                 </ErrorAlert>
@@ -567,7 +567,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                 </Button>
               }
             >
-              加载探索报告失败：{formatApiError(explorationQuery.error)}
+              加载探索记录失败：{formatApiError(explorationQuery.error)}
             </ErrorAlert>
           )}
 
@@ -575,7 +575,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
             <Card data-partial-summary="true">
               <CardHeader>
                 <CardTitle className="flex flex-wrap items-center gap-2">
-                  未封存的执行摘要
+                  未生成探索记录的执行摘要
                   <Badge variant={requestStatusMeta(request).variant}>
                     {requestStatusMeta(request).label}
                   </Badge>
@@ -586,7 +586,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                   )}
                 </CardTitle>
                 <CardDescription>
-                  本次执行没有生成封存探索记录，以下仅展示已有进度，不代表目标达成或已通过验收。
+                  本次执行没有生成探索记录，以下仅展示已有进度，不代表目标达成或复核通过。
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 text-sm">
@@ -594,7 +594,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                   {requestExecutionSummary(request)}
                 </div>
                 <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-muted-foreground">
-                  <li>未核实：缺少封存的探索报告与智能体结论。</li>
+                  <li>无法判定：缺少探索记录与智能体结论。</li>
                   <li>
                     原因：{stopDetail || stopReasonMeta(stopReason ?? 'CANCELLED').label}
                     {stopReason ? `（${stopReason}）` : ''}

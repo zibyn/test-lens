@@ -76,7 +76,7 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
   function handleBuildSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!build.trim()) {
-      setBuildError('请填写构建号')
+      setBuildError('请填写被测版本号')
       return
     }
     const trimmedCommit = commit.trim()
@@ -92,7 +92,7 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title={system ? system.name : '被测系统'}
+        title={system ? system.name : '被测对象'}
         description={
           <span className="inline-flex items-center gap-2">
             <span className="font-mono text-xs">{systemId}</span>
@@ -101,7 +101,7 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
         }
         actions={
           <Button variant="outline" asChild>
-            <Link to="/systems">返回系统列表</Link>
+            <Link to="/systems">返回被测对象列表</Link>
           </Button>
         }
       />
@@ -130,16 +130,16 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
 
           <Card>
             <CardHeader>
-              <CardTitle>登记构建版本</CardTitle>
+              <CardTitle>登记被测版本</CardTitle>
               <CardDescription>
-                构建版本创建后不可修改；同一系统下构建号唯一。
+                被测版本创建后不可修改；同一被测对象下被测版本号唯一。
               </CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleBuildSubmit} className="flex flex-col gap-4">
                 <FieldGroup className="grid gap-4 sm:grid-cols-2">
                   <Field>
-                    <FieldLabel htmlFor="build-name">构建号</FieldLabel>
+                    <FieldLabel htmlFor="build-name">被测版本号</FieldLabel>
                     <Input
                       id="build-name"
                       value={build}
@@ -147,10 +147,10 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
                         setBuild(event.target.value)
                         setBuildError(null)
                       }}
-                      placeholder="例如：v2 或 CI 构建号"
+                      placeholder="例如：v2 或 CI 版本号"
                       autoComplete="off"
                     />
-                    <FieldDescription>业务可读的版本标识，例如 v1、v2。</FieldDescription>
+                    <FieldDescription>业务可读的被测版本标识，例如 v1、v2。</FieldDescription>
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="build-commit">Commit（可选）</FieldLabel>
@@ -169,7 +169,7 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
                 <div>
                   <Button type="submit" disabled={createBuild.isPending}>
                     {createBuild.isPending && <Spinner data-icon="inline-start" />}
-                    {createBuild.isPending ? '登记中…' : '登记构建'}
+                    {createBuild.isPending ? '登记中…' : '登记被测版本'}
                   </Button>
                 </div>
               </form>
@@ -179,9 +179,9 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
 
           <Card>
             <CardHeader>
-              <CardTitle>构建版本历史</CardTitle>
+              <CardTitle>被测版本历史</CardTitle>
               <CardDescription>
-                {builds ? `共 ${builds.total} 个不可变构建版本` : '按登记时间倒序排列。'}
+                {builds ? `共 ${builds.total} 个不可变被测版本` : '按登记时间倒序排列。'}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -204,17 +204,17 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
               )}
               {builds && builds.items.length === 0 && (
                 <EmptyState
-                  title="还没有构建版本"
-                  description="登记第一个构建版本后，才能为该系统创建运行。"
+                  title="还没有被测版本"
+                  description="登记第一个被测版本后，才能为这个被测对象开始测试。"
                 />
               )}
               {builds && builds.items.length > 0 && (
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>构建号</TableHead>
+                      <TableHead>被测版本号</TableHead>
                       <TableHead>Commit</TableHead>
-                      <TableHead>构建 ID</TableHead>
+                      <TableHead>被测版本 ID</TableHead>
                       <TableHead>登记时间</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -275,14 +275,14 @@ function SystemInfoCard({ system }: { system: SystemItem }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>系统信息</CardTitle>
-        <CardDescription>系统 ID 不可修改，名称与描述可随时更新。</CardDescription>
+        <CardTitle>被测对象信息</CardTitle>
+        <CardDescription>被测对象 ID 不可修改，名称与描述可随时更新。</CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={handleInfoSubmit} className="flex flex-col gap-4">
           <FieldGroup className="grid gap-4 sm:grid-cols-2">
             <Field>
-              <FieldLabel htmlFor="system-detail-id">系统 ID</FieldLabel>
+              <FieldLabel htmlFor="system-detail-id">被测对象 ID</FieldLabel>
               <Input id="system-detail-id" value={system.id} readOnly disabled />
             </Field>
             <Field>

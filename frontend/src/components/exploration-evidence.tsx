@@ -218,10 +218,10 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
     <div className="flex flex-col gap-6" data-report-status={report.conclusion.status}>
       <Card>
         <CardHeader>
-          <CardTitle>探索报告</CardTitle>
+          <CardTitle>探索记录</CardTitle>
           <CardDescription>
             直接回答探索目标；执行状态、智能体结论与复核状态分开显示。模型引用只表示可追溯，
-            不等于人工验收通过。
+            不等于人工复核通过。
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
@@ -305,7 +305,7 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
             </Badge>
           </CardTitle>
           <CardDescription>
-            每条发现定位到本次任务的真实步骤与脱敏附件；越界、自引或没有步骤依据的模型自述已被过滤。
+            每条发现定位到本次探索任务的真实步骤与脱敏附件；越界、自引或没有步骤依据的模型自述已被过滤。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -419,12 +419,12 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
       <Card>
         <CardHeader>
           <CardTitle className="flex flex-wrap items-center gap-2">
-            未核实与证据缺口
+            无法判定与证据缺口
             <Badge
               variant={unverified.length > 0 ? 'warning' : 'secondary'}
               data-summary="unverified"
             >
-              未核实 {unverified.length} 项
+              无法判定 {unverified.length} 项
             </Badge>
             <Badge
               variant={evidenceGaps.length > 0 ? 'warning' : 'secondary'}
@@ -439,12 +439,12 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
             )}
           </CardTitle>
           <CardDescription>
-            未核实数与去重后的证据缺口数分开统计，任一项大于零都会显示警示。缺少智能体结论、模型声明无有效证据、停止原因、人工操作缺口、仅有操作记录的发现与附件问题都在这里列出。
+            无法判定数与去重后的证据缺口数分开统计，任一项大于零都会显示警示。缺少智能体结论、模型声明无有效证据、停止原因、人工操作缺口、仅有操作记录的发现与附件问题都在这里列出。
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {unverified.length === 0 ? (
-            <EmptyState title="没有未核实项" compact />
+            <EmptyState title="没有无法判定项" compact />
           ) : (
             <ul className="flex flex-col gap-2">
               {unverified.map((item) => (
@@ -512,7 +512,7 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
                     ))}
                   </ul>
                   <p className="mt-2 text-xs">
-                    转成回归用例时请在草稿中补充缺失步骤，或仅保留可独立回放的片段。
+                    转成回归测试用例时请在草稿中补充缺失步骤，或仅保留可独立回放的片段。
                   </p>
                 </AlertDescription>
               </Alert>

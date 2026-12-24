@@ -274,14 +274,14 @@ async function startRunFromWeb({ root, page, environmentId, repeats }) {
   await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`, {
     waitUntil: "domcontentloaded",
   });
-  await page.getByLabel("被测系统", { exact: true }).selectOption(SYSTEM_ID);
-  await page.getByLabel("构建版本", { exact: true }).selectOption(BUILD_ID);
+  await page.getByLabel("被测对象", { exact: true }).selectOption(SYSTEM_ID);
+  await page.getByLabel("被测版本", { exact: true }).selectOption(BUILD_ID);
   await page.getByLabel("运行环境", { exact: true }).selectOption(environmentId);
-  await page.getByRole("radio", { name: "全部", exact: true }).click();
+  await page.getByRole("radio", { name: "全量测试", exact: true }).click();
   if (repeats !== undefined) {
     await page.getByLabel("重复次数（1-10）", { exact: true }).fill(String(repeats));
   }
-  await page.getByRole("button", { name: "开始运行", exact: true }).click();
+  await page.getByRole("button", { name: "开始测试", exact: true }).click();
   await page.waitForURL(/\/runs\/run_[0-9a-f]+/);
   return page.url().split("/").pop();
 }
@@ -353,7 +353,7 @@ async function checkRunUI({ page, runId, expectedLabels }) {
   await page.goto(`${page.url().split("/runs/")[0]}/runs/${runId}`, {
     waitUntil: "domcontentloaded",
   });
-  await page.getByText("本次封存结论（单次报告）").waitFor();
+  await page.getByText("单次结论", { exact: true }).first().waitFor();
   for (const label of expectedLabels) {
     await page.getByRole("cell", { name: label, exact: true }).first().waitFor();
   }
@@ -469,9 +469,9 @@ async function main() {
     await page.goto(`${root}suites`, { waitUntil: "domcontentloaded" });
     await page.getByText("还没有测试集", { exact: true }).waitFor();
     await page.getByRole("radio", { name: "展开健康检查", exact: true }).click();
-    await page.getByLabel("用例 1 第 1 样例行 显示项", { exact: true }).waitFor();
+    await page.getByLabel("用例 1 第 1 个样例 显示项", { exact: true }).waitFor();
     assert.equal(
-      await page.getByLabel("用例 1 第 1 样例行 显示项", { exact: true }).inputValue(),
+      await page.getByLabel("用例 1 第 1 个样例 显示项", { exact: true }).inputValue(),
       "PostgreSQL"
     );
     await page.getByRole("cell", { name: "PostgreSQL", exact: true }).waitFor();
@@ -563,7 +563,7 @@ async function main() {
       await remotePage.getByRole("button", { name: "登录", exact: true }).click();
       await remotePage.waitForURL((url) => url.pathname === "/");
       await remotePage.goto(`${root}runs/${normal.runId}`, { waitUntil: "domcontentloaded" });
-      await remotePage.getByText("本次封存结论（单次报告）").waitFor();
+      await remotePage.getByText("单次结论", { exact: true }).first().waitFor();
       await remotePage
         .getByRole("row")
         .filter({ hasText: "database" })
@@ -685,7 +685,7 @@ async function main() {
     assert.ok(missingSite.requests.some((entry) => entry.startsWith("GET /selftest")));
     assert.deepEqual(missingSite.writes, []);
     await page.goto(`${root}runs/${missing.runId}`, { waitUntil: "domcontentloaded" });
-    await page.getByText("本次封存结论（单次报告）").waitFor();
+    await page.getByText("单次结论", { exact: true }).first().waitFor();
     await page.getByRole("row").filter({ hasText: "storage" }).first().click();
     await page.getByText("步骤截图与媒体证据", { exact: true }).waitFor();
     await page.getByText(/未配置可采集区域/).first().waitFor();
@@ -715,7 +715,7 @@ async function main() {
     await reopenedRow.waitFor();
     assert.match(await reopenedRow.innerText(), /已结束/);
     await reopenedRow.getByRole("link").first().click();
-    await page.getByText("本次封存结论（单次报告）").waitFor();
+    await page.getByText("单次结论", { exact: true }).first().waitFor();
     console.log("[通过] 关闭工作台后浏览器任务继续执行，重新打开可从列表找回结果");
 
     // Start another slow run, close the page, reopen the list and cancel from
@@ -758,7 +758,7 @@ async function main() {
     await page.getByRole("row").filter({ hasText: cancelRunId.slice(0, 12) }).first()
       .getByRole("link").first().click();
     await page.getByText("运行已取消").waitFor();
-    await page.getByText("存在未核实项").waitFor();
+    await page.getByText("存在无法判定的样例测试").waitFor();
     console.log("[通过] 从列表取消运行：取消意图落库后中止会话，已观察事实保留且后续目标未被访问");
 
     // Force-stop the worker after dispatch: the executor lease releases the

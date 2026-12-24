@@ -6,7 +6,10 @@ import json
 import re
 from typing import Any
 
-_PARTIAL_NOTICE = "本次为局部范围，结论仅适用于所选行，不能代替全量回归。"
+_PARTIAL_NOTICE = (
+    "本次为指定样例（局部范围），即使选全也属于局部；结论仅适用于所选样例，不能代替全量测试。"
+)
+_FAILED_RETEST_NOTICE = "本次只复测原运行中失败过的样例（局部范围）；复测失败样例不能代替全量测试。"
 _BACKTICKS = re.compile(r"`+")
 
 _RUN_STATE_LABELS = {
@@ -22,24 +25,24 @@ _TRIAL_STATE_LABELS = {
     "DONE": "已完成",
     "CANCELLED": "已取消",
 }
-_VERDICT_LABELS = {"PASS": "通过", "FAIL": "失败", "UNKNOWN": "未知"}
+_VERDICT_LABELS = {"PASS": "通过", "FAIL": "失败", "UNKNOWN": "无法判定"}
 _DECISION_LABELS = {
-    "BLOCKED": "阻断",
-    "INCOMPLETE": "不完整",
-    "REGRESSION": "回归",
-    "FAILED": "失败",
-    "CLEAR": "通过",
+    "BLOCKED": "关键项阻断",
+    "INCOMPLETE": "依据不完整",
+    "REGRESSION": "出现退化",
+    "FAILED": "未通过",
+    "CLEAR": "当前范围通过",
 }
 _CHECK_STATUS_LABELS = {
     "PASS": "通过",
     "FAIL": "失败",
-    "UNKNOWN": "未知",
+    "UNKNOWN": "无法判定",
     "SCORED": "已评分",
     "UNSCORED": "未评分",
 }
-_STABILITY_LABELS = {"STABLE": "稳定", "UNSTABLE": "不稳定", "INCOMPLETE": "不完整"}
+_STABILITY_LABELS = {"STABLE": "全部通过", "UNSTABLE": "有失败", "INCOMPLETE": "有未知结果"}
 _REASON_LABELS = {
-    "ASSERTION_FAILED": "断言失败",
+    "ASSERTION_FAILED": "检查未通过",
     "MISSING_FACT": "缺少事实",
     "TARGET_NOT_FOUND": "未找到目标",
     "TARGET_AMBIGUOUS": "目标不唯一",
@@ -104,19 +107,36 @@ def _percent(numerator: int, denominator: int) -> str:
     return f"{numerator / denominator:.1%}（{numerator}/{denominator}）"
 
 
+def _selection_notice(selection_kind: str) -> str:
+    if selection_kind == "failed":
+        return _FAILED_RETEST_NOTICE
+    return _PARTIAL_NOTICE
+
+
 def _selection_label(selection: dict[str, Any]) -> str:
     kind = selection.get("kind", "")
     return {
-        "all": "all（全量）",
-        "selected": "selected（选定行）",
-        "failed": "failed（失败项复测）",
+        "all": "all（全量测试）",
+        "selected": "selected（指定样例）",
+        "failed": "failed（复测失败样例）",
     }.get(kind, kind)
 
 
 def _source_label(source: dict[str, Any]) -> str:
     if source.get("kind") == "imported":
-        return f"imported（导入来源 {source.get('source_label')}）"
-    return "live（实时执行）"
+        return f"imported（导入评测 {source.get('source_label')}）"
+    return "live（平台执行）"
+
+
+def _stability_label(stability: Any, counts: dict[str, Any] | None = None) -> str:
+    if (
+        stability == "STABLE"
+        and counts
+        and counts.get("planned") == 1
+        and counts.get("passed") == 1
+    ):
+        return "通过 1/1"
+    return _labeled(_STABILITY_LABELS, stability)
 
 
 def _plan_lines(run: dict[str, Any]) -> list[str]:
@@ -126,8 +146,8 @@ def _plan_lines(run: dict[str, Any]) -> list[str]:
     environment = plan.get("environment")
     suite = plan["suite"]
     lines = [
-        f"- 被测系统：{code(system['id'])} 名称 {code(system['name'])}",
-        f"- 构建版本：{code(build['build'])}（ID {code(build['id'])}，"
+        f"- 被测对象：{code(system['id'])} 名称 {code(system['name'])}",
+        f"- 被测版本：{code(build['build'])}（ID {code(build['id'])}，"
         f"commit {code(build.get('commit')) if build.get('commit') else '无'}）",
     ]
     if environment:
@@ -138,8 +158,8 @@ def _plan_lines(run: dict[str, Any]) -> list[str]:
     else:
         lines.append("- 运行环境：无（导入评测）")
     lines.append(
-        f"- 测试集：{code(suite['id'])} 版本 {code(suite['version'])} "
-        f"名称 {code(suite.get('name', ''))}"
+        f"- 测试集：{code(suite['id'])} 名称 {code(suite.get('name', ''))}；"
+        f"测试集版本：{code(suite['version'])}"
     )
     return lines
 
@@ -149,7 +169,7 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
     totals = summary["totals"]
     selection = run["selection"]
     source = run["source"]
-    notice = "" if selection["kind"] == "all" else "。" + _PARTIAL_NOTICE
+    notice = "" if selection["kind"] == "all" else "。" + _selection_notice(selection["kind"])
     lines: list[str] = [
         f"# 测试报告 · {code(summary['run_id'])}",
         "",
@@ -157,16 +177,16 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         "",
         f"- 运行 ID：{code(summary['run_id'])}",
         *_plan_lines(run),
-        f"- 来源：{code(_source_label(source))}",
-        f"- 选择范围：{code(_selection_label(selection))}{notice}",
-        f"- 重复数：{code(run['plan']['repeats'])}",
-        "- 父运行 ID："
+        f"- 执行方式：{code(_source_label(source))}",
+        f"- 范围：{code(_selection_label(selection))}{notice}",
+        f"- 重复次数：{code(run['plan']['repeats'])}",
+        "- 原运行 ID："
         f"{code(selection['parent_run_id']) if selection.get('parent_run_id') else '无'}",
         f"- 运行状态：{_labeled(_RUN_STATE_LABELS, run['state'])}",
         "",
         "## 统计快照",
         "",
-        "| 计划数 | 达标数 | 失败数 | 未知数 | 阻断试验 | 稳定行 | 用例行数 |",
+        "| 计划次数 | 通过 | 失败 | 无法判定 | 关键项阻断 | 全部通过样例 | 样例数 |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         "| "
         + " | ".join(
@@ -176,11 +196,11 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         + " |",
         "",
         f"- 通过占比：{_percent(totals['passed'], totals['planned'])}，"
-        f"以计划数为分母，未知 {totals['unknown']} 条不计为通过。",
+        f"以计划次数为分母，无法判定 {totals['unknown']} 次不计为通过。",
         f"- 已判定覆盖：{_percent(totals['passed'] + totals['failed'], totals['planned'])}，"
         "仅代表本次运行清单。",
         "",
-        "## 试验明细",
+        "## 样例测试明细",
         "",
     ]
 
@@ -189,8 +209,8 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
         verdict = trial.get("verdict")
         verdict_text = _labeled(_VERDICT_LABELS, verdict) if verdict else "未判定"
         lines.append(
-            f"### 试验 {code(trial['id'])} · {code(trial['case_id'])} / "
-            f"{code(trial['row_id'])} / 第 {code(trial['rep'])} 次 · {verdict_text}"
+            f"### 样例测试 {code(trial['id'])} · {code(trial['case_id'])} / "
+            f"{code(trial['row_id'])} · 第 {code(trial['rep'])} 次 · {verdict_text}"
         )
         lines.append("")
         lines.append(
@@ -203,13 +223,13 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
             input_text = "；".join(f"{key} = {code(value)}" for key, value in values.items())
         else:
             input_text = "（空）"
-        lines.append(f"- 输入：{input_text}")
+        lines.append(f"- 样例输入：{input_text}")
         artifact_ids = trial.get("artifact_ids", [])
         lines.append(
             "- 附件 ID：" + ("、".join(code(a) for a in artifact_ids) if artifact_ids else "无")
         )
         if result is None:
-            lines.append("- 判定结果：尚未产生")
+            lines.append("- 样例测试结果：尚未产生")
             lines.append("")
             continue
         checks = result.get("checks", [])
@@ -223,10 +243,10 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
                 missing.append(check)
             if status in ("SCORED", "UNSCORED"):
                 continue
-            block_text = "；阻断" if check.get("block") else ""
+            block_text = "；失败时阻断发布检查" if check.get("block") else ""
             reason_text = f"；原因 {_reason_label(check['reason'])}" if check.get("reason") else ""
             lines.append(
-                f"  - 检查 {code(check['id'])}：{_labeled(_CHECK_STATUS_LABELS, status)}；"
+                f"  - 检查项 {code(check['id'])}：{_labeled(_CHECK_STATUS_LABELS, status)}；"
                 f"实际 {code(check.get('actual'))}；预期 {code(check.get('expected'))}"
                 f"{block_text}{reason_text}"
             )
@@ -234,15 +254,15 @@ def render_test(summary: dict[str, Any], details: dict[str, Any]) -> str:
             if check["status"] in ("SCORED", "UNSCORED"):
                 status_text = _labeled(_CHECK_STATUS_LABELS, check["status"])
                 lines.append(
-                    f"  - 评分 {code(check['id'])}：{status_text}；"
+                    f"  - 评分项 {code(check['id'])}：{status_text}；"
                     f"值 {code(check.get('actual'))}"
                     + (f"；原因 {_reason_label(check['reason'])}" if check.get("reason") else "")
                 )
         lines.append(
-            "- 失败检查：" + ("、".join(code(c["id"]) for c in failed) if failed else "无")
+            "- 失败检查项：" + ("、".join(code(c["id"]) for c in failed) if failed else "无")
         )
         lines.append(
-            "- 缺证检查："
+            "- 缺证检查项："
             + (
                 "、".join(f"{code(c['id'])}（{_reason_label(c.get('reason'))}）" for c in missing)
                 if missing
@@ -281,40 +301,41 @@ def render_analysis(
     lines: list[str] = [
         f"# 分析报告 · {code(summary['run_id'])}",
         "",
-        "## 基准与范围",
+        "## 对照运行与范围",
         "",
-        f"- 本次运行：{code(summary['run_id'])}，选择范围 {code(_selection_label(selection))}，"
-        f"来源 {code(_source_label(run['source']))}，重复数 {code(run['plan']['repeats'])}",
+        f"- 本次运行：{code(summary['run_id'])}，范围 {code(_selection_label(selection))}，"
+        f"执行方式 {code(_source_label(run['source']))}，重复次数 {code(run['plan']['repeats'])}",
         *_plan_lines(run),
     ]
     if baseline is not None:
-        lines.append(f"- 基准运行 ID：{code(baseline.get('id'))}")
+        lines.append(f"- 对照运行 ID：{code(baseline.get('id'))}")
         lines.append(
-            f"- 对比范围：基准状态 {_labeled(_RUN_STATE_LABELS, baseline.get('state'))}，"
-            f"基准选择范围 {code(_selection_label(baseline.get('selection', {})))}，"
-            f"基准计划数 {code(baseline.get('planned'))}"
+            f"- 对比范围：对照运行状态 {_labeled(_RUN_STATE_LABELS, baseline.get('state'))}，"
+            f"对照运行范围 {code(_selection_label(baseline.get('selection', {})))}，"
+            f"对照运行计划次数 {code(baseline.get('planned'))}"
         )
     else:
-        lines.append("- 基准运行 ID：无")
-        lines.append("- 本次封存时未指定基线，仅给出当次事实与结论，不生成版本趋势。")
+        lines.append("- 对照运行 ID：无")
+        lines.append("- 本次封存时未指定对照运行，仅给出当次事实与结论，不生成版本对比。")
     not_run: list[str] = []
     if selection_kind != "all":
-        not_run.append(_PARTIAL_NOTICE)
+        not_run.append(_selection_notice(selection_kind))
     cancelled_trials = [t for t in trials if t.get("state") == "CANCELLED"]
     if cancelled_trials or run["state"] == "CANCELLED":
         not_run.append(
-            f"运行被取消：{len(cancelled_trials)} 条试验未执行或未完成，未执行项仍计入分母。"
+            f"运行被取消：{len(cancelled_trials)} 次样例测试未执行或未完成，"
+            "未执行项仍计入计划次数。"
         )
     if missing_entries:
         not_run.append(
-            "存在未验证项："
+            "存在缺证检查项："
             + "、".join(
                 f"{code(t['case_id'])}/{code(t['row_id'])}#{code(t['rep'])}"
                 for t, _ in missing_entries
             )
         )
     if not not_run:
-        not_run.append("无；本次为全量运行，清单内试验均已判定。")
+        not_run.append("无；本次为全量测试，清单内样例测试均已判定。")
     lines.append("- 未运行或未判定部分：")
     for item in not_run:
         lines.append(f"  - {item}")
@@ -324,8 +345,8 @@ def render_analysis(
         [
             "## 结论",
             "",
-            f"- 本次封存结论：{_labeled(_DECISION_LABELS, decision)}",
-            "- 基线对比结论：未包含在本次封存报告中；版本对比需显式指定基线后单独读取。",
+            f"- 单次结论：{_labeled(_DECISION_LABELS, decision)}",
+            "- 对比结论：未包含在本次单次报告中；版本对比需显式指定对照运行后单独读取。",
         ]
     )
     blocking_trials = [t for t in trials if t.get("result") and t["result"].get("blocked")]
@@ -336,38 +357,38 @@ def render_analysis(
         c for c in delta_changes if c["after"] == "STABLE" and c["before"] != "STABLE"
     ]
     if decision == "BLOCKED":
-        lines.append(f"- 说明：存在 {len(blocking_trials)} 条阻断违规试验。")
+        lines.append(f"- 说明：存在 {len(blocking_trials)} 次关键项阻断的样例测试。")
     elif decision == "INCOMPLETE":
-        lines.append("- 说明：运行被取消、存在未验证项或基准存在未验证项，结论不完整。")
+        lines.append("- 说明：运行被取消、存在缺证检查项或对照运行存在缺证检查项，依据不完整。")
     elif decision == "REGRESSION":
-        lines.append(f"- 说明：相比基准存在 {len(regression_changes)} 个退化用例行。")
+        lines.append(f"- 说明：相比对照运行存在 {len(regression_changes)} 个出现退化的样例。")
     elif decision == "FAILED":
-        lines.append(f"- 说明：本次仍有 {totals['failed']} 条失败试验（无阻断违规）。")
+        lines.append(f"- 说明：本次仍有 {totals['failed']} 次样例测试失败（无关键项阻断）。")
     else:
-        lines.append("- 说明：本次运行清单内的必需检查均已通过。")
+        lines.append("- 说明：本次运行清单内的检查项均已通过。")
     lines.append("")
 
     lines.extend(["## 差异与变化", ""])
     if baseline is None:
-        lines.append("- 无基准，不生成版本趋势。")
+        lines.append("- 无对照运行，不生成版本对比。")
     else:
-        lines.append("- 退步行：")
+        lines.append("- 出现退化的样例：")
         if regression_changes:
             for change in regression_changes:
                 lines.append(
                     f"  - {code(change['case_id'])} / {code(change['row_id'])}："
-                    f"{_labeled(_STABILITY_LABELS, change['before'])} → "
-                    f"{_labeled(_STABILITY_LABELS, change['after'])}"
+                    f"{_stability_label(change['before'], change.get('before_counts'))} → "
+                    f"{_stability_label(change['after'], change.get('after_counts'))}"
                 )
         else:
             lines.append("  - 无")
-        lines.append("- 改善行：")
+        lines.append("- 改善的样例：")
         if improved_changes:
             for change in improved_changes:
                 lines.append(
                     f"  - {code(change['case_id'])} / {code(change['row_id'])}："
-                    f"{_labeled(_STABILITY_LABELS, change['before'])} → "
-                    f"{_labeled(_STABILITY_LABELS, change['after'])}"
+                    f"{_stability_label(change['before'], change.get('before_counts'))} → "
+                    f"{_stability_label(change['after'], change.get('after_counts'))}"
                 )
         else:
             lines.append("  - 无")
@@ -375,16 +396,16 @@ def render_analysis(
             c for c in delta_changes if c not in regression_changes and c not in improved_changes
         ]
         if other:
-            lines.append("- 其他变化行：")
+            lines.append("- 其他变化的样例：")
             for change in other:
                 lines.append(
                     f"  - {code(change['case_id'])} / {code(change['row_id'])}："
-                    f"{_labeled(_STABILITY_LABELS, change['before'])} → "
-                    f"{_labeled(_STABILITY_LABELS, change['after'])}"
+                    f"{_stability_label(change['before'], change.get('before_counts'))} → "
+                    f"{_stability_label(change['after'], change.get('after_counts'))}"
                 )
     lines.append("")
 
-    lines.extend(["## 阻断项", ""])
+    lines.extend(["## 关键项阻断", ""])
     if blocking_trials:
         for trial in blocking_trials:
             result = trial["result"]
@@ -396,27 +417,28 @@ def render_analysis(
                 for c in blocking_checks
             )
             lines.append(
-                f"- 试验 {code(trial['id'])}：{code(trial['case_id'])} / {code(trial['row_id'])}"
-                f"#{code(trial['rep'])}；阻断检查：{check_text or '未记录明细'}"
+                f"- 样例测试 {code(trial['id'])}：{code(trial['case_id'])} / "
+                f"{code(trial['row_id'])}#{code(trial['rep'])}；"
+                f"关键检查项：{check_text or '未记录明细'}"
             )
     else:
         lines.append("- 无")
     lines.append("")
 
-    lines.extend(["## 缺证项及影响范围", ""])
+    lines.extend(["## 缺证检查项及影响范围", ""])
     if missing_entries:
         for trial, missing in missing_entries:
             lines.append(
-                f"- 试验 {code(trial['id'])}：{code(trial['case_id'])} / "
+                f"- 样例测试 {code(trial['id'])}：{code(trial['case_id'])} / "
                 f"{code(trial['row_id'])}#{code(trial['rep'])}，"
                 f"原因 {_reason_label(trial.get('reason'))}；"
-                f"缺证检查：{('、'.join(missing)) or '无明细'}"
+                f"缺证检查项：{('、'.join(missing)) or '无明细'}"
             )
         affected_rows = sorted({(t["case_id"], t["row_id"]) for t, _ in missing_entries})
         lines.append(
             "- 影响范围："
             + "、".join(f"{code(c)}/{code(r)}" for c, r in affected_rows)
-            + " 这些行缺少必要证据，不能判为完全通过。"
+            + " 这些样例缺少必要证据，不能判为完全通过。"
         )
     else:
         lines.append("- 无")
@@ -426,7 +448,7 @@ def render_analysis(
         [
             "## 按用例统计与评分",
             "",
-            "| 用例 | 计划 | 通过 | 失败 | 未知 | 阻断 | 稳定行 | 行数 |",
+            "| 用例 | 计划次数 | 通过 | 失败 | 无法判定 | 关键项阻断 | 全部通过样例 | 样例数 |",
             "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
@@ -444,7 +466,7 @@ def render_analysis(
     lines.append("")
     scores = summary.get("scores", [])
     if scores:
-        lines.append("| 用例 | 评分检查 | 均值 | 有效数 | 缺失数 | 样本量 |")
+        lines.append("| 用例 | 评分项 | 均值 | 有效数 | 缺失数 | 样例数 |")
         lines.append("| --- | --- | --- | --- | --- | --- |")
         for score in scores:
             mean_text = "无数据" if score["mean"] is None else f"{score['mean']:.4f}"
@@ -454,9 +476,9 @@ def render_analysis(
                 f"{score['count'] + score['missing']} |"
             )
         lines.append("")
-        lines.append("- 评分项独立统计，不参与硬性通过判定。")
+        lines.append("- 评分项单独统计，不替代检查项判定或发布检查。")
     else:
-        lines.append("- 本次运行没有评分检查。")
+        lines.append("- 本次运行没有评分项。")
     lines.append("")
 
     lines.extend(["## 下一步", ""])
@@ -464,32 +486,33 @@ def render_analysis(
     if decision == "BLOCKED":
         rows = sorted({(t["case_id"], t["row_id"]) for t in blocking_trials})
         steps.append(
-            "优先修复阻断项涉及的用例行："
+            "优先修复关键项阻断涉及的样例："
             + "、".join(f"{code(c)}/{code(r)}" for c, r in rows)
             + "。"
         )
     if regression_changes:
         steps.append(
-            "定位退步行 "
+            "定位出现退化的样例 "
             + "、".join(f"{code(c['case_id'])}/{code(c['row_id'])}" for c in regression_changes)
             + " 并重新对比。"
         )
     if missing_entries:
-        steps.append("恢复缺失的观测来源或补跑未验证项，确保缺证项得到明确结论。")
+        steps.append("恢复缺失的观测来源或补跑无法判定的样例测试，确保缺证检查项得到明确结论。")
     if totals["failed"] and decision not in ("BLOCKED", "REGRESSION"):
-        steps.append("修复失败检查对应的行为后重新运行。")
-    if selection_kind != "all":
+        steps.append("修复失败检查项对应的行为后重新运行。")
+    if selection_kind == "selected":
         steps.append(
-            "运行全量范围（selection.kind=all）的完整回归；局部复测或选择性运行的成功"
-            "不能代替规定回归。"
+            "运行全量测试（selection.kind=all）；指定样例即使选全也属于局部范围，不能代替全量测试。"
         )
+    elif selection_kind == "failed":
+        steps.append("运行全量测试（selection.kind=all）；复测失败样例不能代替全量测试。")
     if decision == "CLEAR":
         steps.append(
-            "当前范围结论为 CLEAR；CI 仅接受 FINISHED、selection.kind=all 且门禁结论为 CLEAR "
-            "的全量运行。"
+            "当前范围结论为 CLEAR；CI 仅接受 FINISHED、selection.kind=all 且发布检查结论为 "
+            "CLEAR 的全量测试。"
         )
     if not steps:
-        steps.append("保持当前配置并持续回归。")
+        steps.append("保持当前配置并继续回归测试。")
     for index, step in enumerate(steps, 1):
         lines.append(f"{index}. {step}")
     lines.append("")

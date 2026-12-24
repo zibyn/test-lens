@@ -82,9 +82,9 @@ function SystemsPage() {
     const trimmedName = name.trim()
     const errors: FieldErrors = {}
     if (!trimmedId) {
-      errors.id = '请填写系统 ID'
+      errors.id = '请填写被测对象 ID'
     } else if (!ID_PATTERN.test(trimmedId)) {
-      errors.id = '系统 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
+      errors.id = '被测对象 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
     }
     if (!trimmedName) {
       errors.name = '请填写名称'
@@ -108,8 +108,8 @@ function SystemsPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="被测系统"
-        description="管理被测系统及其不可变构建版本。运行环境在独立配置页维护。"
+        title="被测对象"
+        description="管理被测对象及其不可变被测版本。运行环境在独立配置页维护。"
         actions={
           <Button variant="outline" size="sm" asChild>
             <Link to="/environments">运行环境</Link>
@@ -119,14 +119,14 @@ function SystemsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>新建被测系统</CardTitle>
-          <CardDescription>创建后系统 ID 不可修改，名称与描述可随时更新。</CardDescription>
+          <CardTitle>新建被测对象</CardTitle>
+          <CardDescription>创建后被测对象 ID 不可修改，名称与描述可随时更新。</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
               <Field data-invalid={fieldErrors.id ? true : undefined}>
-                <FieldLabel htmlFor="system-id">系统 ID</FieldLabel>
+                <FieldLabel htmlFor="system-id">被测对象 ID</FieldLabel>
                 <Input
                   id="system-id"
                   value={id}
@@ -138,7 +138,7 @@ function SystemsPage() {
                   placeholder="例如：test-lens"
                   autoComplete="off"
                 />
-                <FieldDescription>创建后作为稳定身份用于运行与对比。</FieldDescription>
+                <FieldDescription>创建后作为被测对象的稳定身份用于运行与对比。</FieldDescription>
                 <FieldError>{fieldErrors.id}</FieldError>
               </Field>
               <Field data-invalid={fieldErrors.name ? true : undefined}>
@@ -174,7 +174,7 @@ function SystemsPage() {
             <div>
               <Button type="submit" disabled={createSystem.isPending}>
                 {createSystem.isPending && <Spinner data-icon="inline-start" />}
-                {createSystem.isPending ? '创建中…' : '创建系统'}
+                {createSystem.isPending ? '创建中…' : '创建被测对象'}
               </Button>
             </div>
           </form>
@@ -184,9 +184,9 @@ function SystemsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>系统列表</CardTitle>
+          <CardTitle>被测对象列表</CardTitle>
           <CardDescription>
-            {systems.data ? `共 ${systems.data.total} 个被测系统` : '展示每个系统的最新状态。'}
+            {systems.data ? `共 ${systems.data.total} 个被测对象` : '展示每个被测对象的最新状态。'}
           </CardDescription>
           <CardAction>
             <Button variant="outline" size="sm" asChild>
@@ -214,15 +214,15 @@ function SystemsPage() {
           )}
           {systems.data && systems.data.items.length === 0 && (
             <EmptyState
-              title="还没有被测系统"
-              description="填写上方表单创建第一个被测系统，再登记构建版本。"
+              title="还没有被测对象"
+              description="填写上方表单创建第一个被测对象，再登记被测版本。"
             />
           )}
           {systems.data && systems.data.items.length > 0 && (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>系统</TableHead>
+                  <TableHead>被测对象</TableHead>
                   <TableHead>名称</TableHead>
                   <TableHead>描述</TableHead>
                   <TableHead>创建时间</TableHead>
@@ -243,7 +243,7 @@ function SystemsPage() {
                     <TableCell className="text-right">
                       <Button variant="outline" size="xs" asChild>
                         <Link to="/systems/$systemId" params={{ systemId: system.id }}>
-                          查看构建
+                          查看被测版本
                         </Link>
                       </Button>
                     </TableCell>

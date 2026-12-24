@@ -315,8 +315,8 @@ function ImportRunPage() {
     event.preventDefault()
     setFormError(null)
     const errors: Partial<Record<ImportField, string>> = {}
-    if (!effectiveSystemId) errors.systemId = '请选择被测系统'
-    if (!effectiveBuildId) errors.buildId = '请选择构建版本'
+    if (!effectiveSystemId) errors.systemId = '请选择被测对象'
+    if (!effectiveBuildId) errors.buildId = '请选择被测版本'
     if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
     if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
     const repeatsNumber = Number(repeats)
@@ -324,10 +324,10 @@ function ImportRunPage() {
       errors.repeats = '重复次数必须是 1 到 10 之间的整数'
     }
     if (selectionKind === 'selected' && selectionKeys.length === 0) {
-      errors.selection = '请至少选择一行'
+      errors.selection = '请至少选择一个样例'
     }
     if (selectionKind === 'failed' && !effectiveParentId) {
-      errors.parentId = '请选择父运行'
+      errors.parentId = '请选择原运行'
     }
     if (!sourceLabel.trim()) {
       errors.sourceLabel = '请填写来源标识'
@@ -335,17 +335,17 @@ function ImportRunPage() {
     let parsedObservations: Observation[] | undefined
     const trimmedObs = observationsJson.trim()
     if (!trimmedObs) {
-      errors.observations = '请填写观测数据 JSON 数组'
+      errors.observations = '请填写观测记录 JSON 数组'
     } else {
       try {
         const parsed: unknown = JSON.parse(trimmedObs)
         if (!Array.isArray(parsed) || parsed.length === 0) {
-          errors.observations = '观测数据必须是非空 JSON 数组'
+          errors.observations = '观测记录必须是非空 JSON 数组'
         } else {
           parsedObservations = parsed as Observation[]
         }
       } catch (error) {
-        errors.observations = `观测数据不是合法 JSON：${
+        errors.observations = `观测记录不是合法 JSON：${
           error instanceof Error ? error.message : String(error)
         }`
       }
@@ -396,7 +396,7 @@ function ImportRunPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="导入评测"
-        description="提交外部观测与来源标识，同步完成判定、汇总与报告封存。"
+        description="提交外部观测记录与来源标识，同步完成判定、结果汇总与单次报告。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/runs">返回运行列表</Link>
@@ -406,16 +406,16 @@ function ImportRunPage() {
 
       {search.findingId && (
         <Alert>
-          <AlertTitle>从问题预填复测条件</AlertTitle>
+          <AlertTitle>从测试问题预填复测条件</AlertTitle>
           <AlertDescription>
             {prefillFinding.data && (
               <>
-                来源问题：{prefillFinding.data.title}（原运行{' '}
+                来源测试问题：{prefillFinding.data.title}（原运行{' '}
                 <RunLink runId={prefillFinding.data.origin.run_id} short />
                 ）。{' '}
               </>
             )}
-            已保留被测系统、测试集版本、目标样例行、来源、重复数与可比执行条件；请选择修复构建并提交新的真实交付观测。
+            已保留被测对象、测试集版本、目标样例、执行方式、重复次数与可比执行条件；请选择修复后的被测版本并提交新的真实交付观测记录。
           </AlertDescription>
         </Alert>
       )}
@@ -424,14 +424,14 @@ function ImportRunPage() {
         <CardHeader>
           <CardTitle>新建导入评测</CardTitle>
           <CardDescription>
-            导入评测不需要运行环境或 Worker；观测列表中的每条记录对应一个计划试验。
+            导入评测不需要运行环境或 Worker；观测记录列表中的每条记录对应一次计划中的样例测试。
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex flex-col gap-5">
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
               <Field data-invalid={fieldErrors.systemId ? true : undefined}>
-                <FieldLabel htmlFor="import-system">被测系统</FieldLabel>
+                <FieldLabel htmlFor="import-system">被测对象</FieldLabel>
                 <NativeSelect
                   id="import-system"
                   className="w-full"
@@ -447,7 +447,7 @@ function ImportRunPage() {
                 >
                   {systemIds.length === 0 && (
                     <NativeSelectOption value="" disabled>
-                      {systems.isPending ? '加载中…' : '暂无被测系统'}
+                      {systems.isPending ? '加载中…' : '暂无被测对象'}
                     </NativeSelectOption>
                   )}
                   {systems.data?.items.map((item) => (
@@ -459,7 +459,7 @@ function ImportRunPage() {
                 <FieldError>{fieldErrors.systemId}</FieldError>
               </Field>
               <Field data-invalid={fieldErrors.buildId ? true : undefined}>
-                <FieldLabel htmlFor="import-build">构建版本</FieldLabel>
+                <FieldLabel htmlFor="import-build">被测版本</FieldLabel>
                 <NativeSelect
                   id="import-build"
                   className="w-full"
@@ -473,7 +473,7 @@ function ImportRunPage() {
                 >
                   {builds.length === 0 && (
                     <NativeSelectOption value="" disabled>
-                      {buildsQuery.isPending && effectiveSystemId ? '加载中…' : '暂无构建版本'}
+                      {buildsQuery.isPending && effectiveSystemId ? '加载中…' : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
                   {builds.map((item) => (
@@ -572,7 +572,7 @@ function ImportRunPage() {
                   placeholder="例如：ci-import-2026-12-18"
                   autoComplete="off"
                 />
-                <FieldDescription>标识本次观测数据的来源批次。</FieldDescription>
+                <FieldDescription>只标记这批观测记录的来源批次。</FieldDescription>
                 <FieldError>{fieldErrors.sourceLabel}</FieldError>
               </Field>
             </FieldGroup>
@@ -595,16 +595,16 @@ function ImportRunPage() {
                 }}
                 aria-label="选择范围"
               >
-                <ToggleGroupItem value="all">全部</ToggleGroupItem>
-                <ToggleGroupItem value="selected">选定行</ToggleGroupItem>
-                <ToggleGroupItem value="failed">失败复跑</ToggleGroupItem>
+                <ToggleGroupItem value="all">全量测试</ToggleGroupItem>
+                <ToggleGroupItem value="selected">指定样例</ToggleGroupItem>
+                <ToggleGroupItem value="failed">复测失败样例</ToggleGroupItem>
               </ToggleGroup>
               <FieldError>{fieldErrors.selection ?? fieldErrors.parentId}</FieldError>
             </Field>
 
             {selectionKind === 'selected' && (
               <Field data-invalid={fieldErrors.selection ? true : undefined}>
-                <FieldLabel htmlFor="import-selection">选择用例行（必选）</FieldLabel>
+                <FieldLabel htmlFor="import-selection">选择样例（必选）</FieldLabel>
                 <div
                   id="import-selection"
                   tabIndex={-1}
@@ -615,11 +615,11 @@ function ImportRunPage() {
                   ) : versionSpecQuery.isError ? (
                     <ErrorAlert>{formatApiError(versionSpecQuery.error)}</ErrorAlert>
                   ) : suiteRows.length === 0 ? (
-                    <EmptyState title="该测试集版本没有可选用例行" compact />
+                    <EmptyState title="该测试集版本没有可选样例" compact />
                   ) : (
                     <>
                       <p className="px-2 pb-1 text-xs text-muted-foreground">
-                        已选 {selectionKeys.length} 行
+                        已选 {selectionKeys.length} 个样例
                       </p>
                       {suiteRows.map((row, index) => {
                         const key = `${row.caseId}/${row.rowId}`
@@ -660,7 +660,7 @@ function ImportRunPage() {
 
             {selectionKind === 'failed' && (
               <Field data-invalid={fieldErrors.parentId ? true : undefined}>
-                <FieldLabel htmlFor="import-parent">父运行（必选）</FieldLabel>
+                <FieldLabel htmlFor="import-parent">原运行（必选）</FieldLabel>
                 <NativeSelect
                   id="import-parent"
                   className="w-full"
@@ -676,7 +676,7 @@ function ImportRunPage() {
                     }
                   }}
                 >
-                  <NativeSelectOption value="">请选择父运行</NativeSelectOption>
+                  <NativeSelectOption value="">请选择原运行</NativeSelectOption>
                   {parentOptions.map((run) => (
                     <NativeSelectOption key={run.id} value={run.id}>
                       {`${shortId(run.id)} · ${run.source.kind === 'imported' ? run.source.source_label : ''} · ${formatMs(run.created_ms)}`}
@@ -684,17 +684,17 @@ function ImportRunPage() {
                   ))}
                 </NativeSelect>
                 <FieldDescription>
-                  仅列出同系统、同测试集版本且已完成的导入评测运行。
+                  仅列出同被测对象、同测试集版本且已完成的导入评测运行；复测失败样例会沿用原运行重复次数。
                 </FieldDescription>
                 <FieldError>{fieldErrors.parentId}</FieldError>
               </Field>
             )}
 
             <Field data-invalid={fieldErrors.observations ? true : undefined}>
-              <FieldLabel htmlFor="import-observations">观测数据 JSON 数组（必选）</FieldLabel>
+              <FieldLabel htmlFor="import-observations">观测记录 JSON 数组（必选）</FieldLabel>
               <FieldDescription>
-                每条观测填写 case_id、row_id 和 rep。外部事实用例还需填写 evidence 数组，
-                步骤用例填写 source_id 和 facts。缺少必需证据的检查记为 UNKNOWN。
+                每条观测记录填写 case_id、row_id 和 rep。外部事实用例还需填写 evidence 数组，
+                步骤用例填写 source_id 和 facts。缺少必需证据的检查项记为无法判定（UNKNOWN）。
               </FieldDescription>
               <Textarea
                 id="import-observations"

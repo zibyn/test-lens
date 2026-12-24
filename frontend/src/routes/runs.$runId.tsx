@@ -22,6 +22,7 @@ import { ReturnToRuns, RunLink } from '@/components/run-link'
 import { runOutcomeNextStep } from '@/components/run-outcome'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -120,21 +121,21 @@ const VERDICT_FILTERS: Array<{ value: Verdict | 'ALL'; label: string }> = [
   { value: 'ALL', label: '全部' },
   { value: 'PASS', label: '通过' },
   { value: 'FAIL', label: '失败' },
-  { value: 'UNKNOWN', label: '未知' },
+  { value: 'UNKNOWN', label: '无法判定' },
 ]
 
 const OUTCOME_FIELDS = [
   { key: 'passed', label: '通过', hint: countHelp.passed, color: 'text-success' },
   { key: 'failed', label: '失败', hint: countHelp.failed, color: 'text-destructive' },
-  { key: 'unknown', label: '未知', hint: countHelp.unknown, color: 'text-warning' },
-  { key: 'blocked', label: '阻断', hint: countHelp.blocked, color: 'text-destructive' },
+  { key: 'unknown', label: '无法判定', hint: countHelp.unknown, color: 'text-warning' },
+  { key: 'blocked', label: '关键项阻断', hint: countHelp.blocked, color: 'text-destructive' },
 ] as const
 
 const TOTAL_FIELDS: Array<{ key: keyof Counts; label: string; hint: string }> = [
-  { key: 'planned', label: '计划', hint: countHelp.planned },
+  { key: 'planned', label: '计划次数', hint: countHelp.planned },
   ...OUTCOME_FIELDS,
-  { key: 'stable', label: '稳定', hint: countHelp.stable },
-  { key: 'rows', label: '行数', hint: countHelp.rows },
+  { key: 'stable', label: '全部通过样例', hint: countHelp.stable },
+  { key: 'rows', label: '样例数', hint: countHelp.rows },
 ]
 
 function formatValue(value: unknown): string {
@@ -369,7 +370,7 @@ function RunDetailPage({ runId }: { runId: string }) {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="评测运行"
+        title="测试运行"
         description={
           <span className="inline-flex items-center gap-1">
             <span className="font-mono text-xs">{runId}</span>
@@ -391,7 +392,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                     <AlertDialogTitle>取消这次运行？</AlertDialogTitle>
                     <AlertDialogDescription>
                       运行 <span className="font-mono">{runId}</span>{' '}
-                      将中止执行的浏览器会话，取消后不再启动新动作；已观察到的事实会保留在试验中。此操作不可撤销。
+                      将中止执行的浏览器会话，取消后不再启动新动作；已观察到的事实会保留在样例测试中。此操作不可撤销。
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
@@ -438,9 +439,9 @@ function RunDetailPage({ runId }: { runId: string }) {
             ) : undefined
           }
         >
-          新运行已创建，但自动关联到问题失败，本次运行状态不受影响。请返回原运行的问题面板，用“关联复测运行”手动关联本次运行，无需重新创建。
+          新运行已创建，但自动关联到测试问题失败，本次运行状态不受影响。请返回原运行的测试问题面板，用“关联复测运行”手动关联本次运行，无需重新创建。
           {associateFinding.isError &&
-            `（原问题信息加载失败：${formatApiError(associateFinding.error)}）`}
+            `（测试问题信息加载失败：${formatApiError(associateFinding.error)}）`}
         </ErrorAlert>
       )}
       {cancelRun.isError && (
@@ -513,8 +514,16 @@ function RunDetailPage({ runId }: { runId: string }) {
               </div>
               {run.selection.kind !== 'all' && (
                 <Alert className="border-warning/30">
-                  <AlertTitle className="text-warning">局部复测通过后仍需全量回归</AlertTitle>
-                  <AlertDescription>本次结论只适用于所选范围，不能据此放行。</AlertDescription>
+                  <AlertTitle className="text-warning">
+                    {run.selection.kind === 'failed'
+                      ? '复测失败样例不能代替全量测试'
+                      : '指定样例属于局部范围'}
+                  </AlertTitle>
+                  <AlertDescription>
+                    {run.selection.kind === 'failed'
+                      ? '本次只复测原运行中失败过的样例，结论仅适用于复测结果；通过后仍需运行全量测试。'
+                      : '指定样例即使选全也属于局部；本次结论只适用于所选样例，不能代替全量测试。'}
+                  </AlertDescription>
                 </Alert>
               )}
               {run.state === 'CANCELLING' && (
@@ -529,15 +538,15 @@ function RunDetailPage({ runId }: { runId: string }) {
                 <Alert>
                   <AlertTitle>运行已取消</AlertTitle>
                   <AlertDescription>
-                    取消前已观察到的事实与未核实项已保留在试验明细中；可查看原因或使用相同条件重新运行。
+                    取消前已观察到的事实与无法判定的结果已保留在样例测试明细中；可查看原因或使用相同条件重新运行。
                   </AlertDescription>
                 </Alert>
               )}
               {summaryQuery.data && summaryQuery.data.totals.unknown > 0 && (
                 <Alert className="border-warning/30">
-                  <AlertTitle className="text-warning">存在未核实项</AlertTitle>
+                  <AlertTitle className="text-warning">存在无法判定的样例测试</AlertTitle>
                   <AlertDescription>
-                    未执行、未读到或执行器失联的部分记为未知，不视为业务失败或通过。可查看各试验原因后重新运行复验。
+                    未执行、未读到或执行器失联的部分记为无法判定，不视为业务失败或通过。可查看各样例测试原因后重新运行。
                   </AlertDescription>
                 </Alert>
               )}
@@ -580,13 +589,13 @@ function RunDetailPage({ runId }: { runId: string }) {
               <details open={active}>
                 <summary className="cursor-pointer text-sm font-medium">基本信息</summary>
                 <dl className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <Meta label="被测系统">
+                  <Meta label="被测对象">
                     <span className="text-sm">{run.system.name}</span>{' '}
                     <span className="font-mono text-xs text-muted-foreground">
                       {run.system.id}
                     </span>
                   </Meta>
-                  <Meta label="构建版本">
+                  <Meta label="被测版本">
                     <span className="text-sm">{run.build.build}</span>{' '}
                     <span className="font-mono text-xs text-muted-foreground">
                       {run.build.commit ?? run.build.id}
@@ -605,14 +614,17 @@ function RunDetailPage({ runId }: { runId: string }) {
                     )}
                   </Meta>
                   <Meta label="测试集">
-                    <span className="font-mono text-xs">
-                      {run.suite.id} v{run.suite.version}
-                    </span>{' '}
-                    <span className="text-sm">{run.suite.name}</span>
+                    <span className="text-sm">{run.suite.name}</span>{' '}
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {run.suite.id}
+                    </span>
                   </Meta>
-                  <Meta label="来源">{sourceLabel(run.source)}</Meta>
+                  <Meta label="测试集版本">
+                    <span className="font-mono text-xs">v{run.suite.version}</span>
+                  </Meta>
+                  <Meta label="执行方式">{sourceLabel(run.source)}</Meta>
                   {run.selection.kind === 'failed' && (
-                    <Meta label="父运行">
+                    <Meta label="原运行">
                       <RunLink runId={run.selection.parent_run_id} short />
                     </Meta>
                   )}
@@ -634,11 +646,11 @@ function RunDetailPage({ runId }: { runId: string }) {
 
           <Card>
             <CardHeader>
-              <CardTitle>试验列表</CardTitle>
+              <CardTitle>样例测试列表</CardTitle>
               <CardDescription>
                 {trialsQuery.data
-                  ? `共 ${trialsTotal} 条，点击一行展开试验详情。`
-                  : '点击一行展开试验详情。'}
+                  ? `共 ${trialsTotal} 次样例测试，点击一行展开样例测试详情。`
+                  : '点击一行展开样例测试详情。'}
               </CardDescription>
               <CardAction>
                 <ToggleGroup
@@ -680,7 +692,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                 </ErrorAlert>
               )}
               {trialsQuery.data && trialsQuery.data.items.length === 0 && (
-                <EmptyState title="没有匹配的试验" />
+                <EmptyState title="没有匹配的样例测试" />
               )}
               {trialsQuery.data && trialsQuery.data.items.length > 0 && (
                 <>
@@ -688,14 +700,14 @@ function RunDetailPage({ runId }: { runId: string }) {
                     <TableHeader>
                       <TableRow>
                         <TableHead>用例</TableHead>
-                        <TableHead>行</TableHead>
+                        <TableHead>样例</TableHead>
                         <TableHead>显示项</TableHead>
                         <TableHead>预期</TableHead>
                         <TableHead>实际</TableHead>
-                        <TableHead>重复</TableHead>
+                        <TableHead>重复次数</TableHead>
                         <TableHead>状态</TableHead>
-                        <TableHead>代次</TableHead>
-                        <TableHead>判定</TableHead>
+                        <TableHead>执行尝试</TableHead>
+                        <TableHead>样例测试结果</TableHead>
                         <TableHead>原因</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -783,13 +795,13 @@ function RunDetailPage({ runId }: { runId: string }) {
                                           </span>
                                         </span>
                                         <span>
-                                          行{' '}
+                                          样例{' '}
                                           <span className="font-mono text-xs">
                                             {trial.row_id}
                                           </span>
                                         </span>
-                                        <span>重复 {trial.rep}</span>
-                                        <span>执行代次 {trial.epoch}</span>
+                                        <span>第 {trial.rep} 次</span>
+                                        <span>执行尝试 {trial.epoch}</span>
                                         {trial.reason && (
                                           <span className="text-muted-foreground">
                                             原因：<ReasonValue code={trial.reason} />
@@ -820,8 +832,8 @@ function RunDetailPage({ runId }: { runId: string }) {
                   {trialsTotal > TRIALS_PAGE_SIZE && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm">
                       <span className="text-muted-foreground">
-                        第 {offset + 1}-{Math.min(offset + TRIALS_PAGE_SIZE, trialsTotal)} 条，共{' '}
-                        {trialsTotal} 条
+                        第 {offset + 1}-{Math.min(offset + TRIALS_PAGE_SIZE, trialsTotal)} 次，共{' '}
+                        {trialsTotal} 次
                       </span>
                       <div className="flex items-center gap-2">
                         <Button
@@ -879,7 +891,16 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-function RowStateValue({ value }: { value: Stability }) {
+function RowStateValue({
+  value,
+  counts,
+}: {
+  value: Stability
+  counts?: components['schemas']['RowCounts']
+}) {
+  if (value === 'STABLE' && counts?.planned === 1 && counts.passed === 1) {
+    return <Badge variant="success">通过 1/1</Badge>
+  }
   return <StatusBadge meta={rowStateMeta} code={value} />
 }
 
@@ -917,14 +938,16 @@ function RunResultSummary({
         failed: totals.failed,
         unknown: totals.unknown,
       })
-    : '等待封存结论…'
+    : '等待单次结论…'
   return (
     <div className="rounded-lg border bg-muted/20 p-4 text-sm">
       <div className="font-medium">本次结果摘要</div>
       <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 tabular-nums">
         <span>范围：{selectionLabel(run.selection)}</span>
-        <span>已确认违规：{totals.failed} 次（阻断 {totals.blocked} 次）</span>
-        <span>未核实项：{totals.unknown} 次</span>
+        <span>
+          失败：{totals.failed} 次（关键项阻断 {totals.blocked} 次）
+        </span>
+        <span>无法判定：{totals.unknown} 次</span>
       </div>
       <p className="mt-2 text-muted-foreground">下一步：{nextStep}</p>
     </div>
@@ -933,7 +956,7 @@ function RunResultSummary({
 
 function RunGate({ gateQuery }: { gateQuery: ReturnType<typeof useRunGate> }) {
   if (gateQuery.isPending || reportPending(gateQuery.error)) {
-    return <LoadingState label="门禁结论加载中…" />
+    return <LoadingState label="单次结论加载中…" />
   }
   if (gateQuery.isError) {
     return (
@@ -944,7 +967,7 @@ function RunGate({ gateQuery }: { gateQuery: ReturnType<typeof useRunGate> }) {
           </Button>
         }
       >
-        门禁结论获取失败：{formatApiError(gateQuery.error)}
+        单次结论获取失败：{formatApiError(gateQuery.error)}
       </ErrorAlert>
     )
   }
@@ -953,7 +976,7 @@ function RunGate({ gateQuery }: { gateQuery: ReturnType<typeof useRunGate> }) {
 
 function GateBadge({
   gate,
-  label = '本次封存结论（单次报告）',
+  label = '单次结论',
 }: {
   gate: GateDecision
   label?: string
@@ -980,7 +1003,7 @@ function RowCountSummary({
         {counts.passed}/{counts.planned} 通过
       </span>
       <span className="text-muted-foreground">
-        失败 {counts.failed}，未知 {counts.unknown}
+        失败 {counts.failed}，无法判定 {counts.unknown}
       </span>
     </div>
   )
@@ -1026,13 +1049,13 @@ function BaselineComparison({ run }: { run: Run }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>基线对比</CardTitle>
+        <CardTitle>版本对比</CardTitle>
         <CardDescription>
-          选择与本次运行的测试集版本、样本范围和重复数及执行条件一致的基线；同部署复跑与不同部署对照会分别标注。
+          选择与本次运行的测试集版本、样例范围和重复次数及执行条件一致的对照运行；同版本对比与不同版本对比会分别标注。
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {baselines.isPending && <LoadingState label="加载基线运行…" />}
+        {baselines.isPending && <LoadingState label="加载对照运行…" />}
         {baselines.isError && (
           <ErrorAlert
             action={
@@ -1048,16 +1071,18 @@ function BaselineComparison({ run }: { run: Run }) {
               </Button>
             }
           >
-            基线运行加载失败：{formatApiError(baselines.error)}
+            对照运行加载失败：{formatApiError(baselines.error)}
           </ErrorAlert>
         )}
         {baselines.isSuccess && options.length === 0 && (
           <EmptyState
             compact
-            title={baselines.hasNextPage ? '已加载的运行中没有可比较的基线' : '暂无可比较的基线'}
+            title={
+              baselines.hasNextPage ? '已加载的运行中没有可对比的对照运行' : '暂无可对比的对照运行'
+            }
             description={
               baselines.hasNextPage
-                ? '加载更早的运行，查找匹配的基线。'
+                ? '加载更早的运行，查找匹配的对照运行。'
                 : '使用同一测试集版本、范围和重复次数再运行一次。'
             }
           />
@@ -1066,7 +1091,7 @@ function BaselineComparison({ run }: { run: Run }) {
           <div className="flex flex-wrap items-end gap-3">
             <div className="flex min-w-0 flex-1 basis-64 flex-col gap-1">
               <label htmlFor="baseline-run" className="text-xs text-muted-foreground">
-                基线运行
+                对照运行
               </label>
               <NativeSelect
                 id="baseline-run"
@@ -1077,12 +1102,12 @@ function BaselineComparison({ run }: { run: Run }) {
                   compareMutation.reset()
                 }}
               >
-                <NativeSelectOption value="">请选择基线运行</NativeSelectOption>
+                <NativeSelectOption value="">请选择对照运行</NativeSelectOption>
                 {options.map((item) => (
                   <NativeSelectOption key={item.id} value={item.id}>
-                    {sameDeployment(item) ? '同部署复跑' : '不同部署对照'} · {item.build.build} ·{' '}
-                    {shortId(item.id)} · {selectionLabel(item.selection)} · 重复 {item.repeats} 次 ·{' '}
-                    {formatMs(item.created_ms)}
+                    {sameDeployment(item) ? '同版本对比' : '不同版本对比'} · {item.build.build} ·{' '}
+                    {shortId(item.id)} · {selectionLabel(item.selection)} · 重复次数{' '}
+                    {item.repeats} 次 · {formatMs(item.created_ms)}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
@@ -1098,17 +1123,17 @@ function BaselineComparison({ run }: { run: Run }) {
         )}
         {selected && selected.selection.kind !== 'all' && (
           <p className="text-sm text-warning">
-            该基线只覆盖局部范围，对比结果可用于定位问题，发布前仍需全量回归。
+            该对照运行只覆盖局部范围，对比结果可用于定位问题，发布前仍需全量测试。
           </p>
         )}
         {!comparison && !compareMutation.isPending && (
           <div className="rounded-lg border border-dashed p-3 text-sm">
             <div className="font-medium">尚未比较</div>
             <p className="mt-1 text-muted-foreground">
-              当前只展示本次单次封存结论，不据此推断版本改善或退化。
+              当前只展示本次单次结论，不据此推断版本改善或退化。
               {options.length > 0
-                ? '选择基线并计算对比后查看逐行差异与证据。'
-                : '没有满足条件的可比基线时不能做版本判断。'}
+                ? '选择对照运行并计算对比后查看逐样例差异与证据。'
+                : '没有满足条件的可比对照运行时不能做版本判断。'}
             </p>
           </div>
         )}
@@ -1118,19 +1143,19 @@ function BaselineComparison({ run }: { run: Run }) {
         {excluded.length > 0 && (
           <details className="text-xs">
             <summary className="cursor-pointer text-muted-foreground">
-              查看不可比较的运行（{excluded.length}）
+              查看不可对比的运行（{excluded.length}）
             </summary>
             <ul className="mt-2 max-h-56 divide-y overflow-y-auto">
               {excluded.map((item) => (
                 <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
                   <RunLink runId={item.id} short />
                   <span className="break-all">
-                    {sameDeployment(item) ? '同部署复跑' : '不同部署对照'} · {item.system.id}/
+                    {sameDeployment(item) ? '同版本对比' : '不同版本对比'} · {item.system.id}/
                     {item.build.build} · {item.suite.id} v{item.suite.version} ·{' '}
-                    {selectionLabel(item.selection)} · 重复 {item.repeats} 次
+                    {selectionLabel(item.selection)} · 重复次数 {item.repeats} 次
                   </span>
                   <span className="text-muted-foreground">
-                    不可比较原因：{item.mismatches.join('、')}不一致
+                    不可对比原因：{item.mismatches.join('、')}不一致
                   </span>
                 </li>
               ))}
@@ -1166,7 +1191,7 @@ function BaselineComparison({ run }: { run: Run }) {
 }
 
 function formatRowCounts(counts: components['schemas']['RowCounts']): string {
-  return `通过 ${counts.passed}/${counts.planned}，失败 ${counts.failed}，未知 ${counts.unknown}`
+  return `通过 ${counts.passed}/${counts.planned}，失败 ${counts.failed}，无法判定 ${counts.unknown}`
 }
 
 function rowCheckLabels(evidence: RuleEvidence[], change: Delta): string[] {
@@ -1179,7 +1204,7 @@ function rowCheckLabels(evidence: RuleEvidence[], change: Delta): string[] {
             entry.case_id === change.case_id &&
             entry.row_id === change.row_id,
         )
-        .map((entry) => `${entry.check_id} ${entry.status === 'FAIL' ? '失败' : '未核实'}`),
+        .map((entry) => `${entry.check_id} ${entry.status === 'FAIL' ? '失败' : '无法判定'}`),
     ),
   )
 }
@@ -1198,9 +1223,9 @@ function describeDelta(change: Delta, evidence: RuleEvidence[], status: 'FAIL' |
         .map((entry) => entry.check_id),
     ),
   )
-  const checkText = checks.length > 0 ? `；检查 ${checks.join('、')}` : ''
+  const checkText = checks.length > 0 ? `；检查项 ${checks.join('、')}` : ''
   return (
-    `${change.case_id}/${change.row_id}：基线 ${formatRowCounts(change.before_counts)} → ` +
+    `${change.case_id}/${change.row_id}：对照 ${formatRowCounts(change.before_counts)} → ` +
     `当前 ${formatRowCounts(change.after_counts)}${checkText}`
   )
 }
@@ -1227,27 +1252,27 @@ function comparisonNextStep({
   if (violation) {
     steps.push(
       decision === 'BLOCKED'
-        ? '明确阻断仍优先：先修复阻断或新增违规项后重新运行对比'
-        : '修复新增违规项后重新运行对比',
+        ? '关键项阻断优先：先修复关键项阻断或新增失败后重新运行对比'
+        : '修复新增失败后重新运行对比',
     )
   }
   if (hasGapIncrease || hasCandidateGap) {
     steps.push(
       violation
-        ? '同时补齐列出的缺证，缺口不会因阻断而消失'
-        : '缺证增加：补充缺失证据或补跑未验证项（补证），结论保持未核实',
+        ? '同时补齐列出的缺证，不会因关键项阻断而消失'
+        : '缺证增加：补充缺失证据或补跑无法判定的样例测试（补证），结论保持依据不完整',
     )
   }
   if (hasBaselineGap) {
-    steps.push('基线存在缺证：补齐基线证据或改用完整基线，不能据此放行')
+    steps.push('对照运行存在缺证：补齐对照运行证据或改用完整对照运行，不能据此放行')
   }
   if (partial) {
-    steps.push('运行全量范围回归；局部对比不能代替全量')
+    steps.push('运行全量测试；指定样例或复测失败样例的局部对比不能代替全量测试')
   }
   if (steps.length === 0) {
     return decision === 'CLEAR'
-      ? '未发现新增违规或缺证，可继续观察。'
-      : '查看逐行变化与证据定位。'
+      ? '未发现新增失败或缺证，可继续观察。'
+      : '查看逐样例变化与证据定位。'
   }
   return `${steps.join('；')}。`
 }
@@ -1297,28 +1322,30 @@ function ComparisonView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm">
           <div>
-            候选运行 <RunLink runId={run.id} short /> 与基线{' '}
+            候选运行 <RunLink runId={run.id} short /> 与对照运行{' '}
             <RunLink runId={comparison.basis_run_id} /> 对比
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            对照方式：{sameDeployment ? '同部署复跑（相同构建）' : '不同部署对照'} · 候选{' '}
-            {run.build.build}，基线 {baseline.build.build} · 范围 候选{' '}
-            {selectionLabel(run.selection)} / 基线 {selectionLabel(baseline.selection)}
+            对比方式：{sameDeployment ? '同版本对比（相同被测版本）' : '不同版本对比'} · 候选{' '}
+            {run.build.build}，对照运行 {baseline.build.build} · 范围 候选{' '}
+            {selectionLabel(run.selection)} / 对照运行 {selectionLabel(baseline.selection)}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-4">
           <GateBadge gate={sealed_decision} label="单次结论" />
-          <GateBadge gate={comparison_decision} label="基线对比结论（对照基线）" />
+          <GateBadge gate={comparison_decision} label="对比结论" />
         </div>
       </div>
       {partial && (
         <p className="text-sm text-warning">
-          本次或基线为局部范围；局部对比只用于定位问题，发布前仍需全量回归。
+          {run.selection.kind === 'failed' || baseline.selection.kind === 'failed'
+            ? '本次或对照运行只复测原运行中失败过的样例；复测失败样例不能代替全量测试。'
+            : '本次或对照运行为指定样例（局部范围）；局部对比只用于定位问题，发布前仍需全量测试。'}
         </p>
       )}
       <div className="grid gap-3 md:grid-cols-2">
         <div className="rounded-md border p-3">
-          <div className="text-sm font-medium">新增违规（{newViolationChanges.length} 行）</div>
+          <div className="text-sm font-medium">新增失败（{newViolationChanges.length} 个样例）</div>
           {newViolationChanges.length === 0 ? (
             <p className="mt-1 text-xs text-muted-foreground">无</p>
           ) : (
@@ -1332,7 +1359,7 @@ function ComparisonView({
           )}
         </div>
         <div className="rounded-md border p-3">
-          <div className="text-sm font-medium">缺证增加（{gapIncreaseChanges.length} 行）</div>
+          <div className="text-sm font-medium">缺证增加（{gapIncreaseChanges.length} 个样例）</div>
           {gapIncreaseChanges.length === 0 ? (
             <p className="mt-1 text-xs text-muted-foreground">无</p>
           ) : (
@@ -1351,18 +1378,18 @@ function ComparisonView({
         {nextStep}
       </div>
       {changes.length === 0 ? (
-        <EmptyState title="无行级计数变化" compact />
+        <EmptyState title="无样例计数变化" compact />
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>用例</TableHead>
-              <TableHead>行</TableHead>
-              <TableHead>变化的检查</TableHead>
+              <TableHead>样例</TableHead>
+              <TableHead>变化的检查项</TableHead>
               <TableHead>通过变化</TableHead>
-              <TableHead>基线稳定性</TableHead>
-              <TableHead>当前稳定性</TableHead>
-              <TableHead>基线计数</TableHead>
+              <TableHead>对照结果</TableHead>
+              <TableHead>当前结果</TableHead>
+              <TableHead>对照计数</TableHead>
               <TableHead>当前计数</TableHead>
             </TableRow>
           </TableHeader>
@@ -1407,10 +1434,10 @@ function ComparisonView({
                       {change.after_counts.passed}/{change.after_counts.planned}
                     </TableCell>
                     <TableCell>
-                      <RowStateValue value={change.before} />
+                      <RowStateValue value={change.before} counts={change.before_counts} />
                     </TableCell>
                     <TableCell>
-                      <RowStateValue value={change.after} />
+                      <RowStateValue value={change.after} counts={change.after_counts} />
                     </TableCell>
                     <TableCell>
                       <RowCountSummary counts={change.before_counts} />
@@ -1440,15 +1467,15 @@ function ComparisonView({
       )}
       {evidence.length > 0 ? (
         <div className="flex flex-col gap-2">
-          <div className="text-sm font-medium">规则与证据定位（每次失败与缺证）</div>
+          <div className="text-sm font-medium">检查项与证据定位（每次失败与缺证）</div>
           <div className="@container">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>侧 / 所属运行</TableHead>
-                  <TableHead>试验</TableHead>
-                  <TableHead>字段与判定</TableHead>
-                  <TableHead>样本</TableHead>
+                  <TableHead>样例测试</TableHead>
+                  <TableHead>检查项与结果</TableHead>
+                  <TableHead>样例</TableHead>
                   <TableHead>实际 / 预期</TableHead>
                   <TableHead>定位</TableHead>
                   <TableHead>来源与附件</TableHead>
@@ -1459,7 +1486,7 @@ function ComparisonView({
                   <Fragment key={`${entry.side}:${entry.trial_id}:${entry.check_id}:${index}`}>
                     <TableRow>
                       <TableCell className="text-xs whitespace-normal">
-                        <div>{entry.side === 'candidate' ? '候选' : '基线'}</div>
+                        <div>{entry.side === 'candidate' ? '候选' : '对照'}</div>
                         <RunLink runId={entry.run_id} short />
                       </TableCell>
                       <TableCell>
@@ -1468,7 +1495,7 @@ function ComparisonView({
                           size="xs"
                           className="px-0 font-mono"
                           title={entry.trial_id}
-                          aria-label={`查看试验 ${entry.trial_id}`}
+                          aria-label={`查看样例测试 ${entry.trial_id}`}
                           aria-expanded={expanded === index}
                           onClick={() => setExpanded(expanded === index ? null : index)}
                         >
@@ -1496,10 +1523,10 @@ function ComparisonView({
                       <TableCell className="whitespace-nowrap text-xs">
                         {entry.blocking
                           ? entry.status === 'FAIL'
-                            ? '阻断'
-                            : '阻断规则（未成立）'
-                          : '非阻断'}
-                        {entry.first_failure ? ' · 首次违反' : ''}
+                            ? '关键项阻断'
+                            : '关键检查项（未成立）'
+                          : '非关键检查项'}
+                        {entry.first_failure ? ' · 首次失败' : ''}
                         {entry.first_unknown ? ' · 首次缺证' : ''}
                       </TableCell>
                       <TableCell className="whitespace-normal text-xs">
@@ -1517,7 +1544,7 @@ function ComparisonView({
                           <div className="sticky left-0 w-[100cqi] p-3">
                             <div className="mb-3 flex items-center gap-2 font-mono text-xs break-all">
                               {entry.trial_id}
-                              <CopyButton value={entry.trial_id} label="复制试验 ID" />
+                              <CopyButton value={entry.trial_id} label="复制样例测试 ID" />
                             </div>
                             <TrialContent trialId={entry.trial_id} />
                           </div>
@@ -1562,7 +1589,7 @@ function ChangeDetail({
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
         <span>
-          所属运行：候选 <RunLink runId={run.id} short /> / 基线{' '}
+          所属运行：候选 <RunLink runId={run.id} short /> / 对照运行{' '}
           <RunLink runId={comparison.basis_run_id} short />
         </span>
         <span>
@@ -1572,25 +1599,25 @@ function ChangeDetail({
           样例 <span className="font-mono">{change.row_id}</span>
         </span>
         <span>
-          基线计数 {formatRowCounts(change.before_counts)} → 当前计数{' '}
+          对照计数 {formatRowCounts(change.before_counts)} → 当前计数{' '}
           {formatRowCounts(change.after_counts)}
         </span>
       </div>
       {rowEvidence.length === 0 ? (
-        <p className="text-xs text-muted-foreground">该行没有失败或缺证检查记录。</p>
+        <p className="text-xs text-muted-foreground">该样例没有失败或缺证检查记录。</p>
       ) : (
         <>
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>侧 / 所属运行</TableHead>
-                <TableHead>重复</TableHead>
-                <TableHead>字段（检查）</TableHead>
-                <TableHead>判定</TableHead>
+                <TableHead>重复次数</TableHead>
+                <TableHead>检查项</TableHead>
+                <TableHead>结果</TableHead>
                 <TableHead>预期</TableHead>
                 <TableHead>实际</TableHead>
                 <TableHead>证据或缺口</TableHead>
-                <TableHead>试验</TableHead>
+                <TableHead>样例测试</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1600,7 +1627,7 @@ function ChangeDetail({
                   data-state={effectiveTrialId === entry.trial_id ? 'selected' : undefined}
                 >
                   <TableCell className="text-xs whitespace-normal">
-                    <div>{entry.side === 'candidate' ? '候选' : '基线'}</div>
+                    <div>{entry.side === 'candidate' ? '候选' : '对照'}</div>
                     <RunLink runId={entry.run_id} short />
                   </TableCell>
                   <TableCell className="tabular-nums">{entry.rep}</TableCell>
@@ -1638,7 +1665,7 @@ function ChangeDetail({
                       variant="link"
                       size="xs"
                       className="px-0 font-mono"
-                      aria-label={`查看差异试验 ${entry.trial_id}`}
+                      aria-label={`查看差异样例测试 ${entry.trial_id}`}
                       onClick={() => setTrialId(entry.trial_id)}
                     >
                       {shortId(entry.trial_id)}
@@ -1651,11 +1678,11 @@ function ChangeDetail({
           {effectiveTrialId && (
             <div className="flex flex-col gap-2 rounded-md border bg-background p-3">
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-medium">试验详情</span>
+                <span className="font-medium">样例测试详情</span>
                 <span className="font-mono">{effectiveTrialId}</span>
-                <CopyButton value={effectiveTrialId} label="复制试验 ID" />
+                <CopyButton value={effectiveTrialId} label="复制样例测试 ID" />
                 <span className="text-muted-foreground">
-                  所属运行 {activeEvidence?.side === 'candidate' ? '候选' : '基线'}{' '}
+                  所属运行 {activeEvidence?.side === 'candidate' ? '候选' : '对照'}{' '}
                   {activeEvidence?.run_id}
                 </span>
               </div>
@@ -1674,7 +1701,9 @@ function SummaryView({ summary }: { summary: Summary }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <Section title={`共 ${totals.planned} 次试验 · ${totals.rows} 行，稳定 ${totals.stable} 行`}>
+      <Section
+        title={`共 ${totals.rows} 个样例 · 计划 ${totals.planned} 次样例测试，全部通过 ${totals.stable} 个样例`}
+      >
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {OUTCOME_FIELDS.map(({ key, label, hint, color }) => (
             <Card key={key} size="sm">
@@ -1723,12 +1752,12 @@ function SummaryView({ summary }: { summary: Summary }) {
       </Section>
 
       {summary.scores.length > 0 && (
-        <Section title="评分">
+        <Section title="评分项（单独统计）">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>用例</TableHead>
-                <TableHead>检查</TableHead>
+                <TableHead>评分项</TableHead>
                 <TableHead>均值</TableHead>
                 <TableHead>有效数</TableHead>
                 <TableHead>缺失</TableHead>
@@ -1871,7 +1900,7 @@ function TrialContent({ trialId, active = false }: { trialId: string; active?: b
     refetchIntervalInBackground: true,
   })
 
-  if (trial.isPending) return <LoadingState label="加载试验详情…" />
+  if (trial.isPending) return <LoadingState label="加载样例测试详情…" />
   if (trial.isError) {
     return (
       <ErrorAlert
@@ -2056,10 +2085,10 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <Section title="输入行">
+      <Section title="样例输入">
         <p className="font-mono text-xs text-muted-foreground">row_id: {row.id}</p>
         {Object.keys(row.values).length === 0 ? (
-          <EmptyState title="无输入值" compact />
+          <EmptyState title="无样例输入" compact />
         ) : (
           <Table>
             <TableHeader>
@@ -2082,16 +2111,16 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
         )}
       </Section>
 
-      <Section title="判定检查">
+      <Section title="检查项">
         {!result ? (
-          <EmptyState title="尚无判定结果" compact />
+          <EmptyState title="尚无样例测试结果" compact />
         ) : (
           <>
             <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
               <span className="break-all">
                 来源 <span className="font-mono">{result.source_id ?? '—'}</span>
               </span>
-              <span>阻断：{result.blocked ? '是' : '否'}</span>
+              <span>关键项阻断：{result.blocked ? '是' : '否'}</span>
             </div>
             {result.checks.length === 0 ? (
               <EmptyState title="无检查项" compact />
@@ -2099,11 +2128,11 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>检查 ID</TableHead>
+                    <TableHead>检查项 ID</TableHead>
                     <TableHead>状态</TableHead>
                     <TableHead>实际</TableHead>
                     <TableHead>预期</TableHead>
-                    <TableHead>阻断</TableHead>
+                    <TableHead>关键检查项</TableHead>
                     <TableHead>原因</TableHead>
                     <TableHead>操作</TableHead>
                   </TableRow>
@@ -2133,10 +2162,10 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                             size="xs"
                             onClick={() => setFindingCheckId(check.id)}
                           >
-                            建立问题
+                            建立测试问题
                           </Button>
                         ) : check.status === 'UNKNOWN' ? (
-                          <span className="text-warning">缺证项，请先补证</span>
+                          <span className="text-warning">缺证检查项，请先补证</span>
                         ) : (
                           '—'
                         )}
@@ -2183,7 +2212,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
               <TableRow>
                 <TableHead>步骤</TableHead>
                 <TableHead>来源</TableHead>
-                <TableHead>观测对象</TableHead>
+                <TableHead>业务对象</TableHead>
                 <TableHead>事实</TableHead>
                 <TableHead>采集时间</TableHead>
                 <TableHead>本地附件引用</TableHead>
@@ -2215,14 +2244,14 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
         </Section>
       )}
 
-      <Section title="尝试记录">
+      <Section title="执行尝试记录">
         {attempts.length === 0 ? (
-          <EmptyState title="暂无尝试" compact />
+          <EmptyState title="暂无执行尝试" compact />
         ) : (
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>代次</TableHead>
+                <TableHead>执行尝试</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead>Worker</TableHead>
                 <TableHead>开始时间</TableHead>
@@ -2234,7 +2263,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
             <TableBody>
               {attempts.map((attempt) => (
                 <TableRow key={`${attempt.epoch}:${attempt.worker_id}`}>
-                  <TableCell className="tabular-nums">执行代次 {attempt.epoch}</TableCell>
+                  <TableCell className="tabular-nums">执行尝试 {attempt.epoch}</TableCell>
                   <TableCell>
                     <StatusBadge meta={attemptStateMeta} code={attempt.state} />
                   </TableCell>
@@ -2267,7 +2296,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
               <TableRow>
                 <TableHead>ID</TableHead>
                 <TableHead>步骤</TableHead>
-                <TableHead>代次</TableHead>
+                <TableHead>执行尝试</TableHead>
                 <TableHead>媒体类型</TableHead>
                 <TableHead>大小</TableHead>
                 <TableHead>SHA-256</TableHead>
@@ -2279,7 +2308,7 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                 <TableRow key={artifact.id}>
                   <TableCell className="font-mono text-xs">{artifact.id}</TableCell>
                   <TableCell className="font-mono text-xs">{artifact.step_id}</TableCell>
-                  <TableCell className="tabular-nums">执行代次 {artifact.epoch}</TableCell>
+                  <TableCell className="tabular-nums">执行尝试 {artifact.epoch}</TableCell>
                   <TableCell className="font-mono text-xs">{artifact.media_type}</TableCell>
                   <TableCell className="tabular-nums">{artifact.bytes} B</TableCell>
                   <TableCell className="whitespace-normal break-all font-mono text-[11px]">

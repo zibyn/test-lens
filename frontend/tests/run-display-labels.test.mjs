@@ -42,7 +42,7 @@ test('未知原因码回退原始码且不读取对象原型键', () => {
   assert.equal(reasonLabel('constructor'), 'constructor')
   assert.equal(reasonLabel('toString'), 'toString')
   assert.equal(reasonLabel('__proto__'), '__proto__')
-  assert.equal(reasonLabel('ASSERTION_FAILED'), '断言失败（ASSERTION_FAILED）')
+  assert.equal(reasonLabel('ASSERTION_FAILED'), '检查未通过（ASSERTION_FAILED）')
 })
 
 test('内置环境显示为内置，运行详情使用代次与中文原因并保留原始码', async (t) => {
@@ -109,29 +109,29 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
   await page.goto(`${root}runs/${baseline.id}`)
   await page.getByText('本次结果摘要', { exact: true }).waitFor()
   assert.doesNotMatch(await page.locator('body').innerText(), /Epoch/)
-  await page.getByRole('columnheader', { name: '代次' }).first().waitFor()
+  await page.getByRole('columnheader', { name: '执行尝试', exact: true }).first().waitFor()
 
   const failedRow = page.getByRole('row').filter({ hasText: 'ex-02-created-zero' }).first()
   await failedRow.waitFor()
   const failedRowText = await failedRow.innerText()
   assert.match(failedRowText, /失败/)
-  assert.match(failedRowText, /断言失败/)
+  assert.match(failedRowText, /检查未通过/)
   assert.match(failedRowText, /ASSERTION_FAILED/)
   assert.equal(
     await failedRow.getByRole('cell').last().getAttribute('title'),
-    '断言失败（ASSERTION_FAILED）',
+    '检查未通过（ASSERTION_FAILED）',
   )
 
   const unknownRow = page.getByRole('row').filter({ hasText: 'ex-04-missing-window' }).first()
   const unknownRowText = await unknownRow.innerText()
-  assert.match(unknownRowText, /未知/)
+  assert.match(unknownRowText, /无法判定/)
   assert.match(unknownRowText, /缺少事实/)
   assert.match(unknownRowText, /MISSING_FACT/)
 
   await unknownRow.click()
-  await page.getByText('判定检查', { exact: true }).waitFor()
+  await page.getByRole('heading', { name: '检查项', exact: true }).waitFor()
   const checksTable = page.getByRole('table').filter({
-    has: page.getByRole('columnheader', { name: '检查 ID' }),
+    has: page.getByRole('columnheader', { name: '检查项 ID' }),
   })
   await checksTable.getByText('缺少事实（MISSING_FACT）').first().waitFor()
   const expandedReason = page.locator('span').filter({ hasText: /^原因：/ }).first()
@@ -139,7 +139,7 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
   const expandedText = await expandedReason.innerText()
   assert.match(expandedText, /缺少事实/)
   assert.match(expandedText, /MISSING_FACT/)
-  await page.getByText('执行代次 0').first().waitFor()
+  await page.getByText('执行尝试 0').first().waitFor()
   assert.doesNotMatch(await page.locator('body').innerText(), /Epoch/)
 
   // 缺证原因是自由文本说明，即使文本恰好等于原因码也按原样显示。
@@ -174,15 +174,15 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
   // 对比定位表中的原因同样使用中文释义并保留原始码。
   await page.goto(`${root}runs/${candidate.id}`)
   await page.getByText('本次结果摘要', { exact: true }).waitFor()
-  await page.getByLabel('基线运行', { exact: true }).selectOption(baseline.id)
+  await page.getByLabel('对照运行', { exact: true }).selectOption(baseline.id)
   await page.getByRole('button', { name: '计算对比' }).click()
-  await page.getByText('新增违规（1 行）', { exact: true }).waitFor()
+  await page.getByText('新增失败（1 个样例）', { exact: true }).waitFor()
   await page.getByRole('row', { name: /差异 assistant-outcomes\/ex-01-created-once/ }).click()
-  await page.getByRole('columnheader', { name: '字段（检查）' }).waitFor()
+  await page.getByRole('columnheader', { name: '检查项', exact: true }).waitFor()
   const detailTable = page.getByRole('table').filter({
-    has: page.getByRole('columnheader', { name: '字段（检查）' }),
+    has: page.getByRole('columnheader', { name: '检查项', exact: true }),
   })
-  await detailTable.getByText('断言失败（ASSERTION_FAILED）').first().waitFor()
+  await detailTable.getByText('检查未通过（ASSERTION_FAILED）').first().waitFor()
 
   // 实时 sandbox 运行验证尝试/附件区域的代次中文显示。
   await api.createSystem({ id: 'label-live', name: '代次应用' })
@@ -250,13 +250,13 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
   })
   const liveRow = trialsTable.getByRole('row').filter({ hasText: 'epoch' }).first()
   await liveRow.waitFor()
-  assert.match(await liveRow.innerText(), /断言失败/)
+  assert.match(await liveRow.innerText(), /检查未通过/)
   assert.match(await liveRow.innerText(), /ASSERTION_FAILED/)
   await liveRow.click()
-  await page.getByText('判定检查', { exact: true }).waitFor()
-  await page.getByText('尝试记录', { exact: true }).waitFor()
+  await page.getByRole('heading', { name: '检查项', exact: true }).waitFor()
+  await page.getByText('执行尝试记录', { exact: true }).waitFor()
   await page.getByText('平台附件', { exact: true }).waitFor()
-  assert.ok((await page.getByRole('columnheader', { name: '代次' }).count()) >= 3)
-  assert.ok((await page.getByText('执行代次 1').count()) >= 3)
+  assert.ok((await page.getByRole('columnheader', { name: '执行尝试', exact: true }).count()) >= 3)
+  assert.ok((await page.getByText('执行尝试 1').count()) >= 3)
   assert.doesNotMatch(await page.locator('body').innerText(), /Epoch/)
 })

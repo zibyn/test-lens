@@ -23,9 +23,9 @@ export function ChecklistReadable({ state }: { state: ChecklistTemplateState }) 
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>样例行 ID</TableHead>
-            <TableHead>在什么系统查</TableHead>
-            <TableHead>查哪个编号</TableHead>
+            <TableHead>样例 ID</TableHead>
+            <TableHead>在哪个被测对象查</TableHead>
+            <TableHead>查哪个被测版本记录编号</TableHead>
             <TableHead>期望的版本号</TableHead>
           </TableRow>
         </TableHeader>

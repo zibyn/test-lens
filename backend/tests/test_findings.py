@@ -432,7 +432,7 @@ async def test_retest_scope_and_replay(client: AsyncClient) -> None:
     other_system = await _associate(client, finding_id, other_system_run["id"])
     assert other_system.status_code == 422, other_system.text
     assert other_system.json()["code"] == "RETEST_MISMATCH"
-    assert "系统" in other_system.json()["message"]
+    assert "被测对象" in other_system.json()["message"]
 
     # 拒绝不同测试集版本（标准）。
     spec = (await client.get("/api/v1/suites/finding/versions/1")).json()["spec"]
@@ -481,7 +481,7 @@ async def test_retest_scope_and_replay(client: AsyncClient) -> None:
     repeat_mismatch = await _associate(client, finding_id, fewer_repeats["id"])
     assert repeat_mismatch.status_code == 422, repeat_mismatch.text
     assert repeat_mismatch.json()["code"] == "RETEST_MISMATCH"
-    assert "重复数" in repeat_mismatch.json()["message"]
+    assert "重复次数" in repeat_mismatch.json()["message"]
 
     other_seed = await _import_run(
         client,
@@ -605,7 +605,7 @@ async def test_retest_scope_and_replay(client: AsyncClient) -> None:
     ]
     assert final["retests"][0]["state"] == "PARTIAL_NOT_REPRODUCED"
     assert final["retests"][2]["state"] == "INSUFFICIENT_EVIDENCE"
-    assert any("仍复现" in action for action in final["next_actions"])
+    assert any("目标样例仍失败" in action for action in final["next_actions"])
 
     # 可从已关联运行反查问题。
     reverse = await client.get("/api/v1/findings", params={"run_id": still_fix["id"]})
@@ -688,7 +688,7 @@ async def test_full_retest_preserves_reports(client: AsyncClient) -> None:
         "FULL_VERIFIED",
     ]
     actions = "；".join(after_full["next_actions"])
-    assert "全量门禁" in actions and "不等于放行" in actions
+    assert "全量发布检查" in actions and "不等于放行" in actions
 
     # 后续再次失败可见，且其他样例阻断时仍展示全量门禁。
     later = await _import_run(

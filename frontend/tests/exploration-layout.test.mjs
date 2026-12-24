@@ -375,10 +375,10 @@ test('探索任务列表布局适配 1440 与 1280 视口', async (t) => {
       requestId: REPORT_REQUEST_ID,
       goal: REPORT_GOAL,
       hasExecution: true,
-      actions: ['工作台', '查看报告', '重做'],
+      actions: ['工作台', '查看探索记录', '重做'],
       links: {
         工作台: `/explorations/tasks/${REPORT_REQUEST_ID}`,
-        查看报告: `/explorations/${report.exploration_id}`,
+        查看探索记录: `/explorations/${report.exploration_id}`,
         重做: `/explorations/new?retry=${REPORT_REQUEST_ID}`,
       },
     },
@@ -434,7 +434,7 @@ test('探索任务列表布局适配 1440 与 1280 视口', async (t) => {
         }
       }
 
-      await page.getByText('历史记录', { exact: true }).click()
+      await page.getByText('探索记录', { exact: true }).click()
       await page.waitForURL((url) => url.searchParams.get('view') === 'history')
       const historyRow = page.getByRole('row').filter({
         has: page.locator(`a[href="/explorations/${history.exploration_id}"]`),

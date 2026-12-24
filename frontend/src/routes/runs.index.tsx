@@ -187,17 +187,19 @@ function rowSummaryOf(values: Record<string, boolean | number | string | null>):
     .join(' · ')
 }
 
-function describeSelection(kind: SelectionKind): string {
-  if (kind === 'all') return '全部用例行'
-  if (kind === 'selected') return '选定用例行'
-  return '失败复跑'
+function selectionHint(kind: SelectionKind): string {
+  if (kind === 'all') return '全量测试覆盖当前测试集版本的全部样例。'
+  if (kind === 'selected') {
+    return '指定样例属于局部范围，即使选全也属于局部，不能代替全量测试。'
+  }
+  return '复测失败样例只取原运行中失败过的样例（只出现无法判定的样例不入选），沿用重复次数。'
 }
 
 function RunsPage() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const search = Route.useSearch()
-  const regression = useRegressionExport('导出回归请求')
+  const regression = useRegressionExport('导出回归测试请求')
 
   const [systemId, setSystemId] = useState(search.systemId ?? '')
   const [buildId, setBuildId] = useState(search.buildId ?? '')
@@ -506,8 +508,8 @@ function RunsPage() {
     if (!selectedSpec || mixed) return
     setFormError(null)
     const errors: Partial<Record<RunField, string>> = {}
-    if (!effectiveSystemId) errors.systemId = '请选择被测系统'
-    if (!effectiveBuildId) errors.buildId = '请选择构建版本'
+    if (!effectiveSystemId) errors.systemId = '请选择被测对象'
+    if (!effectiveBuildId) errors.buildId = '请选择被测版本'
     if (!external && !effectiveEnvironmentId) {
       errors.environmentId = requiresCatalog
         ? '请选择 catalog 运行环境'
@@ -521,13 +523,13 @@ function RunsPage() {
     if (!Number.isInteger(repeatsNumber) || repeatsNumber < 1 || repeatsNumber > 10) {
       errors.repeats = '重复次数必须是 1 到 10 之间的整数'
     } else if (external && selectedRows.length * repeatsNumber > 1000) {
-      errors.repeats = '选中行数乘以重复次数不能超过 1000'
+      errors.repeats = '选中样例数乘以重复次数不能超过 1000'
     }
     if (selectionKind === 'selected' && selectionKeys.length === 0) {
-      errors.selection = '请至少选择一行'
+      errors.selection = '请至少选择一个样例'
     }
     if (selectionKind === 'failed' && !effectiveParentId) {
-      errors.parentId = '请选择父运行'
+      errors.parentId = '请选择原运行'
     }
     const firstField = (Object.keys(errors) as RunField[])[0]
     if (firstField) {
@@ -575,7 +577,7 @@ function RunsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="运行"
-        description="创建实时运行或导出浏览器回归请求，查看执行进度、试验明细与封存结果。"
+        description="开始测试或导出回归测试请求，查看执行进度、样例测试明细与单次报告。"
         actions={
           <>
             <Button variant="outline" asChild>
@@ -583,7 +585,7 @@ function RunsPage() {
                 to="/runs"
                 search={{ ...search, view: search.view === 'history' ? undefined : 'history' }}
               >
-                {search.view === 'history' ? '新建运行' : '查看运行列表'}
+                {search.view === 'history' ? '开始测试' : '查看运行列表'}
               </Link>
             </Button>
             <Button variant="outline" asChild>
@@ -595,16 +597,16 @@ function RunsPage() {
 
       {search.findingId && (
         <Alert>
-          <AlertTitle>从问题预填复测条件</AlertTitle>
+          <AlertTitle>从测试问题预填复测条件</AlertTitle>
           <AlertDescription>
             {prefillFinding.data && (
               <>
-                来源问题：{prefillFinding.data.title}（原运行{' '}
+                来源测试问题：{prefillFinding.data.title}（原运行{' '}
                 <RunLink runId={prefillFinding.data.origin.run_id} short />
                 ）。{' '}
               </>
             )}
-            已保留被测系统、测试集版本、目标样例行、来源、重复数与可比执行条件；可选用原构建或新登记构建，提交后自动关联到该问题。
+            已保留被测对象、测试集版本、目标样例、执行方式、重复次数与可比执行条件；可选用原被测版本或新登记被测版本，提交后自动关联到该测试问题。
           </AlertDescription>
         </Alert>
       )}
@@ -612,19 +614,19 @@ function RunsPage() {
       <Card className={search.view === 'history' ? 'hidden' : undefined}>
         <CardHeader>
           <CardTitle>
-            {!selectedSpec || mixed ? '新建运行' : external ? '浏览器回归' : '新建实时运行'}
+            {!selectedSpec || mixed || !external ? '开始测试' : '导出回归测试请求'}
           </CardTitle>
           <CardDescription>
             {external && !mixed
-              ? '外部事实用例由项目脚本执行。请确认目标和授权范围，导出请求后在项目内运行。'
-              : '选择被测系统、构建和测试集版本，设置运行范围与重复次数。'}
+              ? '外部事实用例由项目脚本执行。请确认目标和授权范围，导出回归测试请求后在项目内运行。'
+              : '选择被测对象、被测版本和测试集版本，设置样例范围与重复次数。'}
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} onChange={regression.clear} className="flex flex-col gap-5">
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
               <Field data-invalid={fieldErrors.systemId ? true : undefined}>
-                <FieldLabel htmlFor="run-system">被测系统</FieldLabel>
+                <FieldLabel htmlFor="run-system">被测对象</FieldLabel>
                 <NativeSelect
                   id="run-system"
                   className="w-full"
@@ -635,7 +637,7 @@ function RunsPage() {
                 >
                   {systemIds.length === 0 && (
                     <NativeSelectOption value="" disabled>
-                      {systems.isPending ? '加载中…' : '暂无被测系统'}
+                      {systems.isPending ? '加载中…' : '暂无被测对象'}
                     </NativeSelectOption>
                   )}
                   {systems.data?.items.map((item) => (
@@ -647,17 +649,17 @@ function RunsPage() {
                 <FieldDescription>
                   {systemIds.length === 0 && !systems.isPending ? (
                     <>
-                      还没有被测系统，先到 <Link to="/systems">被测系统页</Link> 创建。
+                      还没有被测对象，先到 <Link to="/systems">被测对象页</Link> 创建。
                     </>
                   ) : (
-                    '选择已登记的被测系统。'
+                    '选择已登记的被测对象。'
                   )}
                 </FieldDescription>
                 <FieldError>{fieldErrors.systemId}</FieldError>
               </Field>
 
               <Field data-invalid={fieldErrors.buildId ? true : undefined}>
-                <FieldLabel htmlFor="run-build">构建版本</FieldLabel>
+                <FieldLabel htmlFor="run-build">被测版本</FieldLabel>
                 <NativeSelect
                   id="run-build"
                   className="w-full"
@@ -671,7 +673,7 @@ function RunsPage() {
                 >
                   {builds.length === 0 && (
                     <NativeSelectOption value="" disabled>
-                      {buildsQuery.isPending && effectiveSystemId ? '加载中…' : '暂无构建版本'}
+                      {buildsQuery.isPending && effectiveSystemId ? '加载中…' : '暂无被测版本'}
                     </NativeSelectOption>
                   )}
                   {builds.map((item) => (
@@ -686,12 +688,12 @@ function RunsPage() {
                     <>
                       请先到{' '}
                       <Link to="/systems/$systemId" params={{ systemId: effectiveSystemId }}>
-                        被测系统页
+                        被测对象页
                       </Link>{' '}
-                      登记构建。
+                      登记被测版本。
                     </>
                   ) : (
-                    '构建版本登记后不可修改。'
+                    '被测版本登记后不可修改。'
                   )}
                 </FieldDescription>
                 <FieldError>{fieldErrors.buildId}</FieldError>
@@ -729,7 +731,7 @@ function RunsPage() {
                       还没有测试集，先到 <Link to="/suites">测试集页</Link> 创建。
                     </>
                   ) : (
-                    '选择已有测试集与版本。'
+                    '选择已有测试集与测试集版本。'
                   )}
                 </FieldDescription>
                 <FieldError>{fieldErrors.suiteId}</FieldError>
@@ -814,7 +816,7 @@ function RunsPage() {
                         <>
                           缺少可用的浏览器运行环境：请先到{' '}
                           <Link to="/environments">运行环境页</Link>{' '}
-                          新增适配器为 browser 的环境；站点、系统、构建关联与执行器由维护者部署配置提供。
+                          新增适配器为 browser 的环境；授权站点、被测对象、被测版本关联与执行器由维护者部署配置提供。
                         </>
                       ) : (
                         '此模板使用服务器浏览器步骤，只接受已配置的浏览器环境；模型未配置时也可执行。'
@@ -869,7 +871,7 @@ function RunsPage() {
                         <Table>
                           <TableHeader>
                             <TableRow>
-                              <TableHead>样例行 ID</TableHead>
+                              <TableHead>样例 ID</TableHead>
                               <TableHead>显示项</TableHead>
                               <TableHead>稳定测试标识</TableHead>
                               <TableHead>期望显示</TableHead>
@@ -892,15 +894,15 @@ function RunsPage() {
                   {checklist && (
                     <div>
                       <div className="mb-2 font-medium text-foreground">
-                        样例记录（清单内核对，不是本次被测部署）
+                        样例记录（清单内核对，不取自本次被测对象）
                       </div>
                       <div className="@container">
                         <Table>
                           <TableHeader>
                             <TableRow>
-                              <TableHead>样例行 ID</TableHead>
-                              <TableHead>在什么系统查</TableHead>
-                              <TableHead>查哪个编号</TableHead>
+                              <TableHead>样例 ID</TableHead>
+                              <TableHead>在哪个被测对象查</TableHead>
+                              <TableHead>查哪个被测版本记录编号</TableHead>
                               <TableHead>期望的版本号</TableHead>
                             </TableRow>
                           </TableHeader>
@@ -926,14 +928,14 @@ function RunsPage() {
                   )}
                   <div>
                     <div className="mb-1 font-medium text-foreground">
-                      被测部署（本次运行选择）
+                      本次运行选择（被测对象与被测版本）
                     </div>
                     <p className="text-sm">
-                      系统{' '}
+                      被测对象{' '}
                       {effectiveSystem
                         ? `${effectiveSystem.name}（${effectiveSystem.id}）`
                         : '未选择'}{' '}
-                      / 构建{' '}
+                      / 被测版本{' '}
                       {effectiveBuild
                         ? `${effectiveBuild.build}（${effectiveBuild.id}）`
                         : '未选择'}
@@ -941,7 +943,7 @@ function RunsPage() {
                     <p className="mt-1 text-xs text-muted-foreground">
                       {browserTemplate
                         ? '浏览器环境按部署配置打开受限自测视图，点击“展开”后逐行读取稳定标识状态；只对界面显示作结论。'
-                        : 'catalog 环境按被测部署的构建选择受信任的查询目标，再按上面的样例记录核对系统、编号与期望版本。'}
+                        : 'catalog 环境按本次选择的被测版本记录选择受信任的查询目标，再按上面的样例记录核对被测对象、编号与期望版本。'}
                     </p>
                   </div>
                 </AlertDescription>
@@ -967,20 +969,17 @@ function RunsPage() {
                 }}
                 aria-label="选择范围"
               >
-                <ToggleGroupItem value="all">全部</ToggleGroupItem>
-                <ToggleGroupItem value="selected">选定行</ToggleGroupItem>
-                {hasSteps && <ToggleGroupItem value="failed">失败复跑</ToggleGroupItem>}
+                <ToggleGroupItem value="all">全量测试</ToggleGroupItem>
+                <ToggleGroupItem value="selected">指定样例</ToggleGroupItem>
+                {hasSteps && <ToggleGroupItem value="failed">复测失败样例</ToggleGroupItem>}
               </ToggleGroup>
-              <FieldDescription>
-                当前模式为{describeSelection(selectionKind)}。
-                {selectionKind === 'selected' ? '即使选中所有行，也只记为局部运行。' : '全量运行覆盖测试集的所有用例行。'}
-              </FieldDescription>
+              <FieldDescription>{selectionHint(selectionKind)}</FieldDescription>
               <FieldError>{fieldErrors.selection ?? fieldErrors.parentId}</FieldError>
             </Field>
 
             {selectionKind === 'selected' && selectedSpec && (
               <Field data-invalid={fieldErrors.selection ? true : undefined}>
-                <FieldLabel htmlFor="run-selection">选择用例行（必选）</FieldLabel>
+                <FieldLabel htmlFor="run-selection">选择样例（必选）</FieldLabel>
                 <div
                   id="run-selection"
                   tabIndex={-1}
@@ -988,11 +987,11 @@ function RunsPage() {
                   className="max-h-56 overflow-auto rounded-lg border p-2"
                 >
                   {suiteRows.length === 0 ? (
-                    <EmptyState title="该测试集版本没有可选用例行" compact />
+                    <EmptyState title="该测试集版本没有可选样例" compact />
                   ) : (
                     <>
                       <p className="px-2 pb-1 text-xs text-muted-foreground">
-                        已选 {selectionKeys.length} 行
+                        已选 {selectionKeys.length} 个样例
                       </p>
                       {suiteRows.map((row, index) => {
                         const key = `${row.caseId}/${row.rowId}`
@@ -1016,7 +1015,7 @@ function RunsPage() {
                                 </span>
                                 {hasExternal && hasSteps && (
                                   <span className="text-xs text-muted-foreground">
-                                    {row.external ? '外部事实' : '实时步骤'}
+                                    {row.external ? '外部事实' : '平台执行步骤'}
                                   </span>
                                 )}
                               </span>
@@ -1038,7 +1037,7 @@ function RunsPage() {
 
             {selectionKind === 'failed' && (
               <Field data-invalid={fieldErrors.parentId ? true : undefined}>
-                <FieldLabel htmlFor="run-parent">父运行（必选）</FieldLabel>
+                <FieldLabel htmlFor="run-parent">原运行（必选）</FieldLabel>
                 <NativeSelect
                   id="run-parent"
                   className="w-full"
@@ -1046,7 +1045,7 @@ function RunsPage() {
                   aria-invalid={fieldErrors.parentId ? true : undefined}
                   onChange={(event) => handleParentChange(event.target.value)}
                 >
-                  <NativeSelectOption value="">请选择父运行</NativeSelectOption>
+                  <NativeSelectOption value="">请选择原运行</NativeSelectOption>
                   {parentOptions.map((run) => (
                     <NativeSelectOption key={run.id} value={run.id}>
                       {`${shortId(run.id)} · ${run.build.build} · ${formatMs(run.created_ms)}`}
@@ -1054,17 +1053,17 @@ function RunsPage() {
                   ))}
                 </NativeSelect>
                 <FieldDescription>
-                  仅列出同系统、同测试集版本且已完成的实时运行；复跑会沿用父运行重复次数。
+                  仅列出同被测对象、同测试集版本且已完成的平台执行运行；复测失败样例会沿用原运行重复次数。
                 </FieldDescription>
                 {parentOptions.length === 0 && (
-                  <FieldDescription>当前条件下没有可作为父运行的已结束运行。</FieldDescription>
+                  <FieldDescription>当前条件下没有可作为原运行的已结束运行。</FieldDescription>
                 )}
                 <FieldError>{fieldErrors.parentId}</FieldError>
               </Field>
             )}
 
             {search.invalidSuite && !effectiveSuiteId && (
-              <ErrorAlert>链接中的测试集或版本无效，请重新选择。</ErrorAlert>
+              <ErrorAlert>链接中的测试集或测试集版本无效，请重新选择。</ErrorAlert>
             )}
             {suiteDetailQuery.isError ? (
               <ErrorAlert>{formatApiError(suiteDetailQuery.error)}</ErrorAlert>
@@ -1073,12 +1072,12 @@ function RunsPage() {
             )}
             {versionSpecQuery.isLoading && <LoadingState label="加载测试集定义…" />}
             {mixed ? (
-              <ErrorAlert>实时步骤和外部事实用例需分开运行。请用“选定行”选择同一类用例。</ErrorAlert>
+              <ErrorAlert>平台执行步骤和外部证据用例需分开运行。请用“指定样例”选择同一类用例。</ErrorAlert>
             ) : external ? regression.fields : selectedSpec && (
               <div>
                 <Button type="submit" disabled={createRun.isPending}>
                   {createRun.isPending && <Spinner data-icon="inline-start" />}
-                  开始运行
+                  开始测试
                 </Button>
               </div>
             )}
@@ -1133,9 +1132,9 @@ function RunsPage() {
           )}
           {runs.data && runItems.length === 0 && (
             <EmptyState
-              title={stateFilter ? '没有符合条件的运行' : '还没有评测运行'}
+              title={stateFilter ? '没有符合条件的运行' : '还没有测试运行'}
               description={
-                stateFilter ? '调整状态筛选或新建一次运行。' : '新建一次运行或导出回归请求。'
+                stateFilter ? '调整状态筛选或开始一次测试。' : '开始一次测试或导出回归测试请求。'
               }
             />
           )}

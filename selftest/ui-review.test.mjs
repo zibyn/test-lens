@@ -53,18 +53,18 @@ function selectedObservation() {
         value: `/runs/${RUN_ID}`,
         text: RUN_ID,
       }),
-      list_scope: target({ file: listFile, text: "选定行（1 行）" }),
+      list_scope: target({ file: listFile, text: "指定样例（1 个样例）" }),
       list_pass_count: target({ file: listFile, text: "1/1 通过" }),
-      list_reminder: target({ file: listFile, text: "仍需全量回归" }),
+      list_reminder: target({ file: listFile, text: "指定样例仍需全量测试" }),
       detail_run_id: target({
         file: detailFile,
         value: `/runs/${RUN_ID}`,
         text: RUN_ID,
       }),
-      detail_conclusion: target({ file: detailFile, text: "通过" }),
-      detail_scope: target({ file: detailFile, text: "范围 选定行（1 行）" }),
+      detail_conclusion: target({ file: detailFile, text: "当前范围通过" }),
+      detail_scope: target({ file: detailFile, text: "范围 指定样例（1 个样例）" }),
       detail_progress: target({ file: detailFile, text: "进度 1 / 1" }),
-      detail_warning: target({ file: detailFile, text: "局部复测通过后仍需全量回归" }),
+      detail_warning: target({ file: detailFile, text: "指定样例属于局部范围" }),
       detail_report_links: target({ file: detailFile, text: "下载测试报告（单次）" }),
     },
     reports: {
@@ -189,12 +189,12 @@ function fullObservation() {
     browser_version: "chromium 140.0.0.0",
     targets: {
       list_run_id: target({ file: listFile, value: "/runs/run_full_001", text: "run_full_001" }),
-      list_scope: target({ file: listFile, text: "全量" }),
+      list_scope: target({ file: listFile, text: "全量测试" }),
       list_pass_count: target({ file: listFile, text: "5/5 通过" }),
       list_reminder: absent(listFile),
       detail_run_id: target({ file: detailFile, value: "/runs/run_full_001", text: "run_full_001" }),
-      detail_conclusion: target({ file: detailFile, text: "通过" }),
-      detail_scope: target({ file: detailFile, text: "范围 全量" }),
+      detail_conclusion: target({ file: detailFile, text: "当前范围通过" }),
+      detail_scope: target({ file: detailFile, text: "范围 全量测试" }),
       detail_progress: target({ file: detailFile, text: "进度 5 / 5" }),
       detail_warning: absent(detailFile),
       detail_report_links: target({ file: detailFile, text: "下载测试报告（单次）" }),
@@ -332,7 +332,7 @@ test("标明首次可见和滚动后可见，缺视口或几何证据时不声�
   const scrolled = selectedObservation();
   scrolled.targets.detail_warning = target({
     file: "run-detail.png",
-    text: "局部复测通过后仍需全量回归",
+    text: "指定样例属于局部范围",
     visibility: "after_scroll_visible",
     geometry: { x: 120, y: 380, width: 320, height: 32 },
     scroll: { x: 0, y: 240 },
@@ -351,7 +351,7 @@ test("标明首次可见和滚动后可见，缺视口或几何证据时不声�
     const observations = selectedObservation();
     observations.targets.detail_warning = target({
       file: "run-detail.png",
-      text: "局部复测通过后仍需全量回归",
+      text: "指定样例属于局部范围",
       visibility: "first_visible",
     });
     if (missing === "viewport") {
@@ -402,7 +402,7 @@ test("标明首次可见和滚动后可见，缺视口或几何证据时不声�
     const observations = selectedObservation();
     observations.targets.detail_warning = target({
       file: "run-detail.png",
-      text: "局部复测通过后仍需全量回归",
+      text: "指定样例属于局部范围",
       visibility: "after_scroll_visible",
       geometry: { x: 120, y: 380, width: 320, height: 32 },
       scroll: { x: 0, y: 240 },
@@ -425,7 +425,7 @@ test("范围、通过次数或报告提示不符时界面判定失败并保留�
   const wrongReminder = fullObservation();
   wrongReminder.targets.list_reminder = target({
     file: "run-list.png",
-    text: "仍需全量回归",
+    text: "指定样例仍需全量测试",
   });
   const unexpected = buildUiReview({
     verification: fullVerification(),

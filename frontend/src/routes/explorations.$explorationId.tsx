@@ -197,7 +197,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
               </Link>
             </Button>
             <Button variant="outline" asChild>
-              <Link to="/runs">运行回归</Link>
+              <Link to="/runs">开始测试</Link>
             </Button>
           </>
         }
@@ -253,7 +253,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
                 <FieldError>{reasonError}</FieldError>
               </Field>
               {unsavedDraft && (
-                <ErrorAlert>请先在下方任务草稿中重试保存或放弃修改，再提交新的复核决定。</ErrorAlert>
+                <ErrorAlert>请先在下方测试集草稿中重试保存或放弃修改，再提交新的复核决定。</ErrorAlert>
               )}
               {reviewError && <ErrorAlert>保存复核失败：{reviewError}</ErrorAlert>}
               {confirmationBlockReason && (
@@ -346,7 +346,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
             <Card>
               <CardHeader>
                 <CardTitle className="flex flex-wrap items-center gap-2">
-                  任务草稿已折叠
+                  测试集草稿已折叠
                   <Badge variant="success">已确认</Badge>
                 </CardTitle>
                 <CardDescription>
@@ -358,7 +358,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
                   继续编辑草稿
                 </Button>
                 <Button variant="outline" asChild>
-                  <Link to="/suites">已有任务追加版本</Link>
+                  <Link to="/suites">为已有测试集追加版本</Link>
                 </Button>
               </CardContent>
             </Card>

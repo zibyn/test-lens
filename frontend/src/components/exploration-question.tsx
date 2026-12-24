@@ -171,7 +171,7 @@ export function ExplorationQuestionPanel({
               onClick={() => replyMutation.mutate({ intent: 'end', value: text.trim() })}
             >
               {pending && replyMutation.variables?.intent === 'end' && <Spinner />}
-              {manual ? '结束任务' : '无法提供，结束任务'}
+              {manual ? '结束探索任务' : '无法提供，结束探索任务'}
             </Button>
           </div>
         </div>

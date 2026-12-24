@@ -19,7 +19,7 @@ def compare_items(
     if before.keys() != after.keys():
         raise CompileError(
             "BASIS_MISMATCH",
-            "基线与本次运行的用例行范围不一致",
+            "对照运行与本次运行的样例范围不一致",
             "basis_run_id",
         )
     changes: list[dict[str, Any]] = []
@@ -139,15 +139,15 @@ def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 COMPARISON_DIMENSIONS: tuple[tuple[str, str], ...] = (
-    ("system_id", "被测系统"),
+    ("system_id", "被测对象"),
     ("suite_id", "测试集"),
-    ("suite_version", "任务版本"),
-    ("rows", "样本行"),
-    ("repeats", "重复数"),
-    ("source_kind", "入口"),
+    ("suite_version", "测试集版本"),
+    ("rows", "样例"),
+    ("repeats", "重复次数"),
+    ("source_kind", "执行方式"),
     ("operations", "执行入口"),
     ("environment_adapter", "运行环境"),
-    ("target_policy_version", "站点授权策略"),
+    ("target_policy_version", "授权站点策略"),
     ("executor_version", "执行器版本"),
     ("browser_version", "浏览器版本"),
     ("device", "设备"),
@@ -188,8 +188,10 @@ def mismatch_message(mismatches: Sequence[dict[str, Any]]) -> str:
     for mismatch in mismatches:
         baseline = _plain(mismatch["baseline"])
         candidate = _plain(mismatch["candidate"])
-        parts.append(f"{mismatch['label']}({mismatch['key']})：基线 {baseline}，本次 {candidate}")
-    return "基线与本次运行的执行条件不一致：" + "；".join(parts)
+        parts.append(
+            f"{mismatch['label']}({mismatch['key']})：对照运行 {baseline}，本次 {candidate}"
+        )
+    return "对照运行与本次运行的执行条件不一致：" + "；".join(parts)
 
 
 def build_rule_evidence(

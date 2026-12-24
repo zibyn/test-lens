@@ -98,14 +98,14 @@ function ExplorationsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="探索任务"
-        description="每条任务以请求编号贯穿进度、实时画面、结果与报告；无请求编号的旧结果可在历史记录中查找。"
+        description="每个探索任务以请求编号贯穿进度、实时画面、探索记录与复核；无请求编号的旧结果可在探索记录中查找。"
         actions={
           <>
             <Button asChild>
               <Link to="/explorations/new">开始探索</Link>
             </Button>
             <Button variant="outline" asChild>
-              <Link to="/runs">运行回归</Link>
+              <Link to="/runs">开始测试</Link>
             </Button>
           </>
         }
@@ -127,13 +127,13 @@ function ExplorationsPage() {
           }}
           aria-label="查看范围"
         >
-          <ToggleGroupItem value="tasks">任务</ToggleGroupItem>
-          <ToggleGroupItem value="history">历史记录</ToggleGroupItem>
+          <ToggleGroupItem value="tasks">探索任务</ToggleGroupItem>
+          <ToggleGroupItem value="history">探索记录</ToggleGroupItem>
         </ToggleGroup>
         <span className="text-xs text-muted-foreground">
           {view === 'tasks'
-            ? '已关联结果只出现在对应任务内一次。'
-            : '仅显示未关联请求编号的历史结果；服务端先筛选再分页。'}
+            ? '已关联结果只出现在对应探索任务内一次。'
+            : '仅显示未关联请求编号的探索记录；服务端先筛选再分页。'}
         </span>
       </div>
 
@@ -143,7 +143,7 @@ function ExplorationsPage() {
             <CardTitle>探索任务列表</CardTitle>
             <CardDescription>
               {requests.data
-                ? `共 ${requestTotal} 条任务；状态来自服务端推导，收到结果不代表目标达成。`
+                ? `共 ${requestTotal} 个探索任务；状态来自服务端推导，收到结果不代表目标达成。`
                 : '加载探索任务。'}
             </CardDescription>
           </CardHeader>
@@ -175,7 +175,7 @@ function ExplorationsPage() {
             {requests.data && requestItems.length === 0 && (
               <EmptyState
                 title="还没有探索任务"
-                description="从首页或站点页填写目标开始一次探索，任务会以请求编号出现在这里。"
+                description="从首页或站点页填写目标开始一次探索，探索任务会以请求编号出现在这里。"
               />
             )}
             {requests.data && requestItems.length > 0 && (
@@ -183,7 +183,7 @@ function ExplorationsPage() {
                 <Table className="table-fixed">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-36">任务编号</TableHead>
+                      <TableHead className="w-36">探索任务编号</TableHead>
                       <TableHead>网址 / 目标</TableHead>
                       <TableHead className="w-52">状态</TableHead>
                       <TableHead className="w-28">结果 / 复核</TableHead>
@@ -323,7 +323,7 @@ function ExplorationsPage() {
                                   >
                                     {result.latest_review?.decision === 'CONFIRMED'
                                       ? '查看草稿'
-                                      : '查看报告'}
+                                      : '查看探索记录'}
                                   </Link>
                                 </Button>
                               )}
@@ -357,11 +357,11 @@ function ExplorationsPage() {
       {view === 'history' && (
         <Card>
           <CardHeader>
-            <CardTitle>历史记录</CardTitle>
+            <CardTitle>探索记录</CardTitle>
             <CardDescription>
               {explorations.data
-                ? `共 ${historyTotal} 条未关联请求的历史记录，列表每 5 秒刷新。`
-                : '加载历史记录。'}
+                ? `共 ${historyTotal} 条未关联请求的探索记录，列表每 5 秒刷新。`
+                : '加载探索记录。'}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -379,13 +379,13 @@ function ExplorationsPage() {
                   </Button>
                 }
               >
-                加载历史记录失败：{formatApiError(explorations.error)}
+                加载探索记录失败：{formatApiError(explorations.error)}
               </ErrorAlert>
             )}
             {explorations.data && historyItems.length === 0 && (
               <EmptyState
-                title="没有未关联请求的历史记录"
-                description="升级前保存且没有请求编号的探索记录会出现在这里；已关联结果只在任务列表中显示一次。"
+                title="没有未关联请求的探索记录"
+                description="升级前保存且没有请求编号的探索记录会出现在这里；已关联结果只在探索任务列表中显示一次。"
               />
             )}
             {explorations.data && historyItems.length > 0 && (

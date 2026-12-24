@@ -282,13 +282,13 @@ function SuitesPage({
       <div className="flex flex-col gap-6">
         <PageHeader
           title="测试集"
-          description="测试集定义要反复检查的内容：在哪个系统查什么、期望得到什么结果。发布版本后，可以在“运行”里用同一套标准检查不同的被测版本。"
+          description="测试集定义要反复检查的内容：在哪个被测对象查什么、期望得到什么结果。发布测试集版本后，可以在“运行”里用同一套标准检查不同的被测版本。"
         />
         <Card>
           <CardHeader>
             <CardTitle>测试集版本已发布</CardTitle>
             <CardDescription>
-              从发布结果可直接进入运行页，刚发布的版本已自动选定。
+              发布成功，下一步仍需开始测试；刚发布的测试集版本已自动选定。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
@@ -298,7 +298,7 @@ function SuitesPage({
                 <Badge variant="success">v{published.version}</Badge>
               </AlertTitle>
               <AlertDescription>
-                发布不会自动执行。下一步在运行页选择被测部署与已配置的运行环境。
+                发布不会自动开始测试。下一步在运行页选择被测对象、被测版本与已配置的运行环境。
               </AlertDescription>
             </Alert>
             <div className="flex flex-wrap gap-2">
@@ -333,14 +333,14 @@ function SuitesPage({
     <div className="flex flex-col gap-6">
       <PageHeader
         title="测试集"
-        description="测试集定义要反复检查的内容：在哪个系统查什么、期望得到什么结果。发布版本后，可以在“运行”里用同一套标准检查不同的被测版本。"
+        description="测试集定义要反复检查的内容：在哪个被测对象查什么、期望得到什么结果。发布测试集版本后，可以在“运行”里用同一套标准检查不同的被测版本。"
       />
 
       <Card>
         <CardHeader>
           <CardTitle>新建测试集</CardTitle>
           <CardDescription>
-            从参考模板开始，或直接编辑用例：每个用例都能改输入列、样例行、执行步骤和验收条件，也可以添加多个用例。发布后生成 v1，之后可在“运行”里反复执行。
+            从参考模板开始，或直接编辑用例：每个用例都能改输入列、样例、执行步骤和检查项，也可以添加多个用例。发布后生成测试集版本 v1，之后可在“运行”里反复执行。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -376,7 +376,7 @@ function SuitesPage({
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {templateKind === 'catalog-build'
-                    ? '示例会查询构建记录并核对登记版本：需要已配置 catalog 只读环境。套用后可以修改系统、编号、期望版本、查询步骤和验收条件。'
+                    ? '示例会查询被测版本记录并核对登记版本：需要已配置 catalog 只读环境。套用后可以修改被测对象、编号、期望版本、查询步骤和检查项。'
                     : '示例会打开 /selftest、点击“展开”并逐行读取 PostgreSQL、Redis、RustFS 的状态：需要已配置的浏览器环境。套用后可以修改步骤、定位方式和期望值。'}
                 </p>
               </div>
@@ -522,7 +522,7 @@ function SuitesPage({
           <CardHeader>
             <CardTitle>草稿</CardTitle>
             <CardDescription>
-              未发布的草稿会自动保存，换浏览器或刷新后可以接着编辑；发布后这里保留版本关联。
+              未发布的草稿会自动保存，第 N 次保存只表示草稿修订；发布后这里保留测试集版本关联。
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -531,7 +531,7 @@ function SuitesPage({
                 <TableRow>
                   <TableHead>类型</TableHead>
                   <TableHead>目标测试集</TableHead>
-                  <TableHead>修订</TableHead>
+                  <TableHead>保存次数</TableHead>
                   <TableHead>更新时间</TableHead>
                   <TableHead>状态</TableHead>
                   <TableHead className="text-right">操作</TableHead>

@@ -36,15 +36,15 @@ export const runStateMeta: Record<RunState, BadgeMeta> = {
 export const verdictMeta: Record<Verdict, BadgeMeta> = {
   PASS: { label: '通过', variant: 'success' },
   FAIL: { label: '失败', variant: 'destructive' },
-  UNKNOWN: { label: '未知', variant: 'warning' },
+  UNKNOWN: { label: '无法判定', variant: 'warning' },
 }
 
 export const decisionMeta: Record<Decision, BadgeMeta> = {
-  BLOCKED: { label: '阻断', variant: 'destructive' },
-  INCOMPLETE: { label: '不完整', variant: 'warning' },
-  REGRESSION: { label: '回归', variant: 'destructive' },
-  FAILED: { label: '失败', variant: 'destructive' },
-  CLEAR: { label: '通过', variant: 'success' },
+  BLOCKED: { label: '关键项阻断', variant: 'destructive' },
+  INCOMPLETE: { label: '依据不完整', variant: 'warning' },
+  REGRESSION: { label: '出现退化', variant: 'destructive' },
+  FAILED: { label: '未通过', variant: 'destructive' },
+  CLEAR: { label: '当前范围通过', variant: 'success' },
 }
 
 export const trialStateMeta: Record<TrialState, BadgeMeta> = {
@@ -64,31 +64,31 @@ export const attemptStateMeta: Record<AttemptState, BadgeMeta> = {
 export const checkStatusMeta: Record<CheckStatus, BadgeMeta> = {
   PASS: { label: '通过', variant: 'success' },
   FAIL: { label: '失败', variant: 'destructive' },
-  UNKNOWN: { label: '未知', variant: 'warning' },
+  UNKNOWN: { label: '无法判定', variant: 'warning' },
   SCORED: { label: '已评分', variant: 'secondary' },
   UNSCORED: { label: '未评分', variant: 'secondary' },
 }
 
 export const rowStateMeta: Record<Stability, BadgeMeta> = {
-  STABLE: { label: '稳定', variant: 'success' },
-  UNSTABLE: { label: '不稳定', variant: 'destructive' },
-  INCOMPLETE: { label: '不完整', variant: 'warning' },
+  STABLE: { label: '全部通过', variant: 'success' },
+  UNSTABLE: { label: '有失败', variant: 'destructive' },
+  INCOMPLETE: { label: '有未知结果', variant: 'warning' },
 }
 
 export const selectionKindLabels: Record<RunSelection['kind'], string> = {
-  all: '全量',
-  selected: '选定行',
-  failed: '失败复跑',
+  all: '全量测试',
+  selected: '指定样例',
+  failed: '复测失败样例',
 }
 
 export const sourceKindLabels: Record<RunSource['kind'], string> = {
-  live: '实时执行',
+  live: '平台执行',
   imported: '导入评测',
 }
 
 export function selectionLabel(selection: RunSelection): string {
   if (selection.kind === 'selected') {
-    return `${selectionKindLabels.selected}（${selection.pairs.length} 行）`
+    return `${selectionKindLabels.selected}（${selection.pairs.length} 个样例）`
   }
   if (selection.kind === 'failed') {
     return selectionKindLabels.failed
@@ -98,13 +98,13 @@ export function selectionLabel(selection: RunSelection): string {
 
 export function sourceLabel(source: RunSource): string {
   if (source.kind === 'imported') {
-    return `导入（${source.source_label}）`
+    return `导入评测（${source.source_label}）`
   }
   return sourceKindLabels.live
 }
 
 export const reasonLabels: Record<string, string> = {
-  ASSERTION_FAILED: '断言失败',
+  ASSERTION_FAILED: '检查未通过',
   MISSING_FACT: '缺少事实',
   TARGET_NOT_FOUND: '未找到目标',
   TARGET_AMBIGUOUS: '目标不唯一',
@@ -133,13 +133,13 @@ export function reasonLabel(code: string): string {
 }
 
 export const countHelp = {
-  planned: '本次运行的试验总数，等于参与行数乘以重复次数',
-  passed: '判定为通过的试验数',
-  failed: '判定为失败的试验数',
-  unknown: '判定为未知的试验数',
-  blocked: '包含阻断性检查失败的试验数',
-  stable: '多次重复结果稳定一致的用例行数',
-  rows: '本次运行涉及的用例行数',
+  planned: '本次运行的计划样例测试次数，等于入选样例数乘以重复次数',
+  passed: '判定为通过的样例测试次数',
+  failed: '判定为失败的样例测试次数',
+  unknown: '判定为无法判定的样例测试次数',
+  blocked: '包含关键检查项失败的样例测试次数',
+  stable: '所有重复结果均为通过的样例数',
+  rows: '本次运行涉及的样例数',
 } as const
 
 export function isActive(state: RunState): boolean {

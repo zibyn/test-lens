@@ -6,7 +6,7 @@ import { PlatformClient } from '../../runner/lib/platform.js'
 import onlineSuite from '../../selftest/online-suite.json' with { type: 'json' }
 import { serveFrontend } from './serve.mjs'
 
-test('参考模板可替换，用例、步骤和验收条件可完整编辑并增删用例', async (t) => {
+test('参考模板可替换，用例、步骤和检查项可完整编辑并增删用例', async (t) => {
   const platform = await startIsolatedPlatform({ label: 'suite_editor' })
   t.after(() => platform.stop())
   const api = new PlatformClient(platform.baseUrl)
@@ -20,19 +20,19 @@ test('参考模板可替换，用例、步骤和验收条件可完整编辑并�
   page.setDefaultNavigationTimeout(15_000)
 
   await page.goto(`${root}suites`)
-  await page.getByLabel('用例 1 第 1 样例行 系统 ID').waitFor()
+  await page.getByLabel('用例 1 第 1 个样例 被测对象 ID').waitFor()
 
   // 参考模板只是起点：切换模板会替换下方用例内容。
   await page.getByRole('radio', { name: '展开健康检查', exact: true }).click()
   assert.equal(
-    await page.getByLabel('用例 1 第 1 样例行 显示项').inputValue(),
+    await page.getByLabel('用例 1 第 1 个样例 显示项').inputValue(),
     'PostgreSQL',
   )
-  await page.getByRole('radio', { name: '按编号找回已登记构建', exact: true }).click()
-  await page.getByLabel('用例 1 第 1 样例行 系统 ID').waitFor()
+  await page.getByRole('radio', { name: '按编号找回已登记被测版本', exact: true }).click()
+  await page.getByLabel('用例 1 第 1 个样例 被测对象 ID').waitFor()
 
   await page.getByLabel('测试集名称', { exact: true }).fill('自定义构建检查')
-  await page.getByLabel('测试目标', { exact: true }).fill('核对构建记录并检查说明文本')
+  await page.getByLabel('业务任务', { exact: true }).fill('核对构建记录并检查说明文本')
   await page.getByLabel('测试集 ID').fill('custom-build')
   await page.getByLabel('用例 1 ID').fill('checks')
   await page.getByLabel('用例 1 名称').fill('核对与说明')
@@ -40,41 +40,41 @@ test('参考模板可替换，用例、步骤和验收条件可完整编辑并�
   await page.getByRole('button', { name: '为用例 1 添加列' }).click()
   await page.getByLabel('用例 1 列 4 字段名').fill('owner')
   for (const [key, value] of [
-    ['系统 ID', 'sample-system'],
-    ['构建编号', 'bld_sample'],
+    ['被测对象 ID', 'sample-system'],
+    ['被测版本 ID', 'bld_sample'],
     ['期望版本号', 'v1'],
     ['owner', 'alice'],
   ]) {
-    await page.getByLabel(`用例 1 第 1 样例行 ${key}`).fill(value)
+    await page.getByLabel(`用例 1 第 1 个样例 ${key}`).fill(value)
   }
-  await page.getByRole('button', { name: '为用例 1 添加样例行' }).click()
+  await page.getByRole('button', { name: '为用例 1 添加样例' }).click()
   for (const [key, value] of [
-    ['系统 ID', 'sample-system'],
-    ['构建编号', 'bld_second'],
+    ['被测对象 ID', 'sample-system'],
+    ['被测版本 ID', 'bld_second'],
     ['期望版本号', 'v2'],
     ['owner', 'bob'],
   ]) {
-    await page.getByLabel(`用例 1 第 2 样例行 ${key}`).fill(value)
+    await page.getByLabel(`用例 1 第 2 个样例 ${key}`).fill(value)
   }
 
-  await page.getByLabel('用例 1 第 1 步系统 ID引用行字段').selectOption('owner')
+  await page.getByLabel('用例 1 第 1 步被测对象 ID引用样例字段').selectOption('owner')
   await page.getByRole('button', { name: '为用例 1 添加步骤' }).click()
   await page.getByLabel('用例 1 第 2 步ID').fill('note')
   await page.getByLabel('用例 1 第 2 步动作').selectOption('text.inspect@1')
   await page.getByLabel('用例 1 第 2 步文本', { exact: true }).fill('ok')
 
-  await page.getByRole('button', { name: '为用例 1 添加验收条件' }).click()
-  await page.getByLabel('用例 1 验收条件 3 ID').fill('note_present')
-  await page.getByLabel('用例 1 验收条件 3 读取值').selectOption('facts.note.present')
-  await page.getByRole('button', { name: '为用例 1 添加验收条件' }).click()
-  await page.getByLabel('用例 1 验收条件 4 ID').waitFor()
-  await page.getByRole('button', { name: '删除用例 1 验收条件 4' }).click()
-  assert.equal(await page.getByLabel('用例 1 验收条件 4 ID').count(), 0)
+  await page.getByRole('button', { name: '为用例 1 添加检查项' }).click()
+  await page.getByLabel('用例 1 检查项 3 ID').fill('note_present')
+  await page.getByLabel('用例 1 检查项 3 读取值').selectOption('facts.note.present')
+  await page.getByRole('button', { name: '为用例 1 添加检查项' }).click()
+  await page.getByLabel('用例 1 检查项 4 ID').waitFor()
+  await page.getByRole('button', { name: '删除用例 1 检查项 4' }).click()
+  assert.equal(await page.getByLabel('用例 1 检查项 4 ID').count(), 0)
 
   await page.getByRole('button', { name: '添加用例' }).click()
   await page.getByLabel('用例 2 ID').fill('second')
   await page.getByLabel('用例 2 名称').fill('第二个用例')
-  await page.getByLabel('用例 2 第 1 样例行 input').fill('hello')
+  await page.getByLabel('用例 2 第 1 个样例 input').fill('hello')
   await page.getByLabel('用例 2 第 1 步站内路径', { exact: true }).fill('/selftest')
 
   await page.getByRole('button', { name: '发布测试集 v1' }).click()

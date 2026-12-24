@@ -172,7 +172,7 @@ export function DiscoveryDraftForm({
     return (
       <Card id="task-draft" className="scroll-mt-4">
         <CardContent className="py-6">
-          <LoadingState label="加载任务草稿…" />
+          <LoadingState label="加载测试集草稿…" />
         </CardContent>
       </Card>
     )
@@ -193,7 +193,7 @@ export function DiscoveryDraftForm({
               </Button>
             }
           >
-            加载任务草稿失败：{formatApiError(draftsQuery.error)}
+            加载测试集草稿失败：{formatApiError(draftsQuery.error)}
           </ErrorAlert>
         </CardContent>
       </Card>
@@ -336,7 +336,7 @@ function DiscoveryDraftFormContent({
   async function recheckBaseVersion() {
     const trimmed = draft.suiteId.trim()
     if (!ID_PATTERN.test(trimmed)) {
-      setFormError('请先填写有效的测试集 ID，再重新核对基准版本。')
+      setFormError('请先填写有效的测试集 ID，再重新核对基准测试集版本。')
       return
     }
     setCheckingBase(true)
@@ -354,7 +354,7 @@ function DiscoveryDraftFormContent({
         setBaseVersion(0)
         setVersionConflict(false)
       } else {
-        setFormError(`重新核对基准版本失败：${formatApiError(error)}`)
+        setFormError(`重新核对基准测试集版本失败：${formatApiError(error)}`)
       }
     } finally {
       setCheckingBase(false)
@@ -462,7 +462,7 @@ function DiscoveryDraftFormContent({
       if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
         pendingDraftPublish.clear()
         serverDraft.markConflict()
-        setFormError('任务草稿已被更新，本次未创建版本。请重新核对并保留当前输入。')
+        setFormError('测试集草稿已被更新，本次未创建版本。请重新核对并保留当前输入。')
         return
       }
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
@@ -527,8 +527,8 @@ function DiscoveryDraftFormContent({
     const trimmedSuiteId = suiteId.trim()
     const suiteError = optionalClientError(trimmedSuiteId)
     if (suiteError) errors.suiteId = suiteError
-    if (!name.trim()) errors.name = '请填写任务名称'
-    if (!goal.trim()) errors.goal = '请填写任务目标'
+    if (!name.trim()) errors.name = '请填写测试集名称'
+    if (!goal.trim()) errors.goal = '请填写业务任务'
     if (!caseId.trim()) errors.caseId = '请填写用例 ID'
     else if (!ID_PATTERN.test(caseId.trim())) errors.caseId = '用例 ID 格式无效'
     if (!caseName.trim()) errors.caseName = '请填写用例名称'
@@ -540,9 +540,9 @@ function DiscoveryDraftFormContent({
     rows.forEach((row, rowIndex) => {
       const rowId = row.id.trim()
       if (!ID_PATTERN.test(rowId)) {
-        errors.rows = `第 ${rowIndex + 1} 行 ID 无效`
+        errors.rows = `第 ${rowIndex + 1} 样例 ID 无效`
       } else if (seenRowIds.has(rowId)) {
-        errors.rows = `重复的行 ID：${rowId}`
+        errors.rows = `重复的样例 ID：${rowId}`
       }
       seenRowIds.add(rowId)
       if (binding !== 'steps' && row.fields.length === 0) {
@@ -835,28 +835,28 @@ function DiscoveryDraftFormContent({
       const availableFacts = new Set(
         Array.from(readStepIds).map((stepId) => `facts.${stepId}.text`),
       )
-      if (checks.length === 0) errors.checks = '至少需要一项验收条件'
+      if (checks.length === 0) errors.checks = '至少需要一项检查项'
       const builtChecks: components['schemas']['ValueCheck'][] = []
       const seenCheckIds = new Set<string>()
       checks.forEach((check, index) => {
         const checkId = check.id.trim()
         if (!ID_PATTERN.test(checkId) || checkId.startsWith('sys_')) {
-          errors.checks = `第 ${index + 1} 项验收条件 ID 无效（不能以 sys_ 开头）`
+          errors.checks = `第 ${index + 1} 项检查项 ID 无效（不能以 sys_ 开头）`
         } else if (seenCheckIds.has(checkId)) {
-          errors.checks = `重复的验收条件 ID：${checkId}`
+          errors.checks = `重复的检查项 ID：${checkId}`
         }
         seenCheckIds.add(checkId)
         if (!availableFacts.has(check.actual)) {
-          errors.checks = `第 ${index + 1} 项验收条件必须读取已确认的文本读取步骤`
+          errors.checks = `第 ${index + 1} 项检查项必须读取已确认的文本读取步骤`
         }
         if (check.op !== 'eq') {
-          errors.checks = `第 ${index + 1} 项验收条件只支持等于`
+          errors.checks = `第 ${index + 1} 项检查项只支持等于`
         }
         let expected: components['schemas']['VarRef'] | string | number | boolean | null = null
         if (check.expectedMode === 'row') {
           const key = check.expectedRowKey.trim()
           if (!key || !rowKeys.includes(key)) {
-            errors.checks = `第 ${index + 1} 项验收条件需选择输入列`
+            errors.checks = `第 ${index + 1} 项检查项需选择输入列`
           } else {
             builtRows.forEach((row, rowIndex) => {
               const value = row.values[key]
@@ -868,11 +868,11 @@ function DiscoveryDraftFormContent({
           }
         } else {
           if (check.expectedType !== 'text') {
-            errors.checks = `第 ${index + 1} 项验收条件的期望必须是文本`
+            errors.checks = `第 ${index + 1} 项检查项的期望必须是文本`
           }
           const parsed = parseLiteral('text', check.expectedLiteral)
           if (parsed.ok && !String(parsed.value).trim()) {
-            errors.checks = `第 ${index + 1} 项验收条件缺少独立期望值，观察值不能自动充当期望`
+            errors.checks = `第 ${index + 1} 项检查项缺少独立期望值，观察值不能自动充当期望`
           } else if (parsed.ok) {
             expected = parsed.value
           }
@@ -936,25 +936,25 @@ function DiscoveryDraftFormContent({
     })
 
     const availableFacts = new Set(factOptions.map((option) => option.value))
-    if (checks.length === 0) errors.checks = '至少需要一项验收条件'
+    if (checks.length === 0) errors.checks = '至少需要一项检查项'
     const builtChecks: components['schemas']['ValueCheck'][] = []
     const seenCheckIds = new Set<string>()
     checks.forEach((check, index) => {
       const checkId = check.id.trim()
       if (!ID_PATTERN.test(checkId) || checkId.startsWith('sys_')) {
-        errors.checks = `第 ${index + 1} 项验收条件 ID 无效（不能以 sys_ 开头）`
+        errors.checks = `第 ${index + 1} 项检查项 ID 无效（不能以 sys_ 开头）`
       } else if (seenCheckIds.has(checkId)) {
-        errors.checks = `重复的验收条件 ID：${checkId}`
+        errors.checks = `重复的检查项 ID：${checkId}`
       }
       seenCheckIds.add(checkId)
       if (!availableFacts.has(check.actual)) {
-        errors.checks = `第 ${index + 1} 项验收条件需选择已声明的事实字段`
+        errors.checks = `第 ${index + 1} 项检查项需选择已声明的事实字段`
       }
       let expected: components['schemas']['VarRef'] | string | number | boolean | null
       if (check.expectedMode === 'row') {
         const key = check.expectedRowKey.trim()
         if (!key || !rowKeys.includes(key)) {
-          errors.checks = `第 ${index + 1} 项验收条件需选择输入列`
+          errors.checks = `第 ${index + 1} 项检查项需选择输入列`
           expected = null
         } else {
           expected = { $: `row.${key}` }
@@ -962,10 +962,10 @@ function DiscoveryDraftFormContent({
       } else {
         const parsed = parseLiteral(check.expectedType, check.expectedLiteral)
         if (!parsed.ok) {
-          errors.checks = `第 ${index + 1} 项验收条件预期值：${parsed.message}`
+          errors.checks = `第 ${index + 1} 项检查项预期值：${parsed.message}`
           expected = null
         } else if ((check.op === 'gte' || check.op === 'lte') && typeof parsed.value !== 'number') {
-          errors.checks = `第 ${index + 1} 项验收条件使用 ${check.op} 时预期应为整数`
+          errors.checks = `第 ${index + 1} 项检查项使用 ${check.op} 时预期应为整数`
           expected = null
         } else {
           expected = parsed.value
@@ -1160,13 +1160,13 @@ function DiscoveryDraftFormContent({
     if (!steps.some((step) => step.action === 'read')) {
       replayMissing.push('缺少文本读取步骤，无法核对独立期望')
     }
-    if (checks.length === 0) replayMissing.push('缺少验收条件')
+    if (checks.length === 0) replayMissing.push('缺少检查项')
     checks.forEach((check, index) => {
       if (check.expectedMode === 'literal' && !check.expectedLiteral.trim()) {
-        replayMissing.push(`第 ${index + 1} 项验收条件缺少独立期望值`)
+        replayMissing.push(`第 ${index + 1} 项检查项缺少独立期望值`)
       }
       if (check.expectedMode === 'row' && !check.expectedRowKey.trim()) {
-        replayMissing.push(`第 ${index + 1} 项验收条件缺少输入列`)
+        replayMissing.push(`第 ${index + 1} 项检查项缺少输入列`)
       }
     })
   }
@@ -1175,7 +1175,7 @@ function DiscoveryDraftFormContent({
     return (
       <Card>
         <CardHeader>
-          <CardTitle>任务版本已发布</CardTitle>
+          <CardTitle>测试集版本已发布</CardTitle>
           <CardDescription>
             版本来源已记录为探索 {exploration.id} 的确认复核 {review.id}。
           </CardDescription>
@@ -1189,14 +1189,14 @@ function DiscoveryDraftFormContent({
             </AlertTitle>
             <AlertDescription>
               {binding === 'steps'
-                ? '发布不会自动运行或批准发布门禁。请选择被测系统、构建和已配置的浏览器环境后从工作台运行。'
-                : '发布不会自动运行或批准发布门禁。请为此版本选择被测系统和构建，导出回归请求后在项目内执行。'}
+                ? '发布不会自动开始测试或批准发布检查。下一步请选择被测对象、被测版本和已配置的浏览器环境后从工作台开始测试。'
+                : '发布不会自动开始测试或批准发布检查。下一步请为此版本选择被测对象和被测版本，导出回归测试请求后在项目内执行。'}
             </AlertDescription>
           </Alert>
           <div className="flex flex-wrap gap-2">
             <Button asChild>
               <Link to="/suites/$suiteId" params={{ suiteId: published.id }}>
-                查看任务版本与来源
+                查看测试集版本与来源
               </Link>
             </Button>
             <Button variant="outline" asChild>
@@ -1204,7 +1204,7 @@ function DiscoveryDraftFormContent({
                 to="/runs"
                 search={{ suiteId: published.id, suiteVersion: published.version }}
               >
-                运行回归
+                开始测试
               </Link>
             </Button>
           </div>
@@ -1216,9 +1216,9 @@ function DiscoveryDraftFormContent({
   return (
     <Card id="task-draft" className="scroll-mt-4">
       <CardHeader>
-        <CardTitle>任务草稿</CardTitle>
+        <CardTitle>测试集草稿</CardTitle>
         <CardDescription>
-          草稿自动保存到服务端，离开页面或刷新后可继续编辑。确认输入、证据和验收条件后再发布，已发布版本不可修改。
+          草稿自动保存到服务端，离开页面或刷新后可继续编辑。确认输入、证据和检查项后再发布，已发布版本不可修改。
         </CardDescription>
         {serverDraft.savedAt !== null && !serverDraft.dirty && !serverDraft.saving && !blocked && (
           <p className="text-xs text-muted-foreground">
@@ -1296,7 +1296,7 @@ function DiscoveryDraftFormContent({
               <FieldError>{fieldErrors.suiteId}</FieldError>
             </Field>
             <Field data-invalid={fieldErrors.name ? true : undefined}>
-              <FieldLabel htmlFor="draft-name">任务名称</FieldLabel>
+              <FieldLabel htmlFor="draft-name">测试集名称</FieldLabel>
               <Input
                 id="draft-name"
                 value={name}
@@ -1309,7 +1309,7 @@ function DiscoveryDraftFormContent({
               <FieldError>{fieldErrors.name}</FieldError>
             </Field>
             <Field className="sm:col-span-2" data-invalid={fieldErrors.goal ? true : undefined}>
-              <FieldLabel htmlFor="draft-goal">任务目标</FieldLabel>
+              <FieldLabel htmlFor="draft-goal">业务任务</FieldLabel>
               <Textarea
                 id="draft-goal"
                 value={goal}
@@ -2072,11 +2072,11 @@ function DiscoveryDraftFormContent({
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-medium">输入行 / 样例</h3>
+                <h3 className="text-sm font-medium">样例</h3>
                 <p className="text-xs text-muted-foreground">
                   {binding === 'steps'
-                    ? '每行对应一次试验样例；固定期望可留空输入字段，按行期望请添加输入字段。'
-                    : '每行对应一次试验的业务输入。'}
+                    ? '每个样例对应一次样例测试；固定期望可留空输入字段，按样例期望请添加输入字段。'
+                    : '每个样例对应一次样例测试的业务输入。'}
                 </p>
               </div>
               <Button
@@ -2097,7 +2097,7 @@ function DiscoveryDraftFormContent({
                 }
               >
                 <PlusIcon />
-                添加输入行
+                添加样例
               </Button>
             </div>
             {fieldErrors.rows && <FieldError>{fieldErrors.rows}</FieldError>}
@@ -2105,7 +2105,7 @@ function DiscoveryDraftFormContent({
               <div key={rowIndex} className="flex flex-col gap-3 rounded-lg border p-3">
                 <div className="flex flex-wrap items-end gap-3">
                   <Field className="min-w-40 flex-1">
-                    <FieldLabel htmlFor={`draft-row-${rowIndex}-id`}>行 ID</FieldLabel>
+                    <FieldLabel htmlFor={`draft-row-${rowIndex}-id`}>样例 ID</FieldLabel>
                     <Input
                       id={`draft-row-${rowIndex}-id`}
                       value={row.id}
@@ -2116,12 +2116,12 @@ function DiscoveryDraftFormContent({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    aria-label={`移除输入行 ${rowIndex + 1}`}
+                    aria-label={`移除样例 ${rowIndex + 1}`}
                     disabled={rows.length <= 1}
                     onClick={() => setRows((prev) => prev.filter((_, i) => i !== rowIndex))}
                   >
                     <Trash2Icon />
-                    移除行
+                    移除样例
                   </Button>
                 </div>
                 {row.fields.map((field, fieldIndex) => (
@@ -2189,7 +2189,7 @@ function DiscoveryDraftFormContent({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      aria-label={`移除输入行 ${rowIndex + 1} 字段 ${fieldIndex + 1}`}
+                      aria-label={`移除样例 ${rowIndex + 1} 字段 ${fieldIndex + 1}`}
                       onClick={() =>
                         setRows((prev) =>
                           prev.map((item, i) =>
@@ -2213,7 +2213,7 @@ function DiscoveryDraftFormContent({
                     type="button"
                     variant="outline"
                     size="sm"
-                    aria-label={`为输入行 ${rowIndex + 1} 添加输入字段`}
+                    aria-label={`为样例 ${rowIndex + 1} 添加输入字段`}
                     onClick={() =>
                       setRows((prev) =>
                         prev.map((item, i) =>
@@ -2385,11 +2385,11 @@ function DiscoveryDraftFormContent({
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-medium">验收条件</h3>
+                <h3 className="text-sm font-medium">检查项</h3>
                 <p className="text-xs text-muted-foreground">
                   {binding === 'steps'
-                    ? '读取到的文字必须匹配你确认的独立期望；阻断项失败会阻止放行，未读到的步骤记为未知。'
-                    : '明确必须满足与禁止出现的业务结果；阻断项失败会阻止放行。'}
+                    ? '读取到的文字必须匹配你确认的独立期望；关键检查项失败会阻断发布检查，未读到的步骤记为无法判定。'
+                    : '明确必须满足与禁止出现的业务结果；关键检查项失败会阻断发布检查。'}
                 </p>
               </div>
               <Button
@@ -2401,7 +2401,7 @@ function DiscoveryDraftFormContent({
                 }
               >
                 <PlusIcon />
-                添加验收条件
+                添加检查项
               </Button>
             </div>
             {fieldErrors.checks && <FieldError>{fieldErrors.checks}</FieldError>}
@@ -2413,7 +2413,7 @@ function DiscoveryDraftFormContent({
                   <TableHead>算子</TableHead>
                   <TableHead>预期来源</TableHead>
                   <TableHead>预期值</TableHead>
-                  <TableHead>阻断</TableHead>
+                  <TableHead>失败时阻断发布检查</TableHead>
                   <TableHead className="text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
@@ -2422,7 +2422,7 @@ function DiscoveryDraftFormContent({
                   <TableRow key={index}>
                     <TableCell>
                       <Input
-                        aria-label={`验收条件 ${index + 1} ID`}
+                        aria-label={`检查项 ${index + 1} ID`}
                         value={check.id}
                         onChange={(event) =>
                           updateCheck(index, { id: event.target.value })
@@ -2431,7 +2431,7 @@ function DiscoveryDraftFormContent({
                     </TableCell>
                     <TableCell>
                       <NativeSelect
-                        aria-label={`验收条件 ${index + 1} 事实字段`}
+                        aria-label={`检查项 ${index + 1} 事实字段`}
                         className="w-full min-w-40"
                         value={factOptions.some((option) => option.value === check.actual) ? check.actual : ''}
                         onChange={(event) =>
@@ -2448,7 +2448,7 @@ function DiscoveryDraftFormContent({
                     </TableCell>
                     <TableCell>
                       <NativeSelect
-                        aria-label={`验收条件 ${index + 1} 算子`}
+                        aria-label={`检查项 ${index + 1} 算子`}
                         value={check.op}
                         onChange={(event) =>
                           updateCheck(index, { op: event.target.value as CheckDraft['op'] })
@@ -2465,7 +2465,7 @@ function DiscoveryDraftFormContent({
                     </TableCell>
                     <TableCell>
                       <NativeSelect
-                        aria-label={`验收条件 ${index + 1} 预期来源`}
+                        aria-label={`检查项 ${index + 1} 预期来源`}
                         value={check.expectedMode}
                         onChange={(event) =>
                           updateCheck(index, {
@@ -2480,7 +2480,7 @@ function DiscoveryDraftFormContent({
                     <TableCell>
                       {check.expectedMode === 'row' ? (
                         <NativeSelect
-                          aria-label={`验收条件 ${index + 1} 输入列`}
+                          aria-label={`检查项 ${index + 1} 输入列`}
                           value={rowKeys.includes(check.expectedRowKey) ? check.expectedRowKey : ''}
                           onChange={(event) =>
                             updateCheck(index, { expectedRowKey: event.target.value })
@@ -2496,7 +2496,7 @@ function DiscoveryDraftFormContent({
                       ) : (
                         <div className="flex min-w-36 items-center gap-1.5">
                           <NativeSelect
-                            aria-label={`验收条件 ${index + 1} 预期类型`}
+                            aria-label={`检查项 ${index + 1} 预期类型`}
                             value={check.expectedType}
                             onChange={(event) =>
                               updateCheck(index, {
@@ -2514,7 +2514,7 @@ function DiscoveryDraftFormContent({
                           </NativeSelect>
                           {check.expectedType === 'bool' ? (
                             <NativeSelect
-                              aria-label={`验收条件 ${index + 1} 预期布尔值`}
+                              aria-label={`检查项 ${index + 1} 预期布尔值`}
                               value={check.expectedLiteral === 'true' ? 'true' : 'false'}
                               onChange={(event) =>
                                 updateCheck(index, { expectedLiteral: event.target.value })
@@ -2525,7 +2525,7 @@ function DiscoveryDraftFormContent({
                             </NativeSelect>
                           ) : (
                             <Input
-                              aria-label={`验收条件 ${index + 1} 预期值`}
+                              aria-label={`检查项 ${index + 1} 预期值`}
                               value={check.expectedLiteral}
                               inputMode={check.expectedType === 'int' ? 'numeric' : undefined}
                               onChange={(event) =>
@@ -2538,7 +2538,7 @@ function DiscoveryDraftFormContent({
                     </TableCell>
                     <TableCell>
                       <Checkbox
-                        aria-label={`验收条件 ${index + 1} 是否阻断`}
+                        aria-label={`检查项 ${index + 1} 失败时阻断发布检查`}
                         checked={check.block}
                         onCheckedChange={(checked) =>
                           updateCheck(index, { block: checked === true })
@@ -2569,7 +2569,7 @@ function DiscoveryDraftFormContent({
             <section className="flex flex-col gap-2 rounded-lg border p-3">
               <h3 className="text-sm font-medium">发布预览</h3>
               <p className="text-xs text-muted-foreground">
-                发布后生成不可变浏览器步骤版本；运行时不调用模型，登录按站点策略处理，不保存登录动作。
+                发布后生成不可变浏览器步骤版本；运行时不调用模型，登录按授权站点策略处理，不保存登录动作。
               </p>
               <ol className="list-decimal pl-5 text-xs">
                 {steps.map((step, index) => (
@@ -2644,7 +2644,7 @@ function DiscoveryDraftFormContent({
                 ))}
               </ol>
               <p className="text-xs text-muted-foreground">
-                验收条件 {checks.length} 项，其中阻断{' '}
+                检查项 {checks.length} 项，其中失败时阻断发布检查{' '}
                 {checks.filter((check) => check.block).length} 项
               </p>
             </section>
@@ -2659,16 +2659,16 @@ function DiscoveryDraftFormContent({
                   disabled={checkingBase}
                   onClick={() => void recheckBaseVersion()}
                 >
-                  {checkingBase ? '核对中…' : '重新核对基准版本'}
+                  {checkingBase ? '核对中…' : '重新核对基准测试集版本'}
                 </Button>
               }
             >
-              任务版本已被更新，本次未创建版本。请重新核对基准版本后重新提交；当前输入已保留。
+              测试集版本已被更新，本次未创建版本。请重新核对基准测试集版本后重新提交；当前输入已保留。
             </ErrorAlert>
           )}
           {formError && <ErrorAlert>{formError}</ErrorAlert>}
           <div className="flex flex-col gap-1">
-            <p className="text-xs text-muted-foreground">当前基准版本：v{baseVersion}</p>
+            <p className="text-xs text-muted-foreground">当前基准测试集版本：v{baseVersion}</p>
             <p className="text-xs text-muted-foreground">
               重新核对会读取测试集最新版本并更新草稿基准，不会修改当前输入。
             </p>
@@ -2676,7 +2676,7 @@ function DiscoveryDraftFormContent({
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" id="draft-submit" disabled={publishing}>
               {publishing && <Spinner data-icon="inline-start" />}
-              {publishing ? '发布中…' : '发布任务版本'}
+              {publishing ? '发布中…' : '发布测试集版本'}
             </Button>
             {!versionConflict && (
               <Button
@@ -2686,7 +2686,7 @@ function DiscoveryDraftFormContent({
                 onClick={() => void recheckBaseVersion()}
               >
                 {checkingBase && <Spinner data-icon="inline-start" />}
-                {checkingBase ? '核对中…' : '重新核对基准版本'}
+                {checkingBase ? '核对中…' : '重新核对基准测试集版本'}
               </Button>
             )}
             <Button type="button" variant="outline" onClick={onCancel} disabled={blocked}>
@@ -2713,7 +2713,7 @@ function DiscoveryDraftFormContent({
               <AlertDialogDescription>
                 {blocker.status === 'blocked'
                   ? '草稿尚未保存，离开会丢失本次修改。'
-                  : '将放弃当前复核的服务端草稿并恢复初始内容。此操作不会创建任务版本。'}
+                  : '将放弃当前复核的服务端草稿并恢复初始内容。此操作不会创建测试集版本。'}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

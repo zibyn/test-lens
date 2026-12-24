@@ -192,7 +192,7 @@ async function main() {
       assert(result.json.summary_zh.includes("4/5"), "摘要未显示基线 4/5");
       assert(result.json.summary_zh.includes("1/5"), "摘要未显示候选 1/5");
       assert(result.json.summary_zh.includes("失败 1") && result.json.summary_zh.includes("失败 4"), "摘要未另列失败次数");
-      assert(result.json.summary_zh.includes("未知 0"), "摘要未另列未知次数");
+      assert(result.json.summary_zh.includes("无法判定 0"), "摘要未另列无法判定次数");
       return "候选 1/5 对照基线 4/5 显示阻断";
     });
 
@@ -218,7 +218,7 @@ async function main() {
       assert(result.status === 2, `基线缺证应返回 2，实际 ${result.status}`);
       assert(result.json.sealed_decision === "CLEAR", "候选单次封存结论应为 CLEAR");
       assert(result.json.comparison_decision === "INCOMPLETE", "基线缺证必须阻止放行");
-      assert(result.json.summary_zh.includes("基线存在缺证"), "摘要应指出基线缺证");
+      assert(result.json.summary_zh.includes("对照运行存在缺证"), "摘要应指出对照运行缺证");
       return "候选 CLEAR，基线存在缺证，对比 INCOMPLETE";
     });
 
@@ -227,7 +227,7 @@ async function main() {
       assert(result.status === 1, `混合阻断应返回 1，实际 ${result.status}`);
       assert(result.json && result.json.comparison_decision === "BLOCKED", "混合情形应保留阻断优先级");
       const summary = result.json.summary_zh;
-      const blockingIndex = summary.indexOf("关键阻断");
+      const blockingIndex = summary.indexOf("关键项阻断");
       const gapIndex = summary.indexOf("缺证");
       assert(blockingIndex >= 0 && gapIndex >= 0 && blockingIndex < gapIndex, "摘要未先列关键阻断再列缺口");
       return "阻断优先并保留缺口说明";
@@ -246,11 +246,11 @@ async function main() {
       const repeats = runCompare(["--run", shorter.id, "--baseline", baselineBlocked.id, "--api-url", baseUrl]);
       assert(repeats.status === 2, `重复数不兼容应返回 2，实际 ${repeats.status}`);
       assert(repeats.json && repeats.json.error, "不可比响应缺少机器可读错误");
-      assert(repeats.json.error.message.includes("重复数"), "重复数不兼容未解释原因");
+      assert(repeats.json.error.message.includes("重复次数"), "重复次数不兼容未解释原因");
       const version = runCompare(["--run", otherVersion.id, "--baseline", baselineBlocked.id, "--api-url", baseUrl]);
-      assert(version.status === 2, `任务版本不兼容应返回 2，实际 ${version.status}`);
-      assert(version.json && version.json.error.message.includes("任务版本"), "任务版本不兼容未解释原因");
-      return "重复数与任务版本不兼容均解释原因";
+      assert(version.status === 2, `测试集版本不兼容应返回 2，实际 ${version.status}`);
+      assert(version.json && version.json.error.message.includes("测试集版本"), "测试集版本不兼容未解释原因");
+      return "重复次数与测试集版本不兼容均解释原因";
     });
 
     await checkAsync("浏览器全量自测可放行，单行复测不可替代全量", async () => {
@@ -282,8 +282,8 @@ async function main() {
       const partial = compare(retest.run_id);
       assert.equal(partial.status, 2);
       assert.equal(partial.json.error?.code, "BASIS_MISMATCH");
-      assert.match(partial.json.error.message, /样本行/);
-      return `基线 ${baseline.run_id}，候选 ${candidate.run_id}，全量 CLEAR，单行与全量的样本范围不同`;
+      assert.match(partial.json.error.message, /样例/);
+      return `对照运行 ${baseline.run_id}，候选 ${candidate.run_id}，全量 CLEAR，单行与全量的样例范围不同`;
     });
 
     await checkAsync("探索记录不能作为发布依据", async () => {
