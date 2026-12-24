@@ -9,7 +9,7 @@ import { sha256Hex } from "../runner/lib/evidence.js";
 import { startIsolatedPlatform } from "../runner/lib/isolated-platform.js";
 import { PlatformClient } from "../runner/lib/platform.js";
 import { defaultPolicy } from "../runner/lib/policy.js";
-import { runRegression } from "../runner/lib/regression.js";
+import { newSubmissionKey, runRegression } from "../runner/lib/regression.js";
 import suite from "./suite.json" with { type: "json" };
 import { collectDetailTargets, collectListTargets, observeReports } from "./ui-probe.mjs";
 import { writeUiReview } from "../runner/analysis/lib/ui-review.js";
@@ -61,6 +61,7 @@ export async function prepareRegression({ platform, origin }, build) {
   return {
     version: 1,
     kind: "regression",
+    idempotency_key: newSubmissionKey(),
     api_url: origin,
     approved_task: { system_id: systemId, build, suite_id: suiteId, suite_version: 1, repeats: 1 },
     selection: { kind: "all" },
@@ -273,7 +274,7 @@ async function checkRegression(project, request, showLink) {
         assert.equal(report.includes("不能代替全量测试"), partial, "报告的局部提示与范围不符");
       }
       if (readback?.gate_decision) {
-        assert.ok(test.includes("运行状态：`" + readback.run.state + "`"), "测试报告与运行终态不符");
+        assert.ok(test.includes("运行状态：已结束（`" + readback.run.state + "`）"), "测试报告与运行终态不符");
         assert.ok(analysis.includes("单次结论：") && analysis.includes("（`" + readback.gate_decision.decision + "`）"), "分析报告与发布检查不符");
       }
     }
@@ -413,6 +414,7 @@ export async function selfTest(project, build, { showLink = false } = {}) {
     if (project.isolated) {
       const partial = await checkRegression(project, {
         ...request,
+        idempotency_key: newSubmissionKey(),
         selection: { kind: "selected", pairs: [{ case_id: "catalog", row_id: "test_lens" }] },
       }, false);
       results.push(partial.result);

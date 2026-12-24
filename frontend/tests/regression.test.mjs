@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { launchChromium } from '../../runner/lib/browser.js'
@@ -33,9 +34,12 @@ test('授权动作或设置测试数据路径时，必须同时提供同源的�
   assert.ok(regressionRequest(form, task).error)
   form.set('cleanup', '/cleanup')
   const { request } = regressionRequest(form, task)
+  const { request: second } = regressionRequest(form, task)
   assert.equal(request.target.reset_url, 'http://localhost:5173/reset')
   assert.equal(request.target.cleanup_url, 'http://localhost:5173/cleanup')
   assert.deepEqual(request.policy.authorized_grants, ['rename'])
+  assert.match(request.idempotency_key, /^regression-[0-9a-f]{32}$/)
+  assert.notEqual(request.idempotency_key, second.idempotency_key)
 })
 
 test('探索发布的版本可执行只读回归，系统更名后能导出失败行并复测', async (t) => {
@@ -111,8 +115,10 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
     assert.equal('reset_url' in request.target, false)
     assert.equal('cleanup_url' in request.target, false)
     assert.deepEqual(request.policy.authorized_grants, [])
+    assert.match(request.idempotency_key, /^regression-[0-9a-f]{32}$/)
     return request
   }
+  const newKey = () => `regression-${randomUUID().replaceAll('-', '')}`
   async function run(request, expectedName, verdict) {
     const result = await runRegression(request, { platform: api, browser })
     assert.equal(result.status, 'completed', result.platform_error || result.reps[0].error?.message)
@@ -125,8 +131,17 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
   const request = await download('导出回归测试请求')
   assert.deepEqual(request.selection, { kind: 'all' })
   const baseline = await run(request, 'Test Lens', 'PASS')
+  const runsBeforeReplay = (await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })).data.total
+  const replayed = await runRegression(request, { platform: api, browser })
+  assert.equal(replayed.run_id, baseline)
+  assert.equal(replayed.status, 'completed')
+  assert.equal((await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })).data.total, runsBeforeReplay)
   const differentVersion = await run(
-    { ...request, approved_task: { ...request.approved_task, suite_version: 2 } },
+    {
+      ...request,
+      idempotency_key: newKey(),
+      approved_task: { ...request.approved_task, suite_version: 2 },
+    },
     'Test Lens',
     'PASS',
   )
@@ -141,7 +156,7 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
   await page.getByText(/测试集版本不一致/).waitFor()
 
   await api.request('PATCH', '/api/v1/systems/test-lens', { body: { name: 'Test Lens Preview' } })
-  const failed = await run(request, 'Test Lens Preview', 'FAIL')
+  const failed = await run({ ...request, idempotency_key: newKey() }, 'Test Lens Preview', 'FAIL')
   const baselineList = (url) => url.searchParams.get('baseline_for') === failed
   await page.route(baselineList, (route) => route.abort('connectionfailed'), { times: 1 })
   await page.goto(root + 'runs/' + failed)
@@ -163,6 +178,7 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
   await page.getByText('观测证据', { exact: true }).waitFor()
   await page.getByRole('cell', { name: 'Test Lens Preview', exact: true }).first().waitFor()
   const retest = await download('导出复测请求')
+  assert.notEqual(retest.idempotency_key, request.idempotency_key)
   const [task] = version.spec.cases
   const pair = { case_id: task.id, row_id: task.rows[0].id }
   assert.deepEqual(retest.selection, { kind: 'selected', pairs: [pair] })

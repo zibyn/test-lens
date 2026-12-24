@@ -78,7 +78,7 @@ export function useRegressionExport(label: string) {
             <CopyButton value={result.file} label="复制文件名" />
           </div>
           <p className="text-xs text-muted-foreground">
-            将请求文件放在项目根目录，执行以下命令。执行器导入结果后，刷新下方运行列表查看。
+            将请求文件放在项目根目录，执行以下命令。每次导出带独立提交键，同一文件重复执行只返回原结果；有意重测请重新导出。执行器导入结果后，刷新下方运行列表查看。
           </p>
           <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
             {`node runner/bin/regression.js --request ${result.file} --api-url ${window.location.origin}`}

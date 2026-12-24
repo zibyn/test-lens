@@ -281,6 +281,8 @@ export TEST_LENS_CLI_TOKEN_FILE=/run/secrets/alice-cli-token
 node runner/bin/regression.js --request regression.json --api-url https://testlens.example.com
 ```
 
+回归请求内的 `idempotency_key` 用于本地执行身份识别，导出的请求文件不包含令牌等明文凭据。同一文件重复执行只返回原记录或在执行中说明，不会再次启动脚本；有意重测请重新导出生成新键。无键旧请求首次执行会持久化身份，再次执行会提示补键或重新导出。
+
 旧项目侧探索 CLI 与外部写入探索结果接口已移除，外部调用方不能继续提交探索结果；替代入口是工作台的 **开始探索**，或保存探索请求后显式调用启动接口。历史探索查询、复核 POST、草稿与附件不受影响。
 
 令牌通过 `Authorization: Bearer` 头发送，权限随账号禁用、密码重置与退出失效。项目侧回归产生的运行与网页托管运行分属不同来源，比较时会按执行条件区分，不混作同一基线。

@@ -12,6 +12,18 @@ export function isExternal(testCase: components['schemas']['Case']) {
   return Object.keys(testCase.sources ?? {}).length > 0
 }
 
+function newSubmissionKey() {
+  const bytes = new Uint8Array(16)
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256)
+    }
+  }
+  return `regression-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
 export function regressionRequest(form: FormData, task: RegressionTask) {
   const field = (name: string) => String(form.get(name) ?? '').trim()
   const target = URL.parse(field('target'))
@@ -39,6 +51,7 @@ export function regressionRequest(form: FormData, task: RegressionTask) {
     request: {
       version: 1,
       kind: 'regression',
+      idempotency_key: newSubmissionKey(),
       approved_task: {
         system_id: task.system_id,
         build_id: task.build_id,

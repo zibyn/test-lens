@@ -12,7 +12,7 @@ import { launchChromium } from "../lib/browser.js";
 import { loadHistorySamples } from "../lib/history-samples.js";
 import { startIsolatedPlatform } from "../lib/isolated-platform.js";
 import { PlatformClient } from "../lib/platform.js";
-import { runRegression } from "../lib/regression.js";
+import { newSubmissionKey, runRegression } from "../lib/regression.js";
 
 const RUNNER_DIR = path.resolve(import.meta.dirname, "..");
 const COMPARE_BIN = path.join(RUNNER_DIR, "bin", "compare.js");
@@ -847,7 +847,7 @@ async function main() {
       assert.equal(full.json.sealed_decision, "CLEAR");
       assert.equal(full.json.comparison_decision, "CLEAR");
       const retest = await runRegression({
-        ...request, selection: { kind: "selected", pairs: [pair] },
+        ...request, idempotency_key: newSubmissionKey(), selection: { kind: "selected", pairs: [pair] },
       }, project);
       assert.equal(retest.status, "completed");
       assert.equal(retest.reps.length, 1);

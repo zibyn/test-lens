@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import test from "node:test";
@@ -9,6 +10,403 @@ import { launchChromium } from "../lib/browser.js";
 import { startIsolatedPlatform } from "../lib/isolated-platform.js";
 import { PlatformClient } from "../lib/platform.js";
 import { PROJECT_ROOT, runRegression, validateRegressionRequest } from "../lib/regression.js";
+import { startTestSite } from "../testsite/site.mjs";
+
+const REGRESSION_BIN = path.join(PROJECT_ROOT, "runner", "bin", "regression.js");
+
+function runRegressionCli(args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [REGRESSION_BIN, ...args], {
+      cwd: PROJECT_ROOT,
+      env: { ...process.env, ...env },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (error) => resolve({ code: null, stdout, stderr: `${stderr}${error.message}` }));
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+async function countingRunFixture(t, { key = "submission-key-0001" } = {}) {
+  const api = await startIsolatedPlatform({ label: "identity" });
+  t.after(() => api.stop());
+  const platform = new PlatformClient(api.baseUrl);
+  await platform.createSystem({ id: task.system_id, name: "Test Lens" });
+  await platform.createBuild(task.system_id, { build: task.build });
+  const suiteSpec = {
+    name: "执行身份回查",
+    cases: [{
+      id: pair.case_id,
+      name: "被测构建号",
+      rows: [{ id: pair.row_id, values: {} }],
+      sources: { build: { name: "str" } },
+      checks: [{ id: "name", actual: "facts.build.name", op: "eq", expected: task.build, block: true }],
+    }],
+  };
+  await platform.saveSuiteVersion(task.suite_id, suiteSpec);
+  const site = await startTestSite({ host: "127.0.0.1", port: 0 });
+  t.after(() => site.close());
+  const root = path.join(PROJECT_ROOT, "runner", ".runs");
+  await mkdir(root, { recursive: true });
+  const runRoot = await mkdtemp(path.join(root, "identity-"));
+  t.after(() => rm(runRoot, { recursive: true, force: true }));
+  const countLog = path.join(runRoot, "count.log");
+  await writeFile(countLog, "");
+  const script = path.join(runRoot, "counting.mjs");
+  await writeFile(script, `import { appendFileSync } from "node:fs";
+const log = ${JSON.stringify(countLog)};
+appendFileSync(log, "load\\n");
+export default async function(ctx) {
+  appendFileSync(log, "execute\\n");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  ctx.recordEvidence({ source: "build", facts: { name: ctx.build.build } });
+}
+`);
+  const request = {
+    version: 1,
+    kind: "regression",
+    idempotency_key: key,
+    api_url: api.baseUrl,
+    approved_task: task,
+    selection: { kind: "all" },
+    target: {
+      url: `${site.origin}/`,
+      authorized_origins: [site.origin],
+      audit_origin: site.origin,
+      reset_url: `${site.origin}/reset`,
+      cleanup_url: `${site.origin}/cleanup`,
+    },
+    policy: { authorized_grants: [task.suite_id], budget: { max_steps: 30, max_duration_ms: 120_000 } },
+    script: path.relative(PROJECT_ROOT, script),
+  };
+  const requestPath = path.join(runRoot, "request.json");
+  await writeFile(requestPath, JSON.stringify(request, null, 2));
+  const countLines = async () => {
+    const text = await readFile(countLog, "utf8");
+    return text.split("\n").filter(Boolean);
+  };
+  const spawnSubmission = (overrides = {}) => {
+    const file = path.join(runRoot, `request-${overrides.name || "same"}.json`);
+    const body = { ...request, ...overrides.request };
+    return writeFile(file, JSON.stringify(body, null, 2)).then(() =>
+      runRegressionCli(
+        ["--request", file, "--api-url", overrides.apiUrl || api.baseUrl, "--json"],
+        { TEST_LENS_RUN_ROOT: runRoot, ...overrides.env },
+      ),
+    );
+  };
+  return {
+    api, platform, site, runRoot, countLog, script, request, requestPath, countLines,
+    spawnSubmission, suiteSpec,
+  };
+}
+
+async function submissionRecords(runRoot) {
+  const dir = path.join(runRoot, "regressions", "submissions");
+  let names;
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+  return Promise.all(names.map((name) => readFile(path.join(dir, name), "utf8")));
+}
+
+test("并发提交同一文件只启动一轮", { timeout: 120_000 }, async (t) => {
+  const fixture = await countingRunFixture(t);
+  const { platform, site, countLines } = fixture;
+  const args = ["--request", fixture.requestPath, "--api-url", fixture.api.baseUrl, "--json"];
+  const env = { TEST_LENS_RUN_ROOT: fixture.runRoot };
+  const [first, second] = await Promise.all([
+    runRegressionCli(args, env),
+    runRegressionCli(args, env),
+  ]);
+  const lines = await countLines();
+  const loads = lines.filter((line) => line === "load").length;
+  const executions = lines.filter((line) => line === "execute").length;
+  assert.equal(loads, 1, `顶层脚本加载应只发生 1 次，实际 ${loads} 次`);
+  assert.equal(executions, 1, `脚本执行应只发生 1 次，实际 ${executions} 次`);
+  assert.equal(site.resets.length, 1, `重置应只发生 1 次，实际 ${site.resets.length} 次`);
+  assert.equal(site.cleanups.length, 1, `清理应只发生 1 次，实际 ${site.cleanups.length} 次`);
+  const runs = await platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] });
+  assert.equal(runs.data.total, 1, `正式运行应只有 1 个，实际 ${runs.data.total} 个`);
+  const succeeded = [first, second].filter((child) => child.code === 0);
+  assert.ok(succeeded.length >= 1, `至少一个进程应正常完成: ${JSON.stringify([first, second])}`);
+  const results = succeeded.map((child) => JSON.parse(child.stdout));
+  for (const result of results) {
+    assert.equal(result.status, "completed");
+    assert.equal(result.run_id, runs.data.items[0].id);
+  }
+  const failed = [first, second].filter((child) => child.code !== 0);
+  for (const child of failed) {
+    assert.match(`${child.stdout}${child.stderr}`, /仍在执行|未确认结束|同一提交/);
+  }
+});
+
+test("同键同体返回已完成记录，同键不同目标、任务或参数在执行前拒绝", { timeout: 120_000 }, async (t) => {
+  const fixture = await countingRunFixture(t, { key: "keyed-replay-0001" });
+  const args = ["--request", fixture.requestPath, "--api-url", fixture.api.baseUrl, "--json"];
+  const env = { TEST_LENS_RUN_ROOT: fixture.runRoot };
+  const first = await runRegressionCli(args, env);
+  assert.equal(first.code, 0, first.stderr || first.stdout);
+  const firstResult = JSON.parse(first.stdout);
+  const before = {
+    lines: (await fixture.countLines()).length,
+    resets: fixture.site.resets.length,
+    cleanups: fixture.site.cleanups.length,
+    runs: (await fixture.platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] })).data.total,
+  };
+
+  const replay = await runRegressionCli(args, env);
+  assert.equal(replay.code, 0, replay.stderr || replay.stdout);
+  const replayResult = JSON.parse(replay.stdout);
+  assert.equal(replayResult.run_id, firstResult.run_id);
+  assert.equal(replayResult.local_run_id, firstResult.local_run_id);
+  assert.equal(replayResult.status, "completed");
+
+  for (const conflict of [
+    { name: "api", apiUrl: "http://127.0.0.1:1" },
+    { name: "task", request: { approved_task: { ...task, suite_version: 2 } } },
+    { name: "params", request: { approved_task: { ...task, repeats: 2 } } },
+  ]) {
+    const result = await fixture.spawnSubmission(conflict);
+    assert.notEqual(result.code, 0, `同键不同请求应被拒绝: ${conflict.name}`);
+    assert.match(`${result.stdout}${result.stderr}`, /不同的回归请求|目标 API|执行参数或任务/);
+  }
+
+  assert.equal((await fixture.countLines()).length, before.lines);
+  assert.equal(fixture.site.resets.length, before.resets);
+  assert.equal(fixture.site.cleanups.length, before.cleanups);
+  assert.equal(
+    (await fixture.platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] })).data.total,
+    before.runs,
+  );
+});
+
+test("同一提交执行期间再次调用明确说明仍在执行", { timeout: 120_000 }, async (t) => {
+  const fixture = await countingRunFixture(t, { key: "running-submission-0001" });
+  await writeFile(fixture.script, `import { appendFileSync } from "node:fs";
+const log = ${JSON.stringify(fixture.countLog)};
+appendFileSync(log, "load\\n");
+export default async function(ctx) {
+  appendFileSync(log, "execute\\n");
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  ctx.recordEvidence({ source: "build", facts: { name: ctx.build.build } });
+}
+`);
+  const firstPromise = fixture.spawnSubmission({ name: "in-progress" });
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if ((await readFile(fixture.countLog, "utf8")).includes("execute")) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok((await readFile(fixture.countLog, "utf8")).includes("execute"), "首轮执行未开始");
+  const second = await fixture.spawnSubmission({ name: "while-running" });
+  assert.notEqual(second.code, 0);
+  assert.match(`${second.stdout}${second.stderr}`, /仍在执行|尚未确认结束|未确认结束/);
+  const first = await firstPromise;
+  assert.equal(first.code, 0, first.stderr || first.stdout);
+  const lines = await fixture.countLines();
+  assert.equal(lines.filter((line) => line === "load").length, 1);
+  assert.equal(lines.filter((line) => line === "execute").length, 1);
+  assert.equal(fixture.site.resets.length, 1);
+  assert.equal(fixture.site.cleanups.length, 1);
+  assert.equal(
+    (await fixture.platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] })).data.total,
+    1,
+  );
+});
+
+test("请求身份记录不包含明文凭据", { timeout: 120_000 }, async (t) => {
+  const fixture = await countingRunFixture(t, { key: "credential-content-0001" });
+  const secret = "plain-secret-pw";
+  const target = fixture.request.target;
+  const { host } = new URL(target.url);
+  const result = await fixture.spawnSubmission({
+    name: "credentials",
+    env: { TEST_LENS_CLI_TOKEN: "cli-token-secret-value" },
+    request: {
+      target: {
+        ...target,
+        url: `http://alice:${secret}@${host}/`,
+      },
+    },
+  });
+  assert.equal(result.code, 0, result.stderr || result.stdout);
+  const records = await submissionRecords(fixture.runRoot);
+  assert.ok(records.length > 0);
+  for (const text of records) {
+    assert.equal(text.includes(secret), false, "身份记录泄露了明文密码");
+    assert.equal(text.includes("alice:"), false, "身份记录泄露了账号信息");
+    assert.equal(text.includes("cli-token-secret-value"), false, "身份记录泄露了 CLI 令牌");
+  }
+});
+
+test("无键旧请求首次建身份后不静默重跑，不同版本、重复和新键重测各自执行", { timeout: 120_000 }, async (t) => {
+  const fixture = await countingRunFixture(t, { key: null });
+  const legacy = (overrides = {}) => fixture.spawnSubmission({
+    ...overrides,
+    request: { idempotency_key: undefined, ...(overrides.request || {}) },
+  });
+  const legacyPath = path.join(fixture.runRoot, "legacy-request.json");
+  const legacyRequest = { ...fixture.request };
+  delete legacyRequest.idempotency_key;
+  await writeFile(legacyPath, JSON.stringify(legacyRequest, null, 2));
+  const legacyArgs = [
+    "--request", legacyPath, "--api-url", fixture.api.baseUrl, "--json",
+  ];
+  const legacyEnv = { TEST_LENS_RUN_ROOT: fixture.runRoot };
+  const first = await runRegressionCli(legacyArgs, legacyEnv);
+  assert.equal(first.code, 0, first.stderr || first.stdout);
+  const firstResult = JSON.parse(first.stdout);
+  const records = await submissionRecords(fixture.runRoot);
+  assert.equal(records.length, 1);
+  const record = JSON.parse(records[0]);
+  assert.equal(record.key_source, "legacy-content");
+  assert.equal(record.submission_key, null);
+  assert.equal(record.state, "finished");
+  assert.equal(record.run_id, firstResult.run_id);
+
+  const repeat = await runRegressionCli(legacyArgs, legacyEnv);
+  assert.notEqual(repeat.code, 0, "同一无键旧请求不应静默执行第二次");
+  assert.match(`${repeat.stdout}${repeat.stderr}`, /idempotency_key|重新导出/);
+  const replicated = await fixture.countLines();
+  assert.equal(replicated.filter((line) => line === "load").length, 1);
+  assert.equal(replicated.filter((line) => line === "execute").length, 1);
+  assert.equal(fixture.site.resets.length, 1);
+  assert.equal(
+    (await fixture.platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] })).data.total,
+    1,
+  );
+
+  await fixture.platform.saveSuiteVersion(task.suite_id, fixture.suiteSpec, 1);
+  const version2 = await legacy({
+    name: "legacy-v2",
+    request: { approved_task: { ...task, suite_version: 2 } },
+  });
+  assert.equal(version2.code, 0, version2.stderr || version2.stdout);
+  const repeats = await legacy({
+    name: "legacy-repeats",
+    request: { approved_task: { ...task, repeats: 2 } },
+  });
+  assert.equal(repeats.code, 0, repeats.stderr || repeats.stdout);
+  assert.equal(JSON.parse(repeats.stdout).reps.length, 2);
+
+  const retest = await fixture.spawnSubmission({
+    name: "intentional-retest",
+    request: { idempotency_key: "intentional-retest-0001" },
+  });
+  assert.equal(retest.code, 0, retest.stderr || retest.stdout);
+  const retestResult = JSON.parse(retest.stdout);
+  assert.notEqual(retestResult.run_id, firstResult.run_id);
+  const lines = await fixture.countLines();
+  assert.equal(lines.filter((line) => line === "load").length, 4);
+  assert.equal(lines.filter((line) => line === "execute").length, 5);
+  assert.equal(fixture.site.resets.length, 5);
+  assert.equal(fixture.site.cleanups.length, 5);
+  assert.equal(
+    (await fixture.platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] })).data.total,
+    4,
+  );
+});
+
+test("崩溃留下的未决身份禁止按经过时间自动解锁重跑", { timeout: 120_000 }, async (t) => {
+  const fixture = await countingRunFixture(t, { key: "crash-identity-0001" });
+  await writeFile(fixture.script, `import { appendFileSync } from "node:fs";
+const log = ${JSON.stringify(fixture.countLog)};
+appendFileSync(log, "load\\n");
+export default async function(ctx) {
+  appendFileSync(log, "execute\\n");
+  await new Promise(() => {});
+}
+`);
+  const requestFile = path.join(fixture.runRoot, "crash-request.json");
+  await writeFile(requestFile, JSON.stringify(fixture.request, null, 2));
+  const child = spawn(process.execPath, [
+    REGRESSION_BIN, "--request", requestFile, "--api-url", fixture.api.baseUrl, "--json",
+  ], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, TEST_LENS_RUN_ROOT: fixture.runRoot },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const deadline = Date.now() + 30_000;
+  let loaded = false;
+  while (Date.now() < deadline) {
+    if ((await readFile(fixture.countLog, "utf8")).includes("load")) {
+      loaded = true;
+      break;
+    }
+    if (child.exitCode !== null) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  child.kill("SIGKILL");
+  await once(child, "close");
+  assert.ok(loaded, "脚本加载未开始，无法模拟崩溃");
+
+  const dir = path.join(fixture.runRoot, "regressions", "submissions");
+  const [name] = await readdir(dir);
+  const recordPath = path.join(dir, name);
+  const record = JSON.parse(await readFile(recordPath, "utf8"));
+  assert.equal(record.state, "started");
+  record.started_ms = 1;
+  await writeFile(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+
+  const retry = await fixture.spawnSubmission({ name: "crash-retry" });
+  assert.notEqual(retry.code, 0, "未决身份不应被自动解锁重跑");
+  assert.match(`${retry.stdout}${retry.stderr}`, /仍在执行|尚未确认结束|未确认结束/);
+  const lines = await fixture.countLines();
+  assert.equal(lines.filter((line) => line === "load").length, 1);
+  assert.equal(lines.filter((line) => line === "execute").length, 0);
+  assert.equal(fixture.site.resets.length, 0);
+  assert.equal(fixture.site.cleanups.length, 0);
+  assert.equal(
+    (await fixture.platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] })).data.total,
+    0,
+  );
+});
+
+test("执行前正常校验或任务解析失败可用同一键纠正后执行", { timeout: 120_000 }, async (t) => {
+  const fixture = await countingRunFixture(t, { key: "correction-key-0001" });
+  const invalidScript = await fixture.spawnSubmission({
+    name: "invalid-script",
+    request: { script: "runner/test/missing-script.mjs" },
+  });
+  assert.notEqual(invalidScript.code, 0);
+  assert.equal((await submissionRecords(fixture.runRoot)).length, 0);
+
+  const missingVersion = await fixture.spawnSubmission({
+    name: "missing-version",
+    request: { approved_task: { ...task, suite_version: 9 } },
+  });
+  assert.notEqual(missingVersion.code, 0);
+  assert.equal((await submissionRecords(fixture.runRoot)).length, 0);
+  assert.equal((await fixture.countLines()).length, 0);
+  assert.equal(fixture.site.resets.length, 0);
+  assert.equal(
+    (await fixture.platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] })).data.total,
+    0,
+  );
+
+  const corrected = await fixture.spawnSubmission({ name: "corrected" });
+  assert.equal(corrected.code, 0, corrected.stderr || corrected.stdout);
+  assert.equal(JSON.parse(corrected.stdout).status, "completed");
+  const lines = await fixture.countLines();
+  assert.equal(lines.filter((line) => line === "load").length, 1);
+  assert.equal(lines.filter((line) => line === "execute").length, 1);
+  assert.equal(fixture.site.resets.length, 1);
+  assert.equal(fixture.site.cleanups.length, 1);
+  assert.equal(
+    (await fixture.platform.request("GET", "/api/v1/runs?limit=100", { expect: [200] })).data.total,
+    1,
+  );
+});
 
 const task = { system_id: "test-lens", build: "local", suite_id: "hooks", suite_version: 1 };
 const pair = { case_id: "build", row_id: "name" };

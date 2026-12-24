@@ -1,5 +1,6 @@
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -19,6 +20,154 @@ import { parseSelection, resolveExternalRows, validId } from "./selection.js";
 const RUNNER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const PROJECT_ROOT = path.resolve(RUNNER_ROOT, "..");
 const DEFAULT_RUN_ROOT = path.join(RUNNER_ROOT, ".runs");
+const SUBMISSIONS_DIR = "submissions";
+
+export function newSubmissionKey() {
+  return `regression-${randomUUID()}`;
+}
+
+function sha256Hex(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function stableStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.keys(value)
+      .sort()
+      .filter((key) => value[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function credentialFreeUrl(value) {
+  if (typeof value !== "string" || value.length === 0) return value ?? null;
+  try {
+    const url = new URL(value);
+    url.username = "";
+    url.password = "";
+    return url.href;
+  } catch {
+    return value.replace(/\/\/[^/@\s]+@/, "//");
+  }
+}
+
+function normalizeApiUrl(value) {
+  return credentialFreeUrl(String(value ?? "").replace(/\/+$/, ""));
+}
+
+function normalizeSubmissionKey(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (
+    typeof raw !== "string" ||
+    raw.length < 8 ||
+    raw.length > 128 ||
+    /[\u0000-\u001f\u007f]/.test(raw)
+  ) {
+    throw new Error("idempotency_key 必须是 8 到 128 个字符的字符串");
+  }
+  return raw;
+}
+
+async function readSubmissionRecord(recordPath) {
+  let text;
+  try {
+    text = await readFile(recordPath, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  let record;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    throw new Error(`本地执行身份记录损坏，已停止执行: ${recordPath}`);
+  }
+  if (!record || typeof record !== "object" || typeof record.state !== "string") {
+    throw new Error(`本地执行身份记录无效，已停止执行: ${recordPath}`);
+  }
+  return record;
+}
+
+async function createSubmissionRecord(recordPath, record) {
+  await mkdir(path.dirname(recordPath), { recursive: true });
+  const tmp = path.join(
+    path.dirname(recordPath),
+    `.${path.basename(recordPath)}.${process.pid}.${randomUUID()}.tmp`,
+  );
+  await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  try {
+    await link(tmp, recordPath);
+    return true;
+  } catch (error) {
+    if (error?.code === "EEXIST") return false;
+    throw error;
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+}
+
+async function updateSubmissionRecord(recordPath, record) {
+  const tmp = path.join(
+    path.dirname(recordPath),
+    `.${path.basename(recordPath)}.${process.pid}.${randomUUID()}.tmp`,
+  );
+  await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  try {
+    await rename(tmp, recordPath);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+}
+
+async function completedResult(record) {
+  if (typeof record.result_file !== "string" || record.result_file.length === 0) {
+    throw new Error(record.error || `上一执行已结束但缺少结果记录（身份 ${record.identity_id}）`);
+  }
+  let text;
+  try {
+    text = await readFile(record.result_file, "utf8");
+  } catch {
+    throw new Error(record.error || `上一执行已结束但未找到结果记录: ${record.result_file}`);
+  }
+  let result;
+  try {
+    result = JSON.parse(text);
+  } catch {
+    throw new Error(`上一执行结果记录损坏: ${record.result_file}`);
+  }
+  if (!result || typeof result !== "object") {
+    throw new Error(`上一执行结果记录无效: ${record.result_file}`);
+  }
+  return result;
+}
+
+async function resolveExistingSubmission(record, { keySource, bodySha256 }) {
+  if (record.body_sha256 && record.body_sha256 !== bodySha256) {
+    throw new Error(
+      "提交键已用于不同的回归请求（目标 API、执行参数或任务不同），已在执行前拒绝；如为有意重测请重新导出并使用新的 idempotency_key",
+    );
+  }
+  if (record.state !== "finished") {
+    if (keySource === "legacy-content") {
+      throw new Error(
+        "旧请求未包含 idempotency_key，且相同内容已有执行仍在进行或尚未确认结束；请补充 idempotency_key 或重新导出请求后再执行",
+      );
+    }
+    throw new Error(
+      `同一提交仍在执行或尚未确认结束（本地身份 ${record.identity_id}），未重复启动；请核对本地记录或重新导出并使用新的 idempotency_key`,
+    );
+  }
+  if (keySource === "legacy-content") {
+    throw new Error(
+      "旧请求未包含 idempotency_key，且已有相同内容的执行记录；请补充 idempotency_key 或重新导出请求（有意重测请使用新的提交键）",
+    );
+  }
+  return completedResult(record);
+}
 
 function httpUrl(value, label) {
   let url;
@@ -146,7 +295,7 @@ export function validateRegressionRequest(request) {
     scriptPath,
     apiUrl: request.api_url || null,
     sourceLabel: request.source_label || null,
-    idempotencyKey: request.idempotency_key || null,
+    idempotencyKey: normalizeSubmissionKey(request.idempotency_key),
   };
 }
 
@@ -477,9 +626,37 @@ export async function runRegression(request, options = {}) {
   const env = options.env || process.env;
   const runRoot = options.runRoot || env.TEST_LENS_RUN_ROOT || DEFAULT_RUN_ROOT;
   const validated = validateRegressionRequest(request);
+  const effectiveApiUrl = validated.apiUrl || env.TEST_LENS_API_URL || "http://localhost:8010";
+  const scriptSha256 = sha256Hex(await readFile(validated.scriptPath));
+  const bodySha256 = sha256Hex(stableStringify({
+    api_url: normalizeApiUrl(effectiveApiUrl),
+    task: validated.task,
+    selection: validated.selection,
+    target: {
+      url: credentialFreeUrl(validated.target.url),
+      authorized_origins: [...validated.target.authorizedOrigins].sort(),
+      audit_origin: credentialFreeUrl(validated.target.auditOrigin),
+      reset_url: credentialFreeUrl(validated.target.resetUrl ?? null),
+      cleanup_url: credentialFreeUrl(validated.target.cleanupUrl ?? null),
+    },
+    policy: validated.policy,
+    script: path.relative(PROJECT_ROOT, validated.scriptPath),
+    script_sha256: scriptSha256,
+    source_label: validated.sourceLabel,
+  }));
+  const key = validated.idempotencyKey;
+  const keySource = key ? "request" : "legacy-content";
+  const identityId = key
+    ? `key-${sha256Hex(`submission-key:${key}`)}`
+    : `legacy-${bodySha256}`;
+  const recordPath = path.join(runRoot, "regressions", SUBMISSIONS_DIR, `${identityId}.json`);
+  const submission = { key, keySource, bodySha256, identityId, recordPath };
+  const existing = await readSubmissionRecord(recordPath);
+  if (existing) return await resolveExistingSubmission(existing, submission);
+
   const platform =
     options.platform === undefined
-      ? new PlatformClient(validated.apiUrl || env.TEST_LENS_API_URL || "http://localhost:8010")
+      ? new PlatformClient(effectiveApiUrl)
       : options.platform;
   if (!platform) throw new Error("回归执行需要连接平台以读取已审核的构建和任务版本");
   const { task, selection } = validated;
@@ -526,24 +703,51 @@ export async function runRegression(request, options = {}) {
     platform_error: null,
   };
 
-  const scriptModule = await import(
-    `${pathToFileURL(validated.scriptPath).href}?run=${encodeURIComponent(runId)}`
-  );
-  const runScript = scriptModule.default || scriptModule.run;
-  if (typeof runScript !== "function") {
-    throw new Error("项目脚本必须导出默认函数或 run 函数");
+  const importKey = key || `browser-regression-${runId}`;
+  const record = {
+    identity_version: 1,
+    identity_id: identityId,
+    submission_key: key,
+    key_source: keySource,
+    body_sha256: bodySha256,
+    state: "started",
+    started_ms: startedMs,
+    ended_ms: null,
+    owner_pid: process.pid,
+    local_run_id: runId,
+    local_dir: localDir,
+    result_file: path.join(localDir, "result.json"),
+    import_idempotency_key: importKey,
+    run_id: null,
+    status: null,
+    stop_reason: null,
+    error: null,
+  };
+  if (!(await createSubmissionRecord(recordPath, record))) {
+    const raced = await readSubmissionRecord(recordPath);
+    if (raced) return await resolveExistingSubmission(raced, submission);
+    throw new Error("无法建立本地执行身份记录，已停止执行");
   }
 
   let browser = options.browser || null;
   let ownsBrowser = false;
   try {
-    if (!browser) {
-      const launched = await launchChromium({ env });
-      browser = launched.browser;
-      ownsBrowser = true;
+    const scriptModule = await import(
+      `${pathToFileURL(validated.scriptPath).href}?run=${encodeURIComponent(runId)}`
+    );
+    const runScript = scriptModule.default || scriptModule.run;
+    if (typeof runScript !== "function") {
+      throw new Error("项目脚本必须导出默认函数或 run 函数");
     }
-    const exec = executorInfo(browser);
-    result.executor = exec;
+
+    try {
+      if (!browser) {
+        const launched = await launchChromium({ env });
+        browser = launched.browser;
+        ownsBrowser = true;
+      }
+      const exec = executorInfo(browser);
+      result.executor = exec;
 
     const indexes = [];
     for (const { caseId, row, sources } of rows) {
@@ -610,8 +814,7 @@ export async function runRegression(request, options = {}) {
     };
     result.import_payload = payload;
     try {
-      const key = validated.idempotencyKey || `browser-regression-${runId}`;
-      const run = await platform.importRun(payload, key);
+      const run = await platform.importRun(payload, importKey);
       result.run_id = run.id;
       const readbackRun = await platform.getRun(run.id);
       const trials = await platform.listTrials(run.id);
@@ -647,12 +850,32 @@ export async function runRegression(request, options = {}) {
         result.stop_reason = "PLATFORM_ERROR";
       }
     }
-  } finally {
-    if (browser && ownsBrowser) await browser.close().catch(() => {});
-  }
+    } finally {
+      if (browser && ownsBrowser) await browser.close().catch(() => {});
+    }
 
-  result.ended_ms = Date.now();
-  result.model_calls = 0;
-  await writeFile(path.join(localDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`, "utf8");
-  return result;
+    result.ended_ms = Date.now();
+    result.model_calls = 0;
+    await writeFile(path.join(localDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`, "utf8");
+    await updateSubmissionRecord(recordPath, {
+      ...record,
+      state: "finished",
+      ended_ms: result.ended_ms,
+      run_id: result.run_id,
+      status: result.status,
+      stop_reason: result.stop_reason,
+      error: null,
+    });
+    return result;
+  } catch (error) {
+    await updateSubmissionRecord(recordPath, {
+      ...record,
+      state: "finished",
+      ended_ms: Date.now(),
+      status: "error",
+      stop_reason: error?.stop_reason || STOP_REASONS.EXECUTION_ERROR,
+      error: clip(error?.message ?? String(error), 400),
+    }).catch(() => {});
+    throw error;
+  }
 }

@@ -140,6 +140,8 @@ node selftest/run.mjs --url http://localhost:5180 --build "$(git rev-parse --sho
 node runner/bin/regression.js --request regression.json --api-url http://localhost:8010
 ```
 
+导出的请求文件带有稳定提交键 `idempotency_key`。执行器在运行目录 `regressions/submissions` 下、加载项目脚本之前原子建立本地执行身份并独占该提交：同键同体再次调用返回原已完成记录，或明确说明仍在执行；同键但目标 API、任务或执行参数不同会在任何外部动作前拒绝。主体身份只保存请求摘要，不保存明文凭据。无键旧请求文件仍可解析，首次执行前会持久化可复用身份；再次执行同一无键请求会提示补充 `idempotency_key` 或重新导出，不会静默生成第二次执行。不同测试集版本、不同重复次数和使用新键的主动重测各自独立执行；有意重测请重新导出请求。崩溃留下的未决身份不会被按经过时间自动解锁重跑。
+
 项目脚本从 `ctx.row.values` 读取本次输入，用 `ctx.act` 操作页面、`ctx.queryAudit` 查询业务记录、`ctx.recordEvidence` 提交事实。外部用例在 `sources` 中声明字段类型，每条观测用 `evidence` 关联来源、步骤、对象、时间和实际值。步骤型用例沿用 `source_id` 和 `facts`。
 
 不执行写操作的浏览器回归可留空授权动作、重置路径和清理路径。涉及写操作时，使用可恢复的测试环境，只授予脚本需要的动作，并配置重置和清理接口。执行器在本地运行可信脚本。请限制截图和原始追踪文件的访问范围，并在启用模型前确认允许发送哪些页面内容。
