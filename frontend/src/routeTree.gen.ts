@@ -24,6 +24,8 @@ import { Route as SuitesIndexRouteImport } from './routes/suites.index'
 import { Route as SuitesSuiteIdRouteImport } from './routes/suites.$suiteId'
 import { Route as SystemsIndexRouteImport } from './routes/systems.index'
 import { Route as SystemsSystemIdRouteImport } from './routes/systems.$systemId'
+import { Route as TargetsTargetIdRouteImport } from './routes/targets.$targetId'
+import { Route as TargetsNewRouteImport } from './routes/targets.new'
 import { Route as ExplorationsTasksRequestIdRouteImport } from './routes/explorations.tasks.$requestId'
 
 const IndexRoute = IndexRouteImport.update({
@@ -102,6 +104,16 @@ const SystemsSystemIdRoute = SystemsSystemIdRouteImport.update({
   path: '/systems/$systemId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TargetsTargetIdRoute = TargetsTargetIdRouteImport.update({
+  id: '/$targetId',
+  path: '/$targetId',
+  getParentRoute: () => TargetsRoute,
+} as any)
+const TargetsNewRoute = TargetsNewRouteImport.update({
+  id: '/new',
+  path: '/new',
+  getParentRoute: () => TargetsRoute,
+} as any)
 const ExplorationsTasksRequestIdRoute =
   ExplorationsTasksRequestIdRouteImport.update({
     id: '/explorations/tasks/$requestId',
@@ -113,13 +125,15 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/selftest': typeof SelftestRoute
-  '/targets': typeof TargetsRoute
+  '/targets': typeof TargetsRouteWithChildren
   '/explorations/$explorationId': typeof ExplorationsExplorationIdRoute
   '/explorations/new': typeof ExplorationsNewRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/runs/import': typeof RunsImportRoute
   '/suites/$suiteId': typeof SuitesSuiteIdRoute
   '/systems/$systemId': typeof SystemsSystemIdRoute
+  '/targets/$targetId': typeof TargetsTargetIdRoute
+  '/targets/new': typeof TargetsNewRoute
   '/environments/': typeof EnvironmentsIndexRoute
   '/explorations/': typeof ExplorationsIndexRoute
   '/runs/': typeof RunsIndexRoute
@@ -131,13 +145,15 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/selftest': typeof SelftestRoute
-  '/targets': typeof TargetsRoute
+  '/targets': typeof TargetsRouteWithChildren
   '/explorations/$explorationId': typeof ExplorationsExplorationIdRoute
   '/explorations/new': typeof ExplorationsNewRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/runs/import': typeof RunsImportRoute
   '/suites/$suiteId': typeof SuitesSuiteIdRoute
   '/systems/$systemId': typeof SystemsSystemIdRoute
+  '/targets/$targetId': typeof TargetsTargetIdRoute
+  '/targets/new': typeof TargetsNewRoute
   '/environments': typeof EnvironmentsIndexRoute
   '/explorations': typeof ExplorationsIndexRoute
   '/runs': typeof RunsIndexRoute
@@ -150,13 +166,15 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/selftest': typeof SelftestRoute
-  '/targets': typeof TargetsRoute
+  '/targets': typeof TargetsRouteWithChildren
   '/explorations/$explorationId': typeof ExplorationsExplorationIdRoute
   '/explorations/new': typeof ExplorationsNewRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/runs/import': typeof RunsImportRoute
   '/suites/$suiteId': typeof SuitesSuiteIdRoute
   '/systems/$systemId': typeof SystemsSystemIdRoute
+  '/targets/$targetId': typeof TargetsTargetIdRoute
+  '/targets/new': typeof TargetsNewRoute
   '/environments/': typeof EnvironmentsIndexRoute
   '/explorations/': typeof ExplorationsIndexRoute
   '/runs/': typeof RunsIndexRoute
@@ -177,6 +195,8 @@ export interface FileRouteTypes {
     | '/runs/import'
     | '/suites/$suiteId'
     | '/systems/$systemId'
+    | '/targets/$targetId'
+    | '/targets/new'
     | '/environments/'
     | '/explorations/'
     | '/runs/'
@@ -195,6 +215,8 @@ export interface FileRouteTypes {
     | '/runs/import'
     | '/suites/$suiteId'
     | '/systems/$systemId'
+    | '/targets/$targetId'
+    | '/targets/new'
     | '/environments'
     | '/explorations'
     | '/runs'
@@ -213,6 +235,8 @@ export interface FileRouteTypes {
     | '/runs/import'
     | '/suites/$suiteId'
     | '/systems/$systemId'
+    | '/targets/$targetId'
+    | '/targets/new'
     | '/environments/'
     | '/explorations/'
     | '/runs/'
@@ -225,7 +249,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
   SelftestRoute: typeof SelftestRoute
-  TargetsRoute: typeof TargetsRoute
+  TargetsRoute: typeof TargetsRouteWithChildren
   ExplorationsExplorationIdRoute: typeof ExplorationsExplorationIdRoute
   ExplorationsNewRoute: typeof ExplorationsNewRoute
   RunsRunIdRoute: typeof RunsRunIdRoute
@@ -347,6 +371,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SystemsSystemIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/targets/$targetId': {
+      id: '/targets/$targetId'
+      path: '/$targetId'
+      fullPath: '/targets/$targetId'
+      preLoaderRoute: typeof TargetsTargetIdRouteImport
+      parentRoute: typeof TargetsRoute
+    }
+    '/targets/new': {
+      id: '/targets/new'
+      path: '/new'
+      fullPath: '/targets/new'
+      preLoaderRoute: typeof TargetsNewRouteImport
+      parentRoute: typeof TargetsRoute
+    }
     '/explorations/tasks/$requestId': {
       id: '/explorations/tasks/$requestId'
       path: '/explorations/tasks/$requestId'
@@ -357,11 +395,24 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface TargetsRouteChildren {
+  TargetsTargetIdRoute: typeof TargetsTargetIdRoute
+  TargetsNewRoute: typeof TargetsNewRoute
+}
+
+const TargetsRouteChildren: TargetsRouteChildren = {
+  TargetsTargetIdRoute: TargetsTargetIdRoute,
+  TargetsNewRoute: TargetsNewRoute,
+}
+
+const TargetsRouteWithChildren =
+  TargetsRoute._addFileChildren(TargetsRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
   SelftestRoute: SelftestRoute,
-  TargetsRoute: TargetsRoute,
+  TargetsRoute: TargetsRouteWithChildren,
   ExplorationsExplorationIdRoute: ExplorationsExplorationIdRoute,
   ExplorationsNewRoute: ExplorationsNewRoute,
   RunsRunIdRoute: RunsRunIdRoute,
