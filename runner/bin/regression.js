@@ -40,7 +40,7 @@ async function main() {
     console.log(JSON.stringify(result, null, 2));
   } else {
     const gate = result.platform_readback?.gate_decision?.decision || "未读取";
-    console.log(`正式运行: ${result.run_id || "未创建"}`);
+    console.log(`正式运行: ${result.run_id || "待确认（未取得运行编号）"}`);
     console.log(`执行状态: ${result.status} (${result.stop_reason})`);
     console.log(`执行器版本: ${result.executor?.display || "未启动"}`);
     console.log(`模型调用: ${result.model_calls}`);

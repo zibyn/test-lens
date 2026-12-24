@@ -43,7 +43,7 @@ export class PlatformClient {
     return data.user;
   }
 
-  async request(method, pathname, { body, headers = {}, expect = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  async request(method, pathname, { body, rawBody, headers = {}, expect = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     const init = {
       method,
       headers: { Accept: "application/json", ...headers },
@@ -56,6 +56,9 @@ export class PlatformClient {
     if (body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
+    } else if (rawBody !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = rawBody;
     }
     let response;
     try {
@@ -147,8 +150,12 @@ export class PlatformClient {
   }
 
   importRun(payload, idempotencyKey) {
+    return this.importRunRaw(JSON.stringify(payload), idempotencyKey);
+  }
+
+  importRunRaw(rawBody, idempotencyKey) {
     return this.request("POST", "/api/v1/runs/import", {
-      body: payload,
+      rawBody,
       headers: { "Idempotency-Key": idempotencyKey },
       expect: [202],
     }).then((r) => r.data);
