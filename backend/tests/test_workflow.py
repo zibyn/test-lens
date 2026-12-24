@@ -166,6 +166,10 @@ async def test_frozen_build_metadata_retest_and_comparison(client: AsyncClient) 
     original_summary = summary
     original_test = test_report.text
     original_analysis = analysis_report.text
+    original_report_bytes = {
+        "test": test_report.content,
+        "analysis": analysis_report.content,
+    }
 
     # Retest only failed rows on v3.
     retest_payload = _live_payload(
@@ -202,6 +206,9 @@ async def test_frozen_build_metadata_retest_and_comparison(client: AsyncClient) 
     assert (
         await client.get(f"/api/v1/runs/{run_b['id']}/reports/analysis")
     ).text == original_analysis
+    for kind, content in original_report_bytes.items():
+        report = await client.get(f"/api/v1/runs/{run_b['id']}/reports/{kind}")
+        assert report.content == content
 
     # Partial retest cannot be compared with the full baseline.
     mismatch = await client.post(
@@ -245,6 +252,9 @@ async def test_frozen_build_metadata_retest_and_comparison(client: AsyncClient) 
     )
     assert repeated.status_code == 200
     assert repeated.json()["comparison"]["created_ms"] == compared_body["comparison"]["created_ms"]
+    for kind, content in original_report_bytes.items():
+        report = await client.get(f"/api/v1/runs/{run_b['id']}/reports/{kind}")
+        assert report.content == content
 
 
 async def test_optional_commit_check_and_import_of_worker_facts(client: AsyncClient) -> None:

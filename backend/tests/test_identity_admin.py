@@ -179,6 +179,7 @@ async def test_cli_grant_and_revoke_admin(client_factory, tmp_path: Path) -> Non
         "/api/v1/session", json={"username": "alice", "password": "alice-password-1"}
     )
     assert login.status_code == 200, login.text
+    http.headers["X-CSRF-Token"] = login.json()["csrf_token"]
     before = await http.get("/api/v1/session")
     assert before.json()["user"]["is_admin"] is False
 
@@ -189,6 +190,11 @@ async def test_cli_grant_and_revoke_admin(client_factory, tmp_path: Path) -> Non
     after_grant = await http.get("/api/v1/session")
     assert after_grant.status_code == 200, after_grant.text
     assert after_grant.json()["user"]["is_admin"] is True
+    granted_write = await http.post(
+        "/api/v1/browser-login-credentials",
+        json={"id": "alice_site", "username": "alice@example.com", "password": "site-password-1"},
+    )
+    assert granted_write.status_code == 201, granted_write.text
 
     revoked = run_admin_cli("revoke-admin", "--username", "alice")
     assert revoked.returncode == 0, revoked.stderr or revoked.stdout
@@ -197,6 +203,13 @@ async def test_cli_grant_and_revoke_admin(client_factory, tmp_path: Path) -> Non
     after_revoke = await http.get("/api/v1/session")
     assert after_revoke.status_code == 200, after_revoke.text
     assert after_revoke.json()["user"]["is_admin"] is False
+    denied_write = await http.post(
+        "/api/v1/browser-login-credentials",
+        json={"id": "bob_site", "username": "bob@example.com", "password": "site-password-2"},
+    )
+    assert denied_write.status_code == 403, denied_write.text
+    assert denied_write.json()["code"] == "FORBIDDEN"
+    assert denied_write.json()["message"] == "需要管理员权限"
 
     unknown_grant = run_admin_cli("grant-admin", "--username", "ghost")
     assert unknown_grant.returncode != 0

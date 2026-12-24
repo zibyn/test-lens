@@ -255,6 +255,13 @@ async def test_publish_preview_replay(client: AsyncClient) -> None:
     assert same_key_other_params.status_code == 409, same_key_other_params.text
     assert same_key_other_params.json()["code"] == "IDEMPOTENCY_CONFLICT"
     assert same_key_other_params.json()["field"] == "Idempotency-Key"
+    duplicate_publish = await client.post(
+        f"/api/v1/suite-drafts/{draft['id']}/publish",
+        json=publish_body,
+        headers={"Idempotency-Key": "fresh-publish-0002"},
+    )
+    assert duplicate_publish.status_code == 409, duplicate_publish.text
+    assert duplicate_publish.json()["code"] == "DRAFT_PUBLISHED"
 
     suite = (await client.get("/api/v1/suites/fresh-suite")).json()
     assert [version["version"] for version in suite["versions"]] == [1]

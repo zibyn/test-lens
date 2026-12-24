@@ -625,8 +625,8 @@ async def _snapshot_run(client: AsyncClient, run_id: str) -> dict[str, Any]:
         "trial_details": details,
         "summary": (await client.get(f"/api/v1/runs/{run_id}/summary")).json(),
         "gate": (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json(),
-        "test_report": (await client.get(f"/api/v1/runs/{run_id}/reports/test")).text,
-        "analysis_report": (await client.get(f"/api/v1/runs/{run_id}/reports/analysis")).text,
+        "test_report": (await client.get(f"/api/v1/runs/{run_id}/reports/test")).content,
+        "analysis_report": (await client.get(f"/api/v1/runs/{run_id}/reports/analysis")).content,
     }
 
 

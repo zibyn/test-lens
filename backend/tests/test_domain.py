@@ -119,6 +119,13 @@ def test_metadata_evaluation_summary_and_gate() -> None:
     assert (
         decide(
             "v1",
+            GateInputs(blocked=0, failed=1, unknown=0, cancelled=False),
+        )
+        == GateConclusion.FAILED
+    )
+    assert (
+        decide(
+            "v1",
             GateInputs(blocked=0, failed=0, unknown=0, cancelled=False, partial_scope=True),
         )
         == GateConclusion.INCOMPLETE
@@ -149,6 +156,41 @@ def test_error_priority_score_and_missing() -> None:
     )
     assert verdict == "PASS"
     assert result["checks"][-1]["status"] == "UNSCORED"
+    passed_items = [
+        {
+            "case_id": score_case["id"],
+            "row_id": score_row["id"],
+            "rep": 1,
+            "verdict": verdict,
+            "result": result,
+        }
+    ]
+    passed_summary = summarize("r", passed_items, [score_case])
+    assert passed_summary["totals"]["passed"] == 1
+    assert passed_summary["totals"]["failed"] == 0
+    assert passed_summary["totals"]["unknown"] == 0
+    assert passed_summary["totals"]["blocked"] == 0
+    assert passed_summary["scores"] == [
+        {
+            "case_id": "scores",
+            "check_id": "rating",
+            "mean": None,
+            "count": 0,
+            "missing": 1,
+        }
+    ]
+    assert (
+        decide(
+            "v1",
+            GateInputs(
+                blocked=passed_summary["totals"]["blocked"],
+                failed=passed_summary["totals"]["failed"],
+                unknown=passed_summary["totals"]["unknown"],
+                cancelled=False,
+            ),
+        )
+        == GateConclusion.CLEAR
+    )
     items = [
         {
             "case_id": score_case["id"],
