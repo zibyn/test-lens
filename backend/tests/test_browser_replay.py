@@ -1680,7 +1680,7 @@ async def test_replay_comparison_conditions(
     )
     assert version_mismatch.status_code == 422, version_mismatch.text
     assert version_mismatch.json()["code"] == "BASIS_MISMATCH"
-    assert "任务版本" in version_mismatch.json()["message"]
+    assert "测试集版本" in version_mismatch.json()["message"]
     assert "suite_version" in version_mismatch.json()["message"]
 
     # A changed executor version is not comparable.
@@ -1719,7 +1719,7 @@ async def test_replay_comparison_conditions(
     )
     assert policy_mismatch.status_code == 422, policy_mismatch.text
     assert policy_mismatch.json()["code"] == "BASIS_MISMATCH"
-    assert "站点授权策略" in policy_mismatch.json()["message"]
+    assert "授权站点策略" in policy_mismatch.json()["message"]
     assert "target_policy_version" in policy_mismatch.json()["message"]
 
 
