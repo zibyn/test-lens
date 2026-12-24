@@ -172,11 +172,22 @@ function formatFacts(facts: Record<string, unknown> | undefined): string {
   return entries.map(([key, value]) => `${key}=${formatValue(value)}`).join('；')
 }
 
+const comparisonReasonLabels: Record<string, string> = {
+  WINDOW_UNKNOWN: '观察窗口未核实',
+  WINDOW_INCOMPLETE: '观察窗口不完整',
+  CONTRADICTORY_EVIDENCE: '事实与缺证声明矛盾',
+  MISSING_SOURCE: '缺少必需来源记录',
+}
+
 function ReasonValue({ code }: { code: string | null | undefined }) {
   if (!code) {
     return <>—</>
   }
-  const label = Object.hasOwn(reasonLabels, code) ? reasonLabels[code] : undefined
+  const label = Object.hasOwn(reasonLabels, code)
+    ? reasonLabels[code]
+    : Object.hasOwn(comparisonReasonLabels, code)
+      ? comparisonReasonLabels[code]
+      : undefined
   if (!label) {
     return <>{code}</>
   }
@@ -1444,6 +1455,12 @@ function ComparisonView({
           <GateBadge gate={comparison_decision} label="对比结论" />
         </div>
       </div>
+      <p className="text-xs text-muted-foreground">
+        单次结论读取原封存报告，不修改原报告；本次对比按当前规则重新检查双方证据，不补回已丢失的事实。
+        {comparison.recomputed
+          ? ` 本次对比在已保存的对比记录上按当前规则重新计算（首次对比记录时间 ${formatMs(comparison.created_ms)}，本次评估时间 ${formatMs(comparison.evaluated_ms)}），不能视为首次比较时的结论。`
+          : ` 本次评估时间 ${formatMs(comparison.evaluated_ms)}。`}
+      </p>
       {partial && (
         <p className="text-sm text-warning">
           {run.selection.kind === 'failed' || baseline.selection.kind === 'failed'

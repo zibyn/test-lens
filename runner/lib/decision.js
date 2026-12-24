@@ -174,6 +174,14 @@ export function renderDecisionSummary({
       );
     }
   }
+  if (comparison) {
+    notes.push("单次结论读取原封存报告；本次对比按当前规则重新检查双方证据，不修改原封存报告。");
+  }
+  if (comparison?.recomputed) {
+    notes.push(
+      `本次对比在此前已保存的对比记录上按当前规则重新计算（首次对比记录时间 ${comparison.created_ms}，本次评估时间 ${comparison.evaluated_ms}），不能视为首次比较时的结论。`,
+    );
+  }
   if (baselineIncomplete) {
     notes.push("对照运行存在缺证，证据不足，不能据此放行。");
   }

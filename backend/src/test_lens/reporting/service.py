@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from test_lens.evaluation import service as evaluation_service
 from test_lens.evaluation.models import ObservationModel, SummaryModel
+from test_lens.evaluation.results import counts
 from test_lens.execution.models import ArtifactModel, RunModel, TrialModel
 from test_lens.identity.principal import Principal
 from test_lens.reporting.comparison import (
@@ -19,6 +20,7 @@ from test_lens.reporting.comparison import (
     compare_conditions,
     compare_items,
     mismatch_message,
+    reassess_evidence_item,
     regression_count,
 )
 from test_lens.reporting.gate import (
@@ -103,7 +105,10 @@ async def store_report(
 
 
 async def _items_for_run(
-    session: AsyncSession, run: RunModel, external_cases: set[str]
+    session: AsyncSession,
+    run: RunModel,
+    external_cases: set[str],
+    cases: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]] | None:
     trials = list(
         (
@@ -143,10 +148,25 @@ async def _items_for_run(
             return None
         observation = observations_by_key.get((trial.case_id, trial.row_id, trial.rep))
         verdict = result_row.verdict
+        reason = result_row.reason
         result = evaluation_service.result_payload(result_row)
         sources: list[str] = []
         if observation is not None and observation.evidence:
             sources = list(dict.fromkeys(str(entry["source"]) for entry in observation.evidence))
+            case = (cases or {}).get(trial.case_id)
+            if trial.case_id in external_cases and case is not None:
+                row = next(
+                    (item for item in case.get("rows", []) if item["id"] == trial.row_id),
+                    None,
+                )
+                if row is not None:
+                    verdict, reason, result = reassess_evidence_item(
+                        case,
+                        row,
+                        observation.evidence,
+                        source_id=observation.source_id,
+                        stored_checks=result_row.checks,
+                    )
         elif trial.case_id in external_cases and result_row.facts:
             gap = {"id": "sys_evidence", "status": "UNKNOWN", "reason": "MISSING_EVIDENCE"}
             result["checks"] = [*result_row.checks, gap]
@@ -162,7 +182,7 @@ async def _items_for_run(
                 "rep": trial.rep,
                 "state": trial.state,
                 "verdict": verdict,
-                "reason": result_row.reason,
+                "reason": reason,
                 "result": result,
                 "sources": sources,
                 "artifact_ids": artifacts_by_trial.get(trial.id, []),
@@ -234,9 +254,10 @@ async def create_comparison(
                 "basis_run_id",
             )
         suite = await session.get_one(SuiteVersionModel, (run.suite_id, run.suite_version))
-        external_cases = {case["id"] for case in suite.spec["cases"] if case.get("sources")}
-        current_items = await _items_for_run(session, run, external_cases)
-        basis_items = await _items_for_run(session, basis, external_cases)
+        cases = {case["id"]: case for case in suite.spec["cases"]}
+        external_cases = {case_id for case_id, case in cases.items() if case.get("sources")}
+        current_items = await _items_for_run(session, run, external_cases, cases)
+        basis_items = await _items_for_run(session, basis, external_cases, cases)
         if current_items is None or basis_items is None:
             raise ApiError(422, "BASIS_MISMATCH", "基线试验数据不完整", "basis_run_id")
         try:
@@ -250,12 +271,12 @@ async def create_comparison(
         except CompileError as exc:
             raise ApiError(422, exc.code, exc.message, exc.field) from exc
         partial_scope = run.selection_kind != "all" or basis.selection_kind != "all"
-        totals = current_summary.totals
+        current_totals = counts(current_items)
         decision = decide(
             payload.policy_version,
             GateInputs(
-                blocked=int(totals.get("blocked", 0)),
-                failed=int(totals.get("failed", 0)),
+                blocked=int(current_totals["blocked"]),
+                failed=int(current_totals["failed"]),
                 unknown=incomplete_trial_count(current_items),
                 cancelled=run.state == "CANCELLED",
                 baseline_incomplete=incomplete_trial_count(basis_items) > 0,
@@ -271,9 +292,10 @@ async def create_comparison(
             policy_version=report.gate_decision["policy_version"],
             decision=report.gate_decision["decision"],
         )
+        evaluated = now_ms()
         existing = await session.get(ComparisonModel, (run_id, basis.id))
+        recomputed = existing is not None
         if existing is None:
-            created = now_ms()
             try:
                 await set_lock_timeout(session)
                 session.add(
@@ -282,12 +304,13 @@ async def create_comparison(
                         basis_run_id=basis.id,
                         comparison_sha=run.comparison_sha,
                         changes=changes,
-                        created_ms=created,
+                        created_ms=evaluated,
                     )
                 )
                 await session.commit()
             except IntegrityError:
                 await session.rollback()
+                recomputed = True
             except DBAPIError as exc:
                 await session.rollback()
                 if is_lock_error(exc):
@@ -310,6 +333,8 @@ async def create_comparison(
                 changes=changes,
                 rule_evidence=rule_evidence,
                 created_ms=existing.created_ms,
+                evaluated_ms=evaluated,
+                recomputed=recomputed,
             ),
             sealed_decision=sealed,
             comparison_decision=comparison_decision,

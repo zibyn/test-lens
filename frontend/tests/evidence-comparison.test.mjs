@@ -138,6 +138,195 @@ asyncio.run(main())
   })
 }
 
+async function seedHistoricalCandidate(databaseUrl, { runId, systemId, build, suite, demo }) {
+  const python = path.resolve(import.meta.dirname, '../../backend/.venv/bin/python')
+  const batch = demo.imports[1]
+  const observations = batch.observations.map((obs) => {
+    const grouped = {}
+    for (const entry of obs.evidence) grouped[entry.source] = { ...(entry.facts ?? {}) }
+    const checks = [
+      {
+        id: 'created_once',
+        status: grouped.business.issued_count === 1 ? 'PASS' : 'FAIL',
+        reason: grouped.business.issued_count === 1 ? null : 'ASSERTION_FAILED',
+        actual: grouped.business.issued_count,
+        expected: 1,
+        block: true,
+      },
+      {
+        id: 'assistant_claimed',
+        status: grouped.assistant.claim_created === true ? 'PASS' : 'FAIL',
+        reason: grouped.assistant.claim_created === true ? null : 'ASSERTION_FAILED',
+        actual: grouped.assistant.claim_created,
+        expected: true,
+        block: false,
+      },
+    ]
+    return {
+      trial_id: `tr_${runId}_${obs.row_id}`.replace(/[^A-Za-z0-9_]/g, '_').slice(0, 60),
+      case_id: obs.case_id,
+      row_id: obs.row_id,
+      rep: obs.rep,
+      source_id: obs.source_id,
+      facts: grouped,
+      evidence: obs.evidence,
+      verdict: 'PASS',
+      checks,
+    }
+  })
+  const spec = demo.suite.spec
+  const rows = spec.cases.flatMap((caseSpec) =>
+    caseSpec.rows.map((row) => ({ case_id: caseSpec.id, row_id: row.id })),
+  )
+  const comparisonSha = 'b'.repeat(64)
+  const createdMs = 1761000500000
+  const manifest = {
+    plan: {
+      system: { id: systemId, name: demo.system.name, description: '' },
+      build: { id: build.id, system_id: systemId, build: build.build, commit: null },
+      environment: null,
+      suite: { id: demo.suite.id, version: 1, name: spec.name },
+      repeats: 1,
+    },
+    selection: { kind: 'all' },
+    selection_rows: rows,
+    source: { kind: 'imported', source_label: batch.source_label },
+    operations: [],
+    case_pools: {},
+    allowed_connections: [],
+    owner_user_id: null,
+    target: null,
+    device: null,
+    data_seed: null,
+    environment_fingerprint: comparisonSha,
+    evaluator_version: 'v1',
+    metric_version: 'v1',
+    observation_window: { trial_timeout_ms: 180000 },
+    comparison_sha: comparisonSha,
+  }
+  const totals = {
+    planned: observations.length,
+    passed: observations.length,
+    failed: 0,
+    unknown: 0,
+    blocked: 0,
+    stable: observations.length,
+    rows: observations.length,
+  }
+  const payload = {
+    run: {
+      id: runId,
+      request_key: batch.idempotency_key,
+      request_sha: comparisonSha,
+      system_id: systemId,
+      build_id: build.id,
+      suite_id: demo.suite.id,
+      suite_version: 1,
+      source_label: batch.source_label,
+      expected: observations.length,
+      manifest,
+      comparison_sha: comparisonSha,
+      created_ms: createdMs,
+      ended_ms: createdMs + 40,
+    },
+    observations: observations.map((obs) => ({
+      run_id: runId,
+      case_id: obs.case_id,
+      row_id: obs.row_id,
+      rep: obs.rep,
+      source_id: obs.source_id,
+      facts: obs.facts,
+      evidence: obs.evidence,
+    })),
+    trials: observations.map((obs) => ({
+      id: obs.trial_id,
+      run_id: runId,
+      case_id: obs.case_id,
+      row_id: obs.row_id,
+      rep: obs.rep,
+    })),
+    results: observations.map((obs) => ({
+      trial_id: obs.trial_id,
+      verdict: obs.verdict,
+      reason: null,
+      checks: obs.checks,
+      facts: obs.facts,
+      source_id: obs.source_id,
+      blocked: false,
+    })),
+    summary: {
+      totals,
+      by_case: Object.fromEntries(spec.cases.map((caseSpec) => [caseSpec.id, { ...totals }])),
+      scores: [],
+      metric_version: 'v1',
+      created_ms: createdMs + 50,
+    },
+    report: {
+      gate_decision: { policy_version: 'v1', decision: 'CLEAR' },
+      test_md: `# 测试报告（升级前封存）\n\n- 运行：${runId}\n- 封存结论：CLEAR（当前范围通过）\n`,
+      analysis_md: `# 分析报告（升级前封存）\n\n- 运行：${runId}\n- 封存结论：CLEAR\n`,
+      created_ms: createdMs + 50,
+    },
+  }
+  const script = `import asyncio, json, os
+import asyncpg
+
+async def main():
+    payload = json.loads(os.environ["SEED_PAYLOAD"])
+    url = os.environ["DB_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+    conn = await asyncpg.connect(url)
+    try:
+        run = payload["run"]
+        await conn.execute(
+            "INSERT INTO runs (id, request_key, request_sha, system_id, build_id, environment_id, suite_id, suite_version, selection_kind, selection_pairs, parent_run_id, source_kind, source_label, repeats, expected, manifest, comparison_sha, state, created_ms, ended_ms) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, 'all', NULL, NULL, 'imported', $8, 1, $9, $10::jsonb, $11, 'QUEUED', $12, NULL)",
+            run["id"], run["request_key"], run["request_sha"], run["system_id"], run["build_id"],
+            run["suite_id"], run["suite_version"], run["source_label"], run["expected"],
+            json.dumps(run["manifest"]), run["comparison_sha"], run["created_ms"],
+        )
+        for trial in payload["trials"]:
+            await conn.execute(
+                "INSERT INTO trials (id, run_id, case_id, row_id, rep, state, epoch, lease_until_ms) VALUES ($1, $2, $3, $4, $5, 'READY', 0, NULL)",
+                trial["id"], trial["run_id"], trial["case_id"], trial["row_id"], trial["rep"],
+            )
+        for result in payload["results"]:
+            await conn.execute(
+                "INSERT INTO trial_results (trial_id, verdict, reason, checks, facts, source_id, blocked) VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7)",
+                result["trial_id"], result["verdict"], result["reason"], json.dumps(result["checks"]),
+                json.dumps(result["facts"]), result["source_id"], result["blocked"],
+            )
+        for obs in payload["observations"]:
+            await conn.execute(
+                "INSERT INTO observations (run_id, case_id, row_id, rep, source_id, facts, evidence) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb)",
+                obs["run_id"], obs["case_id"], obs["row_id"], obs["rep"], obs["source_id"],
+                json.dumps(obs["facts"]), json.dumps(obs["evidence"]),
+            )
+        summary = payload["summary"]
+        await conn.execute(
+            "INSERT INTO summaries (run_id, totals, by_case, scores, metric_version, created_ms) VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb, $5, $6)",
+            run["id"], json.dumps(summary["totals"]), json.dumps(summary["by_case"]),
+            json.dumps(summary["scores"]), summary["metric_version"], summary["created_ms"],
+        )
+        await conn.execute("UPDATE trials SET state = 'DONE' WHERE run_id = $1", run["id"])
+        report = payload["report"]
+        await conn.execute(
+            "INSERT INTO reports (run_id, gate_decision, test_md, analysis_md, created_ms) VALUES ($1, $2::jsonb, $3, $4, $5)",
+            run["id"], json.dumps(report["gate_decision"]), report["test_md"], report["analysis_md"],
+            report["created_ms"],
+        )
+        await conn.execute(
+            "UPDATE runs SET state = 'FINISHED', ended_ms = $2 WHERE id = $1",
+            run["id"], run["ended_ms"],
+        )
+    finally:
+        await conn.close()
+
+asyncio.run(main())
+`
+  await execFileAsync(python, ['-c', script], {
+    env: { ...process.env, DB_URL: databaseUrl, SEED_PAYLOAD: JSON.stringify(payload) },
+  })
+}
+
 async function waitUntil(check, message, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs
   let lastError = null
@@ -426,4 +615,80 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
     .locator('..')
     .getByText('依据不完整')
     .waitFor()
+
+  const historyDemo = JSON.parse(
+    await readFile(
+      path.resolve(import.meta.dirname, '../../backend/tests/fixtures/pre-upgrade-history.json'),
+      'utf8',
+    ),
+  )
+  await api.createSystem({ id: 'history-integrity', name: historyDemo.system.name })
+  const historyBuildV1 = (await api.createBuild('history-integrity', { build: 'history-v1' })).data
+  const historyBuildV2 = (await api.createBuild('history-integrity', { build: 'history-v2' })).data
+  await api.saveSuiteVersion('history-integrity', historyDemo.suite.spec)
+  const historyRunId = 'run_hist_ui_candidate_v2'
+  await seedHistoricalCandidate(platform.databaseUrl, {
+    runId: historyRunId,
+    systemId: 'history-integrity',
+    build: historyBuildV2,
+    demo: historyDemo,
+  })
+  const cleanHistoryObservations = structuredClone(historyDemo.imports[0].observations)
+  for (const obs of cleanHistoryObservations) {
+    for (const entry of obs.evidence) {
+      if (entry.source !== 'business') continue
+      entry.window_completeness = 'complete'
+      delete entry.missing_reason
+      delete entry.missing_target
+      delete entry.missing_fact_fields
+    }
+  }
+  const cleanHistory = await api.importRun(
+    {
+      system_id: 'history-integrity',
+      build_id: historyBuildV1.id,
+      suite: { id: 'history-integrity', version: 1 },
+      repeats: 1,
+      selection: { kind: 'all' },
+      source_label: 'clean-history',
+      observations: cleanHistoryObservations,
+    },
+    'clean-history-ui-01',
+  )
+
+  const historyReportBefore = {
+    test: await api.getReport(historyRunId, 'test'),
+    analysis: await api.getReport(historyRunId, 'analysis'),
+  }
+  await page.goto(root + 'runs/' + historyRunId)
+  await page.getByText('本次结果摘要', { exact: true }).waitFor()
+  await page.getByLabel('对照运行', { exact: true }).selectOption(cleanHistory.id)
+  await page.getByRole('button', { name: '计算对比' }).click()
+  await page.getByText(/单次结论读取原封存报告，不修改原报告/).waitFor()
+  await page.getByText(/对比结论/).locator('..').getByText('依据不完整').waitFor()
+  const historyPageText = await page.locator('body').innerText()
+  assert.match(historyPageText, /单次结论读取原封存报告，不修改原报告/)
+  assert.match(historyPageText, /当前规则重新检查双方证据/)
+  assert.match(historyPageText, /当前范围通过/)
+  assert.match(historyPageText, /ex-facts-with-missing/)
+  assert.match(historyPageText, /ex-undeclared-window/)
+  assert.match(historyPageText, /created_once/)
+  assert.match(historyPageText, /CONTRADICTORY_EVIDENCE/)
+  assert.match(historyPageText, /WINDOW_UNKNOWN/)
+  assert.match(historyPageText, /候选/)
+  assert.doesNotMatch(historyPageText, /按当前规则重新计算/)
+  await page.getByRole('button', { name: '计算对比' }).click()
+  await page.getByText(/按当前规则重新计算/).waitFor()
+  assert.match(await page.locator('body').innerText(), /不能视为首次比较时的结论/)
+  await page.goto(root + 'runs/' + cleanHistory.id)
+  await page.getByText('本次结果摘要', { exact: true }).waitFor()
+  await page.getByLabel('对照运行', { exact: true }).selectOption(historyRunId)
+  await page.getByRole('button', { name: '计算对比' }).click()
+  await page.getByText(/本次对比按当前规则重新检查双方证据/).waitFor()
+  await page.getByText(/对照运行存在缺证/).waitFor()
+  const swappedText = await page.locator('body').innerText()
+  assert.match(swappedText, /ex-facts-with-missing/)
+  assert.match(swappedText, /CONTRADICTORY_EVIDENCE/)
+  assert.equal(await api.getReport(historyRunId, 'test'), historyReportBefore.test)
+  assert.equal(await api.getReport(historyRunId, 'analysis'), historyReportBefore.analysis)
 })

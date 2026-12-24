@@ -34,6 +34,7 @@ node runner/analysis/bin/analyze.js --input selftest/replay-exploration.json
 - 探索步骤使用 `exploration:<exploration_id>:step:<step>`。
 - 对比检查使用 `comparison:<run_id 或显式基线 ID>:<baseline|candidate>:<trial_id>:<check_id>`。
 - 逐行变化使用 `comparison:<run_id>:delta:<case_id>:<row_id>`。
+- 对比分析会标注限制作用于候选还是基线、具体行与检查项；对已保存对比记录的重新计算会单独注明评估时间与首次对比记录时间，不能视为首次比较时的结论，也不改写原封存报告。
 
 ## 界面核对
 

@@ -57,6 +57,8 @@ class Comparison(StrictModel):
     changes: list[Delta]
     rule_evidence: list[RuleEvidence]
     created_ms: int
+    evaluated_ms: int = Field(ge=0)
+    recomputed: bool
 
 
 class GateDecision(StrictModel):

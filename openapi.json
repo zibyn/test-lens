@@ -4456,6 +4456,15 @@
           "created_ms": {
             "type": "integer",
             "title": "Created Ms"
+          },
+          "evaluated_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Evaluated Ms"
+          },
+          "recomputed": {
+            "type": "boolean",
+            "title": "Recomputed"
           }
         },
         "additionalProperties": false,
@@ -4466,7 +4475,9 @@
           "comparison_sha",
           "changes",
           "rule_evidence",
-          "created_ms"
+          "created_ms",
+          "evaluated_ms",
+          "recomputed"
         ],
         "title": "Comparison"
       },

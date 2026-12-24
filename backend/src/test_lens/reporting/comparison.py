@@ -6,7 +6,7 @@ import json
 from collections.abc import Collection, Sequence
 from typing import Any
 
-from test_lens.evaluation.results import row_summaries
+from test_lens.evaluation.results import evaluate, row_summaries
 from test_lens.shared.errors import CompileError
 
 
@@ -289,3 +289,112 @@ def build_rule_evidence(
                     }
                 )
     return evidence
+
+
+def _fact_source(item: dict[str, Any]) -> str | None:
+    actual = item.get("actual")
+    if not isinstance(actual, str):
+        return None
+    parts = actual.split(".")
+    if len(parts) >= 3 and parts[0] == "facts":
+        return parts[1]
+    return None
+
+
+def _evidence_sources(
+    case: dict[str, Any], evidence: Sequence[dict[str, Any]]
+) -> tuple[dict[str, dict[str, Any]], dict[str, str], set[str], set[str]]:
+    """Group stored evidence and flag conflicts or absent declared sources."""
+    declared = case.get("sources") or {}
+    facts: dict[str, dict[str, Any]] = {}
+    windows: dict[str, str] = {}
+    contradictory: set[str] = set()
+    present: set[str] = set()
+    for entry in evidence:
+        if not isinstance(entry, dict):
+            continue
+        source = entry.get("source")
+        if not isinstance(source, str):
+            continue
+        present.add(source)
+        row_facts = entry.get("facts")
+        if not isinstance(row_facts, dict):
+            row_facts = {}
+        fields = entry.get("missing_fact_fields")
+        missing_fields = fields if isinstance(fields, list) else []
+        reason = entry.get("missing_reason")
+        target = entry.get("missing_target")
+        conflict = False
+        if target == "attachment":
+            if missing_fields or entry.get("attachment_ref") is not None:
+                conflict = True
+        elif target == "fact":
+            if (row_facts and not missing_fields) or (set(missing_fields) & set(row_facts)):
+                conflict = True
+        else:
+            if row_facts and (reason or missing_fields):
+                conflict = True
+            if set(missing_fields) & set(row_facts):
+                conflict = True
+        if conflict:
+            contradictory.add(source)
+        facts[source] = dict(row_facts)
+        window = entry.get("window_completeness")
+        windows[source] = window if window in ("complete", "incomplete", "unknown") else "unknown"
+    missing_sources = {str(source) for source in declared if source not in present}
+    return facts, windows, contradictory, missing_sources
+
+
+def reassess_evidence_item(
+    case: dict[str, Any],
+    row: dict[str, Any],
+    evidence: Sequence[dict[str, Any]],
+    *,
+    source_id: str | None,
+    stored_checks: Sequence[dict[str, Any]],
+) -> tuple[str, str | None, dict[str, Any]]:
+    """Re-check historical external facts under current evidence rules."""
+    facts, windows, contradictory, missing_sources = _evidence_sources(case, evidence)
+    verdict, reason, result = evaluate(
+        case, row, facts, source_id=source_id, window_completeness=windows
+    )
+    spec_by_id = {item["id"]: item for item in case["checks"]}
+    checks: list[dict[str, Any]] = []
+    for check in result["checks"]:
+        item = spec_by_id.get(check["id"], {})
+        source = _fact_source(item)
+        updated = dict(check)
+        if source in contradictory:
+            updated["status"] = "UNKNOWN"
+            updated["reason"] = "CONTRADICTORY_EVIDENCE"
+        elif source in missing_sources and updated["status"] == "UNKNOWN":
+            updated["reason"] = "MISSING_SOURCE"
+        checks.append(updated)
+    known = {check["id"] for check in checks}
+    for stored in stored_checks:
+        if (
+            str(stored.get("id", "")).startswith("sys_")
+            and stored.get("status") == "UNKNOWN"
+            and stored.get("id") not in known
+        ):
+            checks.append(dict(stored))
+    decided = [check for check in checks if check["status"] in ("PASS", "FAIL", "UNKNOWN")]
+    if not decided:
+        return verdict, reason, {**result, "facts": facts, "checks": checks}
+    verdict = next(
+        value
+        for value in ("FAIL", "UNKNOWN", "PASS")
+        if any(check["status"] == value for check in decided)
+    )
+    reason = next(check["reason"] for check in decided if check["status"] == verdict)
+    blocked = any(check["status"] == "FAIL" and check.get("block") for check in checks)
+    return (
+        verdict,
+        reason,
+        {
+            "facts": facts,
+            "checks": checks,
+            "source_id": source_id,
+            "blocked": blocked,
+        },
+    )

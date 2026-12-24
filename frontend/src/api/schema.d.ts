@@ -1188,6 +1188,10 @@ export interface components {
             rule_evidence: components["schemas"]["RuleEvidence"][];
             /** Created Ms */
             created_ms: number;
+            /** Evaluated Ms */
+            evaluated_ms: number;
+            /** Recomputed */
+            recomputed: boolean;
         };
         /** Counts */
         Counts: {

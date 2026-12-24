@@ -1,0 +1,75 @@
+{
+  "exit_code": 2,
+  "outcome": "insufficient",
+  "conclusion": "INCOMPLETE",
+  "run_id": "run_hist_cand_v2",
+  "basis_run_id": "run_hist_base_v1",
+  "sealed_decision": "CLEAR",
+  "comparison_decision": "INCOMPLETE",
+  "sealed_policy_version": "v1",
+  "comparison_policy_version": "v1",
+  "comparison_recomputed": true,
+  "comparison_evaluated_ms": 1761000400100,
+  "error": null,
+  "reasons": [],
+  "comparison": {
+    "run_id": "run_hist_cand_v2",
+    "basis_run_id": "run_hist_base_v1",
+    "comparison_sha": "fixture-historical-001",
+    "created_ms": 1761000300100,
+    "evaluated_ms": 1761000400100,
+    "recomputed": true,
+    "changes": [
+      {
+        "case_id": "history-case",
+        "row_id": "ex-facts-with-missing",
+        "before": "INCOMPLETE",
+        "after": "INCOMPLETE",
+        "before_counts": { "planned": 1, "passed": 0, "failed": 0, "unknown": 1 },
+        "after_counts": { "planned": 1, "passed": 0, "failed": 0, "unknown": 1 }
+      }
+    ],
+    "rule_evidence": [
+      {
+        "side": "baseline",
+        "run_id": "run_hist_base_v1",
+        "case_id": "history-case",
+        "row_id": "ex-facts-with-missing",
+        "rep": 1,
+        "trial_id": "trial_base_001",
+        "verdict": "UNKNOWN",
+        "check_id": "created_once",
+        "status": "UNKNOWN",
+        "reason": "CONTRADICTORY_EVIDENCE",
+        "blocking": true,
+        "first_failure": false,
+        "first_unknown": true,
+        "actual": 1,
+        "expected": 1,
+        "source_id": "history-baseline-facts-with-missing",
+        "sources": ["assistant", "business"],
+        "artifact_ids": []
+      },
+      {
+        "side": "candidate",
+        "run_id": "run_hist_cand_v2",
+        "case_id": "history-case",
+        "row_id": "ex-undeclared-window",
+        "rep": 1,
+        "trial_id": "trial_cand_002",
+        "verdict": "UNKNOWN",
+        "check_id": "created_once",
+        "status": "UNKNOWN",
+        "reason": "WINDOW_UNKNOWN",
+        "blocking": true,
+        "first_failure": false,
+        "first_unknown": true,
+        "actual": 1,
+        "expected": 1,
+        "source_id": "history-candidate-undeclared-window",
+        "sources": ["assistant", "business"],
+        "artifact_ids": []
+      }
+    ]
+  }
+}

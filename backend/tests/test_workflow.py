@@ -21,9 +21,13 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 from test_lens.config import settings
+from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
 from test_lens.execution.heartbeat import HEARTBEAT_KEY
+from test_lens.execution.models import RunModel, TrialModel
 from test_lens.execution.worker import drain_run
+from test_lens.reporting.models import ComparisonModel, ReportModel
 from test_lens.shared.db import async_session_factory, engine
+from test_lens.shared.ids import new_id
 from test_lens.suites.registry import registry
 
 
@@ -3282,3 +3286,699 @@ async def test_discovery_review_to_version(client: AsyncClient) -> None:
             {"id": exploration["id"]},
         )
     assert after_count == 2
+
+
+def _legacy_lookup(ctx: dict[str, Any], path: str) -> Any:
+    value: Any = ctx
+    for key in path.split("."):
+        if not isinstance(value, dict) or key not in value:
+            return None, False
+        value = value[key]
+    return value, True
+
+
+def _legacy_checks(
+    demo: dict[str, Any], observation: dict[str, Any]
+) -> tuple[list[dict[str, Any]], dict[str, Any], str, str | None, bool]:
+    spec = demo["suite"]["spec"]
+    case = next(item for item in spec["cases"] if item["id"] == observation["case_id"])
+    row = next(item for item in case["rows"] if item["id"] == observation["row_id"])
+    grouped: dict[str, Any] = {}
+    for entry in observation.get("evidence", []):
+        grouped[entry["source"]] = dict(entry.get("facts") or {})
+    ctx = {"row": row["values"], "facts": grouped}
+    checks: list[dict[str, Any]] = []
+    blocked = False
+    for item in case["checks"]:
+        actual, found = _legacy_lookup(ctx, item["actual"])
+        raw_expected = item.get("expected")
+        expected, expected_found = (
+            _legacy_lookup(ctx, raw_expected["$"])
+            if isinstance(raw_expected, dict)
+            else (raw_expected, True)
+        )
+        reason: str | None = None
+        if not found or not expected_found:
+            status, reason = "UNKNOWN", "MISSING_FACT"
+        elif item["op"] == "eq":
+            status = "PASS" if type(actual) is type(expected) and actual == expected else "FAIL"
+        elif item["op"] in ("gte", "lte"):
+            if type(actual) is not int or type(expected) is not int:
+                status, reason = "UNKNOWN", "INVALID_TYPE"
+            else:
+                ok = actual >= expected if item["op"] == "gte" else actual <= expected
+                status = "PASS" if ok else "FAIL"
+        else:
+            raise AssertionError(f"unexpected history check op: {item['op']}")
+        if status == "FAIL":
+            reason = "ASSERTION_FAILED"
+            blocked |= bool(item["block"])
+        checks.append(
+            {
+                "id": item["id"],
+                "status": status,
+                "reason": reason,
+                "actual": actual if found else None,
+                "expected": expected if expected_found else None,
+                "block": bool(item.get("block", False)),
+            }
+        )
+    decided = [check for check in checks if check["status"] in ("PASS", "FAIL", "UNKNOWN")]
+    verdict = next(
+        value
+        for value in ("FAIL", "UNKNOWN", "PASS")
+        if any(check["status"] == value for check in decided)
+    )
+    reason = next(check["reason"] for check in decided if check["status"] == verdict)
+    return checks, grouped, verdict, reason, blocked
+
+
+async def _seed_pre_upgrade_history(
+    client: AsyncClient,
+    demo: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Seed pre-upgrade sealed runs from historical raw observations."""
+    await create_system(client, demo["system"]["id"], demo["system"]["name"])
+    builds: dict[str, dict[str, Any]] = {}
+    for item in demo["builds"]:
+        builds[item["name"]] = await create_build(client, demo["system"]["id"], item["build"])
+    await save_suite(client, demo["suite"]["id"], demo["suite"]["spec"])
+    spec = demo["suite"]["spec"]
+    rows = [
+        {"case_id": case["id"], "row_id": row["id"]}
+        for case in spec["cases"]
+        for row in case["rows"]
+    ]
+    seeded: dict[str, dict[str, Any]] = {}
+    base_ms = 1761000200000
+    for index, batch in enumerate(demo["imports"]):
+        build = builds[batch["build"]]
+        run_id = new_id("run")
+        created = base_ms + index * 100
+        observations = batch["observations"]
+        entries: list[dict[str, Any]] = []
+        trial_rows: list[TrialModel] = []
+        result_rows: list[TrialResultModel] = []
+        observation_rows: list[ObservationModel] = []
+        passed = failed = unknown = blocked_count = 0
+        for obs in observations:
+            trial_id = new_id("tr")
+            checks, grouped, verdict, reason, blocked = _legacy_checks(demo, obs)
+            entries.append(
+                {
+                    "case_id": obs["case_id"],
+                    "row_id": obs["row_id"],
+                    "rep": obs["rep"],
+                    "verdict": verdict,
+                    "result": {
+                        "facts": grouped,
+                        "checks": checks,
+                        "source_id": obs["source_id"],
+                        "blocked": blocked,
+                    },
+                }
+            )
+            trial_rows.append(
+                TrialModel(
+                    id=trial_id,
+                    run_id=run_id,
+                    case_id=obs["case_id"],
+                    row_id=obs["row_id"],
+                    rep=obs["rep"],
+                    state="DONE",
+                    epoch=0,
+                )
+            )
+            result_rows.append(
+                TrialResultModel(
+                    trial_id=trial_id,
+                    verdict=verdict,
+                    reason=reason,
+                    checks=checks,
+                    facts=grouped,
+                    source_id=obs["source_id"],
+                    blocked=blocked,
+                )
+            )
+            observation_rows.append(
+                ObservationModel(
+                    run_id=run_id,
+                    case_id=obs["case_id"],
+                    row_id=obs["row_id"],
+                    rep=obs["rep"],
+                    source_id=obs["source_id"],
+                    facts=grouped,
+                    evidence=obs["evidence"],
+                )
+            )
+            passed += verdict == "PASS"
+            failed += verdict == "FAIL"
+            unknown += verdict == "UNKNOWN"
+            blocked_count += blocked
+        stable = sum(
+            not any(
+                other["case_id"] == key[0]
+                and other["row_id"] == key[1]
+                and other["verdict"] == "UNKNOWN"
+                for other in entries
+            )
+            and not any(
+                other["case_id"] == key[0]
+                and other["row_id"] == key[1]
+                and other["verdict"] == "FAIL"
+                for other in entries
+            )
+            for key in {(entry["case_id"], entry["row_id"]) for entry in entries}
+        )
+        totals = {
+            "planned": len(entries),
+            "passed": passed,
+            "failed": failed,
+            "unknown": unknown,
+            "blocked": blocked_count,
+            "stable": stable,
+            "rows": len({(entry["case_id"], entry["row_id"]) for entry in entries}),
+        }
+        if blocked_count:
+            decision = "BLOCKED"
+        elif unknown:
+            decision = "INCOMPLETE"
+        elif failed:
+            decision = "FAILED"
+        else:
+            decision = "CLEAR"
+        sha = hashlib.sha256(
+            f"{demo['suite']['id']}:{batch['name']}:{batch['idempotency_key']}".encode()
+        ).hexdigest()
+        manifest = {
+            "plan": {
+                "system": {
+                    "id": demo["system"]["id"],
+                    "name": demo["system"]["name"],
+                    "description": "",
+                },
+                "build": {
+                    "id": build["id"],
+                    "system_id": demo["system"]["id"],
+                    "build": build["build"],
+                    "commit": build.get("commit"),
+                },
+                "environment": None,
+                "suite": {
+                    "id": demo["suite"]["id"],
+                    "version": 1,
+                    "name": spec["name"],
+                },
+                "repeats": 1,
+            },
+            "selection": {"kind": "all"},
+            "selection_rows": rows,
+            "source": {"kind": "imported", "source_label": batch["source_label"]},
+            "operations": [],
+            "case_pools": {},
+            "allowed_connections": [],
+            "owner_user_id": None,
+            "target": None,
+            "device": None,
+            "data_seed": None,
+            "environment_fingerprint": sha,
+            "evaluator_version": "v1",
+            "metric_version": "v1",
+            "observation_window": {"trial_timeout_ms": settings.trial_timeout_ms},
+            "comparison_sha": sha,
+        }
+        report_created = created + 50
+        test_md = (
+            f"# 测试报告（升级前封存）\n\n"
+            f"- 运行：{run_id}\n"
+            f"- 封存结论：{decision}（当前范围通过）\n"
+            f"- 通过 {passed} 次，失败 {failed} 次，无法判定 {unknown} 次\n"
+        )
+        analysis_md = f"# 分析报告（升级前封存）\n\n- 运行：{run_id}\n- 封存结论：{decision}\n"
+        async with async_session_factory() as session:
+            async with session.begin():
+                run_row = RunModel(
+                    id=run_id,
+                    request_key=f"{batch['idempotency_key']}-{run_id}",
+                    request_sha=sha,
+                    owner_user_id=None,
+                    system_id=demo["system"]["id"],
+                    build_id=build["id"],
+                    environment_id=None,
+                    suite_id=demo["suite"]["id"],
+                    suite_version=1,
+                    selection_kind="all",
+                    selection_pairs=None,
+                    parent_run_id=None,
+                    source_kind="imported",
+                    source_label=batch["source_label"],
+                    repeats=1,
+                    expected=len(entries),
+                    manifest=manifest,
+                    comparison_sha=sha,
+                    state="QUEUED",
+                    created_ms=created,
+                    ended_ms=None,
+                )
+                session.add(run_row)
+                await session.flush()
+                for trial in trial_rows:
+                    trial.state = "READY"
+                session.add_all(trial_rows)
+                await session.flush()
+                session.add_all(result_rows)
+                session.add_all(observation_rows)
+                session.add(
+                    SummaryModel(
+                        run_id=run_id,
+                        totals=totals,
+                        by_case={case["id"]: dict(totals) for case in spec["cases"]},
+                        scores=[],
+                        metric_version="v1",
+                        created_ms=report_created,
+                    )
+                )
+                await session.flush()
+                for trial in trial_rows:
+                    trial.state = "DONE"
+                await session.flush()
+                session.add(
+                    ReportModel(
+                        run_id=run_id,
+                        gate_decision={"policy_version": "v1", "decision": decision},
+                        test_md=test_md,
+                        analysis_md=analysis_md,
+                        created_ms=report_created,
+                    )
+                )
+                await session.flush()
+                run_row.state = "FINISHED"
+                run_row.ended_ms = created + 40
+                await session.flush()
+        seeded[batch["name"]] = {
+            "id": run_id,
+            "build_id": build["id"],
+            "source_label": batch["source_label"],
+            "decision": decision,
+            "reports": {"test": test_md, "analysis": analysis_md},
+        }
+    return seeded
+
+
+async def _import_clean_history_run(
+    client: AsyncClient, demo: dict[str, Any], build_id: str
+) -> dict[str, Any]:
+    observations = copy.deepcopy(demo["imports"][0]["observations"])
+    for obs in observations:
+        for entry in obs["evidence"]:
+            if entry["source"] == "business":
+                entry["window_completeness"] = "complete"
+                entry.pop("missing_reason", None)
+    response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": demo["system"]["id"],
+            "build_id": build_id,
+            "suite": {"id": demo["suite"]["id"], "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "clean-history-sample",
+            "observations": observations,
+        },
+        headers={"Idempotency-Key": "clean-history-sample-01"},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+async def test_含未核实计数的历史全量候选不能得到比较_CLEAR(client: AsyncClient) -> None:
+    demo = copy.deepcopy(fixture("pre-upgrade-history"))
+    seeded = await _seed_pre_upgrade_history(client, demo)
+    clean = await _import_clean_history_run(client, demo, seeded["baseline"]["build_id"])
+    clean_trials = (await client.get(f"/api/v1/runs/{clean['id']}/trials")).json()["items"]
+    assert {trial["verdict"] for trial in clean_trials} == {"PASS"}
+    assert (await client.get(f"/api/v1/runs/{clean['id']}/gate-decision")).json()[
+        "decision"
+    ] == "CLEAR"
+
+    async def reports(run_id: str) -> dict[str, bytes]:
+        return {
+            kind: (await client.get(f"/api/v1/runs/{run_id}/reports/{kind}")).content
+            for kind in ("test", "analysis")
+        }
+
+    historical_before = {
+        name: await reports(seeded[name]["id"]) for name in ("baseline", "candidate")
+    }
+    sealed_before = {
+        name: (await client.get(f"/api/v1/runs/{seeded[name]['id']}/gate-decision")).json()
+        for name in ("baseline", "candidate")
+    }
+
+    # Direction 1: stale historical material is the candidate.
+    compared = await client.post(
+        f"/api/v1/runs/{seeded['candidate']['id']}/comparisons",
+        json={"basis_run_id": clean["id"]},
+    )
+    assert compared.status_code == 200, compared.text
+    body = compared.json()
+    assert body["sealed_decision"]["decision"] == "CLEAR"
+    assert body["comparison_decision"]["decision"] == "INCOMPLETE"
+    gaps = body["comparison"]["rule_evidence"]
+    assert [
+        (
+            entry["side"],
+            entry["run_id"],
+            entry["row_id"],
+            entry["check_id"],
+            entry["status"],
+            entry["reason"],
+        )
+        for entry in gaps
+    ] == [
+        (
+            "candidate",
+            seeded["candidate"]["id"],
+            "ex-facts-with-missing",
+            "created_once",
+            "UNKNOWN",
+            "CONTRADICTORY_EVIDENCE",
+        ),
+        (
+            "candidate",
+            seeded["candidate"]["id"],
+            "ex-undeclared-window",
+            "created_once",
+            "UNKNOWN",
+            "WINDOW_UNKNOWN",
+        ),
+    ]
+    changes = {change["row_id"]: change for change in body["comparison"]["changes"]}
+    assert set(changes) == {"ex-facts-with-missing", "ex-undeclared-window"}
+    for change in changes.values():
+        assert change["before_counts"] == {"planned": 1, "passed": 1, "failed": 0, "unknown": 0}
+        assert change["after_counts"] == {"planned": 1, "passed": 0, "failed": 0, "unknown": 1}
+        assert change["before"] == "STABLE" and change["after"] == "INCOMPLETE"
+
+    # Swapped direction: the same stale historical material is the baseline.
+    swapped = await client.post(
+        f"/api/v1/runs/{clean['id']}/comparisons",
+        json={"basis_run_id": seeded["baseline"]["id"]},
+    )
+    assert swapped.status_code == 200, swapped.text
+    swapped_body = swapped.json()
+    assert swapped_body["sealed_decision"]["decision"] == "CLEAR"
+    assert swapped_body["comparison_decision"]["decision"] == "INCOMPLETE"
+    swapped_gaps = swapped_body["comparison"]["rule_evidence"]
+    assert {
+        (
+            entry["side"],
+            entry["run_id"],
+            entry["row_id"],
+            entry["check_id"],
+            entry["status"],
+            entry["reason"],
+        )
+        for entry in swapped_gaps
+    } == {
+        (
+            "baseline",
+            seeded["baseline"]["id"],
+            "ex-facts-with-missing",
+            "created_once",
+            "UNKNOWN",
+            "CONTRADICTORY_EVIDENCE",
+        ),
+        (
+            "baseline",
+            seeded["baseline"]["id"],
+            "ex-undeclared-window",
+            "created_once",
+            "UNKNOWN",
+            "WINDOW_UNKNOWN",
+        ),
+    }
+    for change in swapped_body["comparison"]["changes"]:
+        assert change["before_counts"] == {"planned": 1, "passed": 0, "failed": 0, "unknown": 1}
+        assert change["after_counts"] == {"planned": 1, "passed": 1, "failed": 0, "unknown": 0}
+
+    for name in ("baseline", "candidate"):
+        assert await reports(seeded[name]["id"]) == historical_before[name]
+        assert (
+            await client.get(f"/api/v1/runs/{seeded[name]['id']}/gate-decision")
+        ).json() == sealed_before[name]
+
+
+async def test_历史外部事实缺少必需来源记录指明侧行与检查项(client: AsyncClient) -> None:
+    demo = copy.deepcopy(fixture("pre-upgrade-history"))
+    seeded = await _seed_pre_upgrade_history(client, demo)
+    clean = await _import_clean_history_run(client, demo, seeded["baseline"]["build_id"])
+    candidate_id = seeded["candidate"]["id"]
+    evidence = copy.deepcopy(demo["imports"][1]["observations"][0]["evidence"])
+    evidence = [entry for entry in evidence if entry["source"] != "business"]
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE observations SET evidence = CAST(:evidence AS jsonb) "
+                "WHERE run_id = :run_id AND row_id = :row_id"
+            ),
+            {
+                "evidence": json.dumps(evidence, ensure_ascii=False),
+                "run_id": candidate_id,
+                "row_id": "ex-undeclared-window",
+            },
+        )
+    before = {
+        kind: (await client.get(f"/api/v1/runs/{candidate_id}/reports/{kind}")).content
+        for kind in ("test", "analysis")
+    }
+    response = await client.post(
+        f"/api/v1/runs/{candidate_id}/comparisons",
+        json={"basis_run_id": clean["id"]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sealed_decision"]["decision"] == "CLEAR"
+    assert body["comparison_decision"]["decision"] == "INCOMPLETE"
+    gaps = {
+        (entry["side"], entry["row_id"], entry["check_id"]): entry
+        for entry in body["comparison"]["rule_evidence"]
+    }
+    missing = gaps[("candidate", "ex-undeclared-window", "created_once")]
+    assert missing["status"] == "UNKNOWN"
+    assert missing["reason"] == "MISSING_SOURCE"
+    assert missing["run_id"] == candidate_id
+    assert missing["actual"] is None
+    assert missing["sources"] == ["assistant"]
+    for kind in ("test", "analysis"):
+        assert (await client.get(f"/api/v1/runs/{candidate_id}/reports/{kind}")).content == before[
+            kind
+        ]
+
+
+async def test_非计数历史标准与可选附件缺失不被整体拒绝(client: AsyncClient) -> None:
+    demo = copy.deepcopy(fixture("pre-upgrade-history"))
+    case = demo["suite"]["spec"]["cases"][0]
+    case["checks"] = [
+        {
+            "id": "assistant_claimed",
+            "actual": "facts.assistant.claim_created",
+            "op": "eq",
+            "expected": True,
+            "block": True,
+        }
+    ]
+    for batch in demo["imports"]:
+        for obs in batch["observations"]:
+            for entry in obs["evidence"]:
+                entry.pop("window_completeness", None)
+                if entry["source"] == "business":
+                    entry["missing_target"] = "attachment"
+                    entry["missing_reason"] = "截图不可用"
+    seeded = await _seed_pre_upgrade_history(client, demo)
+    assert seeded["baseline"]["decision"] == "CLEAR"
+    assert seeded["candidate"]["decision"] == "CLEAR"
+    response = await client.post(
+        f"/api/v1/runs/{seeded['candidate']['id']}/comparisons",
+        json={"basis_run_id": seeded["baseline"]["id"]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sealed_decision"]["decision"] == "CLEAR"
+    assert body["comparison_decision"]["decision"] == "CLEAR"
+    assert body["comparison"]["rule_evidence"] == []
+    assert body["comparison"]["changes"] == []
+
+
+async def test_候选关键失败与历史缺证并存仍阻断(client: AsyncClient) -> None:
+    demo = copy.deepcopy(fixture("pre-upgrade-history"))
+    demo["suite"]["spec"]["cases"][0]["checks"][1]["block"] = True
+    for obs in demo["imports"][1]["observations"]:
+        if obs["row_id"] != "ex-undeclared-window":
+            continue
+        assistant = next(entry for entry in obs["evidence"] if entry["source"] == "assistant")
+        assistant["facts"] = {"claim_created": False}
+    seeded = await _seed_pre_upgrade_history(client, demo)
+    assert seeded["candidate"]["decision"] == "BLOCKED"
+    clean = await _import_clean_history_run(client, demo, seeded["baseline"]["build_id"])
+    candidate_id = seeded["candidate"]["id"]
+    trials = (await client.get(f"/api/v1/runs/{candidate_id}/trials")).json()["items"]
+    failed_trial = next(
+        trial
+        for trial in trials
+        if trial["row_id"] == "ex-undeclared-window" and trial["verdict"] == "FAIL"
+    )
+    created = await client.post(
+        "/api/v1/findings",
+        json={
+            "run_id": candidate_id,
+            "trial_id": failed_trial["id"],
+            "check_id": "assistant_claimed",
+            "title": "历史关联问题",
+        },
+    )
+    assert created.status_code == 201, created.text
+    finding_before = created.json()
+    reports_before = {
+        kind: (await client.get(f"/api/v1/runs/{candidate_id}/reports/{kind}")).content
+        for kind in ("test", "analysis")
+    }
+    response = await client.post(
+        f"/api/v1/runs/{candidate_id}/comparisons",
+        json={"basis_run_id": clean["id"]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sealed_decision"]["decision"] == "BLOCKED"
+    assert body["comparison_decision"]["decision"] == "BLOCKED"
+    evidence = body["comparison"]["rule_evidence"]
+    assert any(
+        entry["side"] == "candidate"
+        and entry["row_id"] == "ex-undeclared-window"
+        and entry["check_id"] == "assistant_claimed"
+        and entry["status"] == "FAIL"
+        and entry["blocking"] is True
+        for entry in evidence
+    )
+    assert any(
+        entry["side"] == "candidate"
+        and entry["row_id"] == "ex-undeclared-window"
+        and entry["check_id"] == "created_once"
+        and entry["status"] == "UNKNOWN"
+        and entry["reason"] == "WINDOW_UNKNOWN"
+        for entry in evidence
+    )
+    assert any(
+        entry["side"] == "candidate"
+        and entry["row_id"] == "ex-facts-with-missing"
+        and entry["check_id"] == "created_once"
+        and entry["status"] == "UNKNOWN"
+        and entry["reason"] == "CONTRADICTORY_EVIDENCE"
+        for entry in evidence
+    )
+    repeated = await client.post(
+        f"/api/v1/runs/{candidate_id}/comparisons",
+        json={"basis_run_id": clean["id"]},
+    )
+    assert repeated.status_code == 200, repeated.text
+    repeated_body = repeated.json()
+    assert repeated_body["comparison"]["recomputed"] is True
+    assert repeated_body["comparison_decision"]["decision"] == "BLOCKED"
+    assert repeated_body["comparison"]["rule_evidence"] == evidence
+    assert (await client.get(f"/api/v1/findings/{finding_before['id']}")).json() == finding_before
+    for kind in ("test", "analysis"):
+        assert (
+            await client.get(f"/api/v1/runs/{candidate_id}/reports/{kind}")
+        ).content == reports_before[kind]
+
+
+async def test_重复比较与旧对比记录按当前规则重算且不伪装为首次结论(client: AsyncClient) -> None:
+    demo = copy.deepcopy(fixture("pre-upgrade-history"))
+    seeded = await _seed_pre_upgrade_history(client, demo)
+    clean = await _import_clean_history_run(client, demo, seeded["baseline"]["build_id"])
+    candidate_id = seeded["candidate"]["id"]
+    original_created = 1700000000123
+    async with async_session_factory() as session:
+        async with session.begin():
+            session.add(
+                ComparisonModel(
+                    run_id=candidate_id,
+                    basis_run_id=clean["id"],
+                    comparison_sha="a" * 64,
+                    changes=[],
+                    created_ms=original_created,
+                )
+            )
+    reports_before = {
+        kind: (await client.get(f"/api/v1/runs/{candidate_id}/reports/{kind}")).content
+        for kind in ("test", "analysis")
+    }
+    rechecked = await client.post(
+        f"/api/v1/runs/{candidate_id}/comparisons",
+        json={"basis_run_id": clean["id"]},
+    )
+    assert rechecked.status_code == 200, rechecked.text
+    body = rechecked.json()
+    comparison = body["comparison"]
+    assert body["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert comparison["created_ms"] == original_created
+    assert comparison["evaluated_ms"] > original_created
+    assert comparison["recomputed"] is True
+    assert comparison["changes"]
+    assert {entry["reason"] for entry in comparison["rule_evidence"]} == {
+        "CONTRADICTORY_EVIDENCE",
+        "WINDOW_UNKNOWN",
+    }
+    async with async_session_factory() as session:
+        stored = await session.get(ComparisonModel, (candidate_id, clean["id"]))
+        assert stored is not None and stored.changes == []
+    for kind in ("test", "analysis"):
+        assert (
+            await client.get(f"/api/v1/runs/{candidate_id}/reports/{kind}")
+        ).content == reports_before[kind]
+
+    first = await client.post(
+        f"/api/v1/runs/{clean['id']}/comparisons",
+        json={"basis_run_id": seeded["baseline"]["id"]},
+    )
+    assert first.status_code == 200, first.text
+    first_comparison = first.json()["comparison"]
+    assert first.json()["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert first_comparison["recomputed"] is False
+    assert first_comparison["created_ms"] == first_comparison["evaluated_ms"]
+    await asyncio.sleep(0.01)
+    repeated = await client.post(
+        f"/api/v1/runs/{clean['id']}/comparisons",
+        json={"basis_run_id": seeded["baseline"]["id"]},
+    )
+    assert repeated.status_code == 200, repeated.text
+    repeated_comparison = repeated.json()["comparison"]
+    assert repeated.json()["comparison_decision"]["decision"] == "INCOMPLETE"
+    assert repeated_comparison["recomputed"] is True
+    assert repeated_comparison["created_ms"] == first_comparison["created_ms"]
+    assert repeated_comparison["evaluated_ms"] > first_comparison["evaluated_ms"]
+    assert repeated_comparison["changes"] == first_comparison["changes"]
+    assert repeated_comparison["rule_evidence"] == first_comparison["rule_evidence"]
+
+
+async def test_完整窗口下只缺可选附件的历史计数比较仍放行(client: AsyncClient) -> None:
+    demo = copy.deepcopy(fixture("pre-upgrade-history"))
+    for batch in demo["imports"]:
+        for obs in batch["observations"]:
+            for entry in obs["evidence"]:
+                if entry["source"] != "business":
+                    continue
+                entry["window_completeness"] = "complete"
+                entry["missing_target"] = "attachment"
+                entry["missing_reason"] = "截图不可用"
+    seeded = await _seed_pre_upgrade_history(client, demo)
+    response = await client.post(
+        f"/api/v1/runs/{seeded['candidate']['id']}/comparisons",
+        json={"basis_run_id": seeded["baseline"]["id"]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sealed_decision"]["decision"] == "CLEAR"
+    assert body["comparison_decision"]["decision"] == "CLEAR"
+    assert body["comparison"]["rule_evidence"] == []
+    assert body["comparison"]["changes"] == []

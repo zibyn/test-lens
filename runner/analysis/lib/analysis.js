@@ -273,6 +273,18 @@ function normalizeComparisonInput(input) {
     decisionPolicyVersion(input.comparison_decision ?? input.gate_decision) ||
     input.comparison_policy_version ||
     null;
+  const comparisonRecomputed =
+    typeof input.comparison_recomputed === "boolean"
+      ? input.comparison_recomputed
+      : comparison.recomputed === true;
+  const comparisonCreatedMs =
+    typeof comparison.created_ms === "number" ? comparison.created_ms : null;
+  const comparisonEvaluatedMs =
+    typeof comparison.evaluated_ms === "number"
+      ? comparison.evaluated_ms
+      : typeof input.comparison_evaluated_ms === "number"
+        ? input.comparison_evaluated_ms
+        : null;
   return {
     kind: "comparison",
     index: {
@@ -291,6 +303,9 @@ function normalizeComparisonInput(input) {
       basis_run_id: basisRunId ? String(basisRunId) : null,
       outcome: input.outcome ?? null,
       conclusion: input.conclusion ?? null,
+      created_ms: comparisonCreatedMs,
+      evaluated_ms: comparisonEvaluatedMs,
+      recomputed: comparisonRecomputed,
     },
     decisions: {
       run_id: runId,
@@ -299,6 +314,9 @@ function normalizeComparisonInput(input) {
       comparison_decision: comparisonDecision,
       sealed_policy_version: sealedPolicyVersion,
       comparison_policy_version: comparisonPolicyVersion,
+      comparison_recomputed: comparisonRecomputed,
+      comparison_created_ms: comparisonCreatedMs,
+      comparison_evaluated_ms: comparisonEvaluatedMs,
       exit_code: typeof input.exit_code === "number" ? input.exit_code : null,
       outcome: input.outcome ?? null,
       conclusion: input.conclusion ?? null,
@@ -691,6 +709,16 @@ function renderSummary(result) {
     lines.push(
       `- 原始门禁（保持不变）：本次封存 ${result.decisions.sealed_decision || "不可用"}；基线对比 ${result.decisions.comparison_decision || "不可用"}`,
     );
+    if (result.kind === "comparison") {
+      const recomputed = result.decisions.comparison_recomputed === true;
+      const timing =
+        result.decisions.comparison_evaluated_ms != null
+          ? `（评估时间 ${result.decisions.comparison_evaluated_ms}，首次对比记录时间 ${result.decisions.comparison_created_ms ?? "无"}）`
+          : "";
+      lines.push(
+        `- 对比规则：${recomputed ? `按当前规则重新计算${timing}，不能视为首次比较时的结论` : "按当前规则检查双方证据，不修改原封存报告"}`,
+      );
+    }
   }
   lines.push("- 只读说明：本分析不修改用例、基线、门禁、报告，也不触发写操作或发送 PR 评论。");
   for (const note of result.notes) lines.push(`- 说明：${note}`);
@@ -781,6 +809,15 @@ export async function analyzeInput(input, options = {}) {
   } else {
     model.reason = availability.reason;
     notes.push(`模型不可用：${availability.reason}；效果未验证，仅包含确定性规则内容。`);
+  }
+  if (normalized.kind === "comparison") {
+    if (normalized.decisions?.comparison_recomputed) {
+      notes.push(
+        "本次对比在此前已保存的对比记录上按当前规则重新计算，不能视为首次比较时的结论；原封存结论与报告保持不变。",
+      );
+    } else {
+      notes.push("本次对比按当前规则检查双方证据；单次结论读取原封存报告，不修改原封存报告。");
+    }
   }
 
   const sections = Object.fromEntries(SECTION_KEYS.map((key) => [key, []]));

@@ -193,6 +193,43 @@ test("系统名称缺证时保留未完成结论，无差异时不虚构失败",
   assert.deepEqual(unchanged.sections.confirmed_phenomena, []);
 });
 
+test("历史发布比较展示限制作用于哪一方且不伪装为首次结论", async () => {
+  const input = JSON.parse(
+    await readFile(path.join(ANALYSIS_DIR, "samples", "historical-limitations.json"), "utf8"),
+  );
+  const output = await analyzeInput(input, { env: { PATH: "" } });
+  assert.equal(output.decisions.sealed_decision, "CLEAR");
+  assert.equal(output.decisions.comparison_decision, "INCOMPLETE");
+  assert.equal(output.decisions.comparison_recomputed, true);
+  assert.equal(output.decisions.comparison_created_ms, 1761000300100);
+  assert.equal(output.decisions.comparison_evaluated_ms, 1761000400100);
+  assert(output.notes.some((note) => note.includes("不能视为首次比较时的结论")));
+  assert(output.summary_zh.includes("本次封存 CLEAR"));
+  assert(output.summary_zh.includes("按当前规则重新计算"));
+  const gaps = output.sections.evidence_gaps;
+  assert(
+    gaps.some(
+      (item) =>
+        item.statement.includes("候选") &&
+        item.statement.includes("history-case/ex-undeclared-window") &&
+        item.statement.includes("created_once") &&
+        item.statement.includes("WINDOW_UNKNOWN"),
+    ),
+    "应定位候选侧的行与检查项",
+  );
+  assert(
+    gaps.some(
+      (item) =>
+        item.statement.includes("基线") &&
+        item.statement.includes("history-case/ex-facts-with-missing") &&
+        item.statement.includes("created_once") &&
+        item.statement.includes("CONTRADICTORY_EVIDENCE"),
+    ),
+    "应定位基线侧的行与检查项",
+  );
+  assert.equal(output.mutates_state, false);
+});
+
 test("test_reject_cross_task_reference", async () => {
   await withTempDir(async (dir) => {
     const modelOutput = {
