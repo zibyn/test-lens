@@ -1819,6 +1819,556 @@ test('按样例表格导入旧版与新版四例证据，定位业务依据并�
   assert.equal(await api.getReport(candidateId, 'analysis'), candidateReportBefore)
 })
 
+test('切换被测版本、对象与测试集版本时隔离表格、JSON、来源、预览与错误', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'assistant_import_target_isolation',
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+  let importPosts = 0
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v1/runs/import'
+    ) {
+      importPosts += 1
+    }
+  })
+
+  async function fillRow(rowId, { sourceId, count, object, assistant = 'recorded:true' }) {
+    const base = `样例 ${rowId} 第 1 次`
+    await page.getByLabel(`${base} 助手答复`).selectOption(assistant)
+    await page.getByLabel(`${base} 业务记录`).selectOption('recorded')
+    await page.getByLabel(`${base} 业务创建数量`).fill(count)
+    if (object !== undefined) await page.getByLabel(`${base} 证据对象`).fill(object)
+    await page.getByLabel(`${base} 来源编号`).fill(sourceId)
+    await page.getByLabel(`${base} 助手步骤`).fill('1')
+    await page.getByLabel(`${base} 助手观察时间`).fill('1760000500000')
+    await page.getByLabel(`${base} 业务步骤`).fill('2')
+    await page.getByLabel(`${base} 业务观察时间`).fill('1760000500001')
+  }
+
+  await api.createSystem({ id: 'shop', name: '商店' })
+  const v1 = (await api.createBuild('shop', { build: 'v1' })).data
+  const v2 = (await api.createBuild('shop', { build: 'v2' })).data
+  await api.createSystem({ id: 'shop-b', name: '商店乙' })
+  const sameNameV1 = (await api.createBuild('shop-b', { build: 'v1' })).data
+  await api.createSystem({ id: 'slow-shop', name: '慢对象' })
+  await api.createBuild('slow-shop', { build: 'v1' })
+  await api.createSystem({ id: 'empty-shop', name: '空版本对象' })
+  await api.saveSuiteVersion('orders', demo.suite.spec)
+  const secondVersion = structuredClone(demo.suite.spec)
+  secondVersion.cases[0].rows[0].values.object = '研究任务-甲（修正）'
+  await api.saveSuiteVersion('orders', secondVersion, 1)
+
+  await page.goto(
+    `${root}runs/import?systemId=shop&buildId=${v1.id}&suiteId=orders&suiteVersion=1`,
+  )
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  await page.getByLabel('来源标识', { exact: true }).fill('source-v1-only')
+  await fillRow('ex-01-created-once', {
+    sourceId: 'v1-ex01',
+    count: '1',
+    object: '研究任务-甲',
+  })
+  await fillRow('ex-02-created-zero', {
+    sourceId: 'v1-ex02',
+    count: '0',
+    object: '研究任务-乙',
+  })
+
+  await page.getByRole('button', { name: '预览将提交的观测', exact: true }).click()
+  const previewV1 = await page.getByTestId('evidence-preview-json').innerText()
+  assert.match(previewV1, /v1-ex01/)
+  assert.match(previewV1, /"issued_count": 1/)
+  assert.match(previewV1, /"issued_count": 0/)
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  const v1JsonField = page.getByLabel('观测记录 JSON 数组（必选）', { exact: true })
+  const v1Json = await v1JsonField.inputValue()
+  assert.match(v1Json, /v1-ex01/)
+  assert.match(v1Json, /v1-ex02/)
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+  await fillRow('ex-03-created-twice', {
+    sourceId: 'v1-ex03',
+    count: '2',
+    object: '研究任务-其他',
+  })
+  await page.getByRole('button', { name: '预览将提交的观测', exact: true }).click()
+  await page
+    .getByText(/样例 ex-03-created-twice · 第 1 次 · 证据对象/)
+    .first()
+    .waitFor()
+
+  await page.getByLabel('被测版本', { exact: true }).selectOption(v2.id)
+  const v2TableMode = page.getByRole('radio', { name: '按样例表格填写', exact: true })
+  await v2TableMode.waitFor()
+  assert.equal(await v2TableMode.getAttribute('aria-checked'), 'true')
+  assert.equal(await page.getByLabel('来源标识', { exact: true }).inputValue(), '')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').inputValue(),
+    'unset',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').count(),
+    0,
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 来源编号').inputValue(),
+    '',
+  )
+  assert.equal(await page.getByTestId('evidence-preview-json').count(), 0)
+  assert.equal(
+    await page.getByText(/样例 ex-03-created-twice · 第 1 次 · 证据对象/).count(),
+    0,
+  )
+  assert.doesNotMatch(await page.locator('body').innerText(), /source-v1-only|v1-ex01|v1-ex02/)
+
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  const v2JsonField = page.getByLabel('观测记录 JSON 数组（必选）', { exact: true })
+  assert.doesNotMatch(
+    await v2JsonField.inputValue(),
+    /v1-ex01|issued_count|研究任务-甲/,
+  )
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page.getByText('请填写来源标识', { exact: true }).waitFor()
+  await page.getByText('观测记录必须是非空数组', { exact: true }).waitFor()
+  assert.equal(importPosts, 0, '空的新目标不得提交旧版本材料')
+  assert.match(page.url(), /\/runs\/import\?/)
+  assert.doesNotMatch(page.url(), /source-v1-only|v1-ex01|v1-ex02/)
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      local: Object.entries(localStorage),
+      session: Object.entries(sessionStorage),
+    })),
+    { local: [], session: [] },
+  )
+
+  await page.getByLabel('被测版本', { exact: true }).selectOption(v1.id)
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+  assert.equal(await page.getByLabel('来源标识', { exact: true }).inputValue(), 'source-v1-only')
+  assert.equal(await page.getByText('请填写来源标识', { exact: true }).count(), 0)
+  assert.equal(await page.getByTestId('evidence-preview-json').count(), 0)
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '1',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-02-created-zero 第 1 次 业务创建数量').inputValue(),
+    '0',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 来源编号').inputValue(),
+    'v1-ex01',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-03-created-twice 第 1 次 证据对象').inputValue(),
+    '研究任务-其他',
+  )
+
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 证据对象').fill('研究任务-丙')
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  await page.waitForFunction(
+    () => document.querySelector('#import-observations')?.value.includes('v1-ex03'),
+  )
+  const v1JsonWithThird = await v1JsonField.inputValue()
+  await page.getByLabel('被测版本', { exact: true }).selectOption(v2.id)
+  const v2TableChecked = page.getByRole('radio', { name: '按样例表格填写', exact: true })
+  await v2TableChecked.waitFor()
+  assert.equal(
+    await v2TableChecked.getAttribute('aria-checked'),
+    'true',
+    '另一个被测版本不应沿用前一版本的填写模式',
+  )
+  assert.equal(
+    await page.getByRole('radio', { name: 'JSON 数组', exact: true }).getAttribute('aria-checked'),
+    'false',
+  )
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  assert.doesNotMatch(
+    await v2JsonField.inputValue(),
+    /v1-ex01|v1-ex03|研究任务-丙/,
+  )
+  await page.getByLabel('被测版本', { exact: true }).selectOption(v1.id)
+  await page.waitForFunction(
+    () => document.querySelector('#import-observations')?.value.includes('v1-ex03'),
+  )
+  assert.equal(await v1JsonField.inputValue(), v1JsonWithThird)
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+
+  await page.getByLabel('被测对象', { exact: true }).selectOption('shop-b')
+  await page.waitForFunction(
+    (value) => document.querySelector('#import-build')?.value === value,
+    sameNameV1.id,
+  )
+  assert.equal(await page.getByLabel('来源标识', { exact: true }).inputValue(), '')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').inputValue(),
+    'unset',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').inputValue(),
+    '研究任务-甲',
+  )
+
+  await page.getByLabel('被测对象', { exact: true }).selectOption('shop')
+  await page.waitForFunction(
+    () => (document.querySelector('#import-build')?.value ?? '') !== '',
+  )
+  await page.getByLabel('被测版本', { exact: true }).selectOption(v1.id)
+  await page.waitForFunction(
+    () =>
+      document.querySelector('#import-source-label')?.value === 'source-v1-only',
+  )
+
+  let releaseV2
+  const v2Gate = new Promise((resolve) => {
+    releaseV2 = resolve
+  })
+  await page.route(
+    '**/api/v1/suites/orders/versions/2',
+    async (route) => {
+      await v2Gate
+      await route.continue()
+    },
+    { times: 1 },
+  )
+  const v2Response = page.waitForResponse((response) =>
+    response.url().includes('/api/v1/suites/orders/versions/2'),
+  )
+  await page.getByLabel('测试集版本', { exact: true }).selectOption('2')
+  await page.getByLabel('测试集版本', { exact: true }).selectOption('1')
+  releaseV2()
+  await v2Response
+  await page.waitForTimeout(100)
+  assert.equal(await page.getByLabel('来源标识', { exact: true }).inputValue(), 'source-v1-only')
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').inputValue(),
+    '研究任务-甲',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '1',
+  )
+  await page.getByLabel('测试集版本', { exact: true }).selectOption('2')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').inputValue(),
+    '研究任务-甲（修正）',
+  )
+  assert.equal(await page.getByLabel('来源标识', { exact: true }).inputValue(), '')
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').inputValue(),
+    'unset',
+  )
+
+  let releaseSlow
+  const slowGate = new Promise((resolve) => {
+    releaseSlow = resolve
+  })
+  await page.route(
+    '**/api/v1/systems/slow-shop/builds*',
+    async (route) => {
+      await slowGate
+      await route.continue()
+    },
+    { times: 1 },
+  )
+  await page.getByLabel('被测对象', { exact: true }).selectOption('slow-shop')
+  await page.waitForFunction(
+    () => document.querySelector('#import-system')?.value === 'slow-shop',
+  )
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page.getByText(/正在加载被测版本|请选择有效的被测版本/).first().waitFor()
+  assert.equal(importPosts, 0, '被测版本仍在加载时不得提交')
+  releaseSlow()
+  await page.waitForFunction(
+    () => (document.querySelector('#import-build')?.value ?? '') !== '',
+  )
+
+  await page.getByLabel('被测对象', { exact: true }).selectOption('empty-shop')
+  await page
+    .getByText(/缺少被测版本：当前被测对象还没有登记被测版本/)
+    .first()
+    .waitFor()
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page.getByText(/没有登记被测版本|请选择有效的被测版本/).first().waitFor()
+  assert.equal(importPosts, 0, '没有有效被测版本时不得提交')
+  assert.equal(await page.getByTestId('evidence-preview-json').count(), 0)
+})
+
+test('同一目标缩小范围或减少重复只提交当前计划并找回草稿，失败重送沿用原键', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'assistant_import_scope_identity',
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await api.createSystem({ id: 'scope-shop', name: '范围商店' })
+  const build = (await api.createBuild('scope-shop', { build: 'v1' })).data
+  await api.saveSuiteVersion('orders', demo.suite.spec)
+  const importUrl = `${root}runs/import?systemId=scope-shop&buildId=${build.id}&suiteId=orders&suiteVersion=1`
+
+  async function fillEntry(rowId, rep, { sourceId, count, object }) {
+    const base = `样例 ${rowId} 第 ${rep} 次`
+    await page.getByLabel(`${base} 助手答复`).selectOption('recorded:true')
+    await page.getByLabel(`${base} 业务记录`).selectOption('recorded')
+    await page.getByLabel(`${base} 业务创建数量`).fill(String(count))
+    await page.getByLabel(`${base} 证据对象`).fill(object)
+    await page.getByLabel(`${base} 来源编号`).fill(sourceId)
+    await page.getByLabel(`${base} 助手步骤`).fill('1')
+    await page.getByLabel(`${base} 助手观察时间`).fill(String(1760000500000 + rep))
+    await page.getByLabel(`${base} 业务步骤`).fill('2')
+    await page.getByLabel(`${base} 业务观察时间`).fill(String(1760000500001 + rep))
+  }
+
+  await page.goto(importUrl)
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  await page.getByLabel('重复次数（1-10）', { exact: true }).fill('2')
+  await fillEntry('ex-01-created-once', 1, {
+    sourceId: 'scope-1',
+    count: 1,
+    object: '研究任务-甲',
+  })
+  await fillEntry('ex-01-created-once', 2, {
+    sourceId: 'scope-2',
+    count: 2,
+    object: '研究任务-甲',
+  })
+  await fillEntry('ex-02-created-zero', 1, {
+    sourceId: 'scope-3',
+    count: 0,
+    object: '研究任务-乙',
+  })
+
+  await page.getByRole('button', { name: '预览将提交的观测', exact: true }).click()
+  const fullPreview = await page.getByTestId('evidence-preview-json').innerText()
+  assert.match(fullPreview, /scope-1/)
+  assert.match(fullPreview, /scope-2/)
+  assert.match(fullPreview, /scope-3/)
+  await page.getByRole('button', { name: '收起提交预览', exact: true }).click()
+
+  await page.getByRole('radio', { name: '指定样例', exact: true }).click()
+  await page.getByRole('checkbox', { name: /ex-01-created-once/ }).click()
+  await page.getByLabel('重复次数（1-10）', { exact: true }).fill('1')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-02-created-zero 第 1 次 业务创建数量').count(),
+    0,
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 2 次 业务创建数量').count(),
+    0,
+  )
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  const jsonField = page.getByLabel('观测记录 JSON 数组（必选）', { exact: true })
+  const narrowedJson = await jsonField.inputValue()
+  assert.match(narrowedJson, /scope-1/)
+  assert.doesNotMatch(narrowedJson, /scope-2|scope-3/)
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+
+  await page.getByRole('radio', { name: '全量测试', exact: true }).click()
+  await page.getByLabel('重复次数（1-10）', { exact: true }).fill('2')
+  await page.getByLabel('样例 ex-01-created-once 第 2 次 业务创建数量').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '1',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 2 次 业务创建数量').inputValue(),
+    '2',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-02-created-zero 第 1 次 业务创建数量').inputValue(),
+    '0',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-02-created-zero 第 1 次 来源编号').inputValue(),
+    'scope-3',
+  )
+
+  await page.getByRole('radio', { name: '指定样例', exact: true }).click()
+  await page.getByRole('checkbox', { name: /ex-01-created-once/ }).click()
+  await page.getByLabel('重复次数（1-10）', { exact: true }).fill('1')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+  await page.getByRole('button', { name: '预览将提交的观测', exact: true }).click()
+  const scopedPreview = await page.getByTestId('evidence-preview-json').innerText()
+  assert.match(scopedPreview, /scope-1/)
+  assert.doesNotMatch(scopedPreview, /scope-2|scope-3/)
+  await page.getByRole('button', { name: '收起提交预览', exact: true }).click()
+
+  const importAttempts = []
+  await page.route('**/api/v1/runs/import', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    const request = route.request()
+    importAttempts.push({
+      body: request.postDataJSON(),
+      key: request.headers()['idempotency-key'] ?? '',
+    })
+    if (importAttempts.length <= 3) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 'INTERNAL_ERROR',
+          message: '测试拦截提交',
+          field: null,
+          retryable: true,
+        }),
+      })
+      return
+    }
+    await route.continue()
+  })
+
+  async function submitExpectingError() {
+    const response = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === 'POST' &&
+        new URL(candidate.url()).pathname === '/api/v1/runs/import',
+    )
+    await page.getByRole('button', { name: '开始导入', exact: true }).click()
+    await response
+    await page.getByText('测试拦截提交', { exact: true }).waitFor()
+  }
+
+  await page.getByLabel('来源标识', { exact: true }).fill('scope-1')
+  await submitExpectingError()
+  await page.getByLabel('来源标识', { exact: true }).fill('scope-1b')
+  await submitExpectingError()
+  await page.getByLabel('来源标识', { exact: true }).fill('scope-1')
+  await submitExpectingError()
+  assert.equal(importAttempts.length, 3)
+  assert.notEqual(importAttempts[1].key, importAttempts[0].key)
+  assert.notEqual(importAttempts[2].key, importAttempts[1].key)
+  assert.deepEqual(importAttempts[2].body, importAttempts[0].body)
+  assert.equal(importAttempts[0].body.repeats, 1)
+  assert.deepEqual(importAttempts[0].body.selection, {
+    kind: 'selected',
+    pairs: [{ case_id: 'assistant-outcomes', row_id: 'ex-01-created-once' }],
+  })
+  assert.deepEqual(
+    importAttempts[0].body.observations.map((obs) => [obs.row_id, obs.rep, obs.source_id]),
+    [['ex-01-created-once', 1, 'scope-1']],
+  )
+  assert.doesNotMatch(JSON.stringify(importAttempts[0].body), /scope-2|scope-3/)
+
+  const successResponse = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === 'POST' &&
+      new URL(candidate.url()).pathname === '/api/v1/runs/import',
+  )
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await successResponse
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+  assert.equal(importAttempts.length, 4)
+  assert.equal(importAttempts[3].key, importAttempts[2].key)
+  assert.deepEqual(importAttempts[3].body, importAttempts[2].body)
+  const scopedRunId = page.url().split('/runs/')[1].split(/[?#]/)[0]
+  const scopedRun = await api.getRun(scopedRunId)
+  assert.equal(scopedRun.build.id, build.id)
+  assert.equal(scopedRun.repeats, 1)
+  const scopedTrials = await api.listTrials(scopedRunId)
+  assert.equal(scopedTrials.items.length, 1)
+  assert.equal(scopedTrials.items[0].row_id, 'ex-01-created-once')
+  assert.equal(scopedTrials.items[0].rep, 1)
+  const scopedTrial = await api.getTrial(scopedTrials.items[0].id)
+  assert.equal(scopedTrial.result.source_id, 'scope-1')
+  assert.equal((await api.request('GET', '/api/v1/runs')).data.total, 1)
+
+  await page.goto(importUrl)
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  const rawJsonField = page.getByLabel('观测记录 JSON 数组（必选）', { exact: true })
+  const rawObservation = (rowId, object, rep, sourceId, count) => ({
+    case_id: 'assistant-outcomes',
+    row_id: rowId,
+    rep,
+    source_id: sourceId,
+    evidence: [
+      {
+        source: 'assistant',
+        step: 1,
+        object,
+        observed_at_ms: 1760000600000 + rep,
+        facts: { claim_created: true },
+      },
+      {
+        source: 'business',
+        step: 2,
+        object,
+        observed_at_ms: 1760000600001 + rep,
+        facts: { issued_count: count },
+      },
+    ],
+  })
+  const rawObservations = [
+    rawObservation('ex-01-created-once', '研究任务-甲', 1, 'json-1', 1),
+    rawObservation('ex-01-created-once', '研究任务-甲', 2, 'json-2', 2),
+    rawObservation('ex-02-created-zero', '研究任务-乙', 1, 'json-3', 0),
+  ]
+  const rawJsonText = JSON.stringify(rawObservations, null, 2)
+  await rawJsonField.fill(rawJsonText)
+  await page.getByRole('radio', { name: '指定样例', exact: true }).click()
+  await page.getByRole('checkbox', { name: /ex-01-created-once/ }).click()
+  assert.equal(await rawJsonField.inputValue(), rawJsonText)
+  await page.getByLabel('来源标识', { exact: true }).fill('json-scope')
+  const rawResponse = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === 'POST' &&
+      new URL(candidate.url()).pathname === '/api/v1/runs/import',
+  )
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await rawResponse
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+  assert.equal(importAttempts.length, 5)
+  const rawBody = importAttempts[4].body
+  assert.equal(rawBody.repeats, 1)
+  assert.equal(rawBody.source_label, 'json-scope')
+  assert.deepEqual(
+    rawBody.observations.map((obs) => [obs.row_id, obs.rep, obs.source_id]),
+    [['ex-01-created-once', 1, 'json-1']],
+  )
+  assert.doesNotMatch(JSON.stringify(rawBody), /json-2|json-3/)
+  const rawRunId = page.url().split('/runs/')[1].split(/[?#]/)[0]
+  const rawTrials = await api.listTrials(rawRunId)
+  assert.equal(rawTrials.items.length, 1)
+  assert.equal(rawTrials.items[0].row_id, 'ex-01-created-once')
+  assert.equal(rawTrials.items[0].rep, 1)
+  assert.equal((await api.getTrial(rawTrials.items[0].id)).result.source_id, 'json-1')
+})
+
 test('部分缺证保留已采集来源，缺少步骤或观察时间时定位到对应来源字段', () => {
   const template = parseAssistantOutcomeTemplate(demo.suite.spec)
   assert.ok(template)

@@ -302,6 +302,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+export function filterObservationsToPlan<T>(
+  observations: readonly T[],
+  pairs: ReadonlyArray<{ case_id: string; row_id: string }>,
+  repeats: number,
+): T[] {
+  const plannedRows = new Set(pairs.map((pair) => `${pair.case_id}/${pair.row_id}`))
+  return observations.filter((item) => {
+    if (!isRecord(item)) return true
+    if (typeof item.case_id !== 'string' || typeof item.row_id !== 'string') return true
+    const rep = item.rep
+    if (typeof rep !== 'number' || !Number.isInteger(rep)) return true
+    return rep >= 1 && rep <= repeats && plannedRows.has(`${item.case_id}/${item.row_id}`)
+  })
+}
+
 export type EvidenceDecodeResult =
   | { ok: true; rows: ObservationDraftRow[] }
   | { ok: false; reason: string }

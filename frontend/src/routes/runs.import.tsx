@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { AssistantOutcomeEvidenceTable } from '@/components/assistant-outcome-evidence-table'
@@ -33,6 +33,7 @@ import {
 import {
   convertEvidenceDraft,
   decodeEvidenceRows,
+  filterObservationsToPlan,
   newObservationDraftRow,
   observationDraftKey,
   type ObservationDraftRow,
@@ -355,20 +356,22 @@ function ImportWorkspace({
   )
   const seedNumeric = typeof initialSeedRaw === 'number'
   const [parentRunId, setParentRunId] = useState('')
-  const [sourceLabel, setSourceLabel] = useState('')
-  const [draftRowsByVersion, setDraftRowsByVersion] = useState<
+  const [draftRowsByTarget, setDraftRowsByTarget] = useState<
     Record<string, Record<string, ObservationDraftRow>>
   >({})
-  const [jsonTextByVersion, setJsonTextByVersion] = useState<Record<string, string>>({})
-  const [jsonDirtyByVersion, setJsonDirtyByVersion] = useState<Record<string, boolean>>({})
-  const [modeByVersion, setModeByVersion] = useState<Record<string, ImportMode>>({})
+  const [jsonTextByTarget, setJsonTextByTarget] = useState<Record<string, string>>({})
+  const [jsonDirtyByTarget, setJsonDirtyByTarget] = useState<Record<string, boolean>>({})
+  const [modeByTarget, setModeByTarget] = useState<Record<string, ImportMode>>({})
+  const [sourceLabelByTarget, setSourceLabelByTarget] = useState<Record<string, string>>({})
+  const [uiTargetKey, setUiTargetKey] = useState<string | null>(null)
   const [modeNotice, setModeNotice] = useState<string | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [showTableIssues, setShowTableIssues] = useState(false)
   const [tableServerError, setTableServerError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ImportField, string>>>({})
   const [formError, setFormError] = useState<string | null>(null)
-  const pendingKeyRef = useRef<{ body: string; key: string } | null>(null)
+  const pendingKeysRef = useRef<Record<string, { body: string; key: string }>>({})
+  const currentTargetKeyRef = useRef('')
 
   const systems = useQuery({
     queryKey: ['systems'],
@@ -559,16 +562,25 @@ function ImportWorkspace({
   const targetSummary = summarizeRunTarget({ mode: 'imported', environment: null })
   const targetSummaryText =
     '导入评测不访问运行环境；观测记录由服务端按测试集标准判定。'
-  const versionKey = `${effectiveSuiteId}/${effectiveSuiteVersion}`
+  const targetKey = JSON.stringify([
+    effectiveSystemId,
+    effectiveBuildId,
+    effectiveSuiteId,
+    effectiveSuiteVersion,
+  ])
+  useLayoutEffect(() => {
+    currentTargetKeyRef.current = targetKey
+  }, [targetKey])
+  const sourceLabel = sourceLabelByTarget[targetKey] ?? ''
   const template =
     specVersionConfirmed && versionSpecQuery.data
       ? parseAssistantOutcomeTemplate(versionSpecQuery.data.spec)
       : null
-  const draftRows = draftRowsByVersion[versionKey] ?? {}
-  const jsonText = jsonTextByVersion[versionKey] ?? ''
-  const jsonDirty = jsonDirtyByVersion[versionKey] ?? false
+  const draftRows = draftRowsByTarget[targetKey] ?? {}
+  const jsonText = jsonTextByTarget[targetKey] ?? ''
+  const jsonDirty = jsonDirtyByTarget[targetKey] ?? false
   const mode: ImportMode = template
-    ? (modeByVersion[versionKey] ??
+    ? (modeByTarget[targetKey] ??
       (jsonText.trim() === '' && !jsonDirty ? 'table' : 'json'))
     : 'json'
   const templateSamples = template
@@ -664,9 +676,9 @@ function ImportWorkspace({
 
   function updateDraftRow(row: ObservationDraftRow) {
     const key = observationDraftKey(row)
-    setDraftRowsByVersion((prev) => ({
+    setDraftRowsByTarget((prev) => ({
       ...prev,
-      [versionKey]: { ...(prev[versionKey] ?? {}), [key]: row },
+      [targetKey]: { ...(prev[targetKey] ?? {}), [key]: row },
     }))
     clearFieldError('observations')
     setTableServerError(null)
@@ -688,7 +700,7 @@ function ImportWorkspace({
         const sampleObjectById = new Map(
           template.samples.map((sample) => [sample.id, sample.object]),
         )
-        const hasUnsetEdits = Object.values(draftRowsByVersion[versionKey] ?? {}).some(
+        const hasUnsetEdits = Object.values(draftRowsByTarget[targetKey] ?? {}).some(
           (row) =>
             row.assistant.status === 'unset' &&
             row.business.status === 'unset' &&
@@ -696,23 +708,23 @@ function ImportWorkspace({
               (sampleObjectById.has(row.rowId) &&
                 row.object !== sampleObjectById.get(row.rowId))),
         )
-        setJsonTextByVersion((prev) => ({
+        setJsonTextByTarget((prev) => ({
           ...prev,
-          [versionKey]: JSON.stringify(tableConversion.observations, null, 2),
+          [targetKey]: JSON.stringify(tableConversion.observations, null, 2),
         }))
-        setJsonDirtyByVersion((prev) => ({ ...prev, [versionKey]: false }))
+        setJsonDirtyByTarget((prev) => ({ ...prev, [targetKey]: false }))
         if (hasUnsetEdits) {
           setModeNotice(
             '有未采集样例只修改了证据对象或来源编号，这些草稿仅保留在表格中，不会写入当前 JSON；切回表格可继续编辑。',
           )
         }
       }
-      setModeByVersion((prev) => ({ ...prev, [versionKey]: 'json' }))
+      setModeByTarget((prev) => ({ ...prev, [targetKey]: 'json' }))
       return
     }
     const text = jsonText.trim()
     if (text === '' || !jsonDirty) {
-      setModeByVersion((prev) => ({ ...prev, [versionKey]: 'table' }))
+      setModeByTarget((prev) => ({ ...prev, [targetKey]: 'table' }))
       return
     }
     const decoded = decodeEvidenceRows({ text, samples: template.samples })
@@ -725,7 +737,7 @@ function ImportWorkspace({
     const decodedKeys = new Set(decoded.rows.map((row) => observationDraftKey(row)))
     const inScopeKeys = new Set(tableRows.map((row) => observationDraftKey(row)))
     const nextRows: Record<string, ObservationDraftRow> = {}
-    for (const [key, row] of Object.entries(draftRowsByVersion[versionKey] ?? {})) {
+    for (const [key, row] of Object.entries(draftRowsByTarget[targetKey] ?? {})) {
       if (decodedKeys.has(key)) continue
       if (
         !inScopeKeys.has(key) ||
@@ -735,9 +747,9 @@ function ImportWorkspace({
       }
     }
     for (const row of decoded.rows) nextRows[observationDraftKey(row)] = row
-    setDraftRowsByVersion((prev) => ({ ...prev, [versionKey]: nextRows }))
-    setJsonDirtyByVersion((prev) => ({ ...prev, [versionKey]: false }))
-    setModeByVersion((prev) => ({ ...prev, [versionKey]: 'table' }))
+    setDraftRowsByTarget((prev) => ({ ...prev, [targetKey]: nextRows }))
+    setJsonDirtyByTarget((prev) => ({ ...prev, [targetKey]: false }))
+    setModeByTarget((prev) => ({ ...prev, [targetKey]: 'table' }))
   }
 
   const createImport = useMutation({
@@ -748,6 +760,7 @@ function ImportWorkspace({
     }: {
       body: ImportRunRequest
       key: string
+      targetKey: string
       findingId?: string
     }) => {
       const run = await unwrap(
@@ -765,8 +778,8 @@ function ImportWorkspace({
         return { run, associateError: error }
       }
     },
-    onSuccess: ({ run, associateError }) => {
-      pendingKeyRef.current = null
+    onSuccess: ({ run, associateError }, { targetKey: submittedTargetKey }) => {
+      delete pendingKeysRef.current[submittedTargetKey]
       void queryClient.invalidateQueries({ queryKey: ['runs'] })
       if (activeFindingId) {
         void queryClient.invalidateQueries({ queryKey: ['findings'] })
@@ -781,7 +794,8 @@ function ImportWorkspace({
       }
       void navigate({ to: '/runs/$runId', params: { runId: run.id }, search: {} })
     },
-    onError: (error) => {
+    onError: (error, variables) => {
+      if (currentTargetKeyRef.current !== variables.targetKey) return
       if (isApiError(error) && error.field) {
         if (mode === 'table' && template && error.field.startsWith('observations')) {
           const located = locateServerObservationError(
@@ -821,15 +835,29 @@ function ImportWorkspace({
     if (systemIssue) errors.systemId = systemIssue.message
     else if (!effectiveSystemId) errors.systemId = '请选择被测对象'
     const buildIssue = blocking('build')
+    const buildReadiness = readinessIssues.find((issue) => issue.field === 'build')
     if (buildPrompt) errors.buildId = buildPrompt
-    else if (!effectiveBuildId) errors.buildId = buildIssue?.message ?? '请选择被测版本'
-    else if (buildIssue) errors.buildId = buildIssue.message
+    else if (!effectiveBuildId) {
+      errors.buildId = buildIssue?.message ?? buildReadiness?.message ?? '请选择被测版本'
+    } else if (
+      buildIssue ||
+      (buildResolution.status !== 'valid' && buildResolution.status !== 'defaulted')
+    ) {
+      errors.buildId =
+        buildIssue?.message ??
+        buildReadiness?.message ??
+        (buildResolution.status === 'pending'
+          ? '正在加载被测版本…'
+          : '请选择有效的被测版本')
+    }
     const suiteIssue = blocking('suite')
     if (suiteIssue) errors.suiteId = suiteIssue.message
     else if (!effectiveSuiteId) errors.suiteId = '请选择测试集'
     const versionIssue = blocking('suiteVersion')
     if (versionIssue) errors.suiteVersion = versionIssue.message
     else if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
+    else if (specLoading) errors.suiteVersion = '正在加载测试集定义…'
+    else if (specUnavailable) errors.suiteVersion = '读取测试集定义失败，请重查后再提交'
     const repeatsNumber = Number(repeats)
     if (!Number.isInteger(repeatsNumber) || repeatsNumber < 1 || repeatsNumber > 10) {
       errors.repeats = '重复次数必须是 1 到 10 之间的整数'
@@ -886,7 +914,12 @@ function ImportWorkspace({
           if (!Array.isArray(parsed) || parsed.length === 0) {
             errors.observations = '观测记录必须是非空 JSON 数组'
           } else {
-            parsedObservations = parsed as Observation[]
+            const scoped = filterObservationsToPlan(parsed, scope.pairs, repeatsNumber)
+            if (scoped.length === 0) {
+              errors.observations = '当前选择范围内没有可提交的观测记录'
+            } else {
+              parsedObservations = scoped as Observation[]
+            }
           }
         } catch (error) {
           errors.observations = `观测记录不是合法 JSON：${
@@ -942,14 +975,26 @@ function ImportWorkspace({
           : seedText
     }
     const bodyJson = JSON.stringify(body)
-    if (!pendingKeyRef.current || pendingKeyRef.current.body !== bodyJson) {
-      pendingKeyRef.current = { body: bodyJson, key: newIdempotencyKey() }
+    const pending = pendingKeysRef.current[targetKey]
+    if (!pending || pending.body !== bodyJson) {
+      pendingKeysRef.current[targetKey] = { body: bodyJson, key: newIdempotencyKey() }
     }
     createImport.mutate({
       body,
-      key: pendingKeyRef.current.key,
+      key: pendingKeysRef.current[targetKey].key,
+      targetKey,
       findingId: activeFindingId ?? undefined,
     })
+  }
+
+  if (uiTargetKey !== targetKey) {
+    setUiTargetKey(targetKey)
+    setModeNotice(null)
+    setPreviewOpen(false)
+    setShowTableIssues(false)
+    setTableServerError(null)
+    setFieldErrors({})
+    setFormError(null)
   }
 
   return (
@@ -1282,7 +1327,8 @@ function ImportWorkspace({
                   value={sourceLabel}
                   aria-invalid={fieldErrors.sourceLabel ? true : undefined}
                   onChange={(event) => {
-                    setSourceLabel(event.target.value)
+                    const value = event.target.value
+                    setSourceLabelByTarget((prev) => ({ ...prev, [targetKey]: value }))
                     clearFieldError('sourceLabel')
                   }}
                   placeholder="例如：ci-import-2026-12-18"
@@ -1522,8 +1568,8 @@ function ImportWorkspace({
                     aria-invalid={fieldErrors.observations ? true : undefined}
                     onChange={(event) => {
                       const value = event.target.value
-                      setJsonTextByVersion((prev) => ({ ...prev, [versionKey]: value }))
-                      setJsonDirtyByVersion((prev) => ({ ...prev, [versionKey]: true }))
+                      setJsonTextByTarget((prev) => ({ ...prev, [targetKey]: value }))
+                      setJsonDirtyByTarget((prev) => ({ ...prev, [targetKey]: true }))
                       clearFieldError('observations')
                       setTableServerError(null)
                     }}
