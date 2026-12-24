@@ -2469,6 +2469,8 @@ export interface components {
             id: string;
             /** Username */
             username: string;
+            /** Is Admin */
+            is_admin: boolean;
         };
         /** SourceImported */
         SourceImported: {

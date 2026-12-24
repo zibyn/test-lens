@@ -8252,13 +8252,18 @@
             "maxLength": 128,
             "minLength": 1,
             "title": "Username"
+          },
+          "is_admin": {
+            "type": "boolean",
+            "title": "Is Admin"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
-          "username"
+          "username",
+          "is_admin"
         ],
         "title": "SessionUser"
       },

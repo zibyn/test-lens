@@ -15,3 +15,4 @@ class Principal:
     token_hash: str | None = None
     csrf_token: str | None = None
     expires_ms: int | None = None
+    is_admin: bool = False

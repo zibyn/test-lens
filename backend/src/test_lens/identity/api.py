@@ -33,7 +33,7 @@ async def create_session(payload: LoginRequest, request: Request, response: Resp
     auth.validate_login_origin(request)
     user = await service.authenticate_credentials(payload.username, payload.password)
     raw, csrf, expires_ms = await service.create_session(user.id, payload.client)
-    session_user = SessionUser(id=user.id, username=user.username)
+    session_user = SessionUser(id=user.id, username=user.username, is_admin=user.is_admin)
     if payload.client == "web":
         response.set_cookie(
             key=settings.session_cookie_name,
@@ -51,11 +51,13 @@ async def get_session(
 ) -> Session:
     if principal.kind == "isolated":
         return Session(
-            user=SessionUser(id=ISOLATED_USER_ID, username="isolated"),
+            user=SessionUser(id=ISOLATED_USER_ID, username="isolated", is_admin=True),
             expires_ms=now_ms() + settings.session_ttl_ms,
         )
     return Session(
-        user=SessionUser(id=principal.user_id, username=principal.username),
+        user=SessionUser(
+            id=principal.user_id, username=principal.username, is_admin=principal.is_admin
+        ),
         expires_ms=principal.expires_ms or now_ms(),
         csrf_token=principal.csrf_token,
     )

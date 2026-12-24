@@ -26,6 +26,7 @@ class LoginRequest(StrictModel):
 class SessionUser(StrictModel):
     id: IdStr
     username: str = Field(min_length=1, max_length=128)
+    is_admin: bool
 
 
 class Session(StrictModel):

@@ -71,7 +71,7 @@ async def test_session_revocation(
         "/api/v1/session", json={"username": "alice", "password": "alice-password-1"}
     )
     assert login.status_code == 200, login.text
-    assert login.json()["user"] == {"id": user_id, "username": "alice"}
+    assert login.json()["user"] == {"id": user_id, "username": "alice", "is_admin": False}
     cookie = cookie_value(login)
     set_cookie = login.headers["set-cookie"].lower()
     assert "httponly" in set_cookie
@@ -537,7 +537,11 @@ async def test_identity_boundaries(
         "/api/v1/session", headers={"Authorization": f"Bearer {token}"}
     )
     assert bearer.status_code == 200, bearer.text
-    assert bearer.json()["user"] == {"id": "usr_alice", "username": "alice"}
+    assert bearer.json()["user"] == {
+        "id": "usr_alice",
+        "username": "alice",
+        "is_admin": False,
+    }
     cli_post = await anonymous_client.post(
         "/api/v1/exploration-requests",
         json=body,

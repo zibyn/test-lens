@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import hmac
-from typing import NoReturn
+from typing import Annotated, NoReturn
 from urllib.parse import urlsplit
 
-from fastapi import Request, WebSocket
+from fastapi import Depends, Request, WebSocket
 
 from test_lens.config import settings
 from test_lens.identity import service
@@ -95,7 +95,9 @@ def _raise_unauthenticated() -> NoReturn:
 
 async def resolve_principal(request: Request) -> Principal:
     if settings.test_lens_isolated_test_mode:
-        return Principal(user_id=ISOLATED_USER_ID, username="isolated", kind="isolated")
+        return Principal(
+            user_id=ISOLATED_USER_ID, username="isolated", kind="isolated", is_admin=True
+        )
 
     authorization = request.headers.get("authorization", "")
     if authorization.lower().startswith("bearer "):
@@ -126,6 +128,14 @@ async def resolve_principal(request: Request) -> Principal:
 
 async def require_principal(request: Request) -> Principal:
     return await resolve_principal(request)
+
+
+async def require_admin(
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> Principal:
+    if not principal.is_admin:
+        raise ApiError(403, "FORBIDDEN", "需要管理员权限")
+    return principal
 
 
 def raw_cookie_token(request: Request) -> str | None:

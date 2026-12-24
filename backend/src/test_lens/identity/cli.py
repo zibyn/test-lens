@@ -85,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--username", required=True)
     create.add_argument("--id", dest="user_id", default=None)
     create.add_argument("--password-file", default=None)
+    create.add_argument("--admin", action="store_true")
 
     disable = sub.add_parser("disable-user", help="禁用账号并撤销全部会话")
     disable.add_argument("--username", required=True)
@@ -92,6 +93,12 @@ def build_parser() -> argparse.ArgumentParser:
     reset = sub.add_parser("reset-password", help="重置密码并撤销全部会话")
     reset.add_argument("--username", required=True)
     reset.add_argument("--password-file", default=None)
+
+    grant = sub.add_parser("grant-admin", help="授予账号管理员权限")
+    grant.add_argument("--username", required=True)
+
+    revoke = sub.add_parser("revoke-admin", help="撤销账号管理员权限")
+    revoke.add_argument("--username", required=True)
 
     issue = sub.add_parser("issue-cli-token", help="签发受限 CLI 令牌并写入受保护文件")
     issue.add_argument("--username", required=True)
@@ -102,8 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
 async def _run(args: argparse.Namespace) -> str:
     if args.command == "create-user":
         password = read_password(args.password_file)
-        user = await service.create_user(args.username, password, args.user_id)
-        return f"created user {user.id} ({user.username})"
+        user = await service.create_user(args.username, password, args.user_id, is_admin=args.admin)
+        role = "admin user" if user.is_admin else "user"
+        return f"created {role} {user.id} ({user.username})"
     if args.command == "disable-user":
         user = await service.set_user_disabled(args.username, True)
         return f"disabled user {user.id} ({user.username})"
@@ -111,6 +119,12 @@ async def _run(args: argparse.Namespace) -> str:
         password = read_password(args.password_file)
         user = await service.reset_password(args.username, password)
         return f"reset password for {user.id} ({user.username})"
+    if args.command == "grant-admin":
+        user = await service.set_user_admin(args.username, True)
+        return f"granted admin to {user.id} ({user.username})"
+    if args.command == "revoke-admin":
+        user = await service.set_user_admin(args.username, False)
+        return f"revoked admin from {user.id} ({user.username})"
     if args.command == "issue-cli-token":
         user, token = await service.issue_cli_token(args.username)
         _write_protected_token(args.output_file, token)

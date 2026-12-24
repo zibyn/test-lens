@@ -61,7 +61,9 @@ def _validate_username(username: str) -> str:
     return trimmed
 
 
-async def create_user(username: str, password: str, user_id: str | None = None) -> UserModel:
+async def create_user(
+    username: str, password: str, user_id: str | None = None, *, is_admin: bool = False
+) -> UserModel:
     name = _validate_username(username)
     _validate_new_password(password)
     if user_id is None:
@@ -73,6 +75,7 @@ async def create_user(username: str, password: str, user_id: str | None = None) 
         username=name,
         password_hash=hash_password(password),
         disabled=False,
+        is_admin=is_admin,
         created_ms=now_ms(),
     )
     try:
@@ -102,6 +105,18 @@ async def set_user_disabled(username: str, disabled: bool = True) -> UserModel:
                     .where(SessionModel.user_id == user.id, SessionModel.revoked_ms.is_(None))
                     .values(revoked_ms=now_ms())
                 )
+            await session.flush()
+            return user
+
+
+async def set_user_admin(username: str, is_admin: bool) -> UserModel:
+    name = username.strip()
+    async with async_session_factory() as session:
+        async with session.begin():
+            user = await _get_user(session, name)
+            if user is None:
+                raise ValueError("用户不存在")
+            user.is_admin = is_admin
             await session.flush()
             return user
 
@@ -149,6 +164,7 @@ async def ensure_isolated_user() -> None:
             username="isolated",
             password_hash="!",
             disabled=False,
+            is_admin=True,
             created_ms=now_ms(),
         )
         .on_conflict_do_nothing(index_elements=["id"])
@@ -254,6 +270,7 @@ async def authenticate_token(raw_token: str, *, kind: str | None = None) -> Prin
             token_hash=row.token_hash,
             csrf_token=row.csrf_token,
             expires_ms=row.expires_ms,
+            is_admin=user.is_admin,
         )
 
 
