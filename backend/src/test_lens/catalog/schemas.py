@@ -83,3 +83,28 @@ class Environment(StrictModel):
 class EnvironmentList(StrictModel):
     items: list[Environment]
     total: int = Field(ge=0)
+
+
+class CatalogTargetCreate(StrictModel):
+    build_id: str
+    base_url: str
+    systems: list[str]
+
+
+class CatalogTargetUpdate(StrictModel):
+    build_id: str | None = None
+    base_url: str
+    systems: list[str]
+
+
+class CatalogTarget(StrictModel):
+    build_id: str
+    base_url: str
+    systems: list[str]
+    created_ms: int = Field(ge=0)
+    updated_ms: int = Field(ge=0)
+
+
+class CatalogTargetList(StrictModel):
+    items: list[CatalogTarget]
+    total: int = Field(ge=0)

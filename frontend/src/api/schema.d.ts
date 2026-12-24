@@ -219,6 +219,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Catalog Targets */
+        get: operations["list_catalog_targets_api_v1_catalog_targets_get"];
+        put?: never;
+        /** Create Catalog Target */
+        post: operations["create_catalog_target_api_v1_catalog_targets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog-targets/{build_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Catalog Target */
+        put: operations["update_catalog_target_api_v1_catalog_targets__build_id__put"];
+        post?: never;
+        /** Delete Catalog Target */
+        delete: operations["delete_catalog_target_api_v1_catalog_targets__build_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/suites/{suite_id}/versions": {
         parameters: {
             query?: never;
@@ -983,6 +1019,44 @@ export interface components {
             };
             /** Checks */
             checks: (components["schemas"]["ValueCheck"] | components["schemas"]["ScoreCheck"])[];
+        };
+        /** CatalogTarget */
+        CatalogTarget: {
+            /** Build Id */
+            build_id: string;
+            /** Base Url */
+            base_url: string;
+            /** Systems */
+            systems: string[];
+            /** Created Ms */
+            created_ms: number;
+            /** Updated Ms */
+            updated_ms: number;
+        };
+        /** CatalogTargetCreate */
+        CatalogTargetCreate: {
+            /** Build Id */
+            build_id: string;
+            /** Base Url */
+            base_url: string;
+            /** Systems */
+            systems: string[];
+        };
+        /** CatalogTargetList */
+        CatalogTargetList: {
+            /** Items */
+            items: components["schemas"]["CatalogTarget"][];
+            /** Total */
+            total: number;
+        };
+        /** CatalogTargetUpdate */
+        CatalogTargetUpdate: {
+            /** Build Id */
+            build_id?: string | null;
+            /** Base Url */
+            base_url: string;
+            /** Systems */
+            systems: string[];
         };
         /** CheckResult */
         CheckResult: {
@@ -3684,6 +3758,132 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Environment"];
                 };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_catalog_targets_api_v1_catalog_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogTargetList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_catalog_target_api_v1_catalog_targets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogTargetCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogTarget"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    update_catalog_target_api_v1_catalog_targets__build_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                build_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogTargetUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogTarget"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_catalog_target_api_v1_catalog_targets__build_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                build_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description 请求失败，按 code 处理 */
             default: {

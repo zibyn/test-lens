@@ -2,14 +2,18 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 
 from test_lens.api.common import ERROR_RESPONSE, StrictAPIRoute
-from test_lens.catalog import service
+from test_lens.catalog import service, target_service
 from test_lens.catalog.schemas import (
     Build,
     BuildCreate,
     BuildList,
+    CatalogTarget,
+    CatalogTargetCreate,
+    CatalogTargetList,
+    CatalogTargetUpdate,
     Environment,
     EnvironmentCreate,
     EnvironmentList,
@@ -18,6 +22,9 @@ from test_lens.catalog.schemas import (
     SystemList,
     SystemPatch,
 )
+from test_lens.identity import auth
+from test_lens.identity.principal import Principal
+from test_lens.shared.errors import ApiError
 from test_lens.shared.schemas import ID_PATTERN
 
 router = APIRouter(route_class=StrictAPIRoute, responses=ERROR_RESPONSE)
@@ -81,3 +88,62 @@ async def list_environments(
 @router.post("/environments", response_model=Environment, status_code=status.HTTP_201_CREATED)
 async def create_environment(payload: EnvironmentCreate) -> Environment:
     return await service.create_environment(payload)
+
+
+def _catalog_target(record: target_service.CatalogTargetRecord) -> CatalogTarget:
+    return CatalogTarget(
+        build_id=record.build_id,
+        base_url=record.base_url,
+        systems=record.systems,
+        created_ms=record.created_ms,
+        updated_ms=record.updated_ms,
+    )
+
+
+@router.get("/catalog-targets", response_model=CatalogTargetList)
+async def list_catalog_targets(
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> CatalogTargetList:
+    records = await target_service.list_catalog_targets()
+    items = [_catalog_target(record) for record in records]
+    return CatalogTargetList(items=items, total=len(items))
+
+
+@router.post(
+    "/catalog-targets",
+    response_model=CatalogTarget,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_catalog_target(
+    payload: CatalogTargetCreate,
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> CatalogTarget:
+    config = target_service.validate_catalog_target_payload(
+        {"base_url": payload.base_url, "systems": payload.systems}
+    )
+    record = await target_service.create_catalog_target(payload.build_id, config)
+    return _catalog_target(record)
+
+
+@router.put("/catalog-targets/{build_id}", response_model=CatalogTarget)
+async def update_catalog_target(
+    build_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    payload: CatalogTargetUpdate,
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> CatalogTarget:
+    if payload.build_id is not None and payload.build_id != build_id:
+        raise ApiError(422, "VALIDATION_ERROR", "构建 ID 与路径不一致", "build_id")
+    config = target_service.validate_catalog_target_payload(
+        {"base_url": payload.base_url, "systems": payload.systems}
+    )
+    record = await target_service.update_catalog_target(build_id, config)
+    return _catalog_target(record)
+
+
+@router.delete("/catalog-targets/{build_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_catalog_target(
+    build_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> Response:
+    await target_service.delete_catalog_target(build_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

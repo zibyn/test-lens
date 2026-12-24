@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import text
 
 from test_lens.browser_handoff import end_login, fetch_login, open_login_wait
+from test_lens.catalog import target_service as catalog_target_service
 from test_lens.config import settings
 from test_lens.evaluation.results import evaluate, minimal_result
 from test_lens.execution import service as execution_service
@@ -1039,10 +1040,8 @@ class _LiveRunner:
     async def _run(self) -> tuple[TrialOutcome | None, bool]:
         target: dict[str, Any] | None = None
         if self.environment["adapter"] == "catalog":
-            from test_lens.execution.adapters.catalog import catalog_target_for
-
             try:
-                resolved = catalog_target_for(self.build["id"])
+                resolved = await catalog_target_service.resolve_catalog_target(self.build["id"])
             except ValueError:
                 return _outcome_before_dispatch("TARGET_CONFIG_INVALID"), False
             if resolved is None:

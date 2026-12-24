@@ -14,11 +14,16 @@ from conftest import (
     create_system,
     fixture,
     save_suite,
+    seed_catalog_targets,
 )
 from httpx import AsyncClient
+from sqlalchemy import text
 
+from test_lens.catalog import target_service as catalog_target_service
+from test_lens.catalog.targets import CatalogTargetConfig
 from test_lens.config import settings
 from test_lens.execution.worker import drain_run
+from test_lens.shared.db import engine
 
 SYSTEM_PATH = re.compile(r"^/api/v1/systems/([A-Za-z][A-Za-z0-9_-]{0,63})/builds$")
 DEPLOY_SYSTEM = "deploy-system"
@@ -256,25 +261,26 @@ class CatalogServer:
             return list(self.state.requests)
 
 
-def _configure_target(
+async def _set_catalog_target(
+    build_id: str, base_url: str, systems: list[str]
+) -> None:
+    if await catalog_target_service.get_catalog_target_config(build_id) is None:
+        await seed_catalog_targets({build_id: {"base_url": base_url, "systems": systems}})
+    else:
+        config = CatalogTargetConfig.model_validate(
+            {"base_url": base_url, "systems": systems}
+        )
+        await catalog_target_service.update_catalog_target(build_id, config)
+
+
+async def _configure_target(
     monkeypatch: Any,
     deployment_build_id: str,
     server: CatalogServer,
     systems: list[str],
     **limits: Any,
 ) -> None:
-    monkeypatch.setattr(
-        settings,
-        "catalog_targets",
-        json.dumps(
-            {
-                deployment_build_id: {
-                    "base_url": server.url,
-                    "systems": systems,
-                }
-            }
-        ),
-    )
+    await _set_catalog_target(deployment_build_id, server.url, systems)
     for key, value in limits.items():
         monkeypatch.setattr(settings, key, value)
 
@@ -338,7 +344,7 @@ async def test_history_lookup_across_pages(client: AsyncClient, monkeypatch: Any
         assert target["id"] in {item["id"] for item in second_page["items"]}
 
         deployment_build = await _setup_catalog_environment(client)
-        _configure_target(monkeypatch, deployment_build["id"], server, [SAMPLE_SYSTEM])
+        await _configure_target(monkeypatch, deployment_build["id"], server, [SAMPLE_SYSTEM])
         run = await _start_lookup_run(
             client,
             deployment_build["id"],
@@ -434,7 +440,7 @@ async def test_missing_vs_incomplete(client: AsyncClient, monkeypatch: Any) -> N
         for index in range(149):
             server.register_build(SAMPLE_SYSTEM, f"v-{index}", "commit-unrelated-secret")
         deployment_build = await _setup_catalog_environment(client)
-        _configure_target(
+        await _configure_target(
             monkeypatch,
             deployment_build["id"],
             server,
@@ -536,6 +542,7 @@ async def test_missing_vs_incomplete(client: AsyncClient, monkeypatch: Any) -> N
             expected: str = "v1",
             mode: str = "normal",
             delay: float = 0.0,
+            base_url: str | None = None,
             **overrides: Any,
         ) -> tuple[dict[str, Any], dict[str, Any]]:
             server.state.mode = mode
@@ -545,6 +552,8 @@ async def test_missing_vs_incomplete(client: AsyncClient, monkeypatch: Any) -> N
             monkeypatch.setattr(settings, "catalog_max_response_bytes", 1_048_576)
             for key, value in overrides.items():
                 monkeypatch.setattr(settings, key, value)
+            if base_url is not None:
+                await _set_catalog_target(deployment_build["id"], base_url, [SAMPLE_SYSTEM])
             run = await _start_lookup_run(
                 client,
                 deployment_build["id"],
@@ -669,14 +678,7 @@ async def test_missing_vs_incomplete(client: AsyncClient, monkeypatch: Any) -> N
             closed_port = sock.getsockname()[1]
         detail, trace = await run_gap(
             "unreachable",
-            catalog_targets=json.dumps(
-                {
-                    deployment_build["id"]: {
-                        "base_url": f"http://127.0.0.1:{closed_port}",
-                        "systems": [SAMPLE_SYSTEM],
-                    }
-                }
-            ),
+            base_url=f"http://127.0.0.1:{closed_port}",
         )
         assert_gap(detail, trace, "UNREACHABLE")
 
@@ -757,7 +759,6 @@ async def test_lookup_capability_and_replay(client: AsyncClient, monkeypatch: An
             assert rejected.status_code == 422, rejected.text
             assert rejected.json()["field"] == "config"
 
-        monkeypatch.setattr(settings, "catalog_targets", "{}")
         unconfigured = await client.post(
             "/api/v1/runs",
             json={**payload, "environment_id": "catalog"},
@@ -769,7 +770,7 @@ async def test_lookup_capability_and_replay(client: AsyncClient, monkeypatch: An
         assert (await client.get("/api/v1/runs")).json()["total"] == 0
         assert [r for r in server.get_requests() if r["method"] == "GET"] == []
 
-        _configure_target(
+        await _configure_target(
             monkeypatch,
             deployment_build["id"],
             server,
@@ -823,3 +824,109 @@ async def test_lookup_capability_and_replay(client: AsyncClient, monkeypatch: An
         assert detail["attempts"][0]["dispatched_ms"] is not None
         gate = (await client.get(f"/api/v1/runs/{run['id']}/gate-decision")).json()
         assert gate["decision"] == "CLEAR"
+
+
+async def test_runtime_target_resolution_reads_database_and_deletion_invalidates(
+    client: AsyncClient,
+) -> None:
+    with CatalogServer() as server:
+        server.register_system(SAMPLE_SYSTEM)
+        sample = server.register_build(SAMPLE_SYSTEM, "v1")
+        deployment_build = await _setup_catalog_environment(client)
+        await _set_catalog_target(deployment_build["id"], server.url, [SAMPLE_SYSTEM])
+        rows = [
+            {
+                "id": "sample",
+                "values": {
+                    "system_id": SAMPLE_SYSTEM,
+                    "build_id": sample["id"],
+                    "expected_build": "v1",
+                },
+            }
+        ]
+        run = await _start_lookup_run(
+            client,
+            deployment_build["id"],
+            rows,
+            key="catalog-runtime-delete-01",
+            suite_id="catalog-runtime-delete",
+        )
+        await catalog_target_service.delete_catalog_target(deployment_build["id"])
+
+        rejected = await client.post(
+            "/api/v1/runs",
+            json={
+                "system_id": DEPLOY_SYSTEM,
+                "build_id": deployment_build["id"],
+                "environment_id": "catalog",
+                "suite": {"id": "catalog-runtime-delete", "version": 1},
+                "repeats": 1,
+                "selection": {"kind": "all"},
+            },
+            headers={"Idempotency-Key": "catalog-runtime-delete-02"},
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["code"] == "TARGET_NOT_CONFIGURED"
+        assert rejected.json()["field"] == "build_id"
+        assert (await client.get("/api/v1/runs")).json()["total"] == 1
+
+        await drain_run(run["id"])
+        [detail] = await _trial_details(client, run["id"])
+        assert detail["trial"]["state"] == "DONE"
+        assert detail["trial"]["verdict"] == "UNKNOWN"
+        assert detail["trial"]["reason"] == "TARGET_NOT_CONFIGURED"
+        assert [r for r in server.get_requests() if r["method"] == "GET"] == []
+
+
+async def test_runtime_invalid_stored_target_reports_config_invalid(client: AsyncClient) -> None:
+    with CatalogServer() as server:
+        server.register_system(SAMPLE_SYSTEM)
+        sample = server.register_build(SAMPLE_SYSTEM, "v1")
+        deployment_build = await _setup_catalog_environment(client)
+        await _set_catalog_target(deployment_build["id"], server.url, [SAMPLE_SYSTEM])
+        rows = [
+            {
+                "id": "sample",
+                "values": {
+                    "system_id": SAMPLE_SYSTEM,
+                    "build_id": sample["id"],
+                    "expected_build": "v1",
+                },
+            }
+        ]
+        run = await _start_lookup_run(
+            client,
+            deployment_build["id"],
+            rows,
+            key="catalog-runtime-invalid-01",
+            suite_id="catalog-runtime-invalid",
+        )
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE catalog_targets SET base_url = :url WHERE build_id = :build_id"),
+                {"url": "ftp://invalid.example", "build_id": deployment_build["id"]},
+            )
+
+        rejected = await client.post(
+            "/api/v1/runs",
+            json={
+                "system_id": DEPLOY_SYSTEM,
+                "build_id": deployment_build["id"],
+                "environment_id": "catalog",
+                "suite": {"id": "catalog-runtime-invalid", "version": 1},
+                "repeats": 1,
+                "selection": {"kind": "all"},
+            },
+            headers={"Idempotency-Key": "catalog-runtime-invalid-02"},
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["code"] == "TARGET_CONFIG_INVALID"
+        assert rejected.json()["field"] == "build_id"
+        assert (await client.get("/api/v1/runs")).json()["total"] == 1
+
+        await drain_run(run["id"])
+        [detail] = await _trial_details(client, run["id"])
+        assert detail["trial"]["state"] == "DONE"
+        assert detail["trial"]["verdict"] == "UNKNOWN"
+        assert detail["trial"]["reason"] == "TARGET_CONFIG_INVALID"
+        assert [r for r in server.get_requests() if r["method"] == "GET"] == []

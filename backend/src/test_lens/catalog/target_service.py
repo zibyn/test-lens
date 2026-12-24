@@ -29,15 +29,20 @@ class CatalogTargetRecord(StrictModel):
     updated_ms: int
 
 
+def _validation_error_summary(exc: ValidationError) -> tuple[str, str | None]:
+    first = exc.errors()[0]
+    field = ".".join(str(part) for part in first.get("loc", ())) or None
+    message = str(first.get("msg") or "catalog 目标配置无效")
+    if message.startswith("Value error, "):
+        message = message[len("Value error, ") :]
+    return message, field
+
+
 def validate_catalog_target_payload(data: dict[str, Any]) -> CatalogTargetConfig:
     try:
         return CatalogTargetConfig.model_validate(data)
     except ValidationError as exc:
-        first = exc.errors()[0]
-        field = ".".join(str(part) for part in first.get("loc", ())) or None
-        message = str(first.get("msg") or "catalog 目标配置无效")
-        if message.startswith("Value error, "):
-            message = message[len("Value error, ") :]
+        message, field = _validation_error_summary(exc)
         raise ApiError(422, "VALIDATION_ERROR", message, field) from exc
 
 
@@ -169,9 +174,16 @@ async def resolve_catalog_target(build_id: str) -> CatalogTarget | None:
         row = await session.get(CatalogTargetModel, build_id)
     if row is None:
         return None
+    try:
+        config = CatalogTargetConfig.model_validate(
+            {"base_url": row.base_url, "systems": row.systems}
+        )
+    except ValidationError as exc:
+        message, _ = _validation_error_summary(exc)
+        raise ValueError(message) from exc
     return CatalogTarget(
-        base_url=row.base_url,
-        systems=tuple(row.systems),
+        base_url=config.base_url,
+        systems=tuple(config.systems),
         timeout_ms=settings.catalog_timeout_ms,
         max_pages=settings.catalog_max_pages,
         max_response_bytes=settings.catalog_max_response_bytes,

@@ -14,6 +14,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from test_lens.catalog import target_service as catalog_target_service
 from test_lens.catalog.models import BuildModel, EnvironmentModel, SystemModel
 from test_lens.config import settings
 from test_lens.evaluation import service as evaluation_service
@@ -667,13 +668,11 @@ async def create_live_run(
         raise _translate_compile_error(exc) from exc
 
     if environment is not None and environment.adapter == "catalog":
-        from test_lens.execution.adapters.catalog import catalog_target_for
-
         try:
-            target = catalog_target_for(build.id)
+            catalog_target = await catalog_target_service.resolve_catalog_target(build.id)
         except ValueError as exc:
             raise ApiError(422, "TARGET_CONFIG_INVALID", str(exc), "build_id") from exc
-        if target is None:
+        if catalog_target is None:
             raise ApiError(
                 422,
                 "TARGET_NOT_CONFIGURED",

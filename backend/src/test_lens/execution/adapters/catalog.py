@@ -45,36 +45,15 @@ class CatalogTarget:
         }
 
 
-def catalog_target_for(build_id: str) -> CatalogTarget | None:
-    raw = settings.catalog_targets.strip()
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError("CATALOG_TARGETS 必须是 JSON 对象") from exc
-    if not isinstance(parsed, dict):
-        raise ValueError("CATALOG_TARGETS 必须是 JSON 对象")
-    entry = parsed.get(build_id)
-    if entry is None:
-        return None
-    if not isinstance(entry, dict) or set(entry) != {"base_url", "systems"}:
-        raise ValueError("catalog 目标配置无效")
-    return CatalogTarget(
-        base_url=parse_base_url(entry["base_url"]),
-        systems=parse_systems(entry["systems"]),
-        timeout_ms=settings.catalog_timeout_ms,
-        max_pages=settings.catalog_max_pages,
-        max_response_bytes=settings.catalog_max_response_bytes,
-    )
-
-
 class CatalogEnvironment(TrialEnvironment):
     def __init__(self, target: dict[str, Any] | None) -> None:
         if not isinstance(target, dict):
             raise StepFailure("TARGET_NOT_CONFIGURED")
-        self.base_url = parse_base_url(target.get("base_url"))
-        systems = parse_systems(target.get("systems"))
+        try:
+            self.base_url = parse_base_url(target.get("base_url"))
+            systems = parse_systems(target.get("systems"))
+        except ValueError as exc:
+            raise StepFailure("TARGET_CONFIG_INVALID") from exc
         self.systems = frozenset(systems)
         self.timeout_ms = int(target.get("timeout_ms", settings.catalog_timeout_ms))
         self.max_pages = int(target.get("max_pages", settings.catalog_max_pages))
