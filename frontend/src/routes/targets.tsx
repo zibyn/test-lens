@@ -86,9 +86,17 @@ function TargetsPage() {
         actions={
           <>
             {isAdmin && (
-              <Button asChild>
-                <Link to="/targets/new">新增站点</Link>
-              </Button>
+              <>
+                <Button variant="outline" asChild>
+                  <Link to="/targets/credentials">自动登录凭据</Link>
+                </Button>
+                <Button variant="outline" asChild>
+                  <Link to="/targets/catalog">构建历史核验目标</Link>
+                </Button>
+                <Button asChild>
+                  <Link to="/targets/new">新增站点</Link>
+                </Button>
+              </>
             )}
             <Button variant={isAdmin ? 'outline' : 'default'} asChild>
               <Link to="/explorations/new">探索网址</Link>
