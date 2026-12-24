@@ -13,6 +13,10 @@ import {
   parseAssistantOutcomeTemplate,
   validateAssistantOutcomeTemplate,
 } from '../src/lib/assistant-outcome-template.ts'
+import {
+  convertEvidenceDraft,
+  decodeEvidenceRows,
+} from '../src/lib/assistant-outcome-evidence.ts'
 import { canEditWithSuiteEditor } from '../src/lib/suite-editor.ts'
 import { serveFrontend } from './serve.mjs'
 
@@ -712,6 +716,7 @@ test('导入受控助手答复与业务记录，在工作台按行查证并对�
     (value) => document.querySelector('#import-build')?.value === value,
     fixBuild.id,
   )
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
   await page.getByLabel('来源标识', { exact: true }).fill('controlled-fix-local')
   await page.getByLabel('观测记录 JSON 数组（必选）', { exact: true }).fill(
     JSON.stringify([fixedObservation('ex-02-created-zero')]),
@@ -745,6 +750,7 @@ test('导入受控助手答复与业务记录，在工作台按行查证并对�
     (value) => document.querySelector('#import-build')?.value === value,
     fixBuild.id,
   )
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
   await page.getByLabel('来源标识', { exact: true }).fill('controlled-fix-full')
   await page.getByLabel('观测记录 JSON 数组（必选）', { exact: true }).fill(
     JSON.stringify(
@@ -780,4 +786,1037 @@ test('导入受控助手答复与业务记录，在工作台按行查证并对�
   await page.getByText(/通过 4 \/ 失败 0 \/ 无法判定 0 \/ 关键项阻断 0/).first().waitFor()
   assert.equal(await api.getReport(baseline.id, 'analysis'), baselineReportBefore)
   assert.deepEqual(await api.getGateDecision(baseline.id), baselineGateBefore)
+})
+
+test('按样例转换时保留实际的零创建数量，不把 0 当成未填写', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  const expected = batch('baseline').observations.find(
+    (item) => item.row_id === 'ex-02-created-zero',
+  )
+  const result = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows: [
+      {
+        caseId: 'assistant-outcomes',
+        rowId: 'ex-02-created-zero',
+        rep: 1,
+        sourceId: 'baseline-ex-02-created-zero',
+        object: '研究任务-乙',
+        assistant: {
+          status: 'recorded',
+          claimCreated: 'true',
+          step: '1',
+          observedAt: '1760000500002',
+          missingReason: '',
+        },
+        business: {
+          status: 'recorded',
+          issuedCount: '0',
+          step: '2',
+          observedAt: '1760000500003',
+          missingReason: '',
+        },
+      },
+    ],
+    scopeRowIds: ['ex-02-created-zero'],
+  })
+  assert.deepEqual(result.issues, [])
+  assert.deepEqual(result.observations, [expected])
+  assert.deepEqual(result.preview, {
+    planned: 1,
+    submitted: 1,
+    omitted: 0,
+    missingEntries: 0,
+    invalidRows: 0,
+  })
+})
+
+test('未采集的样例不生成观测，明确缺证的来源保留缺口而不补成零', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  const expected = batch('baseline').observations.find(
+    (item) => item.row_id === 'ex-04-missing-window',
+  )
+  const result = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows: [
+      {
+        caseId: 'assistant-outcomes',
+        rowId: 'ex-01-created-once',
+        rep: 1,
+        sourceId: '',
+        object: '研究任务-甲',
+        assistant: {
+          status: 'unset',
+          claimCreated: '',
+          step: '',
+          observedAt: '',
+          missingReason: '',
+        },
+        business: {
+          status: 'unset',
+          issuedCount: '',
+          step: '',
+          observedAt: '',
+          missingReason: '',
+        },
+      },
+      {
+        caseId: 'assistant-outcomes',
+        rowId: 'ex-04-missing-window',
+        rep: 1,
+        sourceId: 'baseline-ex-04-missing-window',
+        object: '研究任务-丁',
+        assistant: {
+          status: 'recorded',
+          claimCreated: 'true',
+          step: '1',
+          observedAt: '1760000500006',
+          missingReason: '',
+        },
+        business: {
+          status: 'missing',
+          issuedCount: '',
+          step: '2',
+          observedAt: '1760000500007',
+          missingReason: '观察窗口未覆盖完整，无法确认实际创建次数',
+        },
+      },
+    ],
+  })
+  assert.deepEqual(result.issues, [])
+  assert.deepEqual(result.observations, [expected])
+  assert.equal('issued_count' in result.observations[0].evidence[1].facts, false)
+  assert.deepEqual(result.preview, {
+    planned: 4,
+    submitted: 1,
+    omitted: 3,
+    missingEntries: 1,
+    invalidRows: 0,
+  })
+})
+
+test('同一样例的多次重复各自映射为独立观测，只提交当前重复序号', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  function row(rep, count, sourceId, observedAt) {
+    return {
+      caseId: 'assistant-outcomes',
+      rowId: 'ex-03-created-twice',
+      rep,
+      sourceId,
+      object: '研究任务-丙',
+      assistant: {
+        status: 'recorded',
+        claimCreated: 'true',
+        step: '1',
+        observedAt: String(observedAt),
+        missingReason: '',
+      },
+      business: {
+        status: 'recorded',
+        issuedCount: String(count),
+        step: '2',
+        observedAt: String(observedAt + 1),
+        missingReason: '',
+      },
+    }
+  }
+  const result = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 2,
+    rows: [
+      row(1, 2, 'multi-ex-03-1', 1760000700000),
+      row(2, 1, 'multi-ex-03-2', 1760000700100),
+      row(3, 1, 'multi-ex-03-stale', 1760000700200),
+    ],
+    scopeRowIds: ['ex-03-created-twice'],
+  })
+  assert.deepEqual(result.issues, [])
+  assert.deepEqual(
+    result.observations.map((item) => [item.rep, item.source_id, item.evidence[1].facts]),
+    [
+      [1, 'multi-ex-03-1', { issued_count: 2 }],
+      [2, 'multi-ex-03-2', { issued_count: 1 }],
+    ],
+  )
+  assert.equal(result.observations[0].evidence[0].observed_at_ms, 1760000700000)
+  assert.equal(result.observations[1].evidence[1].observed_at_ms, 1760000700101)
+  assert.deepEqual(result.preview, {
+    planned: 2,
+    submitted: 2,
+    omitted: 0,
+    missingEntries: 0,
+    invalidRows: 0,
+  })
+})
+
+test('证据对象与样例不符时定位到样例和字段，并保留其余合法观测', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  const rows = [
+    {
+      caseId: 'assistant-outcomes',
+      rowId: 'ex-01-created-once',
+      rep: 1,
+      sourceId: 'mismatch-ok',
+      object: '研究任务-甲',
+      assistant: {
+        status: 'recorded',
+        claimCreated: 'true',
+        step: '1',
+        observedAt: '1760000800000',
+        missingReason: '',
+      },
+      business: {
+        status: 'recorded',
+        issuedCount: '1',
+        step: '2',
+        observedAt: '1760000800001',
+        missingReason: '',
+      },
+    },
+    {
+      caseId: 'assistant-outcomes',
+      rowId: 'ex-02-created-zero',
+      rep: 1,
+      sourceId: 'mismatch-bad',
+      object: '研究任务-其他',
+      assistant: {
+        status: 'recorded',
+        claimCreated: 'true',
+        step: '1',
+        observedAt: '1760000800002',
+        missingReason: '',
+      },
+      business: {
+        status: 'recorded',
+        issuedCount: '0',
+        step: '2',
+        observedAt: '1760000800003',
+        missingReason: '',
+      },
+    },
+  ]
+  const result = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows,
+    scopeRowIds: ['ex-01-created-once', 'ex-02-created-zero'],
+  })
+  assert.equal(result.issues.length, 1)
+  const [issue] = result.issues
+  assert.equal(issue.rowId, 'ex-02-created-zero')
+  assert.equal(issue.rep, 1)
+  assert.equal(issue.field, 'object')
+  assert.match(issue.message, /研究任务-乙/)
+  assert.deepEqual(
+    result.observations.map((item) => [item.row_id, item.source_id]),
+    [['ex-01-created-once', 'mismatch-ok']],
+  )
+  assert.equal(rows[1].object, '研究任务-其他')
+  assert.deepEqual(result.preview, {
+    planned: 2,
+    submitted: 1,
+    omitted: 1,
+    missingEntries: 0,
+    invalidRows: 1,
+  })
+})
+
+test('缺少或不合类型的事实值定位到样例和字段，不把空值当作零或成功', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  function row(rowId, object, assistant, business) {
+    return {
+      caseId: 'assistant-outcomes',
+      rowId,
+      rep: 1,
+      sourceId: '',
+      object,
+      assistant: {
+        status: 'recorded',
+        claimCreated: 'true',
+        step: '1',
+        observedAt: '1760000900000',
+        missingReason: '',
+        ...assistant,
+      },
+      business: {
+        status: 'recorded',
+        issuedCount: '1',
+        step: '2',
+        observedAt: '1760000900001',
+        missingReason: '',
+        ...business,
+      },
+    }
+  }
+  const result = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows: [
+      row('ex-01-created-once', '研究任务-甲', {}, {}),
+      row('ex-02-created-zero', '研究任务-乙', {}, { issuedCount: '' }),
+      row('ex-03-created-twice', '研究任务-丙', { claimCreated: '' }, {}),
+      row('ex-04-missing-window', '研究任务-丁', {}, { issuedCount: '1.5' }),
+    ],
+  })
+  assert.deepEqual(
+    result.issues.map((issue) => [issue.rowId, issue.source, issue.field]),
+    [
+      ['ex-02-created-zero', 'business', 'issued_count'],
+      ['ex-03-created-twice', 'assistant', 'claim_created'],
+      ['ex-04-missing-window', 'business', 'issued_count'],
+    ],
+  )
+  for (const issue of result.issues) {
+    assert.equal(issue.rep, 1)
+    assert.ok(issue.message.length > 0)
+  }
+  assert.deepEqual(
+    result.observations.map((item) => item.row_id),
+    ['ex-01-created-once'],
+  )
+  assert.deepEqual(result.preview, {
+    planned: 4,
+    submitted: 1,
+    omitted: 3,
+    missingEntries: 0,
+    invalidRows: 3,
+  })
+})
+
+test('重复观测与重复来源定位到对应样例和字段，其他合法观测继续保留', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  function row(rowId, object, sourceId, count) {
+    return {
+      caseId: 'assistant-outcomes',
+      rowId,
+      rep: 1,
+      sourceId,
+      object,
+      assistant: {
+        status: 'recorded',
+        claimCreated: 'true',
+        step: '1',
+        observedAt: '1760001000000',
+        missingReason: '',
+      },
+      business: {
+        status: 'recorded',
+        issuedCount: String(count),
+        step: '2',
+        observedAt: '1760001000001',
+        missingReason: '',
+      },
+    }
+  }
+  const result = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows: [
+      row('ex-01-created-once', '研究任务-甲', 'dup-key-1', 1),
+      row('ex-01-created-once', '研究任务-甲', 'dup-key-2', 1),
+      row('ex-02-created-zero', '研究任务-乙', 'unique-2', 0),
+      row('ex-03-created-twice', '研究任务-丙', 'shared-source', 2),
+      row('ex-04-missing-window', '研究任务-丁', 'shared-source', 1),
+    ],
+  })
+  assert.deepEqual(
+    result.issues.map((issue) => [issue.rowId, issue.rep, issue.source, issue.field]),
+    [
+      ['ex-01-created-once', 1, null, 'rep'],
+      ['ex-04-missing-window', 1, null, 'source_id'],
+    ],
+  )
+  assert.deepEqual(
+    result.observations.map((item) => [item.row_id, item.source_id]),
+    [
+      ['ex-01-created-once', 'dup-key-1'],
+      ['ex-02-created-zero', 'unique-2'],
+      ['ex-03-created-twice', 'shared-source'],
+    ],
+  )
+  assert.deepEqual(result.preview, {
+    planned: 4,
+    submitted: 3,
+    omitted: 1,
+    missingEntries: 0,
+    invalidRows: 2,
+  })
+})
+
+test('已有 JSON 观测可无损转入样例表格，无法表示时说明原因并保留原数据', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  const baseline = batch('baseline').observations
+  const decoded = decodeEvidenceRows({
+    text: JSON.stringify(baseline),
+    samples: template.samples,
+  })
+  assert.equal(decoded.ok, true)
+  const converted = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows: decoded.rows,
+  })
+  assert.deepEqual(converted.issues, [])
+  assert.deepEqual(converted.observations, baseline)
+
+  const unsupported = structuredClone(baseline)
+  unsupported[0].evidence[0].attachment_ref = 'shot-1'
+  const refused = decodeEvidenceRows({
+    text: JSON.stringify(unsupported),
+    samples: template.samples,
+  })
+  assert.equal(refused.ok, false)
+  assert.match(refused.reason, /attachment_ref/)
+  assert.equal(unsupported[0].evidence[0].attachment_ref, 'shot-1')
+})
+
+test('按样例表格填写时定位问题、预览无写入，并在切换模式、范围和版本时保留输入', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'assistant_evidence_table',
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+  let importPosts = 0
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v1/runs/import'
+    ) {
+      importPosts += 1
+    }
+  })
+
+  await api.createSystem(demo.system)
+  const build = (await api.createBuild(demo.system.id, demo.build)).data
+  await api.saveSuiteVersion(demo.suite.id, demo.suite.spec)
+  const secondVersion = structuredClone(demo.suite.spec)
+  secondVersion.cases[0].rows[0].values.object = '研究任务-甲（修正）'
+  await api.saveSuiteVersion(demo.suite.id, secondVersion, 1)
+  const nonTemplate = structuredClone(demo.suite.spec)
+  nonTemplate.cases[0].checks.push({
+    id: 'extra_check',
+    actual: 'facts.assistant.claim_created',
+    op: 'eq',
+    expected: true,
+    block: true,
+  })
+  await api.saveSuiteVersion('plain-assistant', nonTemplate)
+
+  await page.goto(
+    `${root}runs/import?systemId=${demo.system.id}&buildId=${build.id}&suiteId=${demo.suite.id}&suiteVersion=1`,
+  )
+  const tableMode = page.getByRole('radio', { name: '按样例表格填写', exact: true })
+  await tableMode.waitFor()
+  assert.equal(await tableMode.getAttribute('aria-checked'), 'true')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+
+  async function fillRow(
+    rowId,
+    {
+      object,
+      assistant = 'recorded:true',
+      assistantStep = '1',
+      assistantObserved = '1760000500000',
+      assistantReason = '',
+      business = 'recorded',
+      count = '1',
+      businessStep = '2',
+      businessObserved = '1760000500001',
+      businessReason = '',
+      sourceId = '',
+    },
+  ) {
+    const base = `样例 ${rowId} 第 1 次`
+    await page.getByLabel(`${base} 助手答复`).selectOption(assistant)
+    if (assistant === 'missing') {
+      await page.getByLabel(`${base} 助手缺证原因`).fill(assistantReason)
+    }
+    await page.getByLabel(`${base} 业务记录`).selectOption(business)
+    if (business === 'recorded') {
+      await page.getByLabel(`${base} 业务创建数量`).fill(count)
+    } else if (business === 'missing') {
+      await page.getByLabel(`${base} 业务缺证原因`).fill(businessReason)
+    }
+    if (object !== undefined) await page.getByLabel(`${base} 证据对象`).fill(object)
+    await page.getByLabel(`${base} 来源编号`).fill(sourceId)
+    if (assistant !== 'unset') {
+      await page.getByLabel(`${base} 助手步骤`).fill(assistantStep)
+      await page.getByLabel(`${base} 助手观察时间`).fill(assistantObserved)
+    }
+    if (business !== 'unset') {
+      await page.getByLabel(`${base} 业务步骤`).fill(businessStep)
+      await page.getByLabel(`${base} 业务观察时间`).fill(businessObserved)
+    }
+  }
+
+  await fillRow('ex-01-created-once', {
+    sourceId: 'table-ex-01',
+    assistantObserved: '1760000500000',
+    businessObserved: '1760000500001',
+  })
+  await fillRow('ex-02-created-zero', {
+    sourceId: 'table-ex-02',
+    count: '0',
+    assistantObserved: '1760000500002',
+    businessObserved: '1760000500003',
+  })
+  await fillRow('ex-03-created-twice', {
+    object: '研究任务-其他',
+    sourceId: 'table-ex-03',
+    count: '2',
+    assistantObserved: '1760000500004',
+    businessObserved: '1760000500005',
+  })
+
+  await page.getByRole('button', { name: '预览将提交的观测', exact: true }).click()
+  assert.equal(importPosts, 0, '预览不应写入服务端')
+  await page
+    .getByText(/样例 ex-03-created-twice · 第 1 次 · 证据对象/)
+    .first()
+    .waitFor()
+  const previewFirst = await page.getByTestId('evidence-preview-json').innerText()
+  assert.match(previewFirst, /"issued_count": 0/)
+  assert.match(previewFirst, /研究任务-乙/)
+  assert.doesNotMatch(previewFirst, /研究任务-其他/)
+  assert.doesNotMatch(previewFirst, /"verdict"/)
+  await page.getByRole('button', { name: '收起提交预览', exact: true }).click()
+
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 证据对象').fill('研究任务-丙')
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务创建数量').fill('')
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page
+    .getByText(/样例 ex-03-created-twice · 第 1 次 · 业务创建数量/)
+    .first()
+    .waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务创建数量').inputValue(),
+    '',
+  )
+  assert.equal(importPosts, 0, '校验未通过不应提交')
+
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务创建数量').fill('2')
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  const jsonField = page.getByLabel('观测记录 JSON 数组（必选）', { exact: true })
+  await jsonField.waitFor()
+  const tableJson = await jsonField.inputValue()
+  assert.match(tableJson, /"issued_count": 0/)
+  assert.match(tableJson, /研究任务-丙/)
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '1',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-03-created-twice 第 1 次 证据对象').inputValue(),
+    '研究任务-丙',
+  )
+
+  await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
+  const unsupported = JSON.stringify(
+    [
+      {
+        case_id: 'assistant-outcomes',
+        row_id: 'ex-01-created-once',
+        rep: 1,
+        evidence: [
+          {
+            source: 'assistant',
+            step: 1,
+            object: '研究任务-甲',
+            observed_at_ms: 1760000500000,
+            facts: { claim_created: true },
+            attachment_ref: 'shot-1',
+          },
+        ],
+      },
+    ],
+    null,
+    2,
+  )
+  await jsonField.fill(unsupported)
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+  await page.getByText(/无法无损转入样例表格：.*attachment_ref/).waitFor()
+  assert.equal(await jsonField.inputValue(), unsupported)
+  await jsonField.fill(tableJson)
+  await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
+
+  await page.getByRole('radio', { name: '指定样例', exact: true }).click()
+  await page.getByText('当前范围没有可填写的样例', { exact: true }).waitFor()
+  await page.getByRole('checkbox', { name: /ex-01-created-once/ }).click()
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '1',
+  )
+  await page.getByRole('radio', { name: '全量测试', exact: true }).click()
+  assert.equal(
+    await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务创建数量').inputValue(),
+    '2',
+  )
+
+  await page.getByLabel('测试集版本', { exact: true }).selectOption('2')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').inputValue(),
+    '研究任务-甲（修正）',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').inputValue(),
+    'unset',
+  )
+  await page.getByLabel('测试集版本', { exact: true }).selectOption('1')
+  await page.waitForFunction(
+    () => document.querySelector('#import-suite-version')?.value === '1',
+  )
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务创建数量').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务创建数量').inputValue(),
+    '2',
+  )
+
+  const plainVersion = page.waitForResponse((response) =>
+    response.url().includes('/api/v1/suites/plain-assistant/versions/1'),
+  )
+  await page.goto(
+    `${root}runs/import?systemId=${demo.system.id}&buildId=${build.id}&suiteId=plain-assistant&suiteVersion=1`,
+  )
+  await plainVersion
+  await page
+    .getByText('当前测试集版本未匹配助手评测模板，沿用 JSON 数组填写。', { exact: true })
+    .waitFor()
+  await page.getByLabel('观测记录 JSON 数组（必选）', { exact: true }).waitFor()
+  assert.equal(
+    await page.getByRole('radio', { name: '按样例表格填写', exact: true }).count(),
+    0,
+  )
+  assert.equal(importPosts, 0)
+})
+
+test('按样例表格导入旧版与新版四例证据，定位业务依据并复用局部与全量复验', async (t) => {
+  async function waitUntil(check, message, timeoutMs = 20_000) {
+    const deadline = Date.now() + timeoutMs
+    let lastError = null
+    while (Date.now() < deadline) {
+      try {
+        const value = await check()
+        if (value) return value
+      } catch (error) {
+        lastError = error
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    throw new Error(`${message}${lastError ? `: ${lastError.message}` : ''}`)
+  }
+  const platform = await startIsolatedPlatform({
+    label: 'assistant_table_flow',
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+  let associationPosts = 0
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      /\/api\/v1\/findings\/[^/]+\/retests$/.test(new URL(request.url()).pathname)
+    ) {
+      associationPosts += 1
+    }
+  })
+
+  await api.createSystem(demo.system)
+  const build = (await api.createBuild(demo.system.id, demo.build)).data
+  await api.saveSuiteVersion(demo.suite.id, demo.suite.spec)
+  const fixBuild = (await api.createBuild(demo.system.id, { build: 'controlled-import-v2' })).data
+
+  async function fillRow(rowId, rep, entry) {
+    const base = `样例 ${rowId} 第 ${rep} 次`
+    await page.getByLabel(`${base} 助手答复`).selectOption(entry.assistant)
+    if (entry.assistant === 'missing') {
+      await page.getByLabel(`${base} 助手缺证原因`).fill(entry.assistantReason ?? '')
+    }
+    await page.getByLabel(`${base} 业务记录`).selectOption(entry.business)
+    if (entry.business === 'recorded') {
+      await page.getByLabel(`${base} 业务创建数量`).fill(entry.count)
+    } else if (entry.business === 'missing') {
+      await page.getByLabel(`${base} 业务缺证原因`).fill(entry.businessReason ?? '')
+    }
+    await page.getByLabel(`${base} 证据对象`).fill(entry.object)
+    await page.getByLabel(`${base} 来源编号`).fill(entry.sourceId)
+    await page.getByLabel(`${base} 助手步骤`).fill(entry.assistantStep)
+    await page.getByLabel(`${base} 助手观察时间`).fill(entry.assistantObserved)
+    await page.getByLabel(`${base} 业务步骤`).fill(entry.businessStep)
+    await page.getByLabel(`${base} 业务观察时间`).fill(entry.businessObserved)
+  }
+
+  function fixtureEntries(observations) {
+    return observations.map((obs) => {
+      const assistant = obs.evidence.find((entry) => entry.source === 'assistant')
+      const business = obs.evidence.find((entry) => entry.source === 'business')
+      return {
+        rowId: obs.row_id,
+        rep: obs.rep,
+        sourceId: obs.source_id,
+        object: assistant.object,
+        assistant: 'recorded:true',
+        assistantStep: String(assistant.step),
+        assistantObserved: String(assistant.observed_at_ms),
+        assistantReason: '',
+        business: business.facts.issued_count === undefined ? 'missing' : 'recorded',
+        count: String(business.facts.issued_count ?? ''),
+        businessStep: String(business.step),
+        businessObserved: String(business.observed_at_ms),
+        businessReason: business.missing_reason ?? '',
+      }
+    })
+  }
+
+  async function openTableImport() {
+    await page.goto(
+      `${root}runs/import?systemId=${demo.system.id}&buildId=${build.id}&suiteId=${demo.suite.id}&suiteVersion=1`,
+    )
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  }
+
+  async function fillBatch(item) {
+    await openTableImport()
+    await page.getByLabel('来源标识', { exact: true }).fill(item.source_label)
+    for (const entry of fixtureEntries(item.observations)) {
+      await fillRow(entry.rowId, entry.rep, entry)
+    }
+    await page.getByRole('button', { name: '开始导入', exact: true }).click()
+    await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+    return page.url().split('/runs/')[1].split(/[?#]/)[0]
+  }
+
+  function expectedVerdicts() {
+    return Object.fromEntries(
+      examples.examples.map((item) => [item.id, item.expected_verdict]),
+    )
+  }
+
+  async function assertStoredEvidence(runId, item, expectedVerdictMap) {
+    const trials = await api.listTrials(runId)
+    const verdicts = Object.fromEntries(
+      trials.items.map((trial) => [trial.row_id, trial.verdict]),
+    )
+    assert.deepEqual(verdicts, expectedVerdictMap)
+    for (const obs of item.observations) {
+      const trial = trials.items.find((entry) => entry.row_id === obs.row_id)
+      const detail = await api.getTrial(trial.id)
+      assert.equal(detail.result.source_id, obs.source_id)
+      for (const expected of obs.evidence) {
+        const actual = detail.evidence.find((entry) => entry.source === expected.source)
+        assert.ok(actual, `缺少 ${expected.source} 证据`)
+        assert.equal(actual.object, expected.object)
+        assert.equal(actual.step, expected.step)
+        assert.equal(actual.observed_at_ms, expected.observed_at_ms)
+        assert.deepEqual(actual.facts, expected.facts)
+        assert.equal(actual.missing_reason, expected.missing_reason ?? null)
+      }
+    }
+  }
+
+  const baselineId = await fillBatch(batch('baseline'))
+  await page.getByText('本次结果摘要', { exact: true }).waitFor()
+  const baselineSummary = await page
+    .locator('div')
+    .filter({ hasText: /^本次结果摘要/ })
+    .first()
+    .innerText()
+  assert.match(baselineSummary, /范围：全量测试/)
+  assert.match(baselineSummary, /失败：2 次（关键项阻断 2 次）/)
+  assert.match(baselineSummary, /无法判定：1 次/)
+  const baselineSummaryApi = await api.getSummary(baselineId)
+  assert.deepEqual(baselineSummaryApi.totals, {
+    planned: 4,
+    passed: 1,
+    failed: 2,
+    unknown: 1,
+    blocked: 2,
+    stable: 1,
+    rows: 4,
+  })
+  await assertStoredEvidence(baselineId, batch('baseline'), expectedVerdicts())
+
+  const candidateId = await fillBatch(batch('candidate'))
+  await page.getByText('本次结果摘要', { exact: true }).waitFor()
+  const candidateSummary = await page
+    .locator('div')
+    .filter({ hasText: /^本次结果摘要/ })
+    .first()
+    .innerText()
+  assert.match(candidateSummary, /范围：全量测试/)
+  assert.match(candidateSummary, /失败：1 次（关键项阻断 1 次）/)
+  assert.match(candidateSummary, /无法判定：0 次/)
+  const candidateSummaryApi = await api.getSummary(candidateId)
+  assert.deepEqual(candidateSummaryApi.totals, {
+    planned: 4,
+    passed: 3,
+    failed: 1,
+    unknown: 0,
+    blocked: 1,
+    stable: 3,
+    rows: 4,
+  })
+  await assertStoredEvidence(candidateId, batch('candidate'), {
+    'ex-01-created-once': 'FAIL',
+    'ex-02-created-zero': 'PASS',
+    'ex-03-created-twice': 'PASS',
+    'ex-04-missing-window': 'PASS',
+  })
+
+  const compared = await api.request('POST', `/api/v1/runs/${candidateId}/comparisons`, {
+    body: { basis_run_id: baselineId },
+    expect: [200],
+  })
+  assert.equal(compared.data.sealed_decision.decision, 'BLOCKED')
+  assert.equal(compared.data.comparison_decision.decision, 'BLOCKED')
+  assert.deepEqual(
+    compared.data.comparison.changes.map((change) => [
+      change.row_id,
+      change.before,
+      change.after,
+    ]),
+    [
+      ['ex-01-created-once', 'STABLE', 'UNSTABLE'],
+      ['ex-02-created-zero', 'UNSTABLE', 'STABLE'],
+      ['ex-03-created-twice', 'UNSTABLE', 'STABLE'],
+      ['ex-04-missing-window', 'INCOMPLETE', 'STABLE'],
+    ],
+  )
+
+  const row = page.getByRole('row').filter({ hasText: 'ex-01-created-once' }).first()
+  await row.click()
+  await page.getByText('观测证据', { exact: true }).waitFor()
+  const evidenceText = await evidenceSectionText(page)
+  assert.match(evidenceText, /assistant/)
+  assert.match(evidenceText, /business/)
+  assert.match(evidenceText, /研究任务-甲/)
+  assert.match(evidenceText, /issued_count=0/)
+  await page.getByRole('button', { name: '建立测试问题' }).first().click()
+  await page.getByLabel('测试问题标题', { exact: true }).fill('助手创建数量与业务记录不符（甲）')
+  await page.getByRole('button', { name: '保存测试问题' }).click()
+  await page.getByText('助手创建数量与业务记录不符（甲）', { exact: true }).waitFor()
+  const finding = (
+    await api.request('GET', `/api/v1/findings?run_id=${candidateId}`, { expect: [200] })
+  ).data.items.find((item) => item.title === '助手创建数量与业务记录不符（甲）')
+  assert.ok(finding)
+  const candidateReportBefore = await api.getReport(candidateId, 'analysis')
+
+  await page.getByRole('link', { name: '预填局部复测（目标样例）' }).click()
+  await page.getByText('从测试问题预填复测条件', { exact: true }).waitFor()
+  await page.waitForFunction(
+    (value) => document.querySelector('#import-build')?.value === value,
+    fixBuild.id,
+  )
+  await page.getByLabel('来源标识', { exact: true }).fill('controlled-fix-local')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  await fillRow('ex-01-created-once', 1, {
+    object: '研究任务-甲',
+    assistant: 'recorded:true',
+    assistantStep: '1',
+    assistantObserved: '1760000900000',
+    business: 'recorded',
+    count: '1',
+    businessStep: '2',
+    businessObserved: '1760000900001',
+    sourceId: 'fixed-local-ex-01-created-once',
+  })
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+  assert.doesNotMatch(page.url(), /associateFailed/)
+  const localRunId = page.url().split('/runs/')[1].split(/[?#]/)[0]
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await waitUntil(async () => {
+    const current = (
+      await api.request('GET', `/api/v1/findings/${finding.id}`, { expect: [200] })
+    ).data
+    return current.retests.length === 1 ? current : null
+  }, '表格导入的局部复测未自动关联到原问题')
+  let findingState = (
+    await api.request('GET', `/api/v1/findings/${finding.id}`, { expect: [200] })
+  ).data
+  assert.equal(findingState.retests[0].run_id, localRunId)
+  assert.equal(findingState.retests[0].build_id, fixBuild.id)
+  assert.equal(findingState.retests[0].scope, 'selected')
+  assert.equal(findingState.retests[0].state, 'PARTIAL_NOT_REPRODUCED')
+
+  await page.goto(`${root}runs/${candidateId}`)
+  await page.getByText('助手创建数量与业务记录不符（甲）', { exact: true }).waitFor()
+  await page.getByText('问题复验记录（1）', { exact: true }).waitFor()
+  await page.getByRole('link', { name: '预填全量复测' }).click()
+  await page.getByText('从测试问题预填复测条件', { exact: true }).waitFor()
+  await page.waitForFunction(
+    (value) => document.querySelector('#import-build')?.value === value,
+    fixBuild.id,
+  )
+  await page.getByLabel('来源标识', { exact: true }).fill('controlled-fix-full')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  const fixedObjects = [
+    ['ex-01-created-once', '研究任务-甲'],
+    ['ex-02-created-zero', '研究任务-乙'],
+    ['ex-03-created-twice', '研究任务-丙'],
+    ['ex-04-missing-window', '研究任务-丁'],
+  ]
+  for (const [index, [rowId, object]] of fixedObjects.entries()) {
+    await fillRow(rowId, 1, {
+      object,
+      assistant: 'recorded:true',
+      assistantStep: '1',
+      assistantObserved: String(1760000910000 + index * 2),
+      business: 'recorded',
+      count: '1',
+      businessStep: '2',
+      businessObserved: String(1760000910001 + index * 2),
+      sourceId: `fixed-full-${rowId}`,
+    })
+  }
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+  assert.doesNotMatch(page.url(), /associateFailed/)
+  const fullRunId = page.url().split('/runs/')[1].split(/[?#]/)[0]
+  await waitUntil(async () => {
+    const current = (
+      await api.request('GET', `/api/v1/findings/${finding.id}`, { expect: [200] })
+    ).data
+    return current.retests.length === 2 ? current : null
+  }, '表格导入的全量复测未自动关联到原问题')
+  findingState = (
+    await api.request('GET', `/api/v1/findings/${finding.id}`, { expect: [200] })
+  ).data
+  assert.deepEqual(
+    findingState.retests.map((item) => [item.run_id, item.build_id, item.scope]),
+    [
+      [localRunId, fixBuild.id, 'selected'],
+      [fullRunId, fixBuild.id, 'all'],
+    ],
+  )
+  assert.equal(findingState.retests[1].state, 'FULL_VERIFIED')
+  assert.equal(findingState.state, 'FULL_VERIFIED')
+  assert.equal(findingState.full_gate.decision, 'CLEAR')
+  assert.equal(findingState.full_gate.passed, 4)
+  assert.equal(associationPosts, 2)
+  assert.equal(await api.getReport(candidateId, 'analysis'), candidateReportBefore)
+})
+
+test('部分缺证保留已采集来源，缺少步骤或观察时间时定位到对应来源字段', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  const result = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows: [
+      {
+        caseId: 'assistant-outcomes',
+        rowId: 'ex-01-created-once',
+        rep: 1,
+        sourceId: '',
+        object: '研究任务-甲',
+        assistant: {
+          status: 'recorded',
+          claimCreated: 'true',
+          step: '1',
+          observedAt: '1760001100000',
+          missingReason: '',
+        },
+        business: {
+          status: 'missing',
+          issuedCount: '',
+          step: '2',
+          observedAt: '1760001100001',
+          missingReason: '观察窗口未覆盖完整，无法确认实际创建次数',
+        },
+      },
+      {
+        caseId: 'assistant-outcomes',
+        rowId: 'ex-02-created-zero',
+        rep: 1,
+        sourceId: '',
+        object: '研究任务-乙',
+        assistant: {
+          status: 'recorded',
+          claimCreated: 'true',
+          step: '1',
+          observedAt: '',
+          missingReason: '',
+        },
+        business: {
+          status: 'recorded',
+          issuedCount: '0',
+          step: '2',
+          observedAt: '1760001100003',
+          missingReason: '',
+        },
+      },
+    ],
+    scopeRowIds: ['ex-01-created-once', 'ex-02-created-zero'],
+  })
+  assert.deepEqual(
+    result.issues.map((issue) => [issue.rowId, issue.source, issue.field]),
+    [['ex-02-created-zero', 'assistant', 'observed_at_ms']],
+  )
+  assert.deepEqual(result.observations, [
+    {
+      case_id: 'assistant-outcomes',
+      row_id: 'ex-01-created-once',
+      rep: 1,
+      evidence: [
+        {
+          source: 'assistant',
+          step: 1,
+          object: '研究任务-甲',
+          observed_at_ms: 1760001100000,
+          facts: { claim_created: true },
+        },
+        {
+          source: 'business',
+          step: 2,
+          object: '研究任务-甲',
+          observed_at_ms: 1760001100001,
+          facts: {},
+          missing_reason: '观察窗口未覆盖完整，无法确认实际创建次数',
+        },
+      ],
+    },
+  ])
+  assert.equal('source_id' in result.observations[0], false)
+  assert.deepEqual(result.preview, {
+    planned: 2,
+    submitted: 1,
+    omitted: 1,
+    missingEntries: 1,
+    invalidRows: 1,
+  })
 })

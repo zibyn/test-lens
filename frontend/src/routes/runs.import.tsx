@@ -3,6 +3,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import { AssistantOutcomeEvidenceTable } from '@/components/assistant-outcome-evidence-table'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import {
   buildOptionText,
@@ -27,6 +28,18 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import {
+  ASSISTANT_OUTCOME_CASE_ID,
+  parseAssistantOutcomeTemplate,
+} from '@/lib/assistant-outcome-template'
+import {
+  convertEvidenceDraft,
+  decodeEvidenceRows,
+  newObservationDraftRow,
+  observationDraftKey,
+  type ObservationDraftRow,
+  type ObservationPayload,
+} from '@/lib/assistant-outcome-evidence'
 import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
 import {
@@ -43,6 +56,7 @@ type ImportRunRequest = components['schemas']['ImportRunRequest']
 type Observation = components['schemas']['Observation']
 
 type SelectionKind = RunSelection['kind']
+type ImportMode = 'table' | 'json'
 type ImportField =
   | 'systemId'
   | 'buildId'
@@ -144,6 +158,47 @@ function mapServerField(field: string): ImportField | null {
   if (field === 'source_label') return 'sourceLabel'
   if (field.startsWith('observations')) return 'observations'
   return null
+}
+
+function locateServerObservationError(
+  field: string,
+  message: string,
+  observations: ObservationPayload[],
+): string | null {
+  const match = /^observations\[(\d+)\](?:\.(.+))?$/.exec(field)
+  if (!match) return null
+  const observation = observations[Number(match[1])]
+  if (!observation) return null
+  const rest = match[2] ?? ''
+  let label = '观测记录'
+  if (rest.startsWith('evidence')) {
+    const evidenceMatch = /^evidence\[(\d+)\](?:\.(.+))?$/.exec(rest)
+    if (evidenceMatch) {
+      const evidence = observation.evidence[Number(evidenceMatch[1])]
+      const source =
+        evidence?.source === 'assistant' ? '助手' : evidence?.source === 'business' ? '业务' : ''
+      const detail = evidenceMatch[2] ?? ''
+      if (detail === 'object') label = '证据对象'
+      else if (detail === 'source' || detail === '') {
+        label = source ? `${source}来源` : '证据来源'
+      } else if (detail === 'step') label = `${source}步骤`
+      else if (detail === 'observed_at_ms') label = `${source}观察时间`
+      else if (detail === 'missing_reason') label = `${source}缺证原因`
+      else if (detail.startsWith('facts.')) {
+        const fact = detail.slice('facts.'.length)
+        label =
+          fact === 'claim_created'
+            ? '助手答复'
+            : fact === 'issued_count'
+              ? '业务创建数量'
+              : `${source}事实 ${fact}`
+      } else label = `${source}证据${detail}`
+    } else {
+      label = '证据列表'
+    }
+  } else if (rest === 'source_id') label = '来源编号'
+  else if (rest === 'rep') label = '重复序号'
+  return `样例 ${observation.row_id} · 第 ${observation.rep} 次 · ${label}：${message}（服务端拒绝，已保留当前输入）`
 }
 
 function rowSummaryOf(values: Record<string, boolean | number | string | null>): string {
@@ -301,7 +356,16 @@ function ImportWorkspace({
   const seedNumeric = typeof initialSeedRaw === 'number'
   const [parentRunId, setParentRunId] = useState('')
   const [sourceLabel, setSourceLabel] = useState('')
-  const [observationsJson, setObservationsJson] = useState('')
+  const [draftRowsByVersion, setDraftRowsByVersion] = useState<
+    Record<string, Record<string, ObservationDraftRow>>
+  >({})
+  const [jsonTextByVersion, setJsonTextByVersion] = useState<Record<string, string>>({})
+  const [jsonDirtyByVersion, setJsonDirtyByVersion] = useState<Record<string, boolean>>({})
+  const [modeByVersion, setModeByVersion] = useState<Record<string, ImportMode>>({})
+  const [modeNotice, setModeNotice] = useState<string | null>(null)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [showTableIssues, setShowTableIssues] = useState(false)
+  const [tableServerError, setTableServerError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ImportField, string>>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const pendingKeyRef = useRef<{ body: string; key: string } | null>(null)
@@ -487,6 +551,45 @@ function ImportWorkspace({
   const targetSummary = summarizeRunTarget({ mode: 'imported', environment: null })
   const targetSummaryText =
     '导入评测不访问运行环境；观测记录由服务端按测试集标准判定。'
+  const versionKey = `${effectiveSuiteId}/${effectiveSuiteVersion}`
+  const template =
+    specVersionConfirmed && versionSpecQuery.data
+      ? parseAssistantOutcomeTemplate(versionSpecQuery.data.spec)
+      : null
+  const draftRows = draftRowsByVersion[versionKey] ?? {}
+  const jsonText = jsonTextByVersion[versionKey] ?? ''
+  const jsonDirty = jsonDirtyByVersion[versionKey] ?? false
+  const mode: ImportMode = template
+    ? (modeByVersion[versionKey] ??
+      (jsonText.trim() === '' && !jsonDirty ? 'table' : 'json'))
+    : 'json'
+  const templateSamples = template
+    ? template.samples.filter((sample) =>
+        scope.pairs.some(
+          (pair) =>
+            pair.case_id === ASSISTANT_OUTCOME_CASE_ID && pair.row_id === sample.id,
+        ),
+      )
+    : []
+  const validRepeats = scope.repeatsNumber
+  const tableRows: ObservationDraftRow[] = []
+  if (template && validRepeats > 0) {
+    for (const sample of templateSamples) {
+      for (let rep = 1; rep <= validRepeats; rep += 1) {
+        const key = `${ASSISTANT_OUTCOME_CASE_ID}/${sample.id}/${rep}`
+        tableRows.push(draftRows[key] ?? newObservationDraftRow(sample, rep))
+      }
+    }
+  }
+  const tableConversion = template
+    ? convertEvidenceDraft({
+        samples: template.samples,
+        repeats: validRepeats,
+        rows: tableRows,
+        scopeRowIds: templateSamples.map((sample) => sample.id),
+      })
+    : null
+
   const rawReadinessIssues = runReadinessIssues({
     mode: targetSummary.mode,
     system: { status: systemResolution.status, systemId: effectiveSystemId },
@@ -544,6 +647,64 @@ function ImportWorkspace({
     clearFieldError('selection')
   }
 
+  function clearTableState() {
+    setModeNotice(null)
+    setTableServerError(null)
+    setShowTableIssues(false)
+    setPreviewOpen(false)
+  }
+
+  function updateDraftRow(row: ObservationDraftRow) {
+    const key = observationDraftKey(row)
+    setDraftRowsByVersion((prev) => ({
+      ...prev,
+      [versionKey]: { ...(prev[versionKey] ?? {}), [key]: row },
+    }))
+    clearFieldError('observations')
+    setTableServerError(null)
+    setFormError(null)
+  }
+
+  function switchMode(next: ImportMode) {
+    if (next === mode) return
+    clearTableState()
+    if (!template || next === 'json') {
+      if (template && tableConversion) {
+        if (tableConversion.issues.length > 0) {
+          setShowTableIssues(true)
+          setModeNotice(
+            `表格中有 ${tableConversion.issues.length} 项需要在提交前修正，转为 JSON 会丢失未通过校验的输入；已保留当前表格内容，请先修正或继续使用表格。`,
+          )
+          return
+        }
+        setJsonTextByVersion((prev) => ({
+          ...prev,
+          [versionKey]: JSON.stringify(tableConversion.observations, null, 2),
+        }))
+        setJsonDirtyByVersion((prev) => ({ ...prev, [versionKey]: false }))
+      }
+      setModeByVersion((prev) => ({ ...prev, [versionKey]: 'json' }))
+      return
+    }
+    const text = jsonText.trim()
+    if (text === '' || !jsonDirty) {
+      setModeByVersion((prev) => ({ ...prev, [versionKey]: 'table' }))
+      return
+    }
+    const decoded = decodeEvidenceRows({ text, samples: template.samples })
+    if (!decoded.ok) {
+      setModeNotice(
+        `当前 JSON 无法无损转入样例表格：${decoded.reason}。已保留原 JSON，请继续在 JSON 中编辑。`,
+      )
+      return
+    }
+    const nextRows: Record<string, ObservationDraftRow> = {}
+    for (const row of decoded.rows) nextRows[observationDraftKey(row)] = row
+    setDraftRowsByVersion((prev) => ({ ...prev, [versionKey]: nextRows }))
+    setJsonDirtyByVersion((prev) => ({ ...prev, [versionKey]: false }))
+    setModeByVersion((prev) => ({ ...prev, [versionKey]: 'table' }))
+  }
+
   const createImport = useMutation({
     mutationFn: async ({
       body,
@@ -587,6 +748,21 @@ function ImportWorkspace({
     },
     onError: (error) => {
       if (isApiError(error) && error.field) {
+        if (mode === 'table' && template && error.field.startsWith('observations')) {
+          const located = locateServerObservationError(
+            error.field,
+            error.message,
+            tableConversion?.observations ?? [],
+          )
+          if (located) {
+            setTableServerError(located)
+            setFormError(null)
+            return
+          }
+          setTableServerError(formatApiError(error))
+          setFormError(null)
+          return
+        }
         const mapped = mapServerField(error.field)
         if (mapped) {
           setFieldErrors({ [mapped]: error.message })
@@ -655,27 +831,45 @@ function ImportWorkspace({
       errors.sourceLabel = '请填写来源标识'
     }
     let parsedObservations: Observation[] | undefined
-    const trimmedObs = observationsJson.trim()
-    if (!trimmedObs) {
-      errors.observations = '请填写观测记录 JSON 数组'
+    let tableHasIssues = false
+    if (mode === 'table' && template) {
+      if (!tableConversion || tableConversion.issues.length > 0) {
+        tableHasIssues = true
+      } else if (tableConversion.observations.length === 0) {
+        errors.observations = '观测记录必须是非空数组'
+      } else {
+        parsedObservations = tableConversion.observations as Observation[]
+      }
     } else {
-      try {
-        const parsed: unknown = JSON.parse(trimmedObs)
-        if (!Array.isArray(parsed) || parsed.length === 0) {
-          errors.observations = '观测记录必须是非空 JSON 数组'
-        } else {
-          parsedObservations = parsed as Observation[]
+      const trimmedObs = jsonText.trim()
+      if (!trimmedObs) {
+        errors.observations = '请填写观测记录 JSON 数组'
+      } else {
+        try {
+          const parsed: unknown = JSON.parse(trimmedObs)
+          if (!Array.isArray(parsed) || parsed.length === 0) {
+            errors.observations = '观测记录必须是非空 JSON 数组'
+          } else {
+            parsedObservations = parsed as Observation[]
+          }
+        } catch (error) {
+          errors.observations = `观测记录不是合法 JSON：${
+            error instanceof Error ? error.message : String(error)
+          }`
         }
-      } catch (error) {
-        errors.observations = `观测记录不是合法 JSON：${
-          error instanceof Error ? error.message : String(error)
-        }`
       }
     }
+    if (tableHasIssues) setShowTableIssues(true)
     const firstField = (Object.keys(errors) as ImportField[])[0]
     if (firstField) {
       setFieldErrors(errors)
       document.getElementById(FIELD_IDS[firstField])?.focus()
+      return
+    }
+    if (tableHasIssues) {
+      setFieldErrors({})
+      setTableServerError(null)
+      document.getElementById(FIELD_IDS.observations)?.focus()
       return
     }
     let selection: RunSelection
@@ -882,6 +1076,7 @@ function ImportWorkspace({
                     setSuiteVersion('')
                     setSelectionKeys([])
                     setParentRunId('')
+                    clearTableState()
                     clearFieldError('suiteId')
                   }}
                 >
@@ -928,6 +1123,7 @@ function ImportWorkspace({
                     setSuiteVersion(event.target.value)
                     setSelectionKeys([])
                     setParentRunId('')
+                    clearTableState()
                     clearFieldError('suiteVersion')
                   }}
                 >
@@ -1036,6 +1232,7 @@ function ImportWorkspace({
                   if (!value) return
                   const next = value as SelectionKind
                   setSelectionKind(next)
+                  clearTableState()
                   clearFieldError('selection')
                   clearFieldError('parentId')
                   if (next !== 'failed') setParentRunId('')
@@ -1188,28 +1385,85 @@ function ImportWorkspace({
               </Field>
             )}
 
-            <Field data-invalid={fieldErrors.observations ? true : undefined}>
-              <FieldLabel htmlFor="import-observations">观测记录 JSON 数组（必选）</FieldLabel>
-              <FieldDescription>
-                每条观测记录填写 case_id、row_id 和 rep。外部事实用例还需填写 evidence 数组，
-                步骤用例填写 source_id 和 facts。缺少必需证据的检查项记为无法判定（UNKNOWN）。
-              </FieldDescription>
-              <Textarea
-                id="import-observations"
-                value={observationsJson}
-                spellCheck={false}
-                aria-invalid={fieldErrors.observations ? true : undefined}
-                onChange={(event) => {
-                  setObservationsJson(event.target.value)
-                  clearFieldError('observations')
-                }}
-                placeholder={
-                  '[{"case_id": "metadata", "row_id": "build", "rep": 1, "source_id": "s1", "facts": {"read": {"text": "dev"}, "inspect": {"present": true, "length": 3}}}]'
-                }
-                className="min-h-48 resize-y font-mono text-xs leading-relaxed"
-              />
-              <FieldError>{fieldErrors.observations}</FieldError>
-            </Field>
+            <section className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-medium">观测记录（必选）</h3>
+                  <p className="text-xs text-muted-foreground">
+                    {template
+                      ? '当前测试集版本匹配助手评测模板，可按样例与重复序号填写已有观测，也可切换为 JSON 数组。'
+                      : '当前测试集版本未匹配助手评测模板，沿用 JSON 数组填写。'}
+                  </p>
+                </div>
+                {template && (
+                  <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    size="sm"
+                    value={mode}
+                    onValueChange={(value) => {
+                      if (!value) return
+                      switchMode(value as ImportMode)
+                    }}
+                    aria-label="观测记录填写方式"
+                  >
+                    <ToggleGroupItem value="table">按样例表格填写</ToggleGroupItem>
+                    <ToggleGroupItem value="json">JSON 数组</ToggleGroupItem>
+                  </ToggleGroup>
+                )}
+              </div>
+              {modeNotice && (
+                <Alert>
+                  <AlertDescription>{modeNotice}</AlertDescription>
+                </Alert>
+              )}
+              {mode === 'table' && template && tableConversion ? (
+                <div id={FIELD_IDS.observations} tabIndex={-1} className="flex flex-col gap-3">
+                  <AssistantOutcomeEvidenceTable
+                    samples={templateSamples}
+                    rows={tableRows}
+                    repeats={validRepeats}
+                    onChangeRow={updateDraftRow}
+                    issues={tableConversion.issues}
+                    showIssues={showTableIssues}
+                    preview={tableConversion}
+                    previewOpen={previewOpen}
+                    onPreview={() => {
+                      setPreviewOpen((prev) => !prev)
+                      setShowTableIssues(true)
+                    }}
+                  />
+                  {fieldErrors.observations && <FieldError>{fieldErrors.observations}</FieldError>}
+                  {tableServerError && <ErrorAlert>{tableServerError}</ErrorAlert>}
+                </div>
+              ) : (
+                <Field data-invalid={fieldErrors.observations ? true : undefined}>
+                  <FieldLabel htmlFor="import-observations">观测记录 JSON 数组（必选）</FieldLabel>
+                  <FieldDescription>
+                    每条观测记录填写 case_id、row_id 和 rep。外部事实用例还需填写 evidence 数组，
+                    步骤用例填写 source_id 和 facts。缺少必需证据的检查项记为无法判定（UNKNOWN）。
+                  </FieldDescription>
+                  <Textarea
+                    id="import-observations"
+                    value={jsonText}
+                    spellCheck={false}
+                    aria-invalid={fieldErrors.observations ? true : undefined}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      setJsonTextByVersion((prev) => ({ ...prev, [versionKey]: value }))
+                      setJsonDirtyByVersion((prev) => ({ ...prev, [versionKey]: true }))
+                      clearFieldError('observations')
+                      setTableServerError(null)
+                    }}
+                    placeholder={
+                      '[{"case_id": "metadata", "row_id": "build", "rep": 1, "source_id": "s1", "facts": {"read": {"text": "dev"}, "inspect": {"present": true, "length": 3}}}]'
+                    }
+                    className="min-h-48 resize-y font-mono text-xs leading-relaxed"
+                  />
+                  <FieldError>{fieldErrors.observations}</FieldError>
+                </Field>
+              )}
+            </section>
 
             {readinessIssues.length > 0 && (
               <div className="flex flex-col gap-2">
