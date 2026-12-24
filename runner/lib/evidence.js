@@ -92,6 +92,7 @@ export function normalizeEvidence({
   missingReason = null,
   missingTarget = null,
   missingFactFields = null,
+  windowCompleteness = null,
 }) {
   if (typeof source !== "string" || !SOURCE_PATTERN.test(source)) {
     throw new Error(`无效的证据来源: ${String(source)}`);
@@ -149,6 +150,15 @@ export function normalizeEvidence({
     }
     factFields = [...missingFactFields];
   }
+  if (
+    windowCompleteness !== null &&
+    windowCompleteness !== undefined &&
+    windowCompleteness !== "complete" &&
+    windowCompleteness !== "incomplete" &&
+    windowCompleteness !== "unknown"
+  ) {
+    throw new Error("无效的观察窗口声明");
+  }
   const factKeys = Object.keys(facts);
   if (missingTarget === "attachment") {
     if (attachmentRef !== null && attachmentRef !== undefined) {
@@ -188,6 +198,9 @@ export function normalizeEvidence({
     entry.missing_target = missingTarget;
   }
   if (factFields) entry.missing_fact_fields = factFields;
+  if (windowCompleteness !== null && windowCompleteness !== undefined) {
+    entry.window_completeness = windowCompleteness;
+  }
   return entry;
 }
 

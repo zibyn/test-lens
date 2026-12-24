@@ -43,6 +43,8 @@ function fieldLabel(issue: EvidenceIssue): string {
       return `${sourceLabel(issue.source)}观察时间`
     case 'missing_reason':
       return `${sourceLabel(issue.source)}缺证原因`
+    case 'window_completeness':
+      return '业务观察窗口'
     default:
       return issue.field
   }
@@ -112,7 +114,7 @@ export function AssistantOutcomeEvidenceTable({
     <div className="flex flex-col gap-3">
       <p className="text-xs text-muted-foreground">
         按测试集版本的样例与重复序号填写已有观测。未采集请保留“未采集”，不填 0；业务实际为零请填写
-        0；缺少记录请选择“缺证”并说明原因。每条证据会保留来源、业务对象、步骤和观察时间，不自动生成答复、时间或成功证据。工具答复不代替业务创建数量。
+        0；缺少记录请选择“缺证”并说明原因。计数检查依赖业务观察窗口：须由采集方明确声明完整、未完整或未核实，未声明视为未核实，观察时间本身不证明覆盖完整。每条证据会保留来源、业务对象、步骤和观察时间，不自动生成答复、时间或成功证据。工具答复不代替业务创建数量。
       </p>
       {showIssues && issues.length > 0 && (
         <div
@@ -146,6 +148,7 @@ export function AssistantOutcomeEvidenceTable({
             <TableHead>助手答复</TableHead>
             <TableHead>助手缺证原因</TableHead>
             <TableHead>业务创建数量</TableHead>
+            <TableHead>业务观察窗口</TableHead>
             <TableHead>业务缺证原因</TableHead>
             <TableHead>证据对象</TableHead>
             <TableHead>来源编号</TableHead>
@@ -269,6 +272,28 @@ export function AssistantOutcomeEvidenceTable({
                     </div>
                   </TableCell>
                   <TableCell className="align-top">
+                    <NativeSelect
+                      aria-label={`${base} 业务观察窗口`}
+                      id={`evidence-${row.rowId}-${row.rep}-business-window_completeness`}
+                      value={row.business.windowCompleteness ?? ''}
+                      onChange={(event) =>
+                        updateBusiness(row, {
+                          windowCompleteness: event.target.value as
+                            | ''
+                            | 'complete'
+                            | 'incomplete'
+                            | 'unknown',
+                        })
+                      }
+                      className="h-8 min-w-36"
+                    >
+                      <NativeSelectOption value="">未声明（视为未核实）</NativeSelectOption>
+                      <NativeSelectOption value="complete">完整</NativeSelectOption>
+                      <NativeSelectOption value="incomplete">未完整</NativeSelectOption>
+                      <NativeSelectOption value="unknown">未核实</NativeSelectOption>
+                    </NativeSelect>
+                  </TableCell>
+                  <TableCell className="align-top">
                     {row.business.status === 'missing' ? (
                       <Input
                         aria-label={`${base} 业务缺证原因`}
@@ -358,7 +383,7 @@ export function AssistantOutcomeEvidenceTable({
                 </TableRow>
                 {rowIssues.length > 0 && (
                   <TableRow>
-                    <TableCell colSpan={12} className="whitespace-normal">
+                    <TableCell colSpan={13} className="whitespace-normal">
                       <ul className="list-disc pl-5 text-xs text-destructive">
                         {rowIssues.map((issue, index) => (
                           <li key={`${issue.source ?? 'observation'}:${issue.field}:${index}`}>

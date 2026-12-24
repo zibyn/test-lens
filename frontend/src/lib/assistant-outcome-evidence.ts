@@ -5,6 +5,10 @@ import {
 
 export type EvidenceStatus = 'unset' | 'recorded' | 'missing'
 export type EvidenceSourceKey = 'assistant' | 'business'
+export type WindowCompleteness = 'complete' | 'incomplete' | 'unknown'
+export type WindowCompletenessInput = '' | WindowCompleteness
+
+const WINDOW_VALUES = new Set<WindowCompleteness>(['complete', 'incomplete', 'unknown'])
 
 export interface AssistantEvidenceInput {
   status: EvidenceStatus
@@ -20,6 +24,7 @@ export interface BusinessEvidenceInput {
   step: string
   observedAt: string
   missingReason: string
+  windowCompleteness: WindowCompletenessInput
 }
 
 export interface ObservationDraftRow {
@@ -49,6 +54,7 @@ export interface EvidencePayload {
   missing_reason?: string
   missing_target?: 'fact' | 'attachment'
   missing_fact_fields?: string[]
+  window_completeness?: WindowCompleteness
 }
 
 export interface ObservationPayload {
@@ -101,6 +107,7 @@ export function newObservationDraftRow(
       step: '',
       observedAt: '',
       missingReason: '',
+      windowCompleteness: '',
     },
   }
 }
@@ -213,6 +220,10 @@ export function convertEvidenceDraft(input: {
       const push = (field: string, message: string) => addIssue('business', field, message)
       const step = parseStep(source.step, push)
       const observedAt = parseObservedAt(source.observedAt, push)
+      const windowCompleteness = source.windowCompleteness ?? ''
+      if (windowCompleteness !== '' && !WINDOW_VALUES.has(windowCompleteness)) {
+        push('window_completeness', '业务观察窗口只能是完整、未完整或未核实')
+      }
       if (source.status === 'recorded') {
         const text = source.issuedCount.trim()
         if (text === '') {
@@ -220,13 +231,15 @@ export function convertEvidenceDraft(input: {
         } else if (!/^-?\d+$/.test(text) || !Number.isSafeInteger(Number(text))) {
           push('issued_count', '业务创建数量必须是整数')
         } else if (step !== null && observedAt !== null) {
-          evidence.push({
+          const item: EvidencePayload = {
             source: 'business',
             step,
             object: row.object,
             observed_at_ms: observedAt,
             facts: { issued_count: Number(text) },
-          })
+          }
+          if (windowCompleteness !== '') item.window_completeness = windowCompleteness
+          evidence.push(item)
         }
       } else if (source.status === 'missing') {
         if (source.missingReason.trim().length > 500) {
@@ -244,6 +257,7 @@ export function convertEvidenceDraft(input: {
             missing_fact_fields: ['issued_count'],
           }
           if (source.missingReason.trim() !== '') item.missing_reason = source.missingReason.trim()
+          if (windowCompleteness !== '') item.window_completeness = windowCompleteness
           evidence.push(item)
         }
       }
@@ -345,6 +359,7 @@ const EVIDENCE_KEYS = new Set([
   'missing_reason',
   'missing_target',
   'missing_fact_fields',
+  'window_completeness',
 ])
 
 export function decodeEvidenceRows(input: {
@@ -476,6 +491,22 @@ export function decodeEvidenceRows(input: {
           }
         }
       }
+      let windowCompleteness: WindowCompletenessInput = ''
+      if (rawEvidence.window_completeness !== undefined) {
+        if (
+          typeof rawEvidence.window_completeness !== 'string' ||
+          !WINDOW_VALUES.has(rawEvidence.window_completeness as WindowCompleteness)
+        ) {
+          return { ok: false, reason: `${efield}.window_completeness 无法用表格表示` }
+        }
+        if (source !== 'business') {
+          return {
+            ok: false,
+            reason: `${efield}.window_completeness 为助手来源声明，表格无法无损表示`,
+          }
+        }
+        windowCompleteness = rawEvidence.window_completeness as WindowCompleteness
+      }
       let missingFields: string[] | undefined
       if (rawEvidence.missing_fact_fields !== undefined) {
         if (
@@ -543,6 +574,7 @@ export function decodeEvidenceRows(input: {
             observedAt: String(rawEvidence.observed_at_ms),
             missingReason:
               typeof rawEvidence.missing_reason === 'string' ? rawEvidence.missing_reason : '',
+            windowCompleteness,
           }
         } else if (factKeys.length === 1 && factKeys[0] === 'issued_count') {
           const value = facts.issued_count
@@ -558,6 +590,7 @@ export function decodeEvidenceRows(input: {
             step: String(rawEvidence.step),
             observedAt: String(rawEvidence.observed_at_ms),
             missingReason: '',
+            windowCompleteness,
           }
         } else {
           return { ok: false, reason: `${efield}.facts 包含表格无法表示的事实字段` }

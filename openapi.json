@@ -5311,6 +5311,22 @@
               }
             ],
             "title": "Missing Fact Fields"
+          },
+          "window_completeness": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "incomplete",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Completeness"
           }
         },
         "additionalProperties": false,
@@ -10332,6 +10348,17 @@
           "block": {
             "type": "boolean",
             "title": "Block"
+          },
+          "depends_on_window": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depends On Window"
           }
         },
         "additionalProperties": false,

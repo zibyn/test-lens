@@ -192,10 +192,10 @@ export function AssistantOutcomeTemplateEditor({
         <p className="text-xs">
           关键检查项 <span className="font-mono">{ASSISTANT_OUTCOME_CHECK_ID}</span>：
           <span className="font-mono">{ASSISTANT_OUTCOME_CHECK_ACTUAL}</span> 等于{' '}
-          {ASSISTANT_OUTCOME_EXPECTED}（恰好 1 条），失败时阻断发布检查。
+          {ASSISTANT_OUTCOME_EXPECTED}（恰好 1 条），依赖完整观察窗口，失败时阻断发布检查。
         </p>
         <FieldDescription>
-          实际创建数量只在导入评测时填写，模板只固定业务对象、证据来源和预期，不会预填成功或失败事实。
+          实际创建数量只在导入评测时填写，模板只固定业务对象、证据来源、窗口依赖和预期，不会预填成功或失败事实。观察窗口是否完整由采集方在导入证据时声明，未声明不会当作完整。
         </FieldDescription>
       </section>
     </div>

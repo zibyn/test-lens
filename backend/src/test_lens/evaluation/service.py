@@ -71,6 +71,7 @@ def prepare_import_evaluation(
                 obs["facts"],
                 source_id=obs["source_id"],
                 required_errors=("EXTERNAL_EXECUTION_FAILED",) if obs["execution_failed"] else (),
+                window_completeness=obs.get("windows"),
             )
         results.append(
             ImportedTrialResult(

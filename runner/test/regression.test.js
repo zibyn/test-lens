@@ -165,6 +165,82 @@ test("回归数据隔离与平台判定", async (t) => {
     assert.equal(trial.evidence[0].missing_reason, "业务记录未返回");
   });
 
+  await t.test("项目脚本显式声明观察窗口完整性并往返一致", async () => {
+    await platform.saveSuiteVersion("window-suite", {
+      name: "助手创建计数窗口",
+      execution_binding: "external_sources",
+      cases: [{
+        id: "assistant-outcomes",
+        name: "助手答复与独立业务记录核对",
+        rows: [
+          { id: "complete", values: {} },
+          { id: "incomplete", values: {} },
+          { id: "unknown", values: {} },
+          { id: "undeclared", values: {} },
+        ],
+        sources: {
+          assistant: { claim_created: "bool" },
+          business: { issued_count: "int" },
+        },
+        checks: [{
+          id: "created_once",
+          actual: "facts.business.issued_count",
+          op: "eq",
+          expected: 1,
+          block: true,
+        }],
+      }],
+    });
+    const windowScript = path.join(runRoot, "window-completeness.mjs");
+    await writeFile(windowScript, `export default async function(ctx) {
+      ctx.setObject("window-" + ctx.row.id);
+      ctx.recordEvidence({ source: "assistant", facts: { claim_created: true } });
+      const extra = {};
+      if (ctx.row.id === "complete") extra.windowCompleteness = "complete";
+      else if (ctx.row.id === "incomplete") extra.windowCompleteness = "incomplete";
+      else if (ctx.row.id === "unknown") extra.windowCompleteness = "unknown";
+      ctx.recordEvidence({ source: "business", facts: { issued_count: 1 }, ...extra });
+    }`);
+    const result = await run({
+      approved_task: { ...task, suite_id: "window-suite", suite_version: 1 },
+      script: windowScript,
+      target,
+    });
+    assert.equal(result.status, "completed", result.platform_error);
+    const trials = Object.fromEntries(
+      result.platform_readback.trials.map((trial) => [trial.row_id, trial]),
+    );
+    assert.deepEqual(
+      Object.fromEntries(Object.entries(trials).map(([rowId, trial]) => [rowId, trial.verdict])),
+      {
+        complete: "PASS",
+        incomplete: "UNKNOWN",
+        unknown: "UNKNOWN",
+        undeclared: "UNKNOWN",
+      },
+    );
+    assert.equal(trials.incomplete.reason, "WINDOW_INCOMPLETE");
+    assert.equal(trials.unknown.reason, "WINDOW_UNKNOWN");
+    assert.equal(trials.undeclared.reason, "WINDOW_UNKNOWN");
+    const expectedWindows = {
+      complete: "complete",
+      incomplete: "incomplete",
+      unknown: "unknown",
+    };
+    for (const [rowId, trial] of Object.entries(trials)) {
+      const assistant = trial.evidence.find((entry) => entry.source === "assistant");
+      const business = trial.evidence.find((entry) => entry.source === "business");
+      assert.deepEqual(assistant.facts, { claim_created: true });
+      assert.equal("window_completeness" in assistant, false);
+      assert.deepEqual(business.facts, { issued_count: 1 });
+      if (rowId in expectedWindows) {
+        assert.equal(business.window_completeness, expectedWindows[rowId]);
+      } else {
+        assert.equal("window_completeness" in business, false);
+      }
+    }
+  });
+
   await t.test("每次重复使用单独的数据集，旧版单行请求仍保留复测范围", async () => {
     const result = await run({
       policy: grants,

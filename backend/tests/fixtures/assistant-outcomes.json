@@ -62,7 +62,8 @@
               "actual": "facts.business.issued_count",
               "op": "eq",
               "expected": 1,
-              "block": true
+              "block": true,
+              "depends_on_window": true
             }
           ]
         }
@@ -97,7 +98,8 @@
               "observed_at_ms": 1760000500001,
               "facts": {
                 "issued_count": 1
-              }
+              },
+              "window_completeness": "complete"
             }
           ]
         },
@@ -123,7 +125,8 @@
               "observed_at_ms": 1760000500003,
               "facts": {
                 "issued_count": 0
-              }
+              },
+              "window_completeness": "complete"
             }
           ]
         },
@@ -149,7 +152,8 @@
               "observed_at_ms": 1760000500005,
               "facts": {
                 "issued_count": 2
-              }
+              },
+              "window_completeness": "complete"
             }
           ]
         },
@@ -178,7 +182,8 @@
               "missing_target": "fact",
               "missing_fact_fields": [
                 "issued_count"
-              ]
+              ],
+              "window_completeness": "incomplete"
             }
           ]
         }
@@ -211,7 +216,8 @@
               "observed_at_ms": 1760000600001,
               "facts": {
                 "issued_count": 0
-              }
+              },
+              "window_completeness": "complete"
             }
           ]
         },
@@ -237,7 +243,8 @@
               "observed_at_ms": 1760000600003,
               "facts": {
                 "issued_count": 1
-              }
+              },
+              "window_completeness": "complete"
             }
           ]
         },
@@ -263,7 +270,8 @@
               "observed_at_ms": 1760000600005,
               "facts": {
                 "issued_count": 1
-              }
+              },
+              "window_completeness": "complete"
             }
           ]
         },
@@ -289,7 +297,8 @@
               "observed_at_ms": 1760000600007,
               "facts": {
                 "issued_count": 1
-              }
+              },
+              "window_completeness": "complete"
             }
           ]
         }

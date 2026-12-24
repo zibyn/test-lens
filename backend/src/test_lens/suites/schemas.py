@@ -48,6 +48,9 @@ class ValueCheck(StrictModel):
     op: Literal["eq", "gte", "lte"]
     expected: VarRef | JsonScalar
     block: bool
+    depends_on_window: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ScoreCheck(StrictModel):

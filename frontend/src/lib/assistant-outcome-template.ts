@@ -64,15 +64,17 @@ function parseSources(value: unknown): boolean {
 }
 
 function parseCheck(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, ['id', 'actual', 'op', 'expected', 'block']) &&
+  if (!isRecord(value)) return false
+  const base =
+    (hasExactKeys(value, ['id', 'actual', 'op', 'expected', 'block']) ||
+      (hasExactKeys(value, ['id', 'actual', 'op', 'expected', 'block', 'depends_on_window']) &&
+        value.depends_on_window === true)) &&
     value.id === ASSISTANT_OUTCOME_CHECK_ID &&
     value.actual === ASSISTANT_OUTCOME_CHECK_ACTUAL &&
     value.op === 'eq' &&
     value.expected === ASSISTANT_OUTCOME_EXPECTED &&
     value.block === true
-  )
+  return base
 }
 
 function parseRows(value: unknown): AssistantOutcomeSample[] | null {
@@ -143,6 +145,7 @@ export function assistantOutcomeSpec(state: AssistantOutcomeTemplateState): Suit
             op: 'eq',
             expected: ASSISTANT_OUTCOME_EXPECTED,
             block: true,
+            depends_on_window: true,
           },
         ],
       },

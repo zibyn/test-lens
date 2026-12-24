@@ -68,6 +68,10 @@ class Evidence(StrictModel):
         max_length=MAX_FACT_ITEMS,
         exclude_if=lambda value: value is None,
     )
+    window_completeness: Literal["complete", "incomplete", "unknown"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 
     @field_validator("missing_fact_fields")
     @classmethod

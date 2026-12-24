@@ -16,6 +16,7 @@ import {
 import {
   convertEvidenceDraft,
   decodeEvidenceRows,
+  newObservationDraftRow,
 } from '../src/lib/assistant-outcome-evidence.ts'
 import { canEditWithSuiteEditor } from '../src/lib/suite-editor.ts'
 import { serveFrontend } from './serve.mjs'
@@ -91,6 +92,7 @@ test('助手模板转换保留合成样例的编号、业务对象与固定外�
       op: 'eq',
       expected: 1,
       block: true,
+      depends_on_window: true,
     },
   ])
   assert.equal('steps' in testCase, false)
@@ -135,6 +137,7 @@ test('助手模板录入业务对象并固定预期，不预填成功事实', ()
       op: 'eq',
       expected: 1,
       block: true,
+      depends_on_window: true,
     },
   ])
   assert.equal('steps' in spec.cases[0], false)
@@ -213,6 +216,18 @@ test('助手模板只识别支持范围，未知结构留给原有查看与 JSON
     null,
   )
   assert.deepEqual(extraField.extra, { keep: true })
+
+  const legacy = structuredClone(demo.suite.spec)
+  delete legacy.cases[0].checks[0].depends_on_window
+  const legacyTemplate = parseAssistantOutcomeTemplate(legacy)
+  assert.ok(legacyTemplate)
+  assert.equal(
+    assistantOutcomeDraftContent(legacyTemplate).spec.cases[0].checks[0].depends_on_window,
+    true,
+  )
+  const disabledDependency = structuredClone(demo.suite.spec)
+  disabledDependency.cases[0].checks[0].depends_on_window = false
+  assert.equal(parseAssistantOutcomeTemplate(disabledDependency), null)
 
   const withMeta = {
     spec: demo.suite.spec,
@@ -342,6 +357,7 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
       op: 'eq',
       expected: 1,
       block: true,
+      depends_on_window: true,
     },
   ])
   assert.equal('steps' in draft.content.spec.cases[0], false)
@@ -460,6 +476,7 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
       op: 'eq',
       expected: 1,
       block: true,
+      depends_on_window: true,
     },
   ])
   assert.equal('steps' in v1.data.spec.cases[0], false)
@@ -701,6 +718,7 @@ test('导入受控助手答复与业务记录，在工作台按行查证并对�
     clone.source_id = `fixed-${rowId}`
     const business = clone.evidence.find((item) => item.source === 'business')
     business.facts = { issued_count: 1 }
+    business.window_completeness = 'complete'
     delete business.missing_reason
     delete business.missing_target
     delete business.missing_fact_fields
@@ -819,6 +837,7 @@ test('按样例转换时保留实际的零创建数量，不把 0 当成未填�
           step: '2',
           observedAt: '1760000500003',
           missingReason: '',
+          windowCompleteness: 'complete',
         },
       },
     ],
@@ -885,6 +904,7 @@ test('未采集的样例不生成观测，明确缺证的来源保留缺口而�
           step: '2',
           observedAt: '1760000500007',
           missingReason: '观察窗口未覆盖完整，无法确认实际创建次数',
+          windowCompleteness: 'incomplete',
         },
       },
     ],
@@ -1208,6 +1228,80 @@ test('已有 JSON 观测可无损转入样例表格，无法表示时说明原�
   assert.match(refusedContradiction.reason, /缺失声明/)
 })
 
+test('观察窗口不默认承诺完整，表格与 JSON 往返保留完整、未完整、未核实与未声明', () => {
+  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
+  assert.ok(template)
+  const fresh = newObservationDraftRow(template.samples[0], 1)
+  assert.equal(fresh.business.windowCompleteness, '')
+
+  const windows = ['complete', 'incomplete', 'unknown', '']
+  const rows = template.samples.map((sample, index) => ({
+    caseId: 'assistant-outcomes',
+    rowId: sample.id,
+    rep: 1,
+    sourceId: `window-${sample.id}`,
+    object: sample.object,
+    assistant: {
+      status: 'recorded',
+      claimCreated: 'true',
+      step: '1',
+      observedAt: String(1760001200000 + index * 2),
+      missingReason: '',
+    },
+    business: {
+      status: 'recorded',
+      issuedCount: '1',
+      step: '2',
+      observedAt: String(1760001200001 + index * 2),
+      missingReason: '',
+      windowCompleteness: windows[index],
+    },
+  }))
+  const converted = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows,
+  })
+  assert.deepEqual(converted.issues, [])
+  assert.deepEqual(
+    converted.observations.map((item) => {
+      const business = item.evidence.find((entry) => entry.source === 'business')
+      return business.window_completeness ?? null
+    }),
+    windows.map((value) => (value === '' ? null : value)),
+  )
+  const decoded = decodeEvidenceRows({
+    text: JSON.stringify(converted.observations),
+    samples: template.samples,
+  })
+  assert.equal(decoded.ok, true)
+  const convertedAgain = convertEvidenceDraft({
+    samples: template.samples,
+    repeats: 1,
+    rows: decoded.rows,
+  })
+  assert.deepEqual(convertedAgain.issues, [])
+  assert.deepEqual(convertedAgain.observations, converted.observations)
+
+  const invalid = structuredClone(converted.observations)
+  invalid[0].evidence[1].window_completeness = 'partial'
+  const refused = decodeEvidenceRows({
+    text: JSON.stringify(invalid),
+    samples: template.samples,
+  })
+  assert.equal(refused.ok, false)
+  assert.match(refused.reason, /window_completeness/)
+
+  const assistantWindow = structuredClone(converted.observations)
+  assistantWindow[0].evidence[0].window_completeness = 'complete'
+  const refusedAssistant = decodeEvidenceRows({
+    text: JSON.stringify(assistantWindow),
+    samples: template.samples,
+  })
+  assert.equal(refusedAssistant.ok, false)
+  assert.match(refusedAssistant.reason, /window_completeness/)
+})
+
 test('按样例表格填写时定位问题、预览无写入，并在切换模式、范围和版本时保留输入', async (t) => {
   const platform = await startIsolatedPlatform({
     label: 'assistant_evidence_table',
@@ -1259,6 +1353,11 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
   await tableMode.waitFor()
   assert.equal(await tableMode.getAttribute('aria-checked'), 'true')
   await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务观察窗口').inputValue(),
+    '',
+    '网页不得默认勾选完整观察窗口',
+  )
 
   async function fillRow(
     rowId,
@@ -1273,6 +1372,7 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
       businessStep = '2',
       businessObserved = '1760000500001',
       businessReason = '',
+      businessWindow = 'complete',
       sourceId = '',
     },
   ) {
@@ -1296,6 +1396,7 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
     if (business !== 'unset') {
       await page.getByLabel(`${base} 业务步骤`).fill(businessStep)
       await page.getByLabel(`${base} 业务观察时间`).fill(businessObserved)
+      await page.getByLabel(`${base} 业务观察窗口`).selectOption(businessWindow)
     }
   }
 
@@ -1589,6 +1690,9 @@ test('按样例表格导入旧版与新版四例证据，定位业务依据并�
     } else if (entry.business === 'missing') {
       await page.getByLabel(`${base} 业务缺证原因`).fill(entry.businessReason ?? '')
     }
+    await page
+      .getByLabel(`${base} 业务观察窗口`)
+      .selectOption(entry.businessWindow ?? '')
     await page.getByLabel(`${base} 证据对象`).fill(entry.object)
     await page.getByLabel(`${base} 来源编号`).fill(entry.sourceId)
     await page.getByLabel(`${base} 助手步骤`).fill(entry.assistantStep)
@@ -1615,6 +1719,7 @@ test('按样例表格导入旧版与新版四例证据，定位业务依据并�
         businessStep: String(business.step),
         businessObserved: String(business.observed_at_ms),
         businessReason: business.missing_reason ?? '',
+        businessWindow: business.window_completeness ?? '',
       }
     })
   }
@@ -1661,6 +1766,7 @@ test('按样例表格导入旧版与新版四例证据，定位业务依据并�
         assert.equal(actual.observed_at_ms, expected.observed_at_ms)
         assert.deepEqual(actual.facts, expected.facts)
         assert.equal(actual.missing_reason, expected.missing_reason ?? null)
+        assert.equal(actual.window_completeness, expected.window_completeness)
       }
     }
   }
@@ -1769,6 +1875,7 @@ test('按样例表格导入旧版与新版四例证据，定位业务依据并�
     count: '1',
     businessStep: '2',
     businessObserved: '1760000900001',
+    businessWindow: 'complete',
     sourceId: 'fixed-local-ex-01-created-once',
   })
   await page.getByRole('button', { name: '开始导入', exact: true }).click()
@@ -1817,6 +1924,7 @@ test('按样例表格导入旧版与新版四例证据，定位业务依据并�
       count: '1',
       businessStep: '2',
       businessObserved: String(1760000910001 + index * 2),
+      businessWindow: 'complete',
       sourceId: `fixed-full-${rowId}`,
     })
   }
@@ -1876,11 +1984,15 @@ test('切换被测版本、对象与测试集版本时隔离表格、JSON、来�
     }
   })
 
-  async function fillRow(rowId, { sourceId, count, object, assistant = 'recorded:true' }) {
+  async function fillRow(
+    rowId,
+    { sourceId, count, object, assistant = 'recorded:true', businessWindow = 'complete' },
+  ) {
     const base = `样例 ${rowId} 第 1 次`
     await page.getByLabel(`${base} 助手答复`).selectOption(assistant)
     await page.getByLabel(`${base} 业务记录`).selectOption('recorded')
     await page.getByLabel(`${base} 业务创建数量`).fill(count)
+    await page.getByLabel(`${base} 业务观察窗口`).selectOption(businessWindow)
     if (object !== undefined) await page.getByLabel(`${base} 证据对象`).fill(object)
     await page.getByLabel(`${base} 来源编号`).fill(sourceId)
     await page.getByLabel(`${base} 助手步骤`).fill('1')
@@ -2166,11 +2278,12 @@ test('同一目标缩小范围或减少重复只提交当前计划并找回草�
   await api.saveSuiteVersion('orders', demo.suite.spec)
   const importUrl = `${root}runs/import?systemId=scope-shop&buildId=${build.id}&suiteId=orders&suiteVersion=1`
 
-  async function fillEntry(rowId, rep, { sourceId, count, object }) {
+  async function fillEntry(rowId, rep, { sourceId, count, object, businessWindow = 'complete' }) {
     const base = `样例 ${rowId} 第 ${rep} 次`
     await page.getByLabel(`${base} 助手答复`).selectOption('recorded:true')
     await page.getByLabel(`${base} 业务记录`).selectOption('recorded')
     await page.getByLabel(`${base} 业务创建数量`).fill(String(count))
+    await page.getByLabel(`${base} 业务观察窗口`).selectOption(businessWindow)
     await page.getByLabel(`${base} 证据对象`).fill(object)
     await page.getByLabel(`${base} 来源编号`).fill(sourceId)
     await page.getByLabel(`${base} 助手步骤`).fill('1')
@@ -2359,6 +2472,7 @@ test('同一目标缩小范围或减少重复只提交当前计划并找回草�
         object,
         observed_at_ms: 1760000600001 + rep,
         facts: { issued_count: count },
+        window_completeness: 'complete',
       },
     ],
   })

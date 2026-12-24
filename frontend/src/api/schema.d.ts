@@ -1565,6 +1565,8 @@ export interface components {
             missing_target?: ("fact" | "attachment") | null;
             /** Missing Fact Fields */
             missing_fact_fields?: string[] | null;
+            /** Window Completeness */
+            window_completeness?: ("complete" | "incomplete" | "unknown") | null;
         };
         /**
          * ExecutionBinding
@@ -3020,6 +3022,8 @@ export interface components {
             expected: components["schemas"]["VarRef"] | boolean | number | string | null;
             /** Block */
             block: boolean;
+            /** Depends On Window */
+            depends_on_window?: boolean | null;
         };
         /** VarRef */
         VarRef: {

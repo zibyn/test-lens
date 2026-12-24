@@ -50,12 +50,57 @@ def minimal_result(facts: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
+def _is_legacy_assistant_outcome_case(case: Mapping[str, Any]) -> bool:
+    if case.get("steps"):
+        return False
+    sources = case.get("sources")
+    if not isinstance(sources, dict) or set(sources) != {"assistant", "business"}:
+        return False
+    return sources.get("assistant") == {"claim_created": "bool"} and sources.get("business") == {
+        "issued_count": "int"
+    }
+
+
+def _is_legacy_assistant_outcome_check(item: Mapping[str, Any]) -> bool:
+    expected = item.get("expected")
+    return (
+        item.get("id") == "created_once"
+        and item.get("actual") == "facts.business.issued_count"
+        and item.get("op") == "eq"
+        and type(expected) is int
+        and expected == 1
+        and item.get("block") is True
+    )
+
+
+def _depends_on_window(case: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    if item.get("depends_on_window") is True:
+        return True
+    return _is_legacy_assistant_outcome_case(case) and _is_legacy_assistant_outcome_check(item)
+
+
+def _window_reason(
+    case: Mapping[str, Any],
+    item: Mapping[str, Any],
+    declared: Mapping[str, str] | None,
+) -> str | None:
+    if not _depends_on_window(case, item):
+        return None
+    parts = str(item["actual"]).split(".")
+    source = parts[1] if len(parts) >= 3 and parts[0] == "facts" else ""
+    status = (declared or {}).get(source, "unknown")
+    if status == "complete":
+        return None
+    return "WINDOW_INCOMPLETE" if status == "incomplete" else "WINDOW_UNKNOWN"
+
+
 def evaluate(
     case: dict[str, Any],
     row: dict[str, Any],
     facts: dict[str, Any],
     source_id: str | None = None,
     required_errors: Sequence[str] = (),
+    window_completeness: Mapping[str, str] | None = None,
 ) -> tuple[str, str | None, dict[str, Any]]:
     ctx = {"row": row["values"], "facts": facts}
     checks: list[dict[str, Any]] = []
@@ -74,6 +119,8 @@ def evaluate(
                 reason = "NO_SCORE"
         elif actual is MISSING or expected is MISSING:
             status, reason = "UNKNOWN", "MISSING_FACT"
+        elif (window_reason := _window_reason(case, item, window_completeness)) is not None:
+            status, reason = "UNKNOWN", window_reason
         elif op == "eq":
             ok = type(actual) is type(expected) and actual == expected
             status = "PASS" if ok else "FAIL"
@@ -275,6 +322,7 @@ def normalize_observations(
                     "rep": obs["rep"],
                     "source_id": source_id,
                     "facts": obs["facts"],
+                    "windows": {},
                     "evidence": None,
                     "execution_failed": obs.get("execution_failed", False),
                 }
@@ -296,6 +344,7 @@ def normalize_observations(
         seen_evidence_sources: set[str] = set()
         evidence_objects: set[str] = set()
         grouped: dict[str, dict[str, Any]] = {}
+        windows: dict[str, str] = {}
         for ev_index, ev in enumerate(evidence):
             efield = f"observations[{index}].evidence[{ev_index}]"
             source = ev["source"]
@@ -383,6 +432,7 @@ def normalize_observations(
                         f"{efield}.object",
                     )
             grouped[source] = dict(facts)
+            windows[source] = ev.get("window_completeness") or "unknown"
         if len(evidence_objects) > 1:
             raise CompileError(
                 "VALIDATION_ERROR",
@@ -408,6 +458,7 @@ def normalize_observations(
                 "rep": obs["rep"],
                 "source_id": source_id,
                 "facts": grouped,
+                "windows": windows,
                 "evidence": evidence,
                 "execution_failed": obs.get("execution_failed", False),
             }

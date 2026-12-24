@@ -90,7 +90,11 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
     ...obs,
     evidence: obs.evidence.map((ev, index) =>
       obs.row_id === 'ex-04-missing-window' && index === 0
-        ? { ...ev, missing_reason: 'LOGIN_REQUIRED' }
+        ? {
+            ...ev,
+            missing_reason: 'LOGIN_REQUIRED',
+            missing_target: 'attachment',
+          }
         : ev,
     ),
   }))
@@ -149,7 +153,10 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
     .last()
   const missingRow = evidenceTable.getByRole('row').filter({ hasText: 'LOGIN_REQUIRED' }).first()
   await missingRow.waitFor()
-  assert.equal((await missingRow.getByRole('cell').last().innerText()).trim(), 'LOGIN_REQUIRED')
+  assert.equal(
+    (await missingRow.getByRole('cell').last().innerText()).trim(),
+    '附件缺失：LOGIN_REQUIRED',
+  )
 
   // 未知原因码在界面上保留原始码，不改写为内置文案。
   const unknownObservations = batch('baseline').observations.map((obs) => ({

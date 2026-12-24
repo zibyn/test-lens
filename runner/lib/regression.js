@@ -347,6 +347,7 @@ async function runRep({
         missingReason = null,
         missingTarget = null,
         missingFactFields = null,
+        windowCompleteness = null,
       }) {
         const object = currentObject || pathOf(page.url());
         return addEvidence({
@@ -357,6 +358,7 @@ async function runRep({
           missingReason,
           missingTarget,
           missingFactFields,
+          windowCompleteness,
         });
       },
       async act(action, options = {}) {
