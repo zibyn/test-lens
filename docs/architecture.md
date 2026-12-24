@@ -5,7 +5,7 @@
 ## 1. 目标与范围
 
 - 面向「自动测试 / 测评」的平台：被测系统与不可变构建、运行环境、个人账号与可撤销会话、授权站点、测试集不可变版本、运行清单冻结与幂等创建、Worker 租约调度、服务端浏览器托管执行与只读实时观看、同页手动登录接管与身份核验、服务端智能探索与复核发布、外部观测导入、纯函数判定与汇总、问题与局部/全量复验、显式基线对比、门禁策略、Markdown 双报告与脱敏附件证据。
-- 当前领域模型：`User`、`Session`、`System`、`Build`、`Environment`、`Suite`、`SuiteVersion`、`ExplorationRequest`、`Exploration`、`DiscoveryDraft`、`Run`、`Trial`、`Attempt`、`Artifact`、`Observation`、`TrialResult`、`Summary`、`Comparison`、`Finding`、`GatePolicy` / `GateDecision`、`Report` 等；业务接口前缀 `/api/v1`，健康检查保留 `/api/health`。
+- 当前领域模型：`User`、`Session`、`System`、`Build`、`Environment`、`BrowserTarget`、`BrowserLoginCredential`、`CatalogTarget`、`Suite`、`SuiteVersion`、`ExplorationRequest`、`Exploration`、`DiscoveryDraft`、`Run`、`Trial`、`Attempt`、`Artifact`、`Observation`、`TrialResult`、`Summary`、`Comparison`、`Finding`、`GatePolicy` / `GateDecision`、`Report` 等；业务接口前缀 `/api/v1`，健康检查保留 `/api/health`。
 - 技术栈：PostgreSQL、Redis Streams（Taskiq 唤醒提示）与 DB 租约轮询、RustFS 对象存储、独立 Node.js + Playwright + Chromium 服务端执行器，以及后端可选的兼容 OpenAI Chat Completions 模型端点。
 
 ## 2. 架构概览
@@ -31,8 +31,8 @@ flowchart LR
 
 | 模块 | 职责 | 拥有的写入 |
 | --- | --- | --- |
-| `catalog` | 被测系统、不可变构建、运行环境配置 | `systems`、`builds`、`environments` |
-| `identity` | 个人账号、可撤销会话、受限 CLI 令牌、站点配置与管理员 CLI | `users`、`sessions`（站点配置在部署环境） |
+| `catalog` | 被测系统、不可变构建、运行环境配置、构建历史核验目标 | `systems`、`builds`、`environments`、`catalog_targets` |
+| `identity` | 个人账号、可撤销会话、受限 CLI 令牌、管理员角色、授权站点与自动登录凭据 | `users`、`sessions`、`browser_targets`、`browser_login_credentials` |
 | `suites` | 测试集版本、操作契约、定义校验、中文清单与步骤发布、运行编译 | `suites`、`suite_versions`、`suite_drafts` |
 | `exploration` | 不可变探索请求、服务端智能探索执行、脱敏证据、人工复核与安全动作摘要 | `exploration_requests`、`explorations` |
 | `execution` | 运行创建、选择范围、租约调度、Worker、browser/sandbox 适配器、登录等待与附件 | `runs`、`trials`、`attempts`、`artifacts` |
@@ -42,6 +42,14 @@ flowchart LR
 | `shared` | 数据库、时钟、ID、错误、对象存储、Taskiq broker | 基础设施 |
 
 跨上下文通过 ID 引用；写操作由对象所属上下文负责，查询页面可以读取跨上下文投影。
+
+### 目标配置存储、权限与运行时读库
+
+- **归属与存储**：授权站点与自动登录凭据由 `identity` 上下文拥有（`browser_targets`、`browser_login_credentials`）；构建历史核验目标由 `catalog` 上下文拥有（`catalog_targets`，包含 `build_id -> base_url, systems` 与校验/查询）。三类配置均存入 PostgreSQL，由管理员在「站点」页面（`/targets`、`/targets/new`、`/targets/$targetId`、`/targets/credentials`、`/targets/catalog`）以结构化表单维护。`GET /api/v1/browser-targets` 的摘要列表对所有登录账号只读可见，其余读写接口与管理页面仅管理员可用。
+- **管理员**：`users.is_admin` 标记管理员；命令行 `create-user --admin`、`grant-admin --username`、`revoke-admin --username` 维护。每次鉴权从数据库读取当前角色，授权/撤销下一次请求即生效；隔离测试模式的主体视为管理员；非管理员调用管理接口返回 `403 FORBIDDEN`。
+- **凭据加密与只写**：自动登录凭据密码用 `APP_ENCRYPTION_KEY`（32 字节 URL-safe Base64）做 AES-256-GCM 加密，密文格式 `v1:<base64url(nonce || ciphertext)>`，实现位于 `shared/secretbox.py`。API、页面与列表永不返回密码或密文，编辑时密码留空保留原密码；密钥缺失或非法时写入返回 `503 CONFIGURATION_ERROR`。backend/worker 在每次自动登录时读取并解密，经私有控制协议按次传给执行器；明文不进入目标策略快照、证据、日志或模型输入，解密失败按 `LOGIN_CREDENTIALS_INVALID` 处理。
+- **运行时读库**：不做进程内缓存，站点列表、探索创建、每步再授权、运行创建冻结策略版本、worker 再校验与直播/接管每次直接读数据库。修改新建站点、凭据或构建历史目标对新请求和新登录立即生效，无需重启 backend/worker；已冻结的运行/探索快照不变，删除站点或收窄来源会在下一次再授权时阻止进行中的动作。`HOSTED_BROWSER_ENABLED=true` 且站点表为空时允许启动并记录告警，运行时返回 `TARGET_NOT_CONFIGURED`。构建历史目标的超时/分页等标量仍来自部署配置；执行适配器只接收 `catalog` 解析后的目标。
+- **旧配置导入**：`BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 只由一次性命令 `make import-config`（`test_lens.import_config`）读取：先全量校验，任一目标表非空即拒绝且不写入，单事务写入并加密凭据，仅输出各类条数。运行时没有环境变量兜底，也不会在启动时自动导入。
 
 请求流程（以创建实时运行为例）：
 
@@ -94,8 +102,8 @@ flowchart LR
 4. **测试直连真实依赖**：测试创建独立数据库 `<db>_test` 并通过 Alembic 升级到 head；Redis 使用 DB 15 并在每个用例前清空。`make infra` 必须先启动。未做测试容器自动拉起。测试覆盖健康检查正常/降级、目录与版本校验、幂等创建、并发同键、实时运行全流程、同步导入、租约过期与取消、封存屏障与不可变性。
 5. **健康检查**：`GET /api/health` 并行检查 PG（`SELECT 1`）、Redis（`PING`）、RustFS（`HEAD bucket`），全部正常返回 200，否则 503 + 各依赖明细；compose 的 backend healthcheck 与 worker/frontend 启动顺序都依赖它。
 6. **数据模型与不可变约束**：`builds` 与 `suite_versions` 通过触发器禁止更新删除；`runs` 以判别列约束来源/环境/选择范围组合并冻结清单字段；`trials`/`attempts` 用部分唯一索引与触发器保证单活动尝试、终态不可改、派发标记只写一次、终态必须存在 `trial_results`；`summaries`、`trial_results`、`comparisons`、`reports` 封存后不可修改；`reports` 插入由触发器校验全部试验终态、运行进入终态前要求报告已存在。
-7. **身份与共享**：单团队共享目录、测试集、历史、浏览器任务、探索记录、详情、截图、画面与操作，任何登录账号都可以读写；管理员管理账号与站点。会话退出、禁用与任务终止关闭访问。
-8. **升级与停用**：迁移向前补齐结构，不清空原构建、草稿、历史探索与封存报告；回归导出、外部观测导入与读取接口保留，旧项目侧探索 CLI 与外部结果写入已移除，外部调用方需迁移到工作台或保存并启动探索请求。停用新执行能力可停止 `browser-executor` 并清空站点与模型配置后重建 backend/worker，不破坏旧数据；不要用 `down -v` 代替普通停服。
+7. **身份与共享**：单团队共享目录、测试集、历史、浏览器任务、探索记录、详情、截图、画面与操作，任何登录账号都可以读写；授权站点摘要对所有登录账号可见，只有管理员（`users.is_admin`）可维护授权站点、自动登录凭据与构建历史核验目标，管理员同时管理账号。会话退出、禁用与任务终止关闭访问。
+8. **升级与停用**：迁移向前补齐结构，不清空原构建、草稿、历史探索与封存报告；回归导出、外部观测导入与读取接口保留，旧项目侧探索 CLI 与外部结果写入已移除，外部调用方需迁移到工作台或保存并启动探索请求。旧部署可执行一次 `make import-config` 导入旧目标配置；停用新执行能力可停止 `browser-executor`，撤销站点授权由管理员在「站点」页面删除站点/凭据/构建历史目标（即时生效，无需重启），停用模型需清空 `EXPLORATION_MODEL_*` 后重建 backend/worker，不破坏旧数据；不要用 `down -v` 代替普通停服。
 
 ## 5. 约定
 

@@ -31,7 +31,8 @@
 
 | 上下文 | 核心对象 | 职责 | 不负责 |
 | --- | --- | --- | --- |
-| 被测资产 | `System`、`Environment`、`Build` | 管理被测系统、运行环境配置与不可变构建版本 | 测试定义、执行调度、判定 |
+| 个人身份 | `User`、`Session`、`BrowserTarget`、`BrowserLoginCredential` | 管理个人账号、可撤销会话、管理员角色、授权站点与自动登录凭据 | 运行执行、catalog 目标、判定 |
+| 被测资产 | `System`、`Environment`、`Build`、`CatalogTarget` | 管理被测系统、运行环境配置、不可变构建版本与构建历史核验目标 | 测试定义、执行调度、判定 |
 | 测试资产 | `Suite`、`SuiteVersion`、`Case`、`Row`、`Step`、`Check`、操作契约 | 编写测试定义，校验引用、类型与操作能力 | 运行状态、环境连接、判定汇总 |
 | 执行 | `Run`、`Trial`、`Attempt`、`Lease`、`Artifact` | 冻结一次运行的计划，调度并执行 live 试验 | 判定规则、分数计算、门禁策略 |
 | 评测结果 | `Observation`、`TrialResult`、`Verdict`、`Score`、`Summary` | 根据事实与检查项计算判定、分数和统计，接收外部观测导入 | 任务调度、环境连接、发布结论 |
@@ -65,6 +66,7 @@ flowchart LR
 | `System` | `id`、`name`、`description`、`created_ms` | 被测系统的稳定身份。`id` 创建后不可修改，名称可以更新。 |
 | `Build` | `id`、`system_id`、`build`、`commit`、`created_ms` | 被测系统的一个不可变构建版本。`(system_id, build)` 唯一。 |
 | `Environment` | `id`、`name`、`adapter`、`config`、`created_ms` | 运行环境配置。`adapter` 选择执行器驱动，例如 `sandbox` 或 `http`。`config` 由对应适配器校验。 |
+| `CatalogTarget` | `build_id`、`base_url`、`systems`、`created_ms`、`updated_ms` | 构建历史核验目标：按平台侧 `build_id` 映射部署侧 `base_url` 与允许查询的 `systems`。 |
 
 规则如下。
 
@@ -73,6 +75,7 @@ flowchart LR
 - `Environment` 是工作区内可复用的运行配置，不是构建版本的属性。连接地址、认证引用和连接白名单都属于 `config` 或环境策略。
 - 运行创建时，`Run` 冻结 `System`、`Build`、`Environment` 的展示信息与配置快照。之后修改系统名称或环境配置不会改变历史运行的输入。
 - 适配器注册表属于执行上下文。环境只保存适配器名称与配置，不保存适配器实现。
+- 构建历史核验目标的配置行、校验与查询归被测资产（`catalog`）上下文，存于 `catalog_targets`，仅管理员可维护；超时、分页与响应上限等标量仍来自部署配置。运行时每次核验从数据库解析，执行适配器只接收已解析的目标。
 
 ### 测试资产
 
@@ -194,6 +197,27 @@ RunSource =
 - 测试报告与分析报告都由同一份封存快照渲染。证据附件仍由执行上下文维护，报告只引用附件元数据。
 - 报告生成发生在运行封存阶段，封存后不可修改。
 
+### 个人身份与站点授权
+
+这个上下文负责个人账号、可撤销会话，以及由管理员维护的授权站点与自动登录凭据。
+
+对象如下。
+
+| 对象 | 字段 / 说明 |
+| --- | --- |
+| `User` | 个人账号，含 `username`、`password_hash`、`disabled` 与管理员标记 `is_admin`。 |
+| `Session` | 可撤销的网页/CLI 会话，绑定用户、有效期与防伪令牌。 |
+| `BrowserTarget` | 授权站点配置，存于 `browser_targets`：入口、允许来源、登录策略、截图采集、可选系统/构建绑定与重置/清理钩子。 |
+| `BrowserLoginCredential` | 自动登录凭据，存于 `browser_login_credentials`：`credential_ref`、账号与加密后的密码密文。 |
+
+规则如下。
+
+- 管理员由 `users.is_admin` 标识，可通过 CLI（`create-user --admin`、`grant-admin`、`revoke-admin`）维护；每次鉴权读取数据库当前角色，授权或撤销在下一次请求即生效；隔离测试模式的主体视为管理员。
+- 授权站点、自动登录凭据与构建历史核验目标由管理员在「站点」页面（`/targets` 及其子页面）以结构化表单维护；普通登录账号只读可见站点摘要列表（`GET /api/v1/browser-targets`），写接口与非摘要读接口对非管理员返回 `403 FORBIDDEN`。
+- 自动登录凭据密码使用 `APP_ENCRYPTION_KEY`（32 字节 URL-safe Base64）做 AES-256-GCM 加密，密文格式 `v1:<base64url(nonce || ciphertext)>`；接口与页面只写不读，永不返回密码或密文，编辑时密码留空保留原密码。backend/worker 在每次自动登录时解密，经私有控制协议按次传给执行器，明文不进入目标策略快照、证据、日志或模型输入；密钥缺失/非法时写入返回 `503 CONFIGURATION_ERROR`，解密失败按 `LOGIN_CREDENTIALS_INVALID` 处理。
+- 运行时不做进程内缓存：站点列表、探索创建、每步再授权、运行创建冻结策略版本、worker 再校验与直播/接管每次直接读库。配置修改对新请求与新登录立即生效，无需重启；已冻结的运行/探索快照不变，删除站点或收窄来源会在下一次再授权时阻止进行中的动作。
+- 空站点表允许启动（`HOSTED_BROWSER_ENABLED=true` 时仅记录告警），运行时返回 `TARGET_NOT_CONFIGURED`。旧环境变量 `BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 仅由一次性导入命令 `make import-config` 读取，运行时无兜底且不自动导入。
+
 ## 跨上下文主流程
 
 ### live 运行
@@ -240,6 +264,10 @@ RunSource =
 | `POST /api/v1/runs/{run_id}/comparisons` | 对比与报告 | 基于指定基线计算对比 |
 | `GET /api/v1/runs/{run_id}/reports/{kind}` | 对比与报告 | 读取已封存报告 |
 | `GET /api/v1/artifacts/{artifact_id}` | 执行 | 下载证据附件 |
+| `GET /api/v1/browser-targets` | 个人身份 | 所有登录账号只读查看站点摘要列表 |
+| `POST/GET/PUT/DELETE /api/v1/browser-targets...` | 个人身份 | 管理员维护授权站点完整配置 |
+| `GET/POST/PUT/DELETE /api/v1/browser-login-credentials...` | 个人身份 | 管理员维护自动登录凭据（密码只写不读） |
+| `GET/POST/PUT/DELETE /api/v1/catalog-targets...` | 被测资产 | 管理员维护构建历史核验目标 |
 
 创建 live 运行的请求示例。
 

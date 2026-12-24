@@ -137,9 +137,7 @@ async def test_catalog_target_validation_errors_point_to_fields(client_factory: 
     assert invalid_system.json()["code"] == "VALIDATION_ERROR"
     assert invalid_system.json()["field"] == "systems.1"
 
-    empty_systems = await admin.post(
-        "/api/v1/catalog-targets", json=catalog_payload(systems=[])
-    )
+    empty_systems = await admin.post("/api/v1/catalog-targets", json=catalog_payload(systems=[]))
     assert empty_systems.status_code == 422, empty_systems.text
     assert empty_systems.json()["code"] == "VALIDATION_ERROR"
     assert empty_systems.json()["field"] == "systems"

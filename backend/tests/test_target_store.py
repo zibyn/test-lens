@@ -183,9 +183,7 @@ async def test_create_credential_stores_ciphertext_and_resolves() -> None:
     assert "alice-password-1" not in stored
 
     credential = await target_service.resolve_login_credential("alice")
-    assert credential == LoginCredential(
-        username="alice@example.com", password="alice-password-1"
-    )
+    assert credential == LoginCredential(username="alice@example.com", password="alice-password-1")
 
 
 async def test_update_credential_keeps_or_replaces_password() -> None:
@@ -206,9 +204,7 @@ async def test_update_credential_keeps_or_replaces_password() -> None:
         username="alice-renamed", password="alice-password-1"
     )
 
-    replaced = await target_service.update_credential(
-        "alice", "alice-renamed", "alice-password-2"
-    )
+    replaced = await target_service.update_credential("alice", "alice-renamed", "alice-password-2")
     assert replaced.username == "alice-renamed"
     assert await target_service.resolve_login_credential("alice") == LoginCredential(
         username="alice-renamed", password="alice-password-2"
@@ -239,9 +235,7 @@ async def test_credential_write_with_missing_or_invalid_key_returns_503(
     for bad_key in ("", "not-base64"):
         monkeypatch.setattr(settings, "app_encryption_key", bad_key)
         with pytest.raises(ApiError) as exc:
-            await target_service.create_credential(
-                "alice", "alice@example.com", "alice-password-1"
-            )
+            await target_service.create_credential("alice", "alice@example.com", "alice-password-1")
         assert (exc.value.status_code, exc.value.code) == (503, "CONFIGURATION_ERROR")
         assert "alice-password-1" not in exc.value.message
         if bad_key:

@@ -126,4 +126,4 @@ node selftest/acceptance.mjs --manual /path/to/manual-acceptance.json
 1. 版本与备份：记录升级前部署版本与提交号，确认 `postgres-data`、`redis-data`、`rustfs-data` 卷保留。
 2. 数据可查：升级前后分别打开原构建、草稿、外部导入结果与已封存报告链接，核对系统/测试集/报告内容不变。
 3. 迁移：按文档执行 `make migrate` 或由 `backend` 容器启动时执行 `alembic upgrade head`，不执行清库或 `docker compose down -v`。
-4. 停用新执行能力：停止 `browser-executor` 并清空 `BROWSER_TARGETS` 与模型配置后重建 `backend`/`worker`；旧构建、草稿、外部结果与封存报告仍可读取，恢复配置后可重新启用。
+4. 停用新执行能力：停止 `browser-executor`；撤销站点授权时由管理员在「站点」页面删除授权站点、自动登录凭据或构建历史核验目标（删除即时生效，无需重启 backend/worker）；停用模型清空 `EXPLORATION_MODEL_*` 后重建 `backend`/`worker`。旧构建、草稿、外部结果与封存报告仍可读取，恢复时在「站点」页面重新配置即可重新启用。

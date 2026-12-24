@@ -261,15 +261,11 @@ class CatalogServer:
             return list(self.state.requests)
 
 
-async def _set_catalog_target(
-    build_id: str, base_url: str, systems: list[str]
-) -> None:
+async def _set_catalog_target(build_id: str, base_url: str, systems: list[str]) -> None:
     if await catalog_target_service.get_catalog_target_config(build_id) is None:
         await seed_catalog_targets({build_id: {"base_url": base_url, "systems": systems}})
     else:
-        config = CatalogTargetConfig.model_validate(
-            {"base_url": base_url, "systems": systems}
-        )
+        config = CatalogTargetConfig.model_validate({"base_url": base_url, "systems": systems})
         await catalog_target_service.update_catalog_target(build_id, config)
 
 

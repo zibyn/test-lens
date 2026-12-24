@@ -82,9 +82,7 @@ async def get_catalog_target_config(build_id: str) -> CatalogTargetRecord | None
     return _catalog_record(row)
 
 
-async def create_catalog_target(
-    build_id: str, config: CatalogTargetConfig
-) -> CatalogTargetRecord:
+async def create_catalog_target(build_id: str, config: CatalogTargetConfig) -> CatalogTargetRecord:
     valid_build_id = _validate_build_id(build_id)
     created = now_ms()
     try:
@@ -102,9 +100,7 @@ async def create_catalog_target(
                 )
                 await session.flush()
     except IntegrityError as exc:
-        raise ApiError(
-            409, "CATALOG_TARGET_EXISTS", "构建历史核验目标已存在", "build_id"
-        ) from exc
+        raise ApiError(409, "CATALOG_TARGET_EXISTS", "构建历史核验目标已存在", "build_id") from exc
     except DBAPIError as exc:
         if is_lock_error(exc):
             raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
@@ -118,9 +114,7 @@ async def create_catalog_target(
     )
 
 
-async def update_catalog_target(
-    build_id: str, config: CatalogTargetConfig
-) -> CatalogTargetRecord:
+async def update_catalog_target(build_id: str, config: CatalogTargetConfig) -> CatalogTargetRecord:
     try:
         async with async_session_factory() as session:
             async with session.begin():

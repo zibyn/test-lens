@@ -27,7 +27,7 @@ def _key() -> bytes:
     padded = raw + "=" * (-len(raw) % 4)
     try:
         key = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
-    except (UnicodeEncodeError, binascii.Error, ValueError):
+    except UnicodeEncodeError, binascii.Error, ValueError:
         raise SecretBoxError("加密密钥无效") from None
     if len(key) != 32:
         raise SecretBoxError("加密密钥无效")
@@ -50,7 +50,7 @@ def decrypt_secret(token: str) -> str:
             altchars=b"-_",
             validate=True,
         )
-    except (UnicodeEncodeError, binascii.Error, ValueError):
+    except UnicodeEncodeError, binascii.Error, ValueError:
         raise SecretBoxError("密文格式无效") from None
     if len(raw) < _NONCE_BYTES + _TAG_BYTES:
         raise SecretBoxError("密文格式无效")

@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     cancel_grace_ms: int = 10_000
     max_body_bytes: int = 8_388_608
     min_free_bytes: int = 1_073_741_824
+    # 旧目标配置变量：仅由 import_config.py（make import-config）一次性导入读取，运行时不再使用。
     catalog_targets: str = ""
     catalog_timeout_ms: int = 5_000
     catalog_max_pages: int = 10
@@ -45,8 +46,9 @@ class Settings(BaseSettings):
     cli_session_ttl_ms: int = 24 * 60 * 60 * 1000
     login_max_failures: int = 5
     login_failure_window_ms: int = 15 * 60 * 1000
+    # 旧目标配置变量：仅由 import_config.py（make import-config）一次性导入读取，运行时不再使用。
     browser_targets: str = ""
-    # 自动登录凭据映射，JSON 对象：credential_ref -> {username, password}
+    # 旧自动登录凭据映射（JSON 对象：credential_ref -> {username, password}），仅导入使用。
     browser_login_credentials: str = ""
     hosted_browser_enabled: bool = False
     test_lens_isolated_test_mode: bool = False

@@ -70,9 +70,7 @@ def _target_row_values(config: TargetConfig) -> dict[str, Any]:
         "login": config.login.model_dump(mode="json") if config.login is not None else None,
         "system_id": config.system_id,
         "build_id": config.build_id,
-        "capture": (
-            config.capture.model_dump(mode="json") if config.capture is not None else None
-        ),
+        "capture": (config.capture.model_dump(mode="json") if config.capture is not None else None),
         "reset_url": config.reset_url,
         "cleanup_url": config.cleanup_url,
     }
@@ -277,9 +275,7 @@ async def create_credential(id: str, username: str, password: str) -> Credential
     )
 
 
-async def update_credential(
-    id: str, username: str, password: str | None
-) -> CredentialSummary:
+async def update_credential(id: str, username: str, password: str | None) -> CredentialSummary:
     valid_ref = _validate_credential_ref(id)
     valid_username = _validate_credential_username(valid_ref, username)
     ciphertext: str | None = None
@@ -340,9 +336,7 @@ async def resolve_login_credential(ref: str) -> LoginCredential:
     async with async_session_factory() as session:
         row = await session.get(BrowserLoginCredentialModel, valid_ref)
     if row is None:
-        raise LoginCredentialError(
-            "LOGIN_CREDENTIALS_MISSING", f"未配置自动登录凭据 {valid_ref}"
-        )
+        raise LoginCredentialError("LOGIN_CREDENTIALS_MISSING", f"未配置自动登录凭据 {valid_ref}")
     try:
         password = decrypt_secret(row.password_ciphertext)
     except SecretBoxError:
