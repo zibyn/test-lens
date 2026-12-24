@@ -77,6 +77,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/browser-login-credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Browser Login Credentials */
+        get: operations["list_browser_login_credentials_api_v1_browser_login_credentials_get"];
+        put?: never;
+        /** Create Browser Login Credential */
+        post: operations["create_browser_login_credential_api_v1_browser_login_credentials_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-login-credentials/{credential_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Browser Login Credential */
+        put: operations["update_browser_login_credential_api_v1_browser_login_credentials__credential_id__put"];
+        post?: never;
+        /** Delete Browser Login Credential */
+        delete: operations["delete_browser_login_credential_api_v1_browser_login_credentials__credential_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/browser-sessions/{session_id}/login": {
         parameters: {
             query?: never;
@@ -773,6 +809,40 @@ export interface components {
          * @enum {string}
          */
         AttemptState: "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED";
+        /** BrowserLoginCredential */
+        BrowserLoginCredential: {
+            /** Id */
+            id: string;
+            /** Username */
+            username: string;
+            /** Created Ms */
+            created_ms: number;
+            /** Updated Ms */
+            updated_ms: number;
+        };
+        /** BrowserLoginCredentialCreate */
+        BrowserLoginCredentialCreate: {
+            /** Id */
+            id: string;
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+        };
+        /** BrowserLoginCredentialList */
+        BrowserLoginCredentialList: {
+            /** Items */
+            items: components["schemas"]["BrowserLoginCredential"][];
+            /** Total */
+            total: number;
+        };
+        /** BrowserLoginCredentialUpdate */
+        BrowserLoginCredentialUpdate: {
+            /** Username */
+            username: string;
+            /** Password */
+            password?: string | null;
+        };
         /** BrowserLoginState */
         BrowserLoginState: {
             /** State */
@@ -3150,6 +3220,132 @@ export interface operations {
             header?: never;
             path: {
                 target_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_browser_login_credentials_api_v1_browser_login_credentials_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserLoginCredentialList"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_browser_login_credential_api_v1_browser_login_credentials_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserLoginCredentialCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserLoginCredential"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    update_browser_login_credential_api_v1_browser_login_credentials__credential_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                credential_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserLoginCredentialUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserLoginCredential"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_browser_login_credential_api_v1_browser_login_credentials__credential_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                credential_id: string;
             };
             cookie?: never;
         };

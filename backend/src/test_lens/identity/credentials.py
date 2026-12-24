@@ -1,8 +1,8 @@
-"""Deployment-held target login credentials for deterministic auto login.
+"""Target login credential validation and pure parsing for deterministic auto login.
 
-Credentials live only in backend/worker deployment configuration and are sent
-to the private executor per attempt. They are never stored in target policy
-snapshots, evidence, logs or model prompts.
+Runtime credentials are read from encrypted database rows and sent to the
+private executor per attempt. They are never stored in target policy snapshots,
+evidence, logs or model prompts.
 """
 
 from __future__ import annotations
@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-
-from test_lens.config import settings
 
 _REF_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 _MAX_USERNAME_LENGTH = 200
@@ -81,13 +79,3 @@ def parse_login_credentials(raw: str | None) -> dict[str, LoginCredential]:
             raise LoginCredentialError("LOGIN_CREDENTIALS_INVALID", str(exc)) from exc
         credentials[valid_ref] = LoginCredential(username=username, password=password)
     return credentials
-
-
-def resolve_login_credential(ref: str) -> LoginCredential:
-    if not isinstance(ref, str) or not _REF_PATTERN.fullmatch(ref):
-        raise LoginCredentialError("LOGIN_CREDENTIALS_INVALID", "自动登录凭据引用无效")
-    credentials = parse_login_credentials(settings.browser_login_credentials)
-    credential = credentials.get(ref)
-    if credential is None:
-        raise LoginCredentialError("LOGIN_CREDENTIALS_MISSING", f"未配置自动登录凭据 {ref}")
-    return credential

@@ -52,7 +52,8 @@ from test_lens.exploration.model import (
     validate_ask_user_action,
 )
 from test_lens.exploration.models import ExplorationRequestModel
-from test_lens.identity.credentials import LoginCredentialError, resolve_login_credential
+from test_lens.identity import target_service
+from test_lens.identity.credentials import LoginCredentialError
 from test_lens.identity.targets import TargetConfig
 from test_lens.shared import storage
 from test_lens.shared.clock import now_ms
@@ -490,7 +491,9 @@ class HostedExplorationRunner:
             raise _ExecutorFailure("LOGIN_NOT_CONFIGURED", "站点未配置自动登录策略")
         assert self.session_id is not None
         try:
-            credential = resolve_login_credential(self.target.login.auto.credential_ref)
+            credential = await target_service.resolve_login_credential(
+                self.target.login.auto.credential_ref
+            )
         except LoginCredentialError as exc:
             message = f"自动登录凭据不可用：{exc.message}"
             self._add_missing(message)

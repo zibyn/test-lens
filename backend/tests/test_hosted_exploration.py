@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 import uvicorn
 import websockets
-from conftest import seed_browser_targets
+from conftest import seed_browser_targets, seed_login_credentials
 from history_samples import seed_history_sample
 from httpx import AsyncClient
 
@@ -616,6 +616,7 @@ class _FakeExplorationExecutor:
         self.prepare_deadline_ms: int | None = None
         self.action_calls: list[dict[str, Any]] = []
         self.executed_actions: list[dict[str, Any]] = []
+        self.login_requests: list[dict[str, Any]] = []
         self.login_precheck_sent = False
         self.observe_sequence: list[dict[str, Any] | None] = []
         self.action_results: list[dict[str, Any]] = []
@@ -764,6 +765,8 @@ class _FakeExplorationExecutor:
                     return
                 if pathname.startswith(f"/internal/browser/v1/sessions/{outer.session_id}/login/"):
                     with outer._lock:
+                        if pathname.endswith("/auto"):
+                            outer.login_requests.append(body)
                         payload = {**outer._common(), "seq": outer.seq}
                     if pathname.endswith("/verify") or pathname.endswith("/auto"):
                         payload.update({"ok": True, "verified": True})
@@ -3310,14 +3313,7 @@ async def test_hosted_exploration_auto_login(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_login_credentials",
-        json.dumps(
-            {"alice": {"username": "alice", "password": "alice-password-1"}},
-            ensure_ascii=False,
-        ),
-    )
+    await seed_login_credentials({"alice": {"username": "alice", "password": "alice-password-1"}})
     origin = health_site.origin
     target = {
         "id": "auto-login-site",
@@ -3473,14 +3469,7 @@ async def test_hosted_exploration_auto_login_credential_missing_keeps_gap(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_login_credentials",
-        json.dumps(
-            {"alice": {"username": "alice", "password": "alice-password-1"}},
-            ensure_ascii=False,
-        ),
-    )
+    await seed_login_credentials({"alice": {"username": "alice", "password": "alice-password-1"}})
     origin = health_site.origin
     target = {
         "id": "auto-login-missing-credential",
@@ -3550,6 +3539,189 @@ async def test_hosted_exploration_auto_login_credential_missing_keeps_gap(
     assert health_site.stats()["writes"] == []
 
 
+async def test_hosted_exploration_auto_login_resolves_credential_from_database(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.shared.clock import now_ms
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    await seed_login_credentials(
+        {"alice": {"username": "alice@example.com", "password": "alice-password-1"}}
+    )
+    origin = "http://fake.test"
+    await seed_browser_targets([_auto_login_target(origin, "auto-login-db")])
+    fake = _FakeExplorationExecutor()
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+    fake.observe_sequence = [
+        {
+            "ok": True,
+            "sensitive": True,
+            "login_required": True,
+            "code": "LOGIN_REQUIRED",
+            "reason": "需要登录",
+            "url": f"{origin}/login",
+            "path": "/login",
+            "title": "登录",
+            "text": "请登录",
+            "elements": [],
+        },
+        {
+            "ok": True,
+            "url": f"{origin}/app",
+            "path": "/app",
+            "title": "应用",
+            "text": "应用标记",
+            "elements": [],
+        },
+    ]
+    model_server.responder = lambda _body: json.dumps(
+        {"action": "finish", "goal_reached": True, "basis": "自动登录后看到应用标记"},
+        ensure_ascii=False,
+    )
+    try:
+        saved = await _save_request(
+            client,
+            "auto-login-db-001",
+            {
+                "url": f"{origin}/start",
+                "goal": "登录后查看应用页面",
+                "authorized_origins": [origin],
+                "target_id": "auto-login-db",
+                "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        lease = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+        )
+        assert lease is not None
+        await process_exploration_lease(lease)
+    finally:
+        fake.close()
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "GOAL_REACHED", detail["execution"]
+    assert len(fake.login_requests) == 1
+    assert fake.login_requests[0]["credentials"] == {
+        "username": "alice@example.com",
+        "password": "alice-password-1",
+    }
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    serialized = json.dumps({"detail": detail, "exploration": exploration}, ensure_ascii=False)
+    assert "alice-password-1" not in serialized
+    assert "alice-password-1" not in json.dumps(model_server.requests, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_code"),
+    [
+        ("deleted", "LOGIN_CREDENTIALS_MISSING"),
+        ("invalid", "LOGIN_CREDENTIALS_INVALID"),
+    ],
+)
+async def test_hosted_exploration_auto_login_credential_unavailable(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    expected_code: str,
+) -> None:
+    from sqlalchemy import text
+
+    from test_lens.exploration.execution import claim_next_exploration
+    from test_lens.exploration.runner import process_exploration_lease
+    from test_lens.identity import target_service
+    from test_lens.shared.clock import now_ms
+    from test_lens.shared.db import engine
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
+    monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
+    await seed_login_credentials(
+        {"alice": {"username": "alice@example.com", "password": "alice-password-1"}}
+    )
+    origin = "http://fake.test"
+    target_id = f"auto-login-{mode}"
+    await seed_browser_targets([_auto_login_target(origin, target_id)])
+    fake = _FakeExplorationExecutor()
+    monkeypatch.setattr(settings, "browser_executor_url", fake.url)
+    monkeypatch.setattr(settings, "browser_executor_token", fake.token)
+    fake.observe_sequence = [
+        {
+            "ok": True,
+            "sensitive": True,
+            "login_required": True,
+            "code": "LOGIN_REQUIRED",
+            "reason": "需要登录",
+            "url": f"{origin}/login",
+            "path": "/login",
+            "title": "登录",
+            "text": "请登录",
+            "elements": [],
+        },
+        {
+            "ok": True,
+            "url": f"{origin}/app",
+            "path": "/app",
+            "title": "应用",
+            "text": "应用标记",
+            "elements": [],
+        },
+    ]
+    try:
+        saved = await _save_request(
+            client,
+            f"auto-login-{mode}-001",
+            {
+                "url": f"{origin}/start",
+                "goal": "登录后查看应用页面",
+                "authorized_origins": [origin],
+                "target_id": target_id,
+                "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
+            },
+        )
+        started = await client.post(f"/api/v1/exploration-requests/{saved['id']}/start")
+        assert started.status_code == 202, started.text
+        if mode == "deleted":
+            await target_service.delete_credential("alice")
+        else:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "UPDATE browser_login_credentials SET password_ciphertext = :value "
+                        "WHERE id = :id"
+                    ),
+                    {"value": "v1:broken", "id": "alice"},
+                )
+        lease = await claim_next_exploration(
+            "explore-worker", now_ms(), accept=lambda item: item == saved["id"]
+        )
+        assert lease is not None
+        await process_exploration_lease(lease)
+    finally:
+        fake.close()
+
+    detail = (await client.get(f"/api/v1/exploration-requests/{saved['id']}")).json()
+    assert detail["status"] == "RESULT", detail
+    assert detail["execution"]["stop_reason"] == "LOGIN_REQUIRED", detail["execution"]
+    assert detail["execution"]["stop_detail"] == expected_code
+    assert detail["execution"]["progress"]["model_calls"] == 0
+    assert fake.login_requests == []
+    assert model_server.requests == []
+    exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
+    assert "自动登录凭据不可用" in " ".join(exploration["missing_evidence"])
+    assert "alice-password-1" not in json.dumps(detail, ensure_ascii=False)
+
+
 async def test_auto_login_landing_missing_replaces_stale_action_screenshot(
     client: AsyncClient,
     model_server: _ModelServer,
@@ -3563,14 +3735,7 @@ async def test_auto_login_landing_missing_replaces_stale_action_screenshot(
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_login_credentials",
-        json.dumps(
-            {"alice": {"username": "alice", "password": "alice-password-1"}},
-            ensure_ascii=False,
-        ),
-    )
+    await seed_login_credentials({"alice": {"username": "alice", "password": "alice-password-1"}})
     origin = "http://fake.test"
     target = _auto_login_target(origin, "auto-login-stale-shot")
     await seed_browser_targets([target])
@@ -3683,14 +3848,7 @@ async def test_auto_login_landing_evidence_after_ask_user_without_pending_action
     monkeypatch.setattr(settings, "exploration_model_base_url", f"{model_server.url}/v1")
     monkeypatch.setattr(settings, "exploration_model_name", "compat-model")
     monkeypatch.setattr(settings, "exploration_model_api_key", "test-model-key")
-    monkeypatch.setattr(
-        settings,
-        "browser_login_credentials",
-        json.dumps(
-            {"alice": {"username": "alice", "password": "alice-password-1"}},
-            ensure_ascii=False,
-        ),
-    )
+    await seed_login_credentials({"alice": {"username": "alice", "password": "alice-password-1"}})
     origin = "http://fake.test"
     target = _auto_login_target(origin, "auto-login-ask-user")
     await seed_browser_targets([target])

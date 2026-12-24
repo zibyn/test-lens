@@ -651,11 +651,7 @@ def test_hosted_login_policy_omits_optional_workspace() -> None:
 def test_hosted_auto_login_config_and_credentials() -> None:
     import pytest
 
-    from test_lens.identity.credentials import (
-        LoginCredentialError,
-        parse_login_credentials,
-        resolve_login_credential,
-    )
+    from test_lens.identity.credentials import LoginCredentialError, parse_login_credentials
     from test_lens.identity.targets import parse_targets
 
     target = {
@@ -716,17 +712,6 @@ def test_hosted_auto_login_config_and_credentials() -> None:
         with pytest.raises(LoginCredentialError) as exc:
             parse_login_credentials(bad)
         assert exc.value.code == "LOGIN_CREDENTIALS_INVALID"
-
-    from test_lens.config import settings
-
-    original = settings.browser_login_credentials
-    try:
-        settings.browser_login_credentials = ""
-        with pytest.raises(LoginCredentialError) as exc:
-            resolve_login_credential("alice")
-        assert exc.value.code == "LOGIN_CREDENTIALS_MISSING"
-    finally:
-        settings.browser_login_credentials = original
 
 
 def test_hosted_site_reset_cleanup_config() -> None:

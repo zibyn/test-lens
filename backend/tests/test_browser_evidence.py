@@ -22,6 +22,7 @@ from conftest import (
     create_system,
     save_suite,
     seed_browser_targets,
+    seed_login_credentials,
 )
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -636,11 +637,7 @@ async def test_browser_auto_login_runs_regression_steps(
             }
         ],
     )
-    monkeypatch.setattr(
-        settings,
-        "browser_login_credentials",
-        json.dumps({"alice": {"username": "alice", "password": "alice-password-1"}}),
-    )
+    await seed_login_credentials({"alice": {"username": "alice", "password": "alice-password-1"}})
     await create_environment(
         client, "browser-auto", "自动登录浏览器", "browser", {"target_id": "auto-login"}
     )

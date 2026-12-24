@@ -46,3 +46,26 @@ class BrowserTarget(StrictModel):
 class BrowserTargetList(StrictModel):
     items: list[BrowserTarget]
     total: int = Field(ge=0)
+
+
+class BrowserLoginCredential(StrictModel):
+    id: IdStr
+    username: str = Field(min_length=1, max_length=200)
+    created_ms: int = Field(ge=0)
+    updated_ms: int = Field(ge=0)
+
+
+class BrowserLoginCredentialList(StrictModel):
+    items: list[BrowserLoginCredential]
+    total: int = Field(ge=0)
+
+
+class BrowserLoginCredentialCreate(StrictModel):
+    id: str
+    username: str
+    password: str
+
+
+class BrowserLoginCredentialUpdate(StrictModel):
+    username: str
+    password: str | None = None

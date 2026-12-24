@@ -9,6 +9,10 @@ from test_lens.config import settings
 from test_lens.identity import auth, service, target_service
 from test_lens.identity.principal import ISOLATED_USER_ID, Principal
 from test_lens.identity.schemas import (
+    BrowserLoginCredential,
+    BrowserLoginCredentialCreate,
+    BrowserLoginCredentialList,
+    BrowserLoginCredentialUpdate,
     BrowserTargetList,
     LoginRequest,
     Session,
@@ -151,4 +155,62 @@ async def delete_browser_target(
     _principal: Annotated[Principal, Depends(auth.require_admin)],
 ) -> Response:
     await target_service.delete_target_config(target_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _credential_summary(summary: target_service.CredentialSummary) -> BrowserLoginCredential:
+    return BrowserLoginCredential(
+        id=summary.id,
+        username=summary.username,
+        created_ms=summary.created_ms,
+        updated_ms=summary.updated_ms,
+    )
+
+
+@router.get("/browser-login-credentials", response_model=BrowserLoginCredentialList)
+async def list_browser_login_credentials(
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> BrowserLoginCredentialList:
+    summaries = await target_service.list_credential_summaries()
+    items = [_credential_summary(summary) for summary in summaries]
+    return BrowserLoginCredentialList(items=items, total=len(items))
+
+
+@router.post(
+    "/browser-login-credentials",
+    response_model=BrowserLoginCredential,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_browser_login_credential(
+    payload: BrowserLoginCredentialCreate,
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> BrowserLoginCredential:
+    summary = await target_service.create_credential(payload.id, payload.username, payload.password)
+    return _credential_summary(summary)
+
+
+@router.put(
+    "/browser-login-credentials/{credential_id}",
+    response_model=BrowserLoginCredential,
+)
+async def update_browser_login_credential(
+    credential_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    payload: BrowserLoginCredentialUpdate,
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> BrowserLoginCredential:
+    summary = await target_service.update_credential(
+        credential_id, payload.username, payload.password
+    )
+    return _credential_summary(summary)
+
+
+@router.delete(
+    "/browser-login-credentials/{credential_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_browser_login_credential(
+    credential_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    _principal: Annotated[Principal, Depends(auth.require_admin)],
+) -> Response:
+    await target_service.delete_credential(credential_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

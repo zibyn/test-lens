@@ -53,7 +53,8 @@ from test_lens.exploration.execution import (
     reap_expired_explorations,
 )
 from test_lens.exploration.runner import process_exploration_lease
-from test_lens.identity.credentials import LoginCredentialError, resolve_login_credential
+from test_lens.identity import target_service
+from test_lens.identity.credentials import LoginCredentialError
 from test_lens.reporting import service as reporting_service
 from test_lens.shared import storage
 from test_lens.shared.canonical import canonical_json
@@ -500,7 +501,9 @@ class _LiveRunner:
             return ("executor_lost" if self.executor_lost else "lease_lost", None)
         ref = auto.get("credential_ref")
         try:
-            credential = resolve_login_credential(ref if isinstance(ref, str) else "")
+            credential = await target_service.resolve_login_credential(
+                ref if isinstance(ref, str) else ""
+            )
         except LoginCredentialError as exc:
             return ("login_error", exc.code)
 
