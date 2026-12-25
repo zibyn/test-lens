@@ -55,6 +55,7 @@ export interface EditorCheck {
   expectedType: ColumnType
   expectedRowKey: string
   block: boolean
+  dependsOnWindow?: boolean
 }
 
 export interface EditorCase {
@@ -355,6 +356,20 @@ export function newEditorCase(existing: EditorCase[]): EditorCase {
   return caseItem
 }
 
+export function newBlankCase(existing: EditorCase[]): EditorCase {
+  return {
+    id: suggestUniqueId(
+      'case',
+      existing.map((item) => item.id),
+    ),
+    name: '新用例',
+    columns: [{ key: 'input', type: 'text' }],
+    rows: [],
+    steps: [],
+    checks: [],
+  }
+}
+
 function scalarToRaw(value: unknown): string {
   if (value === null || value === undefined) return ''
   if (typeof value === 'boolean') return value ? 'true' : 'false'
@@ -452,6 +467,9 @@ function checkFromSpec(
     expectedType: 'text',
     expectedRowKey: '',
     block: raw.block,
+    ...('depends_on_window' in raw && raw.depends_on_window === true
+      ? { dependsOnWindow: true }
+      : {}),
   }
   if (isVarRef(raw.expected)) {
     const ref = raw.expected.$
@@ -559,6 +577,19 @@ export function templateSuiteState(kind: TemplateKind): SuiteEditorState {
   return editorStateFromSpec(spec)
 }
 
+export function autoSuiteName(goal: string): string {
+  const line = goal.trim().split(/\r?\n/)[0]?.trim() ?? ''
+  return line ? line.slice(0, 40) : '新测试集'
+}
+
+export function goalSuiteState(goal: string): SuiteEditorState {
+  return {
+    name: autoSuiteName(goal),
+    goal: goal.trim(),
+    cases: [],
+  }
+}
+
 function containsUnsupportedRef(value: unknown): boolean {
   if (isVarRef(value)) {
     return !value.$.startsWith('row.')
@@ -568,6 +599,19 @@ function containsUnsupportedRef(value: unknown): boolean {
     return Object.values(value as Record<string, unknown>).some(containsUnsupportedRef)
   }
   return false
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`
+  }
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value)
 }
 
 export function canEditWithSuiteEditor(spec: SuiteDefinition): boolean {
@@ -586,7 +630,40 @@ export function canEditWithSuiteEditor(spec: SuiteDefinition): boolean {
       if (check.op === 'score') return false
     }
   }
-  return true
+  return losslessEditorRoundtrip(spec)
+}
+
+function losslessEditorRoundtrip(spec: SuiteDefinition, ui?: unknown): boolean {
+  try {
+    const state = editorStateFromSpec(spec, ui)
+    return canonicalJson(buildSpec(state, null)) === canonicalJson(spec)
+  } catch {
+    return false
+  }
+}
+
+export function canEditDraftContent(content: unknown): boolean {
+  if (content === null || typeof content !== 'object') return false
+  const value = content as { spec?: unknown; ui?: unknown }
+  const spec = value.spec as SuiteDefinition
+  if (!spec || typeof spec !== 'object') return false
+  const mode =
+    value.ui !== null && typeof value.ui === 'object'
+      ? (value.ui as { mode?: unknown }).mode
+      : undefined
+  if (mode === 'suite-editor') {
+    if (
+      value.ui !== null &&
+      typeof value.ui === 'object' &&
+      Object.keys(value.ui as Record<string, unknown>).some(
+        (key) => key !== 'mode' && key !== 'columns',
+      )
+    ) {
+      return false
+    }
+    return losslessEditorRoundtrip(spec, value.ui)
+  }
+  return canEditWithSuiteEditor(spec)
 }
 
 function cellScalar(
@@ -876,6 +953,7 @@ function compileCheck(
     op: check.op,
     expected,
     block: check.block,
+    ...(check.dependsOnWindow ? { depends_on_window: true } : {}),
   }
 }
 
@@ -1163,11 +1241,21 @@ export function renameColumnInCase(
   const steps = caseItem.steps.map((step) => {
     const args: Record<string, EditorArgValue> = {}
     for (const [key, value] of Object.entries(step.args)) args[key] = renameArg(value)
+    const when = step.when
+      ? {
+          ...step.when,
+          path:
+            step.when.path === `row.${previous.key}`
+              ? `row.${nextKey}`
+              : step.when.path,
+        }
+      : undefined
     return {
       ...step,
       args,
       value: renameArg(step.value),
       checked: renameArg(step.checked),
+      ...(when ? { when } : {}),
       locator: {
         ...step.locator,
         name: renameArg(step.locator.name),

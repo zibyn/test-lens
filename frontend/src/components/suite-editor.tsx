@@ -1,4 +1,5 @@
 import { PlusIcon, Trash2Icon } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -9,12 +10,13 @@ import {
   COLUMN_TYPE_OPTIONS,
   HOSTED_ROLE_OPTIONS,
   OPS,
+  autoSuiteName,
   columnLabel,
   describeCheck,
-  describeStep,
+  editorStateToDraftContent,
   emptyArg,
   getOp,
-  newEditorCase,
+  newBlankCase,
   newEditorCheck,
   newEditorRow,
   newEditorStep,
@@ -26,6 +28,7 @@ import {
   type EditorColumn,
   type EditorIssue,
   type EditorLocator,
+  type EditorRow,
   type EditorStep,
   type SuiteEditorState,
 } from '@/lib/suite-editor'
@@ -40,6 +43,20 @@ function nextId(prefix: string, existing: string[]): string {
   let index = 1
   while (used.has(`${prefix}-${index}`)) index += 1
   return `${prefix}-${index}`
+}
+
+function describeCaseBasis(caseItem: EditorCase): string {
+  if (caseItem.steps.length === 0) return '还没有执行步骤'
+  return caseItem.steps
+    .map((step) => `${step.id || '（步骤 ID）'}：${getOp(step.uses)?.label ?? step.uses}`)
+    .join('；')
+}
+
+function sampleSummary(caseItem: EditorCase, row: EditorRow): string {
+  if (caseItem.columns.length === 0) return '还没有输入字段'
+  return caseItem.columns
+    .map((column) => `${columnLabel(column.key)}：${row.values[column.key] || '（未填写）'}`)
+    .join(' · ')
 }
 
 function ArgField({
@@ -307,7 +324,7 @@ function StepEditor({
               ))}
             </NativeSelect>
           </Field>
-          <Field>
+          <Field data-invalid={issueAt(issues, `${basePath}.timeout`, showErrors) ? true : undefined}>
             <FieldLabel htmlFor={`${basePath}-timeout`}>超时（毫秒）</FieldLabel>
             <Input
               id={`${basePath}-timeout`}
@@ -528,7 +545,7 @@ function CheckEditor({
     <div className="flex flex-col gap-3 rounded-lg border p-3">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="grid flex-1 gap-3 sm:grid-cols-2">
-          <Field>
+          <Field data-invalid={issueAt(issues, `${idPrefix}.actual`, showErrors) ? true : undefined}>
             <FieldLabel htmlFor={`${idPrefix}-actual`}>读取步骤输出</FieldLabel>
             <NativeSelect
               id={`${idPrefix}-actual`}
@@ -652,6 +669,16 @@ function CheckEditor({
             onCheckedChange={(checked) => onChange({ ...check, block: checked === true })}
           />
           失败时阻断发布检查
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            aria-label={label('依赖完整观察窗口')}
+            checked={check.dependsOnWindow === true}
+            onCheckedChange={(checked) =>
+              onChange({ ...check, dependsOnWindow: checked === true ? true : undefined })
+            }
+          />
+          依赖完整观察窗口
         </label>
         <span className="text-xs text-muted-foreground">
           不勾选时仍计为失败，只是不阻断发布检查；评分项单独统计。
@@ -896,7 +923,14 @@ function CaseEditor({
             <tbody>
               {caseItem.rows.map((row, rowIndex) => (
                 <tr key={rowIndex} className="border-t">
-                  <td className="px-2 py-2 align-middle">
+                  <td
+                    className="px-2 py-2 align-middle"
+                    data-invalid={
+                      issueAt(issues, `${casePath}.rows.${rowIndex}.id`, showErrors)
+                        ? true
+                        : undefined
+                    }
+                  >
                     <span className="font-mono text-xs text-muted-foreground">{row.id}</span>
                     {issueAt(issues, `${casePath}.rows.${rowIndex}.id`, showErrors) && (
                       <p className="mt-1 text-xs text-destructive">
@@ -909,7 +943,11 @@ function CaseEditor({
                     const cellError = issueAt(issues, cellPath, showErrors)
                     const cellLabel = `用例 ${caseIndex + 1} 第 ${rowIndex + 1} 个样例 ${columnLabel(column.key)}`
                     return (
-                      <td key={column.key} className="px-2 py-2">
+                      <td
+                        key={column.key}
+                        className="px-2 py-2"
+                        data-invalid={cellError ? true : undefined}
+                      >
                         {column.type === 'bool' ? (
                           <NativeSelect
                             aria-label={cellLabel}
@@ -1056,6 +1094,37 @@ function CaseEditor({
   )
 }
 
+function formatIssue(issue: EditorIssue): string {
+  const values = issue.path.match(/\.rows\.\d+\.values\.(.+)$/)
+  if (values) return `${columnLabel(values[1])}：${issue.message}`
+  return issue.message
+}
+
+function IssueGaps({
+  issues,
+  onFix,
+}: {
+  issues: EditorIssue[]
+  onFix: (issue: EditorIssue) => void
+}) {
+  return (
+    <ul className="flex flex-col gap-1 text-xs text-destructive">
+      {issues.map((issue, index) => (
+        <li key={`${issue.path}-${index}`} className="flex flex-wrap items-center gap-2">
+          <span>{formatIssue(issue)}</span>
+          <button
+            type="button"
+            className="underline underline-offset-2"
+            onClick={() => onFix(issue)}
+          >
+            去修正
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export function SuiteEditor({
   state,
   onChange,
@@ -1069,6 +1138,11 @@ export function SuiteEditor({
   showErrors: boolean
   idPrefix?: string
 }) {
+  const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({})
+  const [selectedSamples, setSelectedSamples] = useState<Record<string, number>>({})
+  const caseRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const previousShowErrors = useRef(false)
+
   function updateCase(index: number, next: EditorCase) {
     onChange({
       ...state,
@@ -1077,15 +1151,232 @@ export function SuiteEditor({
   }
 
   function addCase() {
-    onChange({ ...state, cases: [...state.cases, newEditorCase(state.cases)] })
+    onChange({ ...state, cases: [...state.cases, newBlankCase(state.cases)] })
   }
 
   function removeCase(index: number) {
     onChange({ ...state, cases: state.cases.filter((_, i) => i !== index) })
   }
 
+  function changeGoal(nextGoal: string) {
+    const previousAuto = autoSuiteName(state.goal)
+    const nextName =
+      state.name === previousAuto || state.name === ''
+        ? autoSuiteName(nextGoal)
+        : state.name
+    onChange({ ...state, goal: nextGoal, name: nextName })
+  }
+
+  function addSample(caseIndex: number) {
+    const caseItem = state.cases[caseIndex]
+    if (!caseItem) return
+    const row = newEditorRow(caseItem)
+    updateCase(caseIndex, { ...caseItem, rows: [...caseItem.rows, row] })
+    setSelectedSamples((previous) => ({
+      ...previous,
+      [caseItem.id]: caseItem.rows.length,
+    }))
+    requestAnimationFrame(() => {
+      const key = caseItem.columns[0]?.key
+      if (!key) return
+      document
+        .getElementById(`${idPrefix}-case-${caseIndex}-row-${caseItem.rows.length}-${key}`)
+        ?.focus()
+    })
+  }
+
+  function removeSample(caseIndex: number, rowIndex: number) {
+    const caseItem = state.cases[caseIndex]
+    if (!caseItem) return
+    const rows = caseItem.rows.filter((_, i) => i !== rowIndex)
+    updateCase(caseIndex, { ...caseItem, rows })
+    setSelectedSamples((previous) => {
+      const current = previous[caseItem.id] ?? 0
+      const shifted = rowIndex < current ? current - 1 : current
+      return {
+        ...previous,
+        [caseItem.id]: Math.max(0, Math.min(shifted, rows.length - 1)),
+      }
+    })
+  }
+
+  function updateSampleValue(caseIndex: number, rowIndex: number, key: string, value: string) {
+    const caseItem = state.cases[caseIndex]
+    if (!caseItem) return
+    updateCase(caseIndex, {
+      ...caseItem,
+      rows: caseItem.rows.map((row, i) =>
+        i === rowIndex ? { ...row, values: { ...row.values, [key]: value } } : row,
+      ),
+    })
+  }
+
+  function addStep(caseIndex: number) {
+    const caseItem = state.cases[caseIndex]
+    if (!caseItem) return
+    const step = newEditorStep()
+    step.id = nextId(
+      'step',
+      caseItem.steps.map((item) => item.id),
+    )
+    updateCase(caseIndex, { ...caseItem, steps: [...caseItem.steps, step] })
+  }
+
+  function addCheck(caseIndex: number) {
+    const caseItem = state.cases[caseIndex]
+    if (!caseItem) return
+    const firstStep = caseItem.steps[0]
+    const uses = firstStep?.uses ?? 'browser.open@1'
+    const check = newEditorCheck(
+      uses,
+      firstStep?.id ?? '',
+      nextId(
+        'check',
+        caseItem.checks.map((item) => item.id),
+      ),
+    )
+    updateCase(caseIndex, { ...caseItem, checks: [...caseItem.checks, check] })
+  }
+
+  function focusElement(element: HTMLElement | null | undefined) {
+    if (!element) return
+    element.focus()
+    element.scrollIntoView({ block: 'center' })
+  }
+
+  function focusCaseFallback(caseIndex: number) {
+    requestAnimationFrame(() => {
+      const caseItem = state.cases[caseIndex]
+      const root = caseItem ? caseRefs.current[caseItem.id] : null
+      const invalid = root?.querySelector<HTMLElement>(
+        '[data-invalid="true"] input, [data-invalid="true"] select, [data-invalid="true"] textarea',
+      )
+      const fallback = root?.querySelector<HTMLElement>('input, select, textarea')
+      focusElement(invalid ?? fallback)
+    })
+  }
+
+  function revealIssue(issue: EditorIssue) {
+    const path = issue.path
+    if (path === 'name') {
+      focusElement(document.getElementById(`${idPrefix}-name`))
+      return
+    }
+    if (path === 'goal') {
+      focusElement(document.getElementById(`${idPrefix}-goal`))
+      return
+    }
+    if (path === 'cases') {
+      focusElement(document.querySelector<HTMLElement>('[data-add-case]'))
+      return
+    }
+    const match = path.match(/^cases\.(\d+)(?:\.(.*))?$/)
+    if (!match) return
+    const caseIndex = Number(match[1])
+    const rest = match[2] ?? ''
+    const caseItem = state.cases[caseIndex]
+    if (!caseItem) return
+    if (rest.startsWith('rows.')) {
+      const rowMatch = rest.match(/^rows\.(\d+)/)
+      if (rowMatch && !advancedOpen[caseItem.id]) {
+        setSelectedSamples((previous) => ({
+          ...previous,
+          [caseItem.id]: Number(rowMatch[1]),
+        }))
+      }
+      focusCaseFallback(caseIndex)
+      return
+    }
+    if (
+      rest.startsWith('columns') ||
+      rest === 'steps' ||
+      rest.startsWith('steps.') ||
+      rest === 'checks' ||
+      rest.startsWith('checks.')
+    ) {
+      setAdvancedOpen((previous) => ({ ...previous, [caseItem.id]: true }))
+      focusCaseFallback(caseIndex)
+      return
+    }
+    focusCaseFallback(caseIndex)
+  }
+
+  function fixIssue(issue: EditorIssue) {
+    const path = issue.path
+    if (path === 'cases') {
+      addCase()
+      requestAnimationFrame(() => {
+        const root = document.querySelector<HTMLElement>(
+          `[data-case-index="${state.cases.length}"]`,
+        )
+        focusElement(root?.querySelector<HTMLElement>('input, select, textarea'))
+      })
+      return
+    }
+    const match = path.match(/^cases\.(\d+)(?:\.(.*))?$/)
+    if (!match) {
+      revealIssue(issue)
+      return
+    }
+    const caseIndex = Number(match[1])
+    const rest = match[2] ?? ''
+    const caseItem = state.cases[caseIndex]
+    if (!caseItem) {
+      revealIssue(issue)
+      return
+    }
+    if (rest === 'rows') {
+      addSample(caseIndex)
+      return
+    }
+    if (rest === 'steps') {
+      addStep(caseIndex)
+      revealIssue(issue)
+      return
+    }
+    if (rest === 'checks') {
+      addCheck(caseIndex)
+      revealIssue(issue)
+      return
+    }
+    const rowValue = rest.match(/^rows\.(\d+)\.values\.(.+)$/)
+    if (rowValue) {
+      const rowIndex = Number(rowValue[1])
+      const key = rowValue[2]
+      if (!advancedOpen[caseItem.id]) {
+        setSelectedSamples((previous) => ({
+          ...previous,
+          [caseItem.id]: rowIndex,
+        }))
+        requestAnimationFrame(() => {
+          focusElement(
+            document.getElementById(`${idPrefix}-case-${caseIndex}-row-${rowIndex}-${key}`),
+          )
+        })
+        return
+      }
+      revealIssue(issue)
+      return
+    }
+    revealIssue(issue)
+  }
+
+  useEffect(() => {
+    if (!showErrors) {
+      previousShowErrors.current = false
+      return
+    }
+    if (previousShowErrors.current) return
+    previousShowErrors.current = true
+    if (issues.length > 0) revealIssue(issues[0])
+    // Reveal only the first invalid field when a publish attempt fails.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showErrors, issues])
+
+  const casesIssues = issues.filter((issue) => issue.path === 'cases')
+
   return (
-    <div className="flex flex-col gap-6">
+    <div id={`${idPrefix}-editor-root`} className="flex flex-col gap-6">
       <FieldGroup className="grid gap-4 sm:grid-cols-2">
         <Field data-invalid={issueAt(issues, 'name', showErrors) ? true : undefined}>
           <FieldLabel htmlFor={`${idPrefix}-name`}>测试集名称</FieldLabel>
@@ -1104,7 +1395,7 @@ export function SuiteEditor({
             id={`${idPrefix}-goal`}
             value={state.goal}
             aria-invalid={issueAt(issues, 'goal', showErrors) ? true : undefined}
-            onChange={(event) => onChange({ ...state, goal: event.target.value })}
+            onChange={(event) => changeGoal(event.target.value)}
             autoComplete="off"
           />
           <FieldError>{issueAt(issues, 'goal', showErrors)}</FieldError>
@@ -1114,98 +1405,360 @@ export function SuiteEditor({
       <section className="flex flex-col gap-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h3 className="text-sm font-medium">用例</h3>
+            <h3 className="text-sm font-medium">用例清单</h3>
             <p className="text-xs text-muted-foreground">
-              一个测试集可以包含多个用例；每个用例有自己的输入列、样例、执行步骤和检查项。
+              逐项核对每个用例的输入样例、验收条件、核对依据和待补内容；定位方式、超时、类型、引用和完整定义可在高级编辑中展开。
             </p>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={addCase}>
+          <Button type="button" variant="outline" size="sm" onClick={addCase} data-add-case>
             <PlusIcon />
             添加用例
           </Button>
         </div>
-        <FieldError>{issueAt(issues, 'cases', showErrors)}</FieldError>
-        {state.cases.map((caseItem, caseIndex) => (
-          <CaseEditor
-            key={caseIndex}
-            caseItem={caseItem}
-            caseIndex={caseIndex}
-            onChange={(next) => updateCase(caseIndex, next)}
-            onRemove={() => removeCase(caseIndex)}
-            canRemove={state.cases.length > 1}
-            issues={issues}
-            showErrors={showErrors}
-            idPrefix={idPrefix}
-          />
-        ))}
-      </section>
-
-      <section className="flex flex-col gap-3">
-        <div>
-          <h3 className="text-sm font-medium">发布预览</h3>
-          <p className="text-xs text-muted-foreground">
-            发布后按下面的定义执行和判定；修改上方任意内容后预览会同步更新。
-          </p>
-        </div>
-        {state.cases.length === 0 ? (
-          <p className="text-sm text-muted-foreground">还没有用例。</p>
-        ) : (
-          <div className="flex flex-col gap-4 rounded-lg border bg-muted/20 p-4">
-            {state.cases.map((caseItem, caseIndex) => (
-              <div key={caseIndex} className="flex flex-col gap-2">
+        {state.cases.length === 0 && (
+          <div className="flex flex-col gap-2 rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+            <p>还没有用例。点击“添加用例”后继续补充样例、步骤和检查项。</p>
+            {casesIssues.length > 0 && <IssueGaps issues={casesIssues} onFix={fixIssue} />}
+          </div>
+        )}
+        {state.cases.map((caseItem, caseIndex) => {
+          const prefix = `cases.${caseIndex}`
+          const caseIssues = issues.filter(
+            (issue) => issue.path === prefix || issue.path.startsWith(`${prefix}.`),
+          )
+          const caseGapIssues = caseIssues.filter(
+            (issue) => !new RegExp(`^cases\\.${caseIndex}\\.rows\\.\\d+\\.`).test(issue.path),
+          )
+          const isAdvanced = advancedOpen[caseItem.id] === true
+          const rawSelected = selectedSamples[caseItem.id] ?? 0
+          const selectedIndex =
+            caseItem.rows.length > 0 ? Math.min(rawSelected, caseItem.rows.length - 1) : 0
+          const selectedRow = caseItem.rows[selectedIndex]
+          const checksNode =
+            caseItem.checks.length === 0 ? (
+              <span className="text-xs text-muted-foreground">还没有检查项</span>
+            ) : (
+              <ul className="flex flex-col gap-1">
+                {caseItem.checks.map((check, checkIndex) => (
+                  <li key={checkIndex}>{describeCheck(check, caseItem)}</li>
+                ))}
+              </ul>
+            )
+          const basisNode = (
+            <span className={caseItem.steps.length === 0 ? 'text-xs text-muted-foreground' : undefined}>
+              {describeCaseBasis(caseItem)}
+            </span>
+          )
+          return (
+            <div
+              key={caseItem.id}
+              data-case-index={caseIndex}
+              ref={(element) => {
+                caseRefs.current[caseItem.id] = element
+              }}
+              className="flex flex-col gap-4 rounded-xl border p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline">用例 {caseIndex + 1}</Badge>
-                  <span className="text-sm font-medium">
-                    {caseItem.name || '（未填写用例名称）'}
-                  </span>
+                  <h3 className="text-sm font-medium">用例 {caseIndex + 1}</h3>
+                  {isAdvanced ? (
+                    <span className="text-sm">
+                      {caseItem.name || '（未填写用例名称）'}
+                    </span>
+                  ) : (
+                    <Field
+                      data-invalid={
+                        issueAt(issues, `${prefix}.name`, showErrors) ? true : undefined
+                      }
+                      className="min-w-52"
+                    >
+                      <Input
+                        aria-label={`用例 ${caseIndex + 1} 名称`}
+                        value={caseItem.name}
+                        aria-invalid={
+                          issueAt(issues, `${prefix}.name`, showErrors) ? true : undefined
+                        }
+                        onChange={(event) =>
+                          updateCase(caseIndex, { ...caseItem, name: event.target.value })
+                        }
+                        autoComplete="off"
+                        className="h-8"
+                      />
+                      <FieldError>{issueAt(issues, `${prefix}.name`, showErrors)}</FieldError>
+                    </Field>
+                  )}
                   <span className="font-mono text-xs text-muted-foreground">{caseItem.id}</span>
+                  <Badge variant="outline">用例定义</Badge>
                 </div>
-                {caseItem.rows.length > 0 && caseItem.columns.length > 0 && (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead>
-                        <tr className="text-left text-muted-foreground">
-                          <th className="pr-3 py-1 font-normal">样例</th>
-                          {caseItem.columns.map((column) => (
-                            <th key={column.key} className="pr-3 py-1 font-normal">
-                              {columnLabel(column.key)}
-                            </th>
-                          ))}
+                <div className="flex flex-wrap gap-2">
+                  {!isAdvanced && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label={`为用例 ${caseIndex + 1} 添加样例`}
+                        onClick={() => addSample(caseIndex)}
+                      >
+                        <PlusIcon />
+                        添加样例
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label={`为用例 ${caseIndex + 1} 添加步骤`}
+                        onClick={() => addStep(caseIndex)}
+                      >
+                        <PlusIcon />
+                        添加步骤
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label={`为用例 ${caseIndex + 1} 添加检查项`}
+                        onClick={() => addCheck(caseIndex)}
+                      >
+                        <PlusIcon />
+                        添加检查项
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    type="button"
+                    variant={isAdvanced ? 'default' : 'outline'}
+                    size="sm"
+                    aria-label={
+                      isAdvanced
+                        ? `返回用例 ${caseIndex + 1} 清单`
+                        : `高级编辑用例 ${caseIndex + 1}`
+                    }
+                    onClick={() =>
+                      setAdvancedOpen((previous) => ({
+                        ...previous,
+                        [caseItem.id]: !isAdvanced,
+                      }))
+                    }
+                  >
+                    {isAdvanced ? '返回清单' : '高级编辑'}
+                  </Button>
+                </div>
+              </div>
+
+              {caseGapIssues.length > 0 && (
+                <div className="flex flex-col gap-1 rounded-md border border-destructive/30 bg-destructive/5 p-2">
+                  <p className="text-xs font-medium text-destructive">待补内容</p>
+                  <IssueGaps issues={caseGapIssues} onFix={fixIssue} />
+                </div>
+              )}
+
+              {isAdvanced ? (
+                <CaseEditor
+                  caseItem={caseItem}
+                  caseIndex={caseIndex}
+                  onChange={(next) => updateCase(caseIndex, next)}
+                  onRemove={() => removeCase(caseIndex)}
+                  canRemove={state.cases.length > 1}
+                  issues={issues}
+                  showErrors={showErrors}
+                  idPrefix={idPrefix}
+                />
+              ) : (
+                <>
+                  <div className="overflow-x-auto rounded-md border">
+                    <table className="w-full text-sm">
+                      <thead className="bg-muted/40">
+                        <tr className="text-left text-xs font-medium">
+                          <th className="px-2 py-2">用例</th>
+                          <th className="px-2 py-2">输入样例</th>
+                          <th className="px-2 py-2">验收条件</th>
+                          <th className="px-2 py-2">核对依据</th>
+                          <th className="px-2 py-2">待补内容</th>
+                          <th className="px-2 py-2">操作</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {caseItem.rows.map((row, rowIndex) => (
-                          <tr key={rowIndex} className="border-t">
-                            <td className="pr-3 py-1 font-mono">{row.id || '（样例 ID）'}</td>
-                            {caseItem.columns.map((column) => (
-                              <td key={column.key} className="pr-3 py-1 font-mono">
-                                {row.values[column.key] ?? ''}
-                              </td>
-                            ))}
+                        {caseItem.rows.length === 0 ? (
+                          <tr className="border-t">
+                            <td className="px-2 py-2">
+                              {caseItem.name || '（未填写用例名称）'}
+                            </td>
+                            <td className="px-2 py-2 text-xs text-muted-foreground">
+                              还没有样例
+                            </td>
+                            <td className="px-2 py-2 text-xs">{checksNode}</td>
+                            <td className="px-2 py-2 text-xs">{basisNode}</td>
+                            <td className="px-2 py-2 text-xs text-muted-foreground">
+                              {issueAt(issues, `${prefix}.rows`, true) ?? '无'}
+                            </td>
+                            <td className="px-2 py-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                onClick={() => addSample(caseIndex)}
+                              >
+                                添加样例
+                              </Button>
+                            </td>
                           </tr>
-                        ))}
+                        ) : (
+                          caseItem.rows.map((row, rowIndex) => {
+                            const rowIssues = issues.filter((issue) =>
+                              issue.path.startsWith(`${prefix}.rows.${rowIndex}.`),
+                            )
+                            return (
+                              <tr
+                                key={row.id}
+                                className="border-t align-top"
+                                data-invalid={rowIssues.length > 0 ? true : undefined}
+                              >
+                                <td className="px-2 py-2">
+                                  {caseItem.name || '（未填写用例名称）'}
+                                </td>
+                                <td className="px-2 py-2">
+                                  <span className="font-mono text-xs">{row.id}</span>
+                                  <span className="mt-1 block text-xs text-muted-foreground">
+                                    {sampleSummary(caseItem, row)}
+                                  </span>
+                                </td>
+                                <td className="px-2 py-2 text-xs">{checksNode}</td>
+                                <td className="px-2 py-2 text-xs">{basisNode}</td>
+                                <td className="px-2 py-2 text-xs">
+                                  {rowIssues.length === 0 ? (
+                                    <span className="text-muted-foreground">无</span>
+                                  ) : (
+                                    <IssueGaps issues={rowIssues} onFix={fixIssue} />
+                                  )}
+                                </td>
+                                <td className="space-x-1 whitespace-nowrap px-2 py-2">
+                                  <Button
+                                    type="button"
+                                    variant={
+                                      selectedIndex === rowIndex ? 'secondary' : 'outline'
+                                    }
+                                    size="xs"
+                                    aria-label={`编辑用例 ${caseIndex + 1} 第 ${rowIndex + 1} 个样例`}
+                                    onClick={() => {
+                                      setSelectedSamples((previous) => ({
+                                        ...previous,
+                                        [caseItem.id]: rowIndex,
+                                      }))
+                                      if (isAdvanced) {
+                                        setAdvancedOpen((previous) => ({
+                                          ...previous,
+                                          [caseItem.id]: false,
+                                        }))
+                                      }
+                                    }}
+                                  >
+                                    {selectedIndex === rowIndex ? '正在编辑' : '编辑样例'}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    aria-label={`删除用例 ${caseIndex + 1} 第 ${rowIndex + 1} 个样例`}
+                                    onClick={() => removeSample(caseIndex, rowIndex)}
+                                  >
+                                    <Trash2Icon />
+                                  </Button>
+                                </td>
+                              </tr>
+                            )
+                          })
+                        )}
                       </tbody>
                     </table>
                   </div>
-                )}
-                <ol className="list-decimal pl-5 text-xs text-muted-foreground">
-                  {caseItem.steps.map((step, stepIndex) => (
-                    <li key={stepIndex}>
-                      <span className="font-mono">{step.id || '（步骤 ID）'}</span>：
-                      {describeStep(step)}
-                    </li>
-                  ))}
-                </ol>
-                <ul className="list-disc pl-5 text-xs text-muted-foreground">
-                  {caseItem.checks.map((check, checkIndex) => (
-                    <li key={checkIndex}>{describeCheck(check, caseItem)}</li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        )}
+
+                  {selectedRow && (
+                    <div className="flex flex-col gap-3 rounded-md border bg-muted/20 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-sm font-medium">
+                          当前编辑样例：用例 {caseIndex + 1} 第 {selectedIndex + 1} 个样例
+                        </h4>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {selectedRow.id}
+                        </span>
+                      </div>
+                      {caseItem.columns.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          还没有输入字段，请到高级编辑中添加列。
+                        </p>
+                      ) : (
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          {caseItem.columns.map((column) => {
+                            const cellPath = `${prefix}.rows.${selectedIndex}.values.${column.key}`
+                            const cellError = issueAt(issues, cellPath, showErrors)
+                            const cellLabel = `用例 ${caseIndex + 1} 第 ${selectedIndex + 1} 个样例 ${columnLabel(column.key)}`
+                            const inputId = `${idPrefix}-case-${caseIndex}-row-${selectedIndex}-${column.key}`
+                            return (
+                              <Field key={column.key} data-invalid={cellError ? true : undefined}>
+                                <FieldLabel htmlFor={inputId}>
+                                  {columnLabel(column.key)}
+                                </FieldLabel>
+                                {column.type === 'bool' ? (
+                                  <NativeSelect
+                                    id={inputId}
+                                    aria-label={cellLabel}
+                                    size="sm"
+                                    value={selectedRow.values[column.key] ?? ''}
+                                    onChange={(event) =>
+                                      updateSampleValue(
+                                        caseIndex,
+                                        selectedIndex,
+                                        column.key,
+                                        event.target.value,
+                                      )
+                                    }
+                                    aria-invalid={cellError ? true : undefined}
+                                  >
+                                    <NativeSelectOption value="">请选择</NativeSelectOption>
+                                    <NativeSelectOption value="true">是</NativeSelectOption>
+                                    <NativeSelectOption value="false">否</NativeSelectOption>
+                                  </NativeSelect>
+                                ) : (
+                                  <Input
+                                    id={inputId}
+                                    aria-label={cellLabel}
+                                    inputMode={column.type === 'int' ? 'numeric' : undefined}
+                                    value={selectedRow.values[column.key] ?? ''}
+                                    onChange={(event) =>
+                                      updateSampleValue(
+                                        caseIndex,
+                                        selectedIndex,
+                                        column.key,
+                                        event.target.value,
+                                      )
+                                    }
+                                    autoComplete="off"
+                                    className="h-8"
+                                    aria-invalid={cellError ? true : undefined}
+                                  />
+                                )}
+                                <FieldError>{cellError}</FieldError>
+                              </Field>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )
+        })}
       </section>
+
+      <details className="rounded-md border p-3 text-xs">
+        <summary className="cursor-pointer font-medium">完整定义（JSON）</summary>
+        <pre className="mt-2 max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-[11px] leading-relaxed">
+          {JSON.stringify(editorStateToDraftContent(state).spec, null, 2)}
+        </pre>
+      </details>
     </div>
   )
 }

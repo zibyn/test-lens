@@ -62,6 +62,7 @@ import {
   type PendingPublish,
 } from '@/lib/pending-publish'
 import {
+  canEditDraftContent,
   canEditWithSuiteEditor,
   editorStateFromDraftContent,
   editorStateFromSpec,
@@ -195,11 +196,14 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
   function resumeDraft(draft: ManualSuiteDraft) {
     const spec = draft.content.spec as SuiteDefinition
     const sourceVersion = draft.base_version >= 1 ? draft.base_version : suite?.latest_version ?? 1
+    const visualDraft =
+      parseAssistantOutcomeDraftContent(draft.content) !== null ||
+      canEditDraftContent(draft.content)
     setEditorBase((prev) => ({
       sourceVersion,
       expectedVersion: draft.base_version,
       spec,
-      mode: canVisualEdit(spec) ? 'editor' : 'json',
+      mode: visualDraft ? 'editor' : 'json',
       nonce: (prev?.nonce ?? 0) + 1,
       draft,
     }))
@@ -523,8 +527,13 @@ function SuiteVersionEditorCard({
     ? parseAssistantOutcomeDraftContent(initialDraft.content)
     : null
   const canEditor = useMemo(
-    () => assistantBase !== null || canEditWithSuiteEditor(base.spec),
-    [assistantBase, base.spec],
+    () =>
+      assistantBase !== null ||
+      initialAssistant !== null ||
+      (initialDraft !== null
+        ? canEditDraftContent(initialDraft.content)
+        : canEditWithSuiteEditor(base.spec)),
+    [assistantBase, base.spec, initialAssistant, initialDraft],
   )
   const [mode, setMode] = useState<EditorMode>(base.mode)
   const [usingAssistantTemplate, setUsingAssistantTemplate] = useState(
@@ -779,7 +788,12 @@ function SuiteVersionEditorCard({
         setMode('editor')
         return
       }
-      if (!canEditWithSuiteEditor(parsed as SuiteDefinition)) {
+      if (
+        !canEditDraftContent({
+          spec: parsed,
+          ui: { mode: 'suite-editor' },
+        })
+      ) {
         setSpecError('当前 JSON 包含外部事实来源或不支持的步骤，请继续使用高级 JSON 定义。')
         return
       }

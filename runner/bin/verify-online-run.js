@@ -27,7 +27,6 @@ const PYTHON = path.join(BACKEND_DIR, ".venv", "bin", "python");
 const EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run";
 const SYSTEM_ID = "test-lens";
 const BUILD_ID = "bld_online_v1";
-const SUITE_ID = "health-check";
 const USER_ID = "usr_verify";
 const USERNAME = "verify";
 const PASSWORD = "verify-password-1";
@@ -192,7 +191,7 @@ async function startExecutor() {
 }
 
 const SEED_SCRIPT = `import asyncio
-from test_lens.catalog.models import BuildModel, SystemModel
+from test_lens.catalog.models import BuildModel
 from test_lens.identity.service import create_user
 from test_lens.shared.db import async_session_factory, engine
 
@@ -201,8 +200,6 @@ async def main():
     await create_user("other", "other-password-1", "usr_other")
     async with async_session_factory() as session:
         async with session.begin():
-            session.add(SystemModel(id="test-lens", name="见微测试部署", description="", created_ms=1))
-            await session.flush()
             session.add(BuildModel(id="bld_online_v1", system_id="test-lens", build="online-v1", commit=None, created_ms=2))
     await engine.dispose()
 
@@ -226,12 +223,12 @@ async def main():
 asyncio.run(main())
 `;
 
-async function reportCounts(databaseUrl, runId) {
+async function reportCounts(databaseUrl, runId, suiteId) {
   const stdout = await runPython(REPORT_COUNT_SCRIPT, {
     ...process.env,
     DB_URL: databaseUrl,
     RUN_ID: runId,
-    SUITE_ID,
+    SUITE_ID: suiteId,
   });
   return JSON.parse(stdout.trim().split("\n").pop());
 }
@@ -257,8 +254,8 @@ function trialFacts(details) {
   );
 }
 
-async function startRunFromWeb({ root, page, targetId, repeats }) {
-  await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`, {
+async function startRunFromWeb({ root, page, targetId, repeats, suiteId }) {
+  await page.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=1`, {
     waitUntil: "domcontentloaded",
   });
   await page.getByLabel("被测对象", { exact: true }).selectOption(SYSTEM_ID);
@@ -273,8 +270,8 @@ async function startRunFromWeb({ root, page, targetId, repeats }) {
   return page.url().split("/").pop();
 }
 
-async function runFromWeb({ root, page, api, targetId, expectTitle }) {
-  const runId = await startRunFromWeb({ root, page, targetId });
+async function runFromWeb({ root, page, api, targetId, expectTitle, suiteId }) {
+  const runId = await startRunFromWeb({ root, page, targetId, suiteId });
   const finished = await waitUntil(async () => {
     const run = await api.getRun(runId);
     return run.state === "FINISHED" || run.state === "CANCELLED" ? run : null;
@@ -289,13 +286,13 @@ async function runFromWeb({ root, page, api, targetId, expectTitle }) {
   return { runId, run: finished, trials, details };
 }
 
-async function createRunFromApi(api, { targetId, key, selection }) {
+async function createRunFromApi(api, { targetId, key, selection, suiteId }) {
   const response = await api.request("POST", "/api/v1/runs", {
     body: {
       system_id: SYSTEM_ID,
       build_id: BUILD_ID,
       target_id: targetId,
-      suite: { id: SUITE_ID, version: 1 },
+      suite: { id: suiteId, version: 1 },
       repeats: 1,
       selection: selection ?? { kind: "all" },
     },
@@ -312,8 +309,8 @@ async function waitRunTerminal(api, runId, timeoutMs = 30_000) {
   }, `运行 ${runId} 未按时进入终态`, timeoutMs);
 }
 
-async function runToCompletionViaApi(api, { targetId, key, selection }) {
-  const run = await createRunFromApi(api, { targetId, key, selection });
+async function runToCompletionViaApi(api, { targetId, key, selection, suiteId }) {
+  const run = await createRunFromApi(api, { targetId, key, selection, suiteId });
   const finished = await waitRunTerminal(api, run.id);
   assert.equal(finished.state, "FINISHED", `${key}: 运行未正常封存`);
   const trials = await api.listTrials(run.id);
@@ -370,7 +367,6 @@ async function main() {
         dependency_origins: [],
         login_mode: "none",
         system_id: SYSTEM_ID,
-        build_id: BUILD_ID,
         capture: { region: "main" },
       },
       {
@@ -381,7 +377,6 @@ async function main() {
         dependency_origins: [],
         login_mode: "none",
         system_id: SYSTEM_ID,
-        build_id: BUILD_ID,
       },
       {
         id: TASKSITE_MISSING,
@@ -391,7 +386,6 @@ async function main() {
         dependency_origins: [],
         login_mode: "none",
         system_id: SYSTEM_ID,
-        build_id: BUILD_ID,
       },
       {
         id: TASKSITE_SLOW,
@@ -401,7 +395,6 @@ async function main() {
         dependency_origins: [],
         login_mode: "none",
         system_id: SYSTEM_ID,
-        build_id: BUILD_ID,
       },
     ];
     platform = await startIsolatedPlatform({
@@ -451,7 +444,7 @@ async function main() {
     await page.getByLabel("密码").fill(PASSWORD);
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await page.waitForURL((url) => url.pathname === "/");
-    await page.getByText("从见微自测开始", { exact: true }).waitFor();
+    await page.getByRole("heading", { level: 1, name: "工作台", exact: true }).waitFor();
 
     await page.goto(`${root}suites`, { waitUntil: "domcontentloaded" });
     await page.getByText("还没有测试集", { exact: true }).waitFor();
@@ -461,13 +454,20 @@ async function main() {
       await page.getByLabel("用例 1 第 1 个样例 显示项", { exact: true }).inputValue(),
       "PostgreSQL"
     );
-    await page.getByRole("cell", { name: "PostgreSQL", exact: true }).waitFor();
-    await page.getByRole("cell", { name: "Redis", exact: true }).waitFor();
-    await page.getByRole("cell", { name: "RustFS", exact: true }).waitFor();
-    await page.getByLabel("测试集 ID").fill(SUITE_ID);
+    for (const label of ["PostgreSQL", "Redis", "RustFS"]) {
+      await page.getByRole("row").filter({ hasText: label }).first().waitFor();
+    }
+    const publishResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        /\/api\/v1\/suite-drafts\/[^/]+\/publish$/.test(new URL(response.url()).pathname)
+    );
     await page.getByRole("button", { name: "发布测试集 v1", exact: true }).click();
+    const publishedRef = await (await publishResponse).json();
+    const suiteId = publishedRef.id;
+    assert.match(suiteId, /^suite_[0-9a-f]{16}$/);
     await page.getByText("测试集版本已发布", { exact: true }).waitFor();
-    const published = await api.getSuiteVersion(SUITE_ID, 1);
+    const published = await api.getSuiteVersion(suiteId, 1);
     assert.equal(published.status, 200);
     assert.deepEqual(published.data.spec, onlineSuite);
     console.log("[通过] 通过网页发布三行步骤型清单（无需命令或 JSON）");
@@ -484,6 +484,7 @@ async function main() {
       api,
       targetId: "health",
       expectTitle: "正常运行",
+      suiteId,
     });
     assert.deepEqual(
       Object.fromEntries(normal.trials.items.map((trial) => [trial.row_id, trial.verdict])),
@@ -497,7 +498,7 @@ async function main() {
       assert.equal(check.expected, "正常");
       assert.equal(check.status, "PASS");
     }
-    const normalCounts = await reportCounts(platform.databaseUrl, normal.runId);
+    const normalCounts = await reportCounts(platform.databaseUrl, normal.runId, suiteId);
     assert.deepEqual(normalCounts, { reports: 1, runs: 1, trials: 3 });
     const normalReport = await api.getReport(normal.runId, "test");
     assert.match(normalReport, new RegExp(normal.runId));
@@ -620,6 +621,7 @@ async function main() {
       api,
       targetId: TASKSITE_ABNORMAL,
       expectTitle: "异常对照",
+      suiteId,
     });
     const abnormalVerdicts = Object.fromEntries(
       abnormal.trials.items.map((trial) => [trial.row_id, trial.verdict]),
@@ -631,7 +633,7 @@ async function main() {
       "BLOCKED",
     );
     assert.equal(abnormal.details.find((item) => item.trial.row_id === "redis").trial.reason, "ASSERTION_FAILED");
-    assert.deepEqual(await reportCounts(platform.databaseUrl, abnormal.runId), {
+    assert.deepEqual(await reportCounts(platform.databaseUrl, abnormal.runId, suiteId), {
       reports: 1,
       runs: 2,
       trials: 3,
@@ -653,6 +655,7 @@ async function main() {
       api,
       targetId: TASKSITE_MISSING,
       expectTitle: "缺证对照",
+      suiteId,
     });
     const missingVerdicts = Object.fromEntries(
       missing.trials.items.map((trial) => [trial.row_id, trial.verdict]),
@@ -664,7 +667,7 @@ async function main() {
     );
     assert.deepEqual(trialFacts(missing.details), missingActual);
     assert.equal((await api.getGateDecision(missing.runId)).decision, "INCOMPLETE");
-    assert.deepEqual(await reportCounts(platform.databaseUrl, missing.runId), {
+    assert.deepEqual(await reportCounts(platform.databaseUrl, missing.runId, suiteId), {
       reports: 1,
       runs: 3,
       trials: 3,
@@ -683,7 +686,7 @@ async function main() {
     // Close the workspace while a slow browser run is executing, reopen it and
     // find the finished run from the list.
     const reopenBaseline = requestCount(slowSite, "GET /selftest");
-    const reopenedRunId = await startRunFromWeb({ root, page, targetId: TASKSITE_SLOW });
+    const reopenedRunId = await startRunFromWeb({ root, page, targetId: TASKSITE_SLOW, suiteId });
     await page.close();
     const reopenedFinished = await waitRunTerminal(api, reopenedRunId, 45_000);
     assert.equal(reopenedFinished.state, "FINISHED");
@@ -708,7 +711,7 @@ async function main() {
     // Start another slow run, close the page, reopen the list and cancel from
     // the row action. Later rows must not be visited after cancellation.
     const cancelBaseline = requestCount(slowSite, "GET /selftest");
-    const cancelRunId = await startRunFromWeb({ root, page, targetId: TASKSITE_SLOW });
+    const cancelRunId = await startRunFromWeb({ root, page, targetId: TASKSITE_SLOW, suiteId });
     await page.close();
     page = await userContext.newPage();
     page.setDefaultTimeout(20_000);
@@ -756,6 +759,7 @@ async function main() {
     const workerKilledRun = await createRunFromApi(api, {
       targetId: TASKSITE_SLOW,
       key: "verify-kill-worker",
+      suiteId,
       selection: { kind: "selected", pairs: [{ case_id: "health", row_id: "database" }] },
     });
     await waitUntil(
@@ -786,6 +790,7 @@ async function main() {
     const afterWorkerKill = await runToCompletionViaApi(api, {
       targetId: "health",
       key: "verify-after-kill-worker",
+      suiteId,
     });
     assert.deepEqual(
       afterWorkerKill.trials.items.map((trial) => trial.verdict),
@@ -800,6 +805,7 @@ async function main() {
     const execKilledRun = await createRunFromApi(api, {
       targetId: TASKSITE_SLOW,
       key: "verify-kill-executor",
+      suiteId,
       selection: { kind: "selected", pairs: [{ case_id: "health", row_id: "database" }] },
     });
     await waitUntil(
@@ -826,6 +832,7 @@ async function main() {
     const afterExecutorKill = await runToCompletionViaApi(api, {
       targetId: "health",
       key: "verify-after-kill-executor",
+      suiteId,
     });
     assert.deepEqual(
       afterExecutorKill.trials.items.map((trial) => trial.verdict),
