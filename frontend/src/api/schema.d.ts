@@ -342,6 +342,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/suite-drafts/{draft_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Suite Draft
+         * @description 按草稿编号、预期修订与选中样例试判单份已有观测。
+         *
+         *     只读复用发布时的编译、来源与引用校验以及已有事实规范化与判定函数；
+         *     不访问或请求被测系统，不创建正式版本、运行、问题、报告、发布检查或
+         *     Worker 调度，也不接受客户端直接指定的判定结论；选中样例的重复序号固定为 1。
+         */
+        post: operations["preview_suite_draft_api_v1_suite_drafts__draft_id__preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/suite-drafts/{draft_id}/publish": {
         parameters: {
             query?: never;
@@ -2319,6 +2343,65 @@ export interface components {
             /** Execution Failed */
             execution_failed?: boolean;
         };
+        /** PreviewCheck */
+        PreviewCheck: {
+            /** Id */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PASS" | "FAIL" | "UNKNOWN" | "SCORED" | "UNSCORED";
+            /** Reason */
+            reason: string | null;
+            /** Actual */
+            actual: unknown | null;
+            /** Expected */
+            expected: unknown | null;
+            /** Block */
+            block: boolean;
+        };
+        /** PreviewGap */
+        PreviewGap: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /** Check Id */
+            check_id?: string | null;
+        };
+        /** PreviewObservation */
+        PreviewObservation: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Row Id */
+            row_id?: string | null;
+            /**
+             * Rep
+             * @default 1
+             */
+            rep: number;
+            /** Source Id */
+            source_id?: string | null;
+            /** Facts */
+            facts?: {
+                [key: string]: unknown;
+            };
+            /** Evidence */
+            evidence?: components["schemas"]["Evidence"][] | null;
+            /** Execution Failed */
+            execution_failed?: boolean;
+        };
+        /** PreviewSuiteDraft */
+        PreviewSuiteDraft: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Case Id */
+            case_id: string;
+            /** Row Id */
+            row_id: string;
+            observation: components["schemas"]["PreviewObservation"];
+        };
         /** PublishSuiteDraft */
         PublishSuiteDraft: {
             /** Expected Revision */
@@ -2719,6 +2802,45 @@ export interface components {
             items: (components["schemas"]["ChecklistSuiteDraft"] | components["schemas"]["DiscoverySuiteDraft"] | components["schemas"]["ManualSuiteDraft"])[];
             /** Total */
             total: number;
+        };
+        /** SuiteDraftPreview */
+        SuiteDraftPreview: {
+            /** Revision */
+            revision: number;
+            /** Case Id */
+            case_id: string;
+            /** Row Id */
+            row_id: string;
+            /**
+             * Rep
+             * @constant
+             */
+            rep: 1;
+            /** Values */
+            values: {
+                [key: string]: unknown;
+            };
+            /** Sources */
+            sources?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Checks */
+            checks: components["schemas"]["PreviewCheck"][];
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "PASS" | "FAIL" | "UNKNOWN";
+            /** Reason */
+            reason: string | null;
+            /** Blocked */
+            blocked: boolean;
+            /** Gaps */
+            gaps: components["schemas"]["PreviewGap"][];
+            /** Publish Ready */
+            publish_ready: boolean;
         };
         /** SuiteList */
         SuiteList: {
@@ -4086,6 +4208,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    preview_suite_draft_api_v1_suite_drafts__draft_id__preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewSuiteDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteDraftPreview"];
+                };
             };
             /** @description 请求失败，按 code 处理 */
             default: {

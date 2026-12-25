@@ -173,6 +173,22 @@ def evaluate(
     )
 
 
+def evaluate_observation(
+    case: dict[str, Any],
+    row: dict[str, Any],
+    observation: Mapping[str, Any],
+) -> tuple[str, str | None, dict[str, Any]]:
+    """Judge one normalized observation using the shared verdict entry."""
+    return evaluate(
+        case,
+        row,
+        observation["facts"],
+        source_id=observation["source_id"],
+        required_errors=("EXTERNAL_EXECUTION_FAILED",) if observation["execution_failed"] else (),
+        window_completeness=observation.get("windows"),
+    )
+
+
 def row_summaries(items: Iterable[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
     """Aggregate each case row while keeping the existing stability semantics."""
     groups: dict[tuple[str, str], list[str]] = defaultdict(list)

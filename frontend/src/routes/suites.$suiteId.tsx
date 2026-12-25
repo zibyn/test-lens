@@ -563,6 +563,25 @@ function SuiteVersionEditorCard({
     mode === 'editor',
   )
 
+  async function previewDraft(input: {
+    caseId: string
+    rowId: string
+    observation: components['schemas']['PreviewObservation']
+  }) {
+    const saved = await serverDraft.flush()
+    return await unwrap(
+      await api.POST('/api/v1/suite-drafts/{draft_id}/preview', {
+        params: { path: { draft_id: saved.draftId } },
+        body: {
+          expected_revision: saved.revision,
+          case_id: input.caseId,
+          row_id: input.rowId,
+          observation: input.observation,
+        },
+      }),
+    )
+  }
+
   const saveVersion = useMutation({
     mutationFn: async ({
       spec,
@@ -851,6 +870,7 @@ function SuiteVersionEditorCard({
               issues={validation.issues}
               showErrors={showEditorErrors}
               idPrefix="edit-suite"
+              preview={{ preview: previewDraft }}
             />
             {showEditorErrors && validation.issues.length > 0 && (
               <Alert variant="destructive">

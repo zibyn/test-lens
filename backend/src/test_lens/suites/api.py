@@ -12,11 +12,13 @@ from test_lens.suites import service
 from test_lens.suites.schemas import (
     CreateSuiteDraft,
     DraftKind,
+    PreviewSuiteDraft,
     PublishSuiteDraft,
     SaveSuiteVersion,
     SuiteDetail,
     SuiteDraft,
     SuiteDraftList,
+    SuiteDraftPreview,
     SuiteList,
     SuiteVersion,
     SuiteVersionRef,
@@ -119,6 +121,21 @@ async def abandon_suite_draft(
 ) -> Response:
     await service.abandon_draft(draft_id, principal)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/suite-drafts/{draft_id}/preview", response_model=SuiteDraftPreview)
+async def preview_suite_draft(
+    draft_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    payload: PreviewSuiteDraft,
+    principal: Annotated[Principal, Depends(require_principal)],
+) -> SuiteDraftPreview:
+    """按草稿编号、预期修订与选中样例试判单份已有观测。
+
+    只读复用发布时的编译、来源与引用校验以及已有事实规范化与判定函数；
+    不访问或请求被测系统，不创建正式版本、运行、问题、报告、发布检查或
+    Worker 调度，也不接受客户端直接指定的判定结论；选中样例的重复序号固定为 1。
+    """
+    return await service.preview_draft(draft_id, payload, principal)
 
 
 @router.post(

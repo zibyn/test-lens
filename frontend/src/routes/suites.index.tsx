@@ -573,6 +573,25 @@ function SuiteDraftComposer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  async function previewDraft(input: {
+    caseId: string
+    rowId: string
+    observation: components['schemas']['PreviewObservation']
+  }) {
+    const saved = await serverDraft.flush()
+    return await unwrap(
+      await api.POST('/api/v1/suite-drafts/{draft_id}/preview', {
+        params: { path: { draft_id: saved.draftId } },
+        body: {
+          expected_revision: saved.revision,
+          case_id: input.caseId,
+          row_id: input.rowId,
+          observation: input.observation,
+        },
+      }),
+    )
+  }
+
   const publishDraft = useMutation({
     mutationFn: async ({
       draftId,
@@ -793,6 +812,7 @@ function SuiteDraftComposer({
                 issues={editorValidation.issues}
                 showErrors={showEditorErrors}
                 idPrefix="new-suite"
+                preview={{ preview: previewDraft }}
               />
             </>
           )}

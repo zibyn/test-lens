@@ -1609,6 +1609,60 @@
         }
       }
     },
+    "/api/v1/suite-drafts/{draft_id}/preview": {
+      "post": {
+        "tags": [
+          "suites"
+        ],
+        "summary": "Preview Suite Draft",
+        "description": "按草稿编号、预期修订与选中样例试判单份已有观测。\n\n只读复用发布时的编译、来源与引用校验以及已有事实规范化与判定函数；\n不访问或请求被测系统，不创建正式版本、运行、问题、报告、发布检查或\nWorker 调度，也不接受客户端直接指定的判定结论；选中样例的重复序号固定为 1。",
+        "operationId": "preview_suite_draft_api_v1_suite_drafts__draft_id__preview_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewSuiteDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuiteDraftPreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "请求失败，按 code 处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/suite-drafts/{draft_id}/publish": {
       "post": {
         "tags": [
@@ -7828,6 +7882,204 @@
         ],
         "title": "Observation"
       },
+      "PreviewCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "UNKNOWN",
+              "SCORED",
+              "UNSCORED"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "actual": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          },
+          "expected": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected"
+          },
+          "block": {
+            "type": "boolean",
+            "title": "Block"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "reason",
+          "actual",
+          "expected",
+          "block"
+        ],
+        "title": "PreviewCheck"
+      },
+      "PreviewGap": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "check_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "PreviewGap"
+      },
+      "PreviewObservation": {
+        "properties": {
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Id"
+          },
+          "rep": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Rep",
+            "default": 1
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "facts": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Facts"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Evidence"
+                },
+                "type": "array",
+                "maxItems": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "execution_failed": {
+            "type": "boolean",
+            "title": "Execution Failed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PreviewObservation"
+      },
+      "PreviewSuiteDraft": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "case_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Case Id"
+          },
+          "row_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Row Id"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/PreviewObservation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "case_id",
+          "row_id",
+          "observation"
+        ],
+        "title": "PreviewSuiteDraft"
+      },
       "PublishSuiteDraft": {
         "properties": {
           "expected_revision": {
@@ -9319,6 +9571,103 @@
           "total"
         ],
         "title": "SuiteDraftList"
+      },
+      "SuiteDraftPreview": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "case_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Case Id"
+          },
+          "row_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Row Id"
+          },
+          "rep": {
+            "type": "integer",
+            "const": 1,
+            "title": "Rep"
+          },
+          "values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Values"
+          },
+          "sources": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Sources"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewCheck"
+            },
+            "type": "array",
+            "title": "Checks"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "UNKNOWN"
+            ],
+            "title": "Verdict"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "blocked": {
+            "type": "boolean",
+            "title": "Blocked"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewGap"
+            },
+            "type": "array",
+            "title": "Gaps"
+          },
+          "publish_ready": {
+            "type": "boolean",
+            "title": "Publish Ready"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "case_id",
+          "row_id",
+          "rep",
+          "values",
+          "checks",
+          "verdict",
+          "reason",
+          "blocked",
+          "gaps",
+          "publish_ready"
+        ],
+        "title": "SuiteDraftPreview"
       },
       "SuiteList": {
         "properties": {

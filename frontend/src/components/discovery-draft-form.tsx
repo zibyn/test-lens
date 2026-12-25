@@ -272,6 +272,25 @@ function DiscoveryDraftFormContent({
     setFormError(null)
   }
 
+  async function previewDraft(input: {
+    caseId: string
+    rowId: string
+    observation: components['schemas']['PreviewObservation']
+  }) {
+    const saved = await serverDraft.flush()
+    return await unwrap(
+      await api.POST('/api/v1/suite-drafts/{draft_id}/preview', {
+        params: { path: { draft_id: saved.draftId } },
+        body: {
+          expected_revision: saved.revision,
+          case_id: input.caseId,
+          row_id: input.rowId,
+          observation: input.observation,
+        },
+      }),
+    )
+  }
+
   async function recheckBaseVersion() {
     const trimmed = draft.suiteId.trim()
     if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(trimmed)) {
@@ -604,6 +623,7 @@ function DiscoveryDraftFormContent({
             showErrors={showErrors}
             idPrefix="discovery"
             discoveryMode
+            preview={{ preview: previewDraft }}
           />
 
           {showErrors && issues.length > 0 && (

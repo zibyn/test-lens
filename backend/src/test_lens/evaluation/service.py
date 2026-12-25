@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
 from test_lens.evaluation.results import (
     count_unknown_checks,
-    evaluate,
+    evaluate_observation,
     minimal_result,
     normalize_observations,
     summarize,
@@ -65,14 +65,7 @@ def prepare_import_evaluation(
             reason: str | None = "MISSING_RECORD"
             result = minimal_result()
         else:
-            verdict, reason, result = evaluate(
-                raw_case,
-                row,
-                obs["facts"],
-                source_id=obs["source_id"],
-                required_errors=("EXTERNAL_EXECUTION_FAILED",) if obs["execution_failed"] else (),
-                window_completeness=obs.get("windows"),
-            )
+            verdict, reason, result = evaluate_observation(raw_case, row, obs)
         results.append(
             ImportedTrialResult(
                 case_id=trial.case_id,

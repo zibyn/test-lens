@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal, cast
 
 from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from test_lens.evaluation.results import evaluate_observation, normalize_observations
+from test_lens.evaluation.schemas import Observation
 from test_lens.exploration.service import (
     require_confirmed_source,
     require_replay_source,
@@ -38,12 +40,16 @@ from test_lens.suites.schemas import (
     ExecutionBinding,
     ManualDraftContent,
     ManualSuiteDraft,
+    PreviewCheck,
+    PreviewGap,
+    PreviewSuiteDraft,
     PublishSuiteDraft,
     SaveSuiteVersion,
     SuiteDefinition,
     SuiteDetail,
     SuiteDraft,
     SuiteDraftList,
+    SuiteDraftPreview,
     SuiteList,
     SuiteListItem,
     SuiteVersion,
@@ -1227,6 +1233,15 @@ async def abandon_draft(draft_id: str, principal: Principal) -> None:
         raise
 
 
+def _compile_stored_draft(row: SuiteDraftModel) -> tuple[SuiteDefinition, dict[str, Any]]:
+    if row.kind == DraftKind.CHECKLIST:
+        return _compile_checklist_draft(row.content)
+    if row.kind == DraftKind.MANUAL:
+        content = _validate_stored_content(ManualDraftContent, row.content)
+        return _validate_spec_wire(content.spec)
+    return _compile_discovery_draft(row.content)
+
+
 def _draft_publish_sha(draft_id: str, payload: PublishSuiteDraft) -> str:
     return canonical_sha(
         {
@@ -1278,18 +1293,10 @@ async def publish_draft(
                     {"key": f"suite:{target_suite_id}"},
                 )
                 source = _draft_source(row)
-                if row.kind == DraftKind.CHECKLIST:
-                    _check_draft_source(source, row.kind)
-                    spec_model, spec = _compile_checklist_draft(row.content)
-                elif row.kind == DraftKind.MANUAL:
-                    _check_draft_source(source, row.kind)
-                    content = _validate_stored_content(ManualDraftContent, row.content)
-                    spec_model, spec = _validate_spec_wire(content.spec)
-                else:
-                    _check_draft_source(source, row.kind)
-                    if source is None:
-                        raise _invalid("source", "发现草稿必须关联确认来源")
-                    spec_model, spec = _compile_discovery_draft(row.content)
+                _check_draft_source(source, row.kind)
+                if row.kind == DraftKind.DISCOVERY and source is None:
+                    raise _invalid("source", "发现草稿必须关联确认来源")
+                spec_model, spec = _compile_stored_draft(row)
                 await _validate_publish(session, spec_model, spec, source)
                 ref = await _insert_version_locked(
                     session,
@@ -1316,6 +1323,207 @@ async def publish_draft(
         if is_lock_error(exc):
             raise ApiError(503, "STORE_BUSY", "存储繁忙，请稍后重试", retryable=True) from exc
         raise
+
+
+PREVIEW_GAP_MESSAGES = {
+    "MISSING_FACT": "缺少事实值，无法判定",
+    "WINDOW_UNKNOWN": "观察窗口未核实，无法判定",
+    "WINDOW_INCOMPLETE": "观察窗口不完整，无法判定",
+    "INVALID_TYPE": "实际值类型与规则不兼容，无法判定",
+    "NO_SCORE": "评分项没有可用的评分值",
+    "EXTERNAL_EXECUTION_FAILED": "外部采集执行失败",
+    "MISSING_RECORD": "缺少观测记录",
+}
+
+
+def _preview_gaps(checks: list[PreviewCheck]) -> list[PreviewGap]:
+    gaps: list[PreviewGap] = []
+    for check in checks:
+        if check.status not in ("UNKNOWN", "UNSCORED"):
+            continue
+        code = check.reason or "UNKNOWN"
+        detail = PREVIEW_GAP_MESSAGES.get(code, "无法判定")
+        gaps.append(PreviewGap(code=code, message=f"{check.id}：{detail}", check_id=check.id))
+    return gaps
+
+
+def _remap_subset_field(field: str | None, original_index: int) -> str | None:
+    if field is None:
+        return None
+    for prefix, replacement in (
+        ("spec.cases[0]", f"spec.cases[{original_index}]"),
+        ("spec.cases.0", f"spec.cases.{original_index}"),
+    ):
+        if field == prefix or field.startswith(f"{prefix}."):
+            return f"{replacement}{field[len(prefix) :]}"
+    return field
+
+
+def _remap_subset_compile_error(exc: CompileError, original_index: int) -> CompileError:
+    return CompileError(
+        exc.code,
+        exc.message,
+        _remap_subset_field(exc.field, original_index),
+    )
+
+
+def _remap_subset_api_error(exc: ApiError, original_index: int) -> ApiError:
+    return ApiError(
+        exc.status_code,
+        exc.code,
+        exc.message,
+        _remap_subset_field(exc.field, original_index),
+    )
+
+
+async def _publish_readiness(
+    session, raw_spec: dict[str, Any], source: VersionSource | None
+) -> tuple[bool, list[str]]:
+    try:
+        model, spec = _validate_spec_wire(raw_spec)
+    except ApiError as exc:
+        detail = f"{exc.field}：{exc.message}" if exc.field else exc.message
+        return False, [detail]
+    try:
+        await _validate_publish(session, model, spec, source)
+    except ApiError as exc:
+        detail = f"{exc.field}：{exc.message}" if exc.field else exc.message
+        return False, [detail]
+    return True, []
+
+
+def _selected_case(spec: dict[str, Any], case_id: str) -> dict[str, Any]:
+    case = next((item for item in spec["cases"] if item["id"] == case_id), None)
+    if case is None:
+        raise _invalid("case_id", "选中的用例不存在")
+    return case
+
+
+async def _prepare_manual_preview(
+    session, row: SuiteDraftModel, case_id: str
+) -> tuple[dict[str, Any], bool, list[str]]:
+    content = _validate_stored_content(ManualDraftContent, row.content)
+    raw = content.spec
+    raw_cases = raw.get("cases")
+    if not isinstance(raw_cases, list):
+        raise _invalid("case_id", "选中的用例不存在")
+    matches = [
+        (index, item)
+        for index, item in enumerate(raw_cases)
+        if isinstance(item, dict) and item.get("id") == case_id
+    ]
+    if not matches:
+        raise _invalid("case_id", "选中的用例不存在")
+    if len(matches) > 1:
+        raise _invalid("case_id", "用例 ID 重复，无法确定选中项")
+    original_index, selected_raw = matches[0]
+    subset_raw = {**raw, "cases": [selected_raw]}
+    try:
+        subset_model, subset_spec = _validate_spec_wire(subset_raw)
+    except ApiError as exc:
+        raise _remap_subset_api_error(exc, original_index) from exc
+    try:
+        validate_suite(subset_spec)
+    except CompileError as exc:
+        raise _translate_compile_error(_remap_subset_compile_error(exc, original_index)) from exc
+    try:
+        _validate_execution_binding(subset_model)
+    except ApiError as exc:
+        raise _remap_subset_api_error(exc, original_index) from exc
+    publish_ready, publish_gaps = await _publish_readiness(session, raw, None)
+    return subset_spec["cases"][0], publish_ready, publish_gaps
+
+
+async def _prepare_compiled_preview(
+    session,
+    row: SuiteDraftModel,
+    case_id: str,
+    source: VersionSource | None,
+) -> tuple[dict[str, Any], bool, list[str]]:
+    spec_model, spec = _compile_stored_draft(row)
+    case = _selected_case(spec, case_id)
+    await _validate_publish(session, spec_model, spec, source)
+    return case, True, []
+
+
+async def preview_draft(
+    draft_id: str, payload: PreviewSuiteDraft, principal: Principal
+) -> SuiteDraftPreview:
+    async with async_session_factory() as session:
+        row = await session.get(SuiteDraftModel, draft_id)
+        if row is None:
+            raise ApiError(404, "NOT_FOUND", "草稿不存在")
+        if row.published_version is not None:
+            raise ApiError(409, "DRAFT_PUBLISHED", "已发布的草稿不能试判")
+        if row.revision != payload.expected_revision:
+            raise ApiError(
+                409, "REVISION_CONFLICT", "草稿已被更新，请重新核对", "expected_revision"
+            )
+        source = _draft_source(row)
+        _check_draft_source(source, row.kind)
+        if row.kind == DraftKind.DISCOVERY and source is None:
+            raise _invalid("source", "发现草稿必须关联确认来源")
+        if row.kind == DraftKind.MANUAL:
+            case, publish_ready, publish_gaps = await _prepare_manual_preview(
+                session, row, payload.case_id
+            )
+        else:
+            case, publish_ready, publish_gaps = await _prepare_compiled_preview(
+                session, row, payload.case_id, source
+            )
+        selected_row = next((item for item in case["rows"] if item["id"] == payload.row_id), None)
+        if selected_row is None:
+            raise _invalid("row_id", "选中的样例不存在")
+        observation = payload.observation
+        observation_model = Observation.model_validate(
+            {
+                "case_id": payload.case_id,
+                "row_id": payload.row_id,
+                "rep": 1,
+                "source_id": observation.source_id,
+                "facts": observation.facts,
+                "evidence": (
+                    [item.model_dump(mode="json") for item in observation.evidence]
+                    if observation.evidence is not None
+                    else None
+                ),
+                "execution_failed": observation.execution_failed,
+            }
+        )
+        try:
+            normalized = normalize_observations(
+                [observation_model.model_dump(mode="json")],
+                {(payload.case_id, payload.row_id, 1)},
+                {payload.case_id: case},
+            )
+        except CompileError as exc:
+            raise _translate_compile_error(exc) from exc
+        verdict, reason, result = evaluate_observation(case, selected_row, normalized[0])
+        preview_verdict = cast(Literal["PASS", "FAIL", "UNKNOWN"], verdict)
+        checks = [PreviewCheck(**item) for item in result["checks"]]
+        gaps = _preview_gaps(checks)
+        if not publish_ready:
+            detail = "；".join(publish_gaps) if publish_gaps else "草稿尚未补齐"
+            gaps.append(
+                PreviewGap(
+                    code="SUITE_NOT_READY",
+                    message=f"其他用例或草稿内容未完成，不具备整集发布条件：{detail}",
+                )
+            )
+        return SuiteDraftPreview(
+            revision=row.revision,
+            case_id=payload.case_id,
+            row_id=payload.row_id,
+            rep=1,
+            values=selected_row["values"],
+            sources=case.get("sources") or {},
+            checks=checks,
+            verdict=preview_verdict,
+            reason=reason,
+            blocked=bool(result["blocked"]),
+            gaps=gaps,
+            publish_ready=publish_ready,
+        )
 
 
 async def list_suites(offset: int, limit: int) -> SuiteList:

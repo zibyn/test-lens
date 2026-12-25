@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, StrictBool, StrictInt, StringConstraints, model_validator
 
+from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, JsonScalar, PathStr, StrictModel, UsesStr
 
 
@@ -337,3 +338,69 @@ SuiteDraft = Annotated[
 class SuiteDraftList(StrictModel):
     items: list[SuiteDraft]
     total: int = Field(ge=0)
+
+
+class PreviewObservation(StrictModel):
+    case_id: IdStr | None = None
+    row_id: IdStr | None = None
+    rep: StrictInt = Field(default=1, ge=1, le=10)
+    source_id: str | None = Field(default=None, min_length=1)
+    facts: dict[str, Any] = Field(default_factory=dict)
+    evidence: list[Evidence] | None = Field(default=None, max_length=100)
+    execution_failed: StrictBool = Field(default_factory=bool)
+
+    @model_validator(mode="after")
+    def _source_shape(self) -> PreviewObservation:
+        if self.evidence is None:
+            if self.source_id is None:
+                raise ValueError("观测必须提供 source_id 或 evidence")
+        elif self.facts:
+            raise ValueError("evidence 与 facts 不能同时提供")
+        return self
+
+
+class PreviewSuiteDraft(StrictModel):
+    expected_revision: StrictInt = Field(ge=1)
+    case_id: IdStr
+    row_id: IdStr
+    observation: PreviewObservation
+
+    @model_validator(mode="after")
+    def _selection(self) -> PreviewSuiteDraft:
+        if self.observation.case_id is not None and self.observation.case_id != self.case_id:
+            raise ValueError("观测用例与选中用例不一致")
+        if self.observation.row_id is not None and self.observation.row_id != self.row_id:
+            raise ValueError("观测样例与选中样例不一致")
+        if self.observation.rep != 1:
+            raise ValueError("试判固定使用第 1 次重复")
+        return self
+
+
+class PreviewCheck(StrictModel):
+    id: str
+    status: Literal["PASS", "FAIL", "UNKNOWN", "SCORED", "UNSCORED"]
+    reason: str | None
+    actual: Any | None
+    expected: Any | None
+    block: StrictBool
+
+
+class PreviewGap(StrictModel):
+    code: str
+    message: str
+    check_id: str | None = None
+
+
+class SuiteDraftPreview(StrictModel):
+    revision: int = Field(ge=1)
+    case_id: IdStr
+    row_id: IdStr
+    rep: Literal[1]
+    values: dict[str, Any]
+    sources: dict[str, dict[str, str]] = Field(default_factory=dict)
+    checks: list[PreviewCheck]
+    verdict: Literal["PASS", "FAIL", "UNKNOWN"]
+    reason: str | None
+    blocked: StrictBool
+    gaps: list[PreviewGap]
+    publish_ready: StrictBool

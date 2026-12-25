@@ -1,14 +1,31 @@
 import { PlusIcon, Trash2Icon, UploadIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { formatApiError } from '@/api/client'
+import {
+  EvidenceTable,
+  observationToPreviewPayload,
+  parsePreviewObservationText,
+  type PreviewObservationPayload,
+  type PreviewObservationResult,
+} from '@/components/evidence-table'
+import { ErrorAlert } from '@/components/feedback'
 import { SampleImportPanel } from '@/components/suite-sample-import'
 import { readRegressionSources } from '@/lib/collect-regression'
 import { DISCOVERY_BROWSER_OPS } from '@/lib/discovery-draft'
+import {
+  buildEvidenceTablePlan,
+  convertEvidenceDraft,
+  newObservationDraftRow,
+  type EvidenceTablePlan,
+  type ObservationDraftRow,
+} from '@/lib/evidence-table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { Textarea } from '@/components/ui/textarea'
 import {
   COLUMN_TYPE_OPTIONS,
   FACT_TYPE_OPTIONS,
@@ -1766,6 +1783,614 @@ export function SuiteReadableView({ state }: { state: SuiteEditorState }) {
   )
 }
 
+export interface SuitePreviewBridge {
+  preview: (input: {
+    caseId: string
+    rowId: string
+    observation: PreviewObservationPayload
+  }) => Promise<PreviewObservationResult>
+}
+
+const PREVIEW_STATUS_LABELS: Record<string, string> = {
+  PASS: '通过',
+  FAIL: '失败',
+  UNKNOWN: '无法判定',
+  SCORED: '已评分',
+  UNSCORED: '未评分',
+}
+
+const PREVIEW_VERDICT_LABELS: Record<string, string> = {
+  PASS: '通过',
+  FAIL: '失败',
+  UNKNOWN: '无法判定',
+}
+
+const PREVIEW_REASON_LABELS: Record<string, string> = {
+  ASSERTION_FAILED: '断言不成立',
+  MISSING_FACT: '缺少事实值',
+  WINDOW_UNKNOWN: '观察窗口未核实',
+  WINDOW_INCOMPLETE: '观察窗口不完整',
+  INVALID_TYPE: '类型不兼容',
+  NO_SCORE: '没有可用的评分值',
+  EXTERNAL_EXECUTION_FAILED: '外部采集执行失败',
+  MISSING_RECORD: '缺少观测记录',
+}
+
+const CHECK_OP_LABELS: Record<EditorCheck['op'], string> = {
+  eq: '等于',
+  gte: '至少',
+  lte: '至多',
+}
+
+function previewValueText(value: unknown): string {
+  if (value === null || value === undefined) return '（缺失）'
+  if (typeof value === 'string') return value
+  if (typeof value === 'boolean') return value ? 'true（是）' : 'false（否）'
+  return JSON.stringify(value)
+}
+
+function substitutedExpectedText(
+  check: EditorCheck,
+  row: EditorRow,
+): { text: string; missing: boolean } {
+  if (check.expectedSource === 'row') {
+    const key = check.expectedRowKey.trim()
+    if (!key) return { text: '未填写（未选择样例字段）', missing: true }
+    const raw = row.values[key]?.trim() ?? ''
+    if (raw === '') {
+      return { text: `未填写（样例字段 ${columnLabel(key)}）`, missing: true }
+    }
+    return { text: `${raw}（来自样例字段 ${columnLabel(key)}）`, missing: false }
+  }
+  if (check.expectedType === 'bool') {
+    if (check.expectedLiteral === 'true') return { text: '是（true）', missing: false }
+    if (check.expectedLiteral === 'false') return { text: '否（false）', missing: false }
+    return { text: '未填写', missing: true }
+  }
+  if (check.expectedLiteral.trim() === '') return { text: '未填写', missing: true }
+  return { text: check.expectedLiteral, missing: false }
+}
+
+function checkNeedsWindow(check: EditorCheck): boolean {
+  return (
+    check.dependsOnWindow === true ||
+    (check.dependsOnWindow === undefined && check.implicitWindow === true)
+  )
+}
+
+function editorCaseTableSpec(caseItem: EditorCase) {
+  const sources = Object.fromEntries(
+    caseItem.sources.map((source) => [
+      source.name,
+      Object.fromEntries(source.fields.map((field) => [field.name, field.type])),
+    ]),
+  )
+  return {
+    cases: [
+      {
+        id: caseItem.id,
+        name: caseItem.name,
+        rows: caseItem.rows.map((row) => ({ id: row.id, values: { ...row.values } })),
+        sources,
+        ...(caseItem.steps.length > 0
+          ? { steps: caseItem.steps.map((step) => ({ id: step.id })) }
+          : {}),
+      },
+    ],
+  }
+}
+
+function SuiteCasePreview({
+  caseItem,
+  caseIndex,
+  row,
+  issues,
+  otherDraftIssues,
+  draftFingerprint,
+  preview,
+  idPrefix,
+}: {
+  caseItem: EditorCase
+  caseIndex: number
+  row: EditorRow
+  issues: EditorIssue[]
+  otherDraftIssues: EditorIssue[]
+  draftFingerprint: string
+  preview: SuitePreviewBridge
+  idPrefix: string
+}) {
+  const external = caseIsExternal(caseItem)
+  const tablePlan = useMemo<EvidenceTablePlan | null>(
+    () =>
+      external
+        ? buildEvidenceTablePlan({
+            spec: editorCaseTableSpec(caseItem),
+            pairs: [{ case_id: caseItem.id, row_id: row.id }],
+            repeats: 1,
+          })
+        : null,
+    [caseItem, external, row.id],
+  )
+  const [draftRow, setDraftRow] = useState<ObservationDraftRow | null>(() =>
+    tablePlan?.rows[0] ? newObservationDraftRow(tablePlan.rows[0]) : null,
+  )
+  const [entryOpen, setEntryOpen] = useState(false)
+  const [jsonText, setJsonText] = useState('')
+  const [showIssues, setShowIssues] = useState(false)
+  const [tablePreviewOpen, setTablePreviewOpen] = useState(false)
+  const [inputNotice, setInputNotice] = useState<string | null>(null)
+  const [pendingEpoch, setPendingEpoch] = useState<number | null>(null)
+  const [resultState, setResultState] = useState<{
+    epoch: number
+    fingerprint: string
+    data: PreviewObservationResult
+  } | null>(null)
+  const [errorState, setErrorState] = useState<{
+    epoch: number
+    fingerprint: string
+    message: string
+  } | null>(null)
+
+  const useTable =
+    external &&
+    tablePlan?.tableAvailable === true &&
+    tablePlan.rows.length > 0 &&
+    draftRow !== null
+  const structureKey = external
+    ? JSON.stringify({
+        caseId: caseItem.id,
+        rowId: row.id,
+        object: row.values.object ?? '',
+        sources: caseItem.sources,
+        steps: caseItem.steps.length,
+      })
+    : 'json'
+  const initialStructureRef = useRef(structureKey)
+  useEffect(() => {
+    if (initialStructureRef.current === structureKey) return
+    initialStructureRef.current = structureKey
+    setDraftRow(
+      external && tablePlan?.rows[0] ? newObservationDraftRow(tablePlan.rows[0]) : null,
+    )
+    setJsonText('')
+    setShowIssues(false)
+    setInputNotice(null)
+  }, [external, structureKey, tablePlan])
+
+  const conversion = useMemo(
+    () =>
+      useTable && tablePlan && draftRow
+        ? convertEvidenceDraft({ plan: tablePlan, rows: [draftRow] })
+        : null,
+    [useTable, tablePlan, draftRow],
+  )
+  const observationSignal = useTable ? JSON.stringify(draftRow) : jsonText
+  const fingerprint = JSON.stringify({
+    draftFingerprint,
+    caseId: caseItem.id,
+    rowId: row.id,
+    observation: observationSignal,
+    input: useTable ? 'table' : 'json',
+  })
+  const lastFingerprintRef = useRef(fingerprint)
+  const epochRef = useRef(0)
+  if (lastFingerprintRef.current !== fingerprint) {
+    lastFingerprintRef.current = fingerprint
+    epochRef.current += 1
+  }
+  const epoch = epochRef.current
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      epochRef.current += 1
+    }
+  }, [])
+  const pending = pendingEpoch === epoch
+  const visibleResult =
+    resultState && resultState.epoch === epoch && resultState.fingerprint === fingerprint
+      ? resultState.data
+      : null
+  const visibleError =
+    errorState && errorState.epoch === epoch && errorState.fingerprint === fingerprint
+      ? errorState.message
+      : null
+
+  const stepMode = external ? 'external' : 'steps'
+  const parsedJson = useTable
+    ? null
+    : jsonText.trim() === ''
+      ? null
+      : parsePreviewObservationText(jsonText, stepMode)
+  const hasObservation = useTable
+    ? (conversion?.issues.length ?? 0) === 0 &&
+      (conversion?.observations.length ?? 0) > 0
+    : parsedJson?.ok === true
+  const missingInputLabels = caseItem.columns
+    .filter((column) => (row.values[column.key] ?? '').trim() === '')
+    .map((column) => `${columnLabel(column.key)}（${column.key}）`)
+  const missingEvidenceIssues = issues.filter(
+    (issue) =>
+      issue.path.includes('.sources') ||
+      issue.path.includes('.steps') ||
+      issue.path.includes('.columns'),
+  )
+  const missingCheckIssues = issues.filter((issue) => issue.path.includes('.checks'))
+  const otherIssues = issues.filter(
+    (issue) =>
+      !missingEvidenceIssues.includes(issue) && !missingCheckIssues.includes(issue),
+  )
+  const evidenceRequirements = external
+    ? caseItem.sources.map((source) => {
+        const fields = source.fields
+          .map(
+            (field) =>
+              `${fieldLabel(field.name || '（字段）')}（${field.name || '（字段）'}：${factTypeLabel(
+                field.type,
+              )}）`,
+          )
+          .join('、')
+        return `${source.name || '（来源名）'}：${fields || '还没有字段'}`
+      })
+    : caseItem.steps.flatMap((step) =>
+        (getOp(step.uses)?.outputs ?? []).map(
+          (output) =>
+            `${step.id || '（步骤）'} 输出 facts.${step.id || '（步骤）'}.${output.name}（${output.label}：${output.type}）`,
+        ),
+      )
+  const missingExpectedFromChecks = caseItem.checks.filter((check) => {
+    return substitutedExpectedText(check, row).missing
+  })
+  const blockedByCaseIssues = issues.length > 0
+  const idBase = `${idPrefix}-preview-${caseItem.id}-${row.id}`
+
+  async function runPreview() {
+    setInputNotice(null)
+    setErrorState(null)
+    let observation: PreviewObservationPayload | null = null
+    if (useTable && conversion) {
+      if (conversion.issues.length > 0) {
+        setShowIssues(true)
+        setInputNotice(`有 ${conversion.issues.length} 项观测问题，修正后再试判。`)
+        return
+      }
+      const converted = conversion.observations[0]
+      if (!converted) {
+        setInputNotice('尚未提供观测，尚未试判。')
+        return
+      }
+      observation = observationToPreviewPayload(converted)
+    } else {
+      const parsed = parsePreviewObservationText(jsonText, stepMode)
+      if (!parsed.ok) {
+        setInputNotice(parsed.message)
+        return
+      }
+      observation = {
+        ...parsed.observation,
+        case_id: caseItem.id,
+        row_id: row.id,
+        rep: 1,
+      }
+    }
+    const requestEpoch = epoch
+    const requestFingerprint = fingerprint
+    setPendingEpoch(requestEpoch)
+    setTablePreviewOpen(false)
+    try {
+      const result = await preview.preview({
+        caseId: caseItem.id,
+        rowId: row.id,
+        observation,
+      })
+      if (
+        !mountedRef.current ||
+        epochRef.current !== requestEpoch ||
+        lastFingerprintRef.current !== requestFingerprint
+      ) {
+        return
+      }
+      setResultState({ epoch: requestEpoch, fingerprint: requestFingerprint, data: result })
+      setErrorState(null)
+    } catch (error) {
+      if (
+        !mountedRef.current ||
+        epochRef.current !== requestEpoch ||
+        lastFingerprintRef.current !== requestFingerprint
+      ) {
+        return
+      }
+      setErrorState({
+        epoch: requestEpoch,
+        fingerprint: requestFingerprint,
+        message: formatApiError(error),
+      })
+      setResultState(null)
+    } finally {
+      if (mountedRef.current && epochRef.current === requestEpoch) {
+        setPendingEpoch(null)
+      }
+    }
+  }
+
+  return (
+    <section
+      aria-label={`发布前试判 用例 ${caseIndex + 1} 样例 ${row.id}`}
+      className="flex flex-col gap-3 rounded-md border bg-muted/20 p-3"
+    >
+      <div>
+        <h4 className="text-sm font-medium">发布前试判（只检验规则）</h4>
+        <p className="text-xs text-muted-foreground">
+          选中样例 {row.id}（第 1 次重复）。只使用你填写的已有观测按同一套规则判定，不访问被测系统，不产生正式版本、运行、问题、报告、发布检查或
+          Worker 调度。
+        </p>
+      </div>
+
+      <div className="grid gap-2 text-xs sm:grid-cols-2">
+        <div className="flex flex-col gap-1 rounded-md border bg-background p-2">
+          <span className="font-medium">缺失的输入</span>
+          {missingInputLabels.length > 0 ? (
+            <ul className="list-disc pl-4 text-muted-foreground">
+              {missingInputLabels.map((label) => (
+                <li key={label}>{label} 未填写</li>
+              ))}
+            </ul>
+          ) : (
+            <span className="text-muted-foreground">当前样例输入已填写</span>
+          )}
+        </div>
+        <div className="flex flex-col gap-1 rounded-md border bg-background p-2">
+          <span className="font-medium">取证要求</span>
+          {evidenceRequirements.length > 0 ? (
+            <ul className="list-disc pl-4 text-muted-foreground">
+              {evidenceRequirements.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          ) : (
+            <span className="text-destructive">缺失取证：还没有声明外部来源或执行步骤</span>
+          )}
+        </div>
+        <div className="flex flex-col gap-1 rounded-md border bg-background p-2">
+          <span className="font-medium">缺失的预期与待补内容</span>
+          {missingEvidenceIssues.length === 0 &&
+          missingCheckIssues.length === 0 &&
+          otherIssues.length === 0 &&
+          missingExpectedFromChecks.length === 0 ? (
+            <span className="text-muted-foreground">当前用例没有待补内容</span>
+          ) : (
+            <ul className="list-disc pl-4 text-destructive">
+              {[
+                ...new Set([
+                  ...issues.map((issue) => issue.message),
+                  ...missingExpectedFromChecks.map(
+                    (check) => `检查项 ${check.id || '（未命名）'} 缺少预期值`,
+                  ),
+                ]),
+              ].map((message) => (
+                <li key={message}>{message}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="flex flex-col gap-1 rounded-md border bg-background p-2">
+          <span className="font-medium">下一步</span>
+          <p className="text-muted-foreground">
+            {blockedByCaseIssues
+              ? '请先修正当前用例的待补内容；其他用例未完成时，合法的选中用例仍可独立试判。'
+              : '在下方填写一条已有观测，再点击“试判这一条”查看每项预期、实际与判定。'}
+          </p>
+          {otherDraftIssues.length > 0 && (
+            <p className="text-warning">
+              整集发布前还有 {otherDraftIssues.length}{' '}
+              项其他用例或草稿内容待补；当前合法选中的用例可独立试判。
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <h5 className="text-xs font-medium">代入后的检查</h5>
+        {caseItem.checks.length === 0 ? (
+          <p className="text-xs text-destructive">缺失预期：还没有检查项</p>
+        ) : (
+          <ul className="flex flex-col gap-1 text-xs">
+            {caseItem.checks.map((check, checkIndex) => {
+              const expected = substitutedExpectedText(check, row)
+              const countPreview = describeCheckPreview(check, caseItem, row)
+              return (
+                <li key={`${check.id}-${checkIndex}`} className="rounded-md border bg-background p-2">
+                  <span className="font-medium">{check.id || `检查项 ${checkIndex + 1}`}</span>
+                  ：读取 <span className="font-mono">{check.actual || '（未选择）'}</span>{' '}
+                  {CHECK_OP_LABELS[check.op]}{' '}
+                  <span className={expected.missing ? 'text-destructive' : 'font-medium'}>
+                    {expected.text}
+                  </span>
+                  （{check.block ? '关键项' : '非关键项'}
+                  {checkNeedsWindow(check) ? '，依赖完整观察窗口' : ''}）
+                  {countPreview && (
+                    <span className="block text-muted-foreground">{countPreview}</span>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h5 className="text-xs font-medium">已有观测录入</h5>
+          {!entryOpen && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`填写已有观测 用例 ${caseIndex + 1} 样例 ${row.id}`}
+              onClick={() => setEntryOpen(true)}
+            >
+              填写已有观测
+            </Button>
+          )}
+        </div>
+        {entryOpen && (
+          <>
+            {useTable && conversion ? (
+              <EvidenceTable
+                plan={tablePlan}
+                rows={draftRow ? [draftRow] : []}
+                onChangeRow={(next) => {
+                  setDraftRow(next)
+                  setShowIssues(false)
+                  setInputNotice(null)
+                }}
+                issues={conversion.issues}
+                showIssues={showIssues}
+                preview={conversion}
+                previewOpen={tablePreviewOpen}
+                onPreview={() => setTablePreviewOpen((previous) => !previous)}
+              />
+            ) : (
+              <Field>
+                <FieldLabel htmlFor={`${idBase}-observation`}>
+                  {external
+                    ? '单条外部观测（JSON）'
+                    : '已有步骤观测（JSON：source_id 与 facts）'}
+                </FieldLabel>
+                <Textarea
+                  id={`${idBase}-observation`}
+                  aria-label="试判观测 JSON"
+                  value={jsonText}
+                  onChange={(event) => {
+                    setJsonText(event.target.value)
+                    setInputNotice(null)
+                  }}
+                  placeholder={
+                    external
+                      ? '{"evidence":[{"source":"business","step":1,"object":"样例业务对象","observed_at_ms":1760000000000,"facts":{"issued_count":1}}]}'
+                      : '{"source_id":"collected-1","facts":{"lookup":{"found":true,"build":"v1"}}}'
+                  }
+                  className="min-h-24 font-mono text-xs"
+                  autoComplete="off"
+                />
+                {external && tablePlan?.reason && (
+                  <p className="text-xs text-muted-foreground">
+                    当前用例无法用单条观测表格无损表示：{tablePlan.reason}
+                  </p>
+                )}
+              </Field>
+            )}
+            {inputNotice && <p className="text-xs text-destructive">{inputNotice}</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                aria-label={`试判这一条 用例 ${caseIndex + 1} 样例 ${row.id}`}
+                disabled={pending || blockedByCaseIssues}
+                onClick={() => void runPreview()}
+              >
+                {pending ? '试判中…' : '试判这一条'}
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                试判只检验规则，不会写入正式结果。
+              </span>
+            </div>
+          </>
+        )}
+        {!entryOpen && (
+          <p className="text-xs text-muted-foreground">
+            点击“填写已有观测”后可录入一条已有观测并试判这一条。
+          </p>
+        )}
+      </div>
+
+      {visibleError && <ErrorAlert>{visibleError}</ErrorAlert>}
+      {!visibleResult && !pending && !visibleError && (
+        <p className="text-xs text-muted-foreground">
+          {hasObservation
+            ? '尚未试判：已有观测待试判，点击“试判这一条”查看每项判定。'
+            : '尚未试判：尚未提供观测，请先填写一条已有观测。'}
+        </p>
+      )}
+      {pending && <p className="text-xs text-muted-foreground">试判中…</p>}
+      {visibleResult && (
+        <section aria-label="试判结果" className="flex flex-col gap-2 rounded-md border bg-background p-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <h5 className="text-sm font-medium">
+              试判结论：
+              <Badge
+                variant={
+                  visibleResult.verdict === 'PASS'
+                    ? 'success'
+                    : visibleResult.verdict === 'FAIL'
+                      ? 'destructive'
+                      : 'warning'
+                }
+              >
+                {PREVIEW_VERDICT_LABELS[visibleResult.verdict]}
+              </Badge>
+            </h5>
+            <span className="text-muted-foreground">
+              第 {visibleResult.revision} 次保存的草稿 · 用例 {visibleResult.case_id} · 样例{' '}
+              {visibleResult.row_id} · 第 {visibleResult.rep} 次重复
+            </span>
+          </div>
+          <p className="text-muted-foreground">
+            试判只检验规则：依据你填写的已有观测给出逐项结果，不访问被测系统，不产生正式版本、运行、问题、报告或发布检查。
+          </p>
+          <div className="overflow-x-auto rounded-md border">
+            <table className="w-full">
+              <thead className="bg-muted/40 text-left">
+                <tr>
+                  <th className="px-2 py-1.5 font-medium">检查项</th>
+                  <th className="px-2 py-1.5 font-medium">预期（代入后）</th>
+                  <th className="px-2 py-1.5 font-medium">实际</th>
+                  <th className="px-2 py-1.5 font-medium">判定</th>
+                  <th className="px-2 py-1.5 font-medium">说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleResult.checks.map((check, checkIndex) => (
+                  <tr key={`${check.id}-${checkIndex}`} className="border-t align-top">
+                    <td className="px-2 py-1.5 font-mono">{check.id}</td>
+                    <td className="px-2 py-1.5">{previewValueText(check.expected)}</td>
+                    <td className="px-2 py-1.5">{previewValueText(check.actual)}</td>
+                    <td className="px-2 py-1.5">
+                      {PREVIEW_STATUS_LABELS[check.status] ?? check.status}
+                    </td>
+                    <td className="px-2 py-1.5">
+                      {check.reason
+                        ? `${PREVIEW_REASON_LABELS[check.reason] ?? check.reason}（${check.reason}）`
+                        : '—'}
+                      {check.block ? ' · 关键项' : ' · 非关键项'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {visibleResult.gaps.length > 0 && (
+            <div aria-label="试判缺口" className="flex flex-col gap-1">
+              <span className="font-medium">缺口</span>
+              <ul className="list-disc pl-4 text-warning">
+                {visibleResult.gaps.map((gap, gapIndex) => (
+                  <li key={`${gap.code}-${gapIndex}`}>
+                    {gap.message}（{gap.code}）
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {!visibleResult.publish_ready && (
+            <p className="text-warning">整集发布尚未具备条件，当前仅完成选中样例的规则试判。</p>
+          )}
+        </section>
+      )}
+    </section>
+  )
+}
+
 export function SuiteEditor({
   state,
   onChange,
@@ -1773,6 +2398,7 @@ export function SuiteEditor({
   showErrors,
   idPrefix = 'suite-editor',
   discoveryMode = false,
+  preview,
 }: {
   state: SuiteEditorState
   onChange: (next: SuiteEditorState) => void
@@ -1780,6 +2406,7 @@ export function SuiteEditor({
   showErrors: boolean
   idPrefix?: string
   discoveryMode?: boolean
+  preview?: SuitePreviewBridge
 }) {
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({})
   const [selectedSamples, setSelectedSamples] = useState<Record<string, number>>({})
@@ -2025,6 +2652,7 @@ export function SuiteEditor({
 
   const casesIssues = issues.filter((issue) => issue.path === 'cases')
   const regressionSources = readRegressionSources(state.uiMeta)
+  const draftFingerprint = JSON.stringify(state)
 
   return (
     <div id={`${idPrefix}-editor-root`} className="flex flex-col gap-6">
@@ -2141,6 +2769,9 @@ export function SuiteEditor({
           const caseGapIssues = caseIssues.filter(
             (issue) => !new RegExp(`^cases\\.${caseIndex}\\.rows\\.\\d+\\.`).test(issue.path),
           )
+          const otherDraftIssues = issues.filter(
+            (issue) => issue.path !== prefix && !issue.path.startsWith(`${prefix}.`),
+          )
           const isAdvanced = advancedOpen[caseItem.id] === true
           const external = caseIsExternal(caseItem)
           const sourceFieldColumns = caseItem.sources.flatMap((source) =>
@@ -2150,6 +2781,12 @@ export function SuiteEditor({
           const selectedIndex =
             caseItem.rows.length > 0 ? Math.min(rawSelected, caseItem.rows.length - 1) : 0
           const selectedRow = caseItem.rows[selectedIndex]
+          const previewCaseIssues = issues.filter(
+            (issue) =>
+              (issue.path === prefix || issue.path.startsWith(`${prefix}.`)) &&
+              (!issue.path.startsWith(`${prefix}.rows.`) ||
+                issue.path.startsWith(`${prefix}.rows.${selectedIndex}.`)),
+          )
           const checksNode =
             caseItem.checks.length === 0 ? (
               <span className="text-xs text-muted-foreground">还没有检查项</span>
@@ -2534,6 +3171,20 @@ export function SuiteEditor({
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {preview && selectedRow && (
+                    <SuiteCasePreview
+                      key={`${caseItem.id}:${selectedRow.id}`}
+                      caseItem={caseItem}
+                      caseIndex={caseIndex}
+                      row={selectedRow}
+                      issues={previewCaseIssues}
+                      otherDraftIssues={otherDraftIssues}
+                      draftFingerprint={draftFingerprint}
+                      preview={preview}
+                      idPrefix={idPrefix}
+                    />
                   )}
 
                   {external && (

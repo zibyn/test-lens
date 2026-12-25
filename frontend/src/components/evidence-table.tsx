@@ -1,5 +1,6 @@
 import { UploadIcon } from 'lucide-react'
 import { Fragment, useMemo, useState, type ChangeEvent } from 'react'
+import type { components } from '@/api/schema'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { EmptyState, ErrorAlert } from '@/components/feedback'
@@ -31,6 +32,7 @@ import {
   type EvidenceTablePlan,
   type EvidenceTableSource,
   type ObservationDraftRow,
+  type ObservationPayload,
 } from '@/lib/evidence-table'
 import {
   OBSERVATION_CASE_TARGET,
@@ -54,6 +56,104 @@ import {
   type ObservationImportIssue,
 } from '@/lib/observation-import'
 import { parseSampleTable } from '@/lib/suite-samples'
+
+export type PreviewObservationPayload = components['schemas']['PreviewObservation']
+export type PreviewObservationResult = components['schemas']['SuiteDraftPreview']
+
+export function observationToPreviewPayload(
+  observation: ObservationPayload,
+): PreviewObservationPayload {
+  return {
+    case_id: observation.case_id,
+    row_id: observation.row_id,
+    rep: 1,
+    ...(observation.source_id !== undefined ? { source_id: observation.source_id } : {}),
+    evidence: observation.evidence as unknown as NonNullable<
+      PreviewObservationPayload['evidence']
+    >,
+  }
+}
+
+export function parsePreviewObservationText(
+  text: string,
+  mode: 'steps' | 'external',
+): { ok: true; observation: PreviewObservationPayload } | { ok: false; message: string } {
+  const trimmed = text.trim()
+  if (trimmed === '') return { ok: false, message: '尚未提供观测，尚未试判。' }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch (error) {
+    return {
+      ok: false,
+      message: `观测不是合法 JSON：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, message: '观测必须是 JSON 对象' }
+  }
+  const record = parsed as Record<string, unknown>
+  const allowed = new Set([
+    'case_id',
+    'row_id',
+    'rep',
+    'source_id',
+    'facts',
+    'evidence',
+    'execution_failed',
+  ])
+  for (const key of Object.keys(record)) {
+    if (!allowed.has(key)) {
+      return { ok: false, message: `观测包含不支持的字段：${key}（不能直接指定判定结论）` }
+    }
+  }
+  const hasEvidence = Array.isArray(record.evidence)
+  if (record.evidence !== undefined && record.evidence !== null && !hasEvidence) {
+    return { ok: false, message: 'evidence 必须是证据列表' }
+  }
+  if (mode === 'steps' && hasEvidence) {
+    return { ok: false, message: '步骤来源请填写 source_id 与 facts，不使用 evidence 列表' }
+  }
+  const facts =
+    record.facts === undefined ? {} : record.facts
+  if (facts === null || typeof facts !== 'object' || Array.isArray(facts)) {
+    return { ok: false, message: 'facts 必须是按步骤分组的 JSON 对象' }
+  }
+  const sourceId = record.source_id
+  if (sourceId !== undefined && (typeof sourceId !== 'string' || sourceId === '')) {
+    return { ok: false, message: 'source_id 必须是非空文本' }
+  }
+  if (hasEvidence && Object.keys(facts as Record<string, unknown>).length > 0) {
+    return { ok: false, message: 'evidence 与 facts 不能同时提供' }
+  }
+  if (!hasEvidence && typeof sourceId !== 'string') {
+    return {
+      ok: false,
+      message: '请提供来源编号 source_id 与 facts，或外部来源的 evidence 列表',
+    }
+  }
+  if (
+    record.execution_failed !== undefined &&
+    typeof record.execution_failed !== 'boolean'
+  ) {
+    return { ok: false, message: 'execution_failed 必须是布尔值' }
+  }
+  return {
+    ok: true,
+    observation: {
+      rep: 1,
+      ...(typeof sourceId === 'string' ? { source_id: sourceId } : {}),
+      ...(hasEvidence
+        ? {
+            evidence: record.evidence as NonNullable<PreviewObservationPayload['evidence']>,
+          }
+        : { facts: facts as Record<string, unknown> }),
+      ...(typeof record.execution_failed === 'boolean'
+        ? { execution_failed: record.execution_failed }
+        : {}),
+    },
+  }
+}
 
 function describeEvidenceIssue(issue: EvidenceIssue): string {
   return `用例 ${issue.caseId} · 样例 ${issue.rowId} · 第 ${issue.rep} 次 · ${evidenceFieldLabel(
