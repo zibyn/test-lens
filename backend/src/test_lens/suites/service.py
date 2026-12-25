@@ -576,6 +576,11 @@ def _compile_external_discovery_draft(
                 "op": check.op,
                 "expected": expected,
                 "block": check.block,
+                **(
+                    {"depends_on_window": check.dependsOnWindow}
+                    if check.dependsOnWindow is not None
+                    else {}
+                ),
             }
         )
     spec_wire = {
@@ -984,6 +989,11 @@ def _compile_steps_discovery_draft(
                 "op": check.op,
                 "expected": expected,
                 "block": check.block,
+                **(
+                    {"depends_on_window": check.dependsOnWindow}
+                    if check.dependsOnWindow is not None
+                    else {}
+                ),
             }
         )
     spec_wire = {

@@ -48,6 +48,22 @@ const REVIEW_OPTIONS: Array<{
   { decision: 'CONFIRMED', label: '确认并生成草稿', variant: 'default' },
 ]
 
+function withPendingReview(exploration: Exploration, review: ExplorationReview): Exploration {
+  const existing = exploration.reviews ?? []
+  const reviews = existing.some((item) => item.id === review.id)
+    ? existing
+    : [...existing, review]
+  return {
+    ...exploration,
+    reviews,
+    report: {
+      ...exploration.report,
+      review_status: review.decision,
+      latest_review_id: review.id,
+    },
+  }
+}
+
 function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -58,14 +74,16 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
   const [pendingDecision, setPendingDecision] = useState<ReviewDecision | null>(null)
   const [draftVisible, setDraftVisible] = useState(true)
   const [unsavedDraft, setUnsavedDraft] = useState(false)
+  const [pendingReview, setPendingReview] = useState<ExplorationReview | null>(null)
   const pendingReviewRef = useRef<{ payload: string; key: string } | null>(null)
 
   const explorationQuery = useQuery({
     queryKey: ['explorations', explorationId],
-    queryFn: async () =>
+    queryFn: async ({ signal }) =>
       unwrap(
         await api.GET('/api/v1/explorations/{exploration_id}', {
           params: { path: { exploration_id: explorationId } },
+          signal,
         }),
       ),
     retry: false,
@@ -73,10 +91,24 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
   })
 
   const exploration = explorationQuery.data
-  const reviews = exploration?.reviews ?? []
+  const displayExploration =
+    exploration &&
+    pendingReview &&
+    !(exploration.reviews ?? []).some((item) => item.id === pendingReview.id)
+      ? withPendingReview(exploration, pendingReview)
+      : exploration
+  const reviews = displayExploration?.reviews ?? []
   const latest = latestReview(reviews)
   const confirmed = latest?.decision === 'CONFIRMED' ? latest : null
-  const confirmationBlockReason = exploration?.report.confirmation_block_reason ?? null
+  const serverConfirmed =
+    exploration &&
+    confirmed &&
+    latestReview(exploration.reviews)?.id === confirmed.id &&
+    exploration.report.latest_review_id === confirmed.id
+      ? confirmed
+      : null
+  const confirmationBlockReason =
+    displayExploration?.report.confirmation_block_reason ?? null
 
   const saveReview = useMutation({
     mutationFn: async ({ body, key }: { body: SaveExplorationReview; key: string }) =>
@@ -89,29 +121,15 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
           body,
         }),
       ),
-    onMutate: ({ body }) => {
+    onMutate: async ({ body }) => {
       setPendingDecision(body.decision)
       setReviewError(null)
+      await queryClient.cancelQueries({ queryKey: ['explorations', explorationId] })
     },
     onSuccess: async (review, { body }) => {
       pendingReviewRef.current = null
       setReason((current) => (current.trim() === body.reason ? '' : current))
-      queryClient.setQueryData<Exploration>(['explorations', explorationId], (current) => {
-        if (!current) return current
-        const existing = current.reviews ?? []
-        const reviews = existing.some((item) => item.id === review.id)
-          ? existing
-          : [...existing, review]
-        return {
-          ...current,
-          reviews,
-          report: {
-            ...current.report,
-            review_status: review.decision,
-            latest_review_id: review.id,
-          },
-        }
-      })
+      setPendingReview(review)
       setDraftVisible(body.decision === 'CONFIRMED')
       const parentRequestId =
         queryClient.getQueryData<Exploration>(['explorations', explorationId])
@@ -221,10 +239,10 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
         </ErrorAlert>
       )}
 
-      {exploration && (
+      {displayExploration && (
         <>
-          <ExplorationReportCard exploration={exploration} />
-          <ExplorationEvidence exploration={exploration} />
+          <ExplorationReportCard exploration={displayExploration} />
+          <ExplorationEvidence exploration={displayExploration} />
 
           <Card>
             <CardHeader>
@@ -282,7 +300,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
               </div>
 
               {latest?.decision === 'NEEDS_EVIDENCE' &&
-                exploration.exploration_request_id && (
+                displayExploration.exploration_request_id && (
                   <div
                     className="flex flex-col gap-2 rounded-lg border border-warning/30 p-3 text-sm"
                     data-supplement-redo
@@ -293,7 +311,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
                       <Button variant="outline" asChild>
                         <Link
                           to="/explorations/new"
-                          search={{ retry: exploration.exploration_request_id }}
+                          search={{ retry: displayExploration.exploration_request_id }}
                         >
                           查看理由并重做
                         </Link>
@@ -332,7 +350,7 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
             </CardContent>
           </Card>
 
-          {confirmed && draftVisible && (
+          {confirmed && draftVisible && serverConfirmed && exploration && (
             <DiscoveryDraftForm
               key={confirmed.id}
               exploration={exploration}
@@ -341,6 +359,13 @@ function ExplorationDetailPage({ explorationId }: { explorationId: string }) {
               onUnsavedChange={setUnsavedDraft}
               flushRef={draftFlushRef}
             />
+          )}
+          {confirmed && draftVisible && !serverConfirmed && !explorationQuery.isError && (
+            <Card id="task-draft" className="scroll-mt-4">
+              <CardContent className="py-6">
+                <LoadingState label="读取确认后的可回放动作与草稿…" />
+              </CardContent>
+            </Card>
           )}
           {confirmed && !draftVisible && (
             <Card>

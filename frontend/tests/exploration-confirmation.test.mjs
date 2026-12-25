@@ -77,6 +77,104 @@ test('探索复核确认资格与保留操作', async (t) => {
     assert.equal((await listDrafts(zeroId)).total, 0)
   })
 
+  await t.test('确认后首次展示即取到最新确认的动作与独立预期缺口', async () => {
+    const seeded = await seedExploration({
+      url: root,
+      goal: '核对确认后直接取得回放动作',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: Date.now(),
+          facts: { action: 'open', path: '/selftest' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'ui',
+          step: 2,
+          object: '/selftest',
+          observed_at_ms: Date.now() + 1,
+          facts: {
+            action: 'read',
+            path: '/selftest',
+            target: 'Redis',
+            locator: { testid: 'health-redis-status' },
+            text: '正常',
+          },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    const seededId = seeded.exploration_id
+    await page.goto(root + 'explorations/' + seededId)
+    await page.getByText('人工复核', { exact: true }).waitFor()
+
+    let releaseDetail
+    const detailGate = new Promise((resolve) => {
+      releaseDetail = resolve
+    })
+    let held = false
+    const holdDetail = async (route) => {
+      if (route.request().method() !== 'GET' || held) {
+        await route.continue()
+        return
+      }
+      held = true
+      await detailGate
+      await route.continue()
+    }
+    await page.route(`**/api/v1/explorations/${seededId}`, holdDetail)
+    try {
+      await page.locator('#review-reason').fill('已核对打开与读取')
+      await button('确认并生成草稿').click()
+      await page.getByText('读取确认后的可回放动作与草稿…').waitFor()
+      assert.equal(await page.getByLabel('测试集名称').count(), 0)
+      assert.equal((await listDrafts(seededId)).total, 0)
+
+      releaseDetail()
+      await page.getByLabel('测试集名称').waitFor()
+      await page.getByText(/open：打开站内路径/).first().waitFor()
+      await page.getByText('读取到的实际文字（仅供参考）', { exact: true }).waitFor()
+      assert.equal(await page.getByTestId('observed-0').innerText(), '正常')
+      await page.getByText(/缺少独立期望值/).first().waitFor()
+
+      await page.getByLabel('测试集名称').fill('回放动作草稿')
+      const confirmed = (await api.getExploration(seededId)).reviews.at(-1)
+      let draft = null
+      for (let attempt = 0; attempt < 50 && !draft; attempt += 1) {
+        const result = await listDrafts(seededId)
+        draft =
+          result.items.find(
+            (item) =>
+              item.source?.review_id === confirmed.id && item.content.name === '回放动作草稿',
+          ) ?? null
+        if (!draft) await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      assert.ok(draft, '草稿应使用最新确认记录的动作保存')
+      assert.equal(draft.source.exploration_id, seededId)
+      assert.equal(draft.source.review_id, confirmed.id)
+      assert.deepEqual(
+        draft.content.steps.map((step) => step.action),
+        ['open', 'read'],
+      )
+      assert.deepEqual(
+        draft.content.steps.map((step) => step.id),
+        ['open', 'read'],
+      )
+      assert.equal(draft.content.steps[1].observedText, '正常')
+      assert.equal(draft.content.checks[0].actual, 'facts.read.text')
+      assert.equal(draft.content.checks[0].expectedLiteral, '')
+    } finally {
+      releaseDetail()
+      await page.unroute(`**/api/v1/explorations/${seededId}`, holdDetail)
+    }
+  })
+
   await t.test('可核对页面观测可确认，离开并刷新后决定保留且不自动发布', async () => {
     const allowed = await seedExploration({
       url: root,
@@ -121,6 +219,79 @@ test('探索复核确认资格与保留操作', async (t) => {
     await page.getByRole('listitem').filter({ hasText: '已核对页面标题' }).waitFor()
     await page.getByLabel('测试集名称').waitFor()
     assert.equal((await api.request('GET', '/api/v1/suites')).data.total, 0)
+  })
+
+  await t.test('改复核后旧草稿不能发布，过期来源由服务端拒绝', async () => {
+    const seeded = await seedExploration({
+      url: root,
+      goal: '核对改复核后旧草稿拒绝发布',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: Date.now(),
+          facts: { action: 'open', path: '/selftest' },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+        {
+          source: 'ui',
+          step: 2,
+          object: '/selftest',
+          observed_at_ms: Date.now() + 1,
+          facts: {
+            action: 'read',
+            path: '/selftest',
+            target: 'Redis',
+            locator: { testid: 'health-redis-status' },
+            text: '正常',
+          },
+          attachment_ref: null,
+          missing_reason: null,
+        },
+      ],
+    })
+    const seededId = seeded.exploration_id
+    await page.goto(root + 'explorations/' + seededId)
+    await page.getByText('人工复核', { exact: true }).waitFor()
+    await page.locator('#review-reason').fill('确认旧草稿来源')
+    await button('确认并生成草稿').click()
+    await page.getByLabel('测试集名称').waitFor()
+    await page.getByRole('button', { name: '编辑检查项 1', exact: true }).click()
+    await page.getByLabel('用例 1 检查项 1 预期值').fill('正常')
+    await page.getByLabel('测试集名称').fill('旧来源草稿')
+    await page.getByText(/草稿已保存/).waitFor()
+    const confirmed = (await api.getExploration(seededId)).reviews.at(-1)
+    let draft = null
+    for (let attempt = 0; attempt < 50 && !draft; attempt += 1) {
+      const result = await listDrafts(seededId)
+      draft =
+        result.items.find(
+          (item) => item.source?.review_id === confirmed.id && item.published === null,
+        ) ?? null
+      if (!draft) await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.ok(draft, '旧来源草稿应已保存')
+
+    const revised = await api.request(
+      'POST',
+      `/api/v1/explorations/${seededId}/reviews`,
+      {
+        body: { decision: 'NEEDS_EVIDENCE', reason: '需要重新补充证据' },
+        headers: { 'Idempotency-Key': 'exploration-confirmation-stale-review-01' },
+        expect: [201],
+      },
+    )
+    assert.equal(revised.data.decision, 'NEEDS_EVIDENCE')
+    await page.getByRole('button', { name: '发布测试集版本', exact: true }).click()
+    await page.getByText(/只有最新的确认复核/).first().waitFor()
+    assert.equal((await api.request('GET', '/api/v1/suites')).data.total, 0)
+    const after = (await api.request('GET', `/api/v1/suite-drafts/${draft.id}`)).data
+    assert.equal(after.published, null)
+    assert.equal(after.source.review_id, confirmed.id)
   })
 
   await t.test('从已确认切到要求补证时立即移除旧确认入口，刷新失败也不残留', async () => {

@@ -238,25 +238,27 @@ test('探索复核与草稿', async (t) => {
   await button('确认并生成草稿').click()
   assert.equal(await page.getByLabel('测试集名称').count(), 0)
   const name = page.getByLabel('测试集名称')
-  const expected = page.getByLabel('检查项 1 预期值')
-  const input = page.getByLabel('输入值', { exact: true })
+  const expected = page.getByLabel('用例 1 检查项 1 预期值')
+  const input = page.getByLabel('用例 1 第 1 个样例 title', { exact: true })
   const initialName = await name.inputValue()
 
   await t.test('返回、刷新均恢复编辑，查看草稿定位到编辑区，放弃不会发布', async () => {
     await name.fill('标题检查')
     await input.fill('标题')
+    await page.getByRole('button', { name: '编辑检查项 1', exact: true }).click()
     await expected.fill('见微')
     await page.getByRole('link', { name: '返回探索记录' }).click()
     await page.getByText('探索记录', { exact: true }).click()
     await page.getByRole('link', { name: '查看草稿' }).click()
     assert.equal(await name.inputValue(), '标题检查')
     await page.waitForFunction(() => {
-      const y = document.querySelector('#draft-name').getBoundingClientRect().top
+      const y = document.querySelector('#discovery-name').getBoundingClientRect().top
       return y >= 0 && y < innerHeight
     })
     await page.reload()
     assert.equal(await name.inputValue(), '标题检查')
     assert.equal(await input.inputValue(), '标题')
+    await page.getByRole('button', { name: '编辑检查项 1', exact: true }).click()
     assert.equal(await expected.inputValue(), '见微')
     const freshContextPage = await browser.newPage()
     await freshContextPage.goto(detail)
@@ -275,8 +277,11 @@ test('探索复核与草稿', async (t) => {
     await button('确认并生成草稿').click()
     await page.getByRole('listitem').filter({ hasText: '本轮重新确认' }).waitFor()
     assert.equal(await name.inputValue(), initialName)
-    await page.locator('#draft-binding').click()
-    await page.getByLabel('检查项 1 事实字段').selectOption('facts.ui.title')
+    await page
+      .getByRole('radio', { name: '外部事实来源（项目脚本 / CI 导入）', exact: true })
+      .click()
+    await page.getByRole('button', { name: '编辑检查项 1', exact: true }).click()
+    await page.getByLabel('用例 1 检查项 1 读取值').selectOption('facts.ui.title')
     await expected.fill('见微')
     await button('发布测试集版本').click()
     await page.getByText('测试集版本已发布', { exact: true }).waitFor()
@@ -368,9 +373,12 @@ test('探索复核与草稿', async (t) => {
     await name.waitFor()
     await name.fill('冲突恢复检查')
     await input.fill('保留输入')
+    await page
+      .getByRole('radio', { name: '外部事实来源（项目脚本 / CI 导入）', exact: true })
+      .click()
+    await page.getByRole('button', { name: '编辑检查项 1', exact: true }).click()
+    await page.getByLabel('用例 1 检查项 1 读取值').selectOption('facts.ui.title')
     await expected.fill('见微')
-    await page.locator('#draft-binding').click()
-    await page.getByLabel('检查项 1 事实字段').selectOption('facts.ui.title')
     const draftBefore = await waitForDraft(
       (draft) =>
         draft.content.name === '冲突恢复检查' &&
@@ -436,6 +444,48 @@ test('探索复核与草稿', async (t) => {
     assert.equal(published.data.spec.cases[0].checks[0].expected, '见微')
   })
 
+  await t.test('外部检查的观察窗口依赖随草稿编译并发布', async () => {
+    const windowRecord = await seedExploration({
+      url: root,
+      goal: '核对外部窗口依赖规则',
+      stop_reason: 'GOAL_REACHED',
+      missing_evidence: [],
+      steps: [
+        {
+          source: 'ui',
+          step: 1,
+          object: '/selftest',
+          observed_at_ms: Date.now(),
+          facts: { count: 1 },
+          missing_reason: null,
+        },
+      ],
+    })
+    await page.goto(root + 'explorations/' + windowRecord)
+    await page.locator('#review-reason').fill('已核对后台数量')
+    await button('确认并生成草稿').click()
+    await page.getByLabel('测试集名称').waitFor()
+    await page
+      .getByRole('radio', { name: '外部事实来源（项目脚本 / CI 导入）', exact: true })
+      .click()
+    await page.getByRole('button', { name: '编辑检查项 1', exact: true }).click()
+    await page.getByLabel('用例 1 检查项 1 读取值').selectOption('facts.ui.count')
+    await page.getByLabel('用例 1 检查项 1 判断方式').selectOption('lte')
+    await page.getByLabel('用例 1 检查项 1 预期值').fill('1')
+    await page.getByLabel('用例 1 检查项 1 依赖完整观察窗口').click()
+    await page.getByRole('button', { name: '发布测试集版本' }).click()
+    await page.getByText('测试集版本已发布', { exact: true }).waitFor()
+    const suites = await api.request('GET', '/api/v1/suites')
+    const suite = suites.data.items.find((item) => item.name === '核对外部窗口依赖规则')
+    assert.ok(suite)
+    const version = await api.getSuiteVersion(suite.id, 1)
+    const check = version.data.spec.cases[0].checks[0]
+    assert.equal(check.actual, 'facts.ui.count')
+    assert.equal(check.op, 'lte')
+    assert.equal(check.expected, 1)
+    assert.equal(check.depends_on_window, true)
+  })
+
   await t.test('填写与按键步骤可在复核草稿中映射输入列并发布', async () => {
     const fillRecord = await seedExploration({
         url: root,
@@ -493,20 +543,42 @@ test('探索复核与草稿', async (t) => {
     await page.locator('#review-reason').fill('已核对填写与提交')
     await button('确认并生成草稿').click()
     await name.waitFor()
-    await page.getByText('访问入口与浏览器步骤', { exact: true }).waitFor()
-    assert.equal(await page.getByLabel('第 2 步动作', { exact: true }).inputValue(), 'fill')
-    assert.equal(await page.getByLabel('第 2 步测试标识', { exact: true }).inputValue(), 'form-title')
-    assert.equal(await page.getByLabel('第 2 步填写值', { exact: true }).inputValue(), '订单 123')
-    assert.equal(await page.getByLabel('第 3 步动作', { exact: true }).inputValue(), 'press')
-    assert.equal(await page.getByLabel('第 3 步按键', { exact: true }).inputValue(), 'Enter')
+    await page.getByText(/open：打开站内路径/).first().waitFor()
+    await page.getByText('读取到的实际文字（仅供参考）', { exact: true }).waitFor()
+    assert.equal(await page.getByTestId('observed-0').innerText(), '订单 123')
+    await page.getByRole('button', { name: '高级编辑用例 1', exact: true }).click()
+    assert.equal(
+      await page.getByLabel('用例 1 第 2 步动作', { exact: true }).inputValue(),
+      'browser.fill@1',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 2 步测试标识', { exact: true }).inputValue(),
+      'form-title',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 2 步填写值', { exact: true }).inputValue(),
+      '订单 123',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 3 步动作', { exact: true }).inputValue(),
+      'browser.press@1',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 3 步按键', { exact: true }).inputValue(),
+      'Enter',
+    )
 
     await name.fill('填写并提交')
-    await page.getByRole('button', { name: '为样例 1 添加输入字段' }).click()
-    await page.locator('#draft-row-0-key-0').fill('title')
-    await page.locator('#draft-row-0-value-0').fill('列订单')
-    await page.getByLabel('第 2 步填写值来源', { exact: true }).selectOption('row')
-    await page.getByLabel('第 2 步填写值输入列', { exact: true }).selectOption('title')
-    await page.getByLabel('检查项 1 预期值').fill('订单 123')
+    await page.getByRole('button', { name: '为用例 1 添加列', exact: true }).click()
+    await page.getByLabel('用例 1 列 1 字段名').fill('title')
+    await page.getByLabel('用例 1 第 1 个样例 title').fill('列订单')
+    await page
+      .getByLabel('用例 1 第 2 步填写值取值方式', { exact: true })
+      .selectOption('row')
+    await page
+      .getByLabel('用例 1 第 2 步填写值引用样例字段', { exact: true })
+      .selectOption('title')
+    await page.getByLabel('用例 1 检查项 1 预期值').fill('订单 123')
     await button('发布测试集版本').click()
     await page.getByText('测试集版本已发布', { exact: true }).waitFor()
     const fillSuites = await api.request('GET', '/api/v1/suites')
@@ -639,52 +711,94 @@ test('探索复核与草稿', async (t) => {
     await page.locator('#review-reason').fill('已核对选择、勾选、悬停与等待')
     await button('确认并生成草稿').click()
     await name.waitFor()
-    await page.getByText('访问入口与浏览器步骤', { exact: true }).waitFor()
-    assert.equal(await page.getByLabel('第 2 步动作', { exact: true }).inputValue(), 'select')
+    await page.getByText(/open：打开站内路径/).first().waitFor()
+    await page.getByRole('button', { name: '高级编辑用例 1', exact: true }).click()
     assert.equal(
-      await page.getByLabel('第 2 步测试标识', { exact: true }).inputValue(),
+      await page.getByLabel('用例 1 第 2 步动作', { exact: true }).inputValue(),
+      'browser.select@1',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 2 步测试标识', { exact: true }).inputValue(),
       'city-select',
     )
-    assert.equal(await page.getByLabel('第 2 步选项值', { exact: true }).inputValue(), 'bj')
-    assert.equal(await page.getByLabel('第 3 步动作', { exact: true }).inputValue(), 'select')
     assert.equal(
-      await page.getByLabel('第 3 步选项匹配方式', { exact: true }).inputValue(),
+      await page.getByLabel('用例 1 第 2 步选项值', { exact: true }).inputValue(),
+      'bj',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 3 步动作', { exact: true }).inputValue(),
+      'browser.select@1',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 3 步选项匹配方式', { exact: true }).inputValue(),
       'label',
     )
-    assert.equal(await page.getByLabel('第 3 步选项值', { exact: true }).inputValue(), '北京')
-    assert.equal(await page.getByLabel('第 4 步动作', { exact: true }).inputValue(), 'check')
-    assert.equal(await page.getByLabel('第 4 步勾选状态', { exact: true }).inputValue(), 'true')
-    assert.equal(await page.getByLabel('第 5 步动作', { exact: true }).inputValue(), 'hover')
     assert.equal(
-      await page.getByLabel('第 5 步测试标识', { exact: true }).inputValue(),
+      await page.getByLabel('用例 1 第 3 步选项文字', { exact: true }).inputValue(),
+      '北京',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 4 步动作', { exact: true }).inputValue(),
+      'browser.check@1',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 4 步勾选状态', { exact: true }).inputValue(),
+      'true',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 5 步动作', { exact: true }).inputValue(),
+      'browser.hover@1',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 5 步测试标识', { exact: true }).inputValue(),
       'hover-target',
     )
-    assert.equal(await page.getByLabel('第 6 步动作', { exact: true }).inputValue(), 'wait')
-    assert.equal(await page.getByLabel('第 6 步等待方式', { exact: true }).inputValue(), 'path')
-    assert.equal(await page.getByLabel('第 6 步等待路径', { exact: true }).inputValue(), '/async')
-    assert.equal(await page.getByLabel('第 7 步动作', { exact: true }).inputValue(), 'wait')
     assert.equal(
-      await page.getByLabel('第 7 步等待方式', { exact: true }).inputValue(),
+      await page.getByLabel('用例 1 第 6 步动作', { exact: true }).inputValue(),
+      'browser.wait@1',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 6 步等待方式', { exact: true }).inputValue(),
+      'path',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 6 步站内路径', { exact: true }).inputValue(),
+      '/async',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 7 步动作', { exact: true }).inputValue(),
+      'browser.wait@1',
+    )
+    assert.equal(
+      await page.getByLabel('用例 1 第 7 步等待方式', { exact: true }).inputValue(),
       'target',
     )
     assert.equal(
-      await page.getByLabel('第 7 步测试标识', { exact: true }).inputValue(),
+      await page.getByLabel('用例 1 第 7 步测试标识', { exact: true }).inputValue(),
       'async-region',
     )
 
     await name.fill('控件与等待回放')
-    await page.getByRole('button', { name: '为样例 1 添加输入字段' }).click()
-    await page.locator('#draft-row-0-key-0').fill('city')
-    await page.locator('#draft-row-0-value-0').fill('北京')
-    await page.getByRole('button', { name: '为样例 1 添加输入字段' }).click()
-    await page.locator('#draft-row-0-key-1').fill('agree')
-    await page.locator('#draft-row-0-type-1').selectOption('bool')
-    await page.locator('#draft-row-0-value-1').selectOption('true')
-    await page.getByLabel('第 2 步选项值来源', { exact: true }).selectOption('row')
-    await page.getByLabel('第 2 步选项值输入列', { exact: true }).selectOption('city')
-    await page.getByLabel('第 4 步勾选值来源', { exact: true }).selectOption('row')
-    await page.getByLabel('第 4 步勾选值输入列', { exact: true }).selectOption('agree')
-    await page.getByLabel('检查项 1 预期值').fill('状态文本')
+    await page.getByRole('button', { name: '为用例 1 添加列', exact: true }).click()
+    await page.getByLabel('用例 1 列 1 字段名').fill('city')
+    await page.getByLabel('用例 1 第 1 个样例 city').fill('北京')
+    await page.getByRole('button', { name: '为用例 1 添加列', exact: true }).click()
+    await page.getByLabel('用例 1 列 2 字段名').fill('agree')
+    await page.getByLabel('用例 1 列 2 类型').selectOption('bool')
+    await page.getByLabel('用例 1 第 1 个样例 agree').selectOption('true')
+    await page
+      .getByLabel('用例 1 第 2 步选项值取值方式', { exact: true })
+      .selectOption('row')
+    await page
+      .getByLabel('用例 1 第 2 步选项值引用样例字段', { exact: true })
+      .selectOption('city')
+    await page
+      .getByLabel('用例 1 第 4 步勾选状态取值方式', { exact: true })
+      .selectOption('row')
+    await page
+      .getByLabel('用例 1 第 4 步勾选状态引用样例字段', { exact: true })
+      .selectOption('agree')
+    await page.getByLabel('用例 1 检查项 1 预期值').fill('状态文本')
     await button('发布测试集版本').click()
     await page.getByText('测试集版本已发布', { exact: true }).waitFor()
     const controlSuites = await api.request('GET', '/api/v1/suites')

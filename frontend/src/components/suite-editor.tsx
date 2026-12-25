@@ -1,6 +1,7 @@
 import { PlusIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { SampleImportPanel } from '@/components/suite-sample-import'
+import { DISCOVERY_BROWSER_OPS } from '@/lib/discovery-draft'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -105,6 +106,7 @@ function ArgField({
   onChange,
   error,
   idPrefix,
+  allowRow = true,
 }: {
   label: string
   controlLabel: string
@@ -114,11 +116,42 @@ function ArgField({
   onChange: (next: EditorArgValue) => void
   error?: string
   idPrefix: string
+  allowRow?: boolean
 }) {
   const matchingColumns = columns.filter((column) => column.type === type)
   const sourceId = `${idPrefix}-source`
   const literalId = `${idPrefix}-literal`
   const rowId = `${idPrefix}-row`
+  if (!allowRow) {
+    return (
+      <Field data-invalid={error ? true : undefined}>
+        <div className="text-xs font-medium text-muted-foreground">{label}</div>
+        {type === 'bool' ? (
+          <NativeSelect
+            id={literalId}
+            aria-label={controlLabel}
+            size="sm"
+            value={value.literal}
+            onChange={(event) => onChange({ ...value, literal: event.target.value })}
+          >
+            <NativeSelectOption value="">请选择</NativeSelectOption>
+            <NativeSelectOption value="true">是（true）</NativeSelectOption>
+            <NativeSelectOption value="false">否（false）</NativeSelectOption>
+          </NativeSelect>
+        ) : (
+          <Input
+            id={literalId}
+            aria-label={controlLabel}
+            inputMode={type === 'int' ? 'numeric' : undefined}
+            value={value.literal}
+            onChange={(event) => onChange({ ...value, literal: event.target.value })}
+            autoComplete="off"
+          />
+        )}
+        <FieldError>{error}</FieldError>
+      </Field>
+    )
+  }
   return (
     <Field data-invalid={error ? true : undefined}>
       <div className="text-xs font-medium text-muted-foreground">{label}</div>
@@ -197,6 +230,7 @@ function LocatorFields({
   locatorPath,
   showErrors,
   issues,
+  allowRow = true,
 }: {
   locator: EditorLocator
   onChange: (next: EditorLocator) => void
@@ -207,6 +241,7 @@ function LocatorFields({
   locatorPath: string
   showErrors: boolean
   issues: EditorIssue[]
+  allowRow?: boolean
 }) {
   const argError = issueAt(issues, locatorPath, showErrors)
   return (
@@ -266,6 +301,7 @@ function LocatorFields({
           columns={columns}
           onChange={(next) => onChange({ ...locator, name: next })}
           idPrefix={`${idPrefix}-name`}
+          allowRow={allowRow}
         />
       )}
       {locator.mode === 'testid' && (
@@ -277,6 +313,7 @@ function LocatorFields({
           columns={columns}
           onChange={(next) => onChange({ ...locator, testid: next })}
           idPrefix={`${idPrefix}-testid`}
+          allowRow={allowRow}
         />
       )}
       {locator.mode === 'label' && (
@@ -288,6 +325,7 @@ function LocatorFields({
           columns={columns}
           onChange={(next) => onChange({ ...locator, label: next })}
           idPrefix={`${idPrefix}-label`}
+          allowRow={allowRow}
         />
       )}
       {locator.mode === 'placeholder' && (
@@ -299,6 +337,7 @@ function LocatorFields({
           columns={columns}
           onChange={(next) => onChange({ ...locator, placeholder: next })}
           idPrefix={`${idPrefix}-placeholder`}
+          allowRow={allowRow}
         />
       )}
       <FieldError>{error}</FieldError>
@@ -545,6 +584,8 @@ function StepEditor({
   issues,
   showErrors,
   idPrefix,
+  discoveryMode = false,
+  allowedOps,
 }: {
   step: EditorStep
   index: number
@@ -555,11 +596,15 @@ function StepEditor({
   issues: EditorIssue[]
   showErrors: boolean
   idPrefix: string
+  discoveryMode?: boolean
+  allowedOps?: string[]
 }) {
   const op = getOp(step.uses)
   const basePath = idPrefix
   const stepPrefix = `用例 ${caseIndex + 1} 第 ${index + 1} 步`
   const labelFor = (key: string) => `${stepPrefix}${key}`
+  const stepOps = OPS.filter((item) => !allowedOps || allowedOps.includes(item.uses))
+  const hasCurrentOp = stepOps.some((item) => item.uses === step.uses)
 
   function changeOp(uses: string) {
     const next = newEditorStep(uses)
@@ -583,25 +628,33 @@ function StepEditor({
               value={step.uses}
               onChange={(event) => changeOp(event.target.value)}
             >
-              {OPS.map((item) => (
+              {!hasCurrentOp && step.uses !== '' && (
+                <NativeSelectOption value={step.uses}>
+                  {step.uses}（不支持）
+                </NativeSelectOption>
+              )}
+              {step.uses === '' && <NativeSelectOption value="">请选择动作</NativeSelectOption>}
+              {stepOps.map((item) => (
                 <NativeSelectOption key={item.uses} value={item.uses}>
                   {item.label}（{item.uses}）
                 </NativeSelectOption>
               ))}
             </NativeSelect>
           </Field>
-          <Field data-invalid={issueAt(issues, `${basePath}.timeout`, showErrors) ? true : undefined}>
-            <FieldLabel htmlFor={`${basePath}-timeout`}>超时（毫秒）</FieldLabel>
-            <Input
-              id={`${basePath}-timeout`}
-              aria-label={labelFor('超时（毫秒）')}
-              inputMode="numeric"
-              value={step.timeoutMs}
-              onChange={(event) => onChange({ ...step, timeoutMs: event.target.value })}
-              autoComplete="off"
-              className="w-32"
-            />
-          </Field>
+          {!discoveryMode && (
+            <Field data-invalid={issueAt(issues, `${basePath}.timeout`, showErrors) ? true : undefined}>
+              <FieldLabel htmlFor={`${basePath}-timeout`}>超时（毫秒）</FieldLabel>
+              <Input
+                id={`${basePath}-timeout`}
+                aria-label={labelFor('超时（毫秒）')}
+                inputMode="numeric"
+                value={step.timeoutMs}
+                onChange={(event) => onChange({ ...step, timeoutMs: event.target.value })}
+                autoComplete="off"
+                className="w-32"
+              />
+            </Field>
+          )}
         </div>
         <Button
           type="button"
@@ -634,6 +687,7 @@ function StepEditor({
               }
               error={issueAt(issues, `${basePath}.args.${argDef.name}`, showErrors)}
               idPrefix={`${basePath}-arg-${argDef.name}`}
+              allowRow={!discoveryMode}
             />
           ))}
         </div>
@@ -668,6 +722,7 @@ function StepEditor({
             locatorPath={`${basePath}.locator`}
             showErrors={showErrors}
             issues={issues}
+            allowRow={!discoveryMode}
           />
         )}
       {op?.editor === 'wait' && step.waitMode === 'path' && (
@@ -680,6 +735,7 @@ function StepEditor({
           onChange={(next) => onChange({ ...step, args: { ...step.args, path: next } })}
           error={issueAt(issues, `${basePath}.args.path`, showErrors)}
           idPrefix={`${basePath}-path`}
+          allowRow={!discoveryMode}
         />
       )}
       {op?.editor === 'fill' && (
@@ -757,6 +813,8 @@ function CheckEditor({
   issues,
   showErrors,
   idPrefix,
+  browserReadChecksOnly = false,
+  showWindowOption = true,
 }: {
   check: EditorCheck
   index: number
@@ -767,11 +825,16 @@ function CheckEditor({
   issues: EditorIssue[]
   showErrors: boolean
   idPrefix: string
+  browserReadChecksOnly?: boolean
+  showWindowOption?: boolean
 }) {
   const options: { value: string; label: string; type: ColumnType | 'scalar' | 'json' }[] = []
   for (const step of caseItem.steps) {
     const op = getOp(step.uses)
     for (const output of op?.outputs ?? []) {
+      if (browserReadChecksOnly && (step.uses !== 'browser.read@1' || output.name !== 'text')) {
+        continue
+      }
       options.push({
         value: `facts.${step.id}.${output.name}`,
         label: `${step.id || '（步骤 ID）'} · ${output.label}`,
@@ -798,6 +861,7 @@ function CheckEditor({
   }
 
   function changeOp(value: EditorCheck['op']) {
+    if (browserReadChecksOnly && value !== 'eq') return
     if (value !== 'eq' && check.expectedType !== 'int') {
       onChange({
         ...check,
@@ -844,9 +908,16 @@ function CheckEditor({
               value={check.op}
               onChange={(event) => changeOp(event.target.value as EditorCheck['op'])}
             >
+              {browserReadChecksOnly && check.op !== 'eq' && (
+                <NativeSelectOption value={check.op}>{check.op}（不支持）</NativeSelectOption>
+              )}
               <NativeSelectOption value="eq">等于</NativeSelectOption>
-              <NativeSelectOption value="gte">至少</NativeSelectOption>
-              <NativeSelectOption value="lte">至多</NativeSelectOption>
+              {!browserReadChecksOnly && (
+                <>
+                  <NativeSelectOption value="gte">至少</NativeSelectOption>
+                  <NativeSelectOption value="lte">至多</NativeSelectOption>
+                </>
+              )}
             </NativeSelect>
           </Field>
           <Field>
@@ -940,16 +1011,18 @@ function CheckEditor({
           />
           失败时阻断发布检查
         </label>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox
-            aria-label={label('依赖完整观察窗口')}
-            checked={check.dependsOnWindow === true}
-            onCheckedChange={(checked) =>
-              onChange({ ...check, dependsOnWindow: checked === true ? true : undefined })
-            }
-          />
-          依赖完整观察窗口
-        </label>
+        {showWindowOption && (
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox
+              aria-label={label('依赖完整观察窗口')}
+              checked={check.dependsOnWindow === true}
+              onCheckedChange={(checked) =>
+                onChange({ ...check, dependsOnWindow: checked === true ? true : undefined })
+              }
+            />
+            依赖完整观察窗口
+          </label>
+        )}
         <span className="text-xs text-muted-foreground">
           不勾选时仍计为失败，只是不阻断发布检查；评分项单独统计。
         </span>
@@ -967,6 +1040,7 @@ function CaseEditor({
   issues,
   showErrors,
   idPrefix,
+  discoveryMode = false,
 }: {
   caseItem: EditorCase
   caseIndex: number
@@ -976,6 +1050,7 @@ function CaseEditor({
   issues: EditorIssue[]
   showErrors: boolean
   idPrefix: string
+  discoveryMode?: boolean
 }) {
   const casePath = `cases.${caseIndex}`
 
@@ -1053,13 +1128,15 @@ function CaseEditor({
   }
 
   function addCheck() {
-    const check = newCheckForCase(
-      caseItem,
-      nextId(
-        'check',
-        caseItem.checks.map((item) => item.id),
-      ),
+    const id = nextId(
+      'check',
+      caseItem.checks.map((item) => item.id),
     )
+    const readStep = caseItem.steps.find((step) => step.uses === 'browser.read@1')
+    const check =
+      discoveryMode && !caseIsExternal(caseItem)
+        ? newEditorCheck('browser.read@1', readStep?.id ?? '', id)
+        : newCheckForCase(caseItem, id)
     onChange({ ...caseItem, checks: [...caseItem.checks, check] })
   }
 
@@ -1519,6 +1596,8 @@ function CaseEditor({
               issues={issues}
               showErrors={showErrors}
               idPrefix={`${casePath}.steps.${stepIndex}`}
+              discoveryMode={discoveryMode}
+              allowedOps={discoveryMode ? DISCOVERY_BROWSER_OPS : undefined}
             />
           ))}
         </section>
@@ -1584,6 +1663,8 @@ function CaseEditor({
               issues={issues}
               showErrors={showErrors}
               idPrefix={`${casePath}.checks.${checkIndex}`}
+              browserReadChecksOnly={discoveryMode}
+              showWindowOption={!discoveryMode}
             />
           ),
         )}
@@ -1690,12 +1771,14 @@ export function SuiteEditor({
   issues,
   showErrors,
   idPrefix = 'suite-editor',
+  discoveryMode = false,
 }: {
   state: SuiteEditorState
   onChange: (next: SuiteEditorState) => void
   issues: EditorIssue[]
   showErrors: boolean
   idPrefix?: string
+  discoveryMode?: boolean
 }) {
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({})
   const [selectedSamples, setSelectedSamples] = useState<Record<string, number>>({})
@@ -1790,13 +1873,15 @@ export function SuiteEditor({
   function addCheck(caseIndex: number) {
     const caseItem = state.cases[caseIndex]
     if (!caseItem) return
-    const check = newCheckForCase(
-      caseItem,
-      nextId(
-        'check',
-        caseItem.checks.map((item) => item.id),
-      ),
+    const id = nextId(
+      'check',
+      caseItem.checks.map((item) => item.id),
     )
+    const readStep = caseItem.steps.find((step) => step.uses === 'browser.read@1')
+    const check =
+      discoveryMode && !caseIsExternal(caseItem)
+        ? newEditorCheck('browser.read@1', readStep?.id ?? '', id)
+        : newCheckForCase(caseItem, id)
     updateCase(caseIndex, { ...caseItem, checks: [...caseItem.checks, check] })
   }
 
@@ -1974,22 +2059,24 @@ export function SuiteEditor({
               逐项核对每个用例的输入样例、验收条件、核对依据和待补内容；定位方式、超时、类型、引用和完整定义可在高级编辑中展开。
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={addExternalCase}
-              data-add-external-case
-            >
-              <PlusIcon />
-              添加外部来源用例
-            </Button>
-            <Button type="button" variant="outline" size="sm" onClick={addCase} data-add-case>
-              <PlusIcon />
-              添加用例
-            </Button>
-          </div>
+          {!discoveryMode && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={addExternalCase}
+                data-add-external-case
+              >
+                <PlusIcon />
+                添加外部来源用例
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={addCase} data-add-case>
+                <PlusIcon />
+                添加用例
+              </Button>
+            </div>
+          )}
         </div>
         {state.cases.length === 0 && (
           <div className="flex flex-col gap-2 rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
@@ -2190,10 +2277,11 @@ export function SuiteEditor({
                   caseIndex={caseIndex}
                   onChange={(next) => updateCase(caseIndex, next)}
                   onRemove={() => removeCase(caseIndex)}
-                  canRemove={state.cases.length > 1}
+                  canRemove={state.cases.length > 1 && !discoveryMode}
                   issues={issues}
                   showErrors={showErrors}
                   idPrefix={idPrefix}
+                  discoveryMode={discoveryMode}
                 />
               ) : (
                 <>
@@ -2530,6 +2618,95 @@ export function SuiteEditor({
                       </details>
                     </section>
                   )}
+
+                  {!external && discoveryMode && (
+                    <section className="flex flex-col gap-3">
+                      <div>
+                        <h4 className="text-sm font-medium">独立预期</h4>
+                        <p className="text-xs text-muted-foreground">
+                          读取到的文字必须等于你确认的独立期望；观察值仅供参考，不会自动成为预期。
+                        </p>
+                      </div>
+                      <FieldError>{issueAt(issues, `${prefix}.checks`, showErrors)}</FieldError>
+                      {caseItem.checks.length === 0 && (
+                        <p className="text-xs text-muted-foreground">还没有检查项。</p>
+                      )}
+                      {caseItem.checks.map((check, checkIndex) => (
+                        <div
+                          key={checkIndex}
+                          className="flex flex-col gap-2 rounded-md border p-3"
+                          data-invalid={
+                            issueAt(issues, `${prefix}.checks.${checkIndex}`, showErrors)
+                              ? true
+                              : undefined
+                          }
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="text-sm font-medium">{describeCheck(check, caseItem)}</p>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  setOpenChecks((previous) => ({
+                                    ...previous,
+                                    [`${caseItem.id}:${checkIndex}`]:
+                                      !previous[`${caseItem.id}:${checkIndex}`],
+                                  }))
+                                }
+                              >
+                                编辑检查项 {checkIndex + 1}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() =>
+                                  updateCase(caseIndex, {
+                                    ...caseItem,
+                                    checks: caseItem.checks.filter((_, i) => i !== checkIndex),
+                                  })
+                                }
+                                aria-label={`删除用例 ${caseIndex + 1} 检查项 ${checkIndex + 1}`}
+                              >
+                                <Trash2Icon />
+                              </Button>
+                            </div>
+                          </div>
+                          {openChecks[`${caseItem.id}:${checkIndex}`] && (
+                            <CheckEditor
+                              check={check}
+                              index={checkIndex}
+                              caseIndex={caseIndex}
+                              caseItem={caseItem}
+                              onChange={(next) =>
+                                updateCase(caseIndex, {
+                                  ...caseItem,
+                                  checks: caseItem.checks.map((item, i) =>
+                                    i === checkIndex ? next : item,
+                                  ),
+                                })
+                              }
+                              onRemove={() =>
+                                updateCase(caseIndex, {
+                                  ...caseItem,
+                                  checks: caseItem.checks.filter((_, i) => i !== checkIndex),
+                                })
+                              }
+                              issues={issues}
+                              showErrors={showErrors}
+                              idPrefix={`${prefix}.checks.${checkIndex}`}
+                              browserReadChecksOnly
+                              showWindowOption={false}
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </section>
+                  )}
                 </>
               )}
             </div>
@@ -2537,12 +2714,14 @@ export function SuiteEditor({
         })}
       </section>
 
-      <details className="rounded-md border p-3 text-xs">
-        <summary className="cursor-pointer font-medium">完整定义（JSON）</summary>
-        <pre className="mt-2 max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-[11px] leading-relaxed">
-          {JSON.stringify(editorStateToDraftContent(state).spec, null, 2)}
-        </pre>
-      </details>
+      {!discoveryMode && (
+        <details className="rounded-md border p-3 text-xs">
+          <summary className="cursor-pointer font-medium">完整定义（JSON）</summary>
+          <pre className="mt-2 max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-[11px] leading-relaxed">
+            {JSON.stringify(editorStateToDraftContent(state).spec, null, 2)}
+          </pre>
+        </details>
+      )}
     </div>
   )
 }

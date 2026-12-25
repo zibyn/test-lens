@@ -1244,6 +1244,8 @@ export interface components {
             expectedRowKey: string;
             /** Block */
             block: boolean;
+            /** Dependsonwindow */
+            dependsOnWindow?: boolean | null;
         };
         /** DiscoveryDraftContent */
         DiscoveryDraftContent: {

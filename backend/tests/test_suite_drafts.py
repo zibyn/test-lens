@@ -610,6 +610,144 @@ async def test_stale_source_rejected(client: AsyncClient) -> None:
     ]
 
 
+async def test_external_discovery_window_dependency_round_trip(client: AsyncClient) -> None:
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/suites",
+        goal="核对后台数量是否依赖完整观察窗口",
+        stop_reason="GOAL_REACHED",
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/suites",
+                "observed_at_ms": 1760000001000,
+                "facts": {"action": "open", "path": "/suites"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            }
+        ],
+        missing_evidence=[],
+    )
+    exploration_id = seeded["exploration_id"]
+    confirmed_res = await client.post(
+        f"/api/v1/explorations/{exploration_id}/reviews",
+        json={"decision": "CONFIRMED", "reason": "确认窗口依赖规则"},
+        headers={"Idempotency-Key": "window-dependency-confirm-01"},
+    )
+    assert confirmed_res.status_code == 201, confirmed_res.text
+    source = {"exploration_id": exploration_id, "review_id": confirmed_res.json()["id"]}
+    checks = _discovery_content()["checks"]
+    checks[1]["op"] = "lte"
+    checks[1]["expectedLiteral"] = "1"
+    checks[1]["dependsOnWindow"] = True
+    content = _discovery_content(suiteId="window-external", checks=checks)
+
+    created_res = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "window-external",
+            "base_version": 0,
+            "source": source,
+            "content": content,
+        },
+    )
+    assert created_res.status_code == 201, created_res.text
+    created = created_res.json()
+    assert created["content"]["checks"][1]["dependsOnWindow"] is True
+    assert "dependsOnWindow" not in created["content"]["checks"][0]
+
+    published_res = await client.post(
+        f"/api/v1/suite-drafts/{created['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "window-dependency-publish-01"},
+    )
+    assert published_res.status_code == 201, published_res.text
+    version = (await client.get("/api/v1/suites/window-external/versions/1")).json()
+    spec_checks = version["spec"]["cases"][0]["checks"]
+    assert spec_checks[1]["depends_on_window"] is True
+    assert "depends_on_window" not in spec_checks[0]
+
+
+async def test_manual_and_checklist_drafts_cannot_forge_review_source(
+    client: AsyncClient,
+) -> None:
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/suites",
+        goal="核对手工草稿来源限制",
+        stop_reason="GOAL_REACHED",
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/suites",
+                "observed_at_ms": 1760000001000,
+                "facts": {"action": "open", "path": "/suites"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            }
+        ],
+        missing_evidence=[],
+    )
+    exploration_id = seeded["exploration_id"]
+    review_res = await client.post(
+        f"/api/v1/explorations/{exploration_id}/reviews",
+        json={"decision": "CONFIRMED", "reason": "确认来源限制"},
+        headers={"Idempotency-Key": "forged-source-confirm-01"},
+    )
+    assert review_res.status_code == 201, review_res.text
+    source = {"exploration_id": exploration_id, "review_id": review_res.json()["id"]}
+
+    checklist_res = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "checklist",
+            "target_suite_id": "forged-checklist",
+            "base_version": 0,
+            "source": source,
+            "content": _checklist_content(),
+        },
+    )
+    assert checklist_res.status_code == 422, checklist_res.text
+    assert checklist_res.json()["field"] == "source"
+
+    manual_res = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "manual",
+            "target_suite_id": "forged-manual",
+            "base_version": 0,
+            "source": source,
+            "content": {"spec": _manual_spec()},
+        },
+    )
+    assert manual_res.status_code == 422, manual_res.text
+    assert manual_res.json()["field"] == "source"
+
+    manual = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "manual",
+            "target_suite_id": "forged-manual",
+            "base_version": 0,
+            "content": {"spec": _manual_spec()},
+        },
+    )
+    assert manual.status_code == 201, manual.text
+    forged_update = await client.put(
+        f"/api/v1/suite-drafts/{manual.json()['id']}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "forged-manual",
+            "base_version": 0,
+            "source": source,
+            "content": {"spec": _manual_spec()},
+        },
+    )
+    assert forged_update.status_code == 422, forged_update.text
+    assert forged_update.json()["field"] == "source"
+
+
 async def test_legacy_ownerless_draft_can_be_edited_published_and_deleted(
     client: AsyncClient,
     client_factory: Any,

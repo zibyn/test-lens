@@ -26,7 +26,6 @@ const BACKEND_DIR = path.join(ROOT, "backend");
 const PYTHON = path.join(BACKEND_DIR, ".venv", "bin", "python");
 const EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run";
 const SYSTEM_ID = "test-lens";
-const SUITE_ID = "replay-health";
 const USER_ID = "usr_verify";
 const USERNAME = "verify";
 const PASSWORD = "verify-password-1";
@@ -241,13 +240,13 @@ async function snapshotRun(api, runId) {
   };
 }
 
-async function createRunViaApi(api, { buildId, selection, key }) {
+async function createRunViaApi(api, { suiteId, buildId, selection, key }) {
   const response = await api.request("POST", "/api/v1/runs", {
     body: {
       system_id: SYSTEM_ID,
       build_id: buildId,
       target_id: "health",
-      suite: { id: SUITE_ID, version: 1 },
+      suite: { id: suiteId, version: 1 },
       repeats: 1,
       selection,
     },
@@ -257,8 +256,8 @@ async function createRunViaApi(api, { buildId, selection, key }) {
   return response.data;
 }
 
-async function startRunFromWeb({ root, page, buildId, expectSelection = "全量测试" }) {
-  await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`, {
+async function startRunFromWeb({ root, page, suiteId, buildId, expectSelection = "全量测试" }) {
+  await page.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=1`, {
     waitUntil: "domcontentloaded",
   });
   await page.getByLabel("被测对象", { exact: true }).selectOption(SYSTEM_ID);
@@ -345,10 +344,7 @@ async function main() {
     const root = `${frontendUrl}/`;
     const api = new PlatformClient(platform.baseUrl);
     await api.signIn({ username: USERNAME, password: PASSWORD });
-    await api.request("POST", "/api/v1/systems", {
-      body: { id: SYSTEM_ID, name: "见微测试部署", description: "" },
-      expect: [201],
-    });
+    await api.createSystem({ id: SYSTEM_ID, name: "见微测试部署", description: "" });
     const builds = {};
     for (const label of ["v1", "v2", "v3"]) {
       const created = await api.request("POST", `/api/v1/systems/${SYSTEM_ID}/builds`, {
@@ -383,14 +379,15 @@ async function main() {
     });
     await page.locator("#review-reason").fill("已核对界面操作与展开后的三项状态");
     await page.getByRole("button", { name: "确认并生成草稿", exact: true }).click();
-    await page.locator("#draft-steps").waitFor();
-    await page.getByLabel("测试集 ID").fill(SUITE_ID);
-    await page.getByLabel("测试集名称").fill("回放健康检查");
+    await page.getByLabel("测试集名称", { exact: true }).waitFor();
+    await page.getByText(/open：打开站内路径/).first().waitFor();
+    await page.getByLabel("测试集名称", { exact: true }).fill("回放健康检查");
     for (let index = 1; index <= 3; index += 1) {
-      await page.getByLabel(`检查项 ${index} 预期值`).fill("正常");
+      await page.getByRole("button", { name: `编辑检查项 ${index}`, exact: true }).click();
+      await page.getByLabel(`用例 1 检查项 ${index} 预期值`).fill("正常");
     }
-    await page.getByRole("button", { name: "添加样例", exact: true }).click();
-    await page.locator("#draft-row-1-id").waitFor();
+    await page.getByRole("button", { name: "为用例 1 添加样例", exact: true }).click();
+    await page.getByText("sample-1", { exact: true }).first().waitFor();
     await page.getByRole("button", { name: "发布测试集版本", exact: true }).click();
     await page.getByText("测试集版本已发布", { exact: true }).waitFor();
 
@@ -398,7 +395,14 @@ async function main() {
     const confirmedReview = reviewed.reviews.at(-1);
     assert.equal(confirmedReview?.decision, "CONFIRMED");
     assert.ok(reviewed.safe_actions.some((action) => action.action === "click"));
-    const version = await api.getSuiteVersion(SUITE_ID, 1);
+    const suitesAfterPublish = await api.request("GET", "/api/v1/suites");
+    const publishedSuite = suitesAfterPublish.data.items.find(
+      (item) => item.name === "回放健康检查",
+    );
+    assert.ok(publishedSuite, "发布后应生成回放健康检查测试集");
+    assert.match(publishedSuite.id, /^suite_[0-9a-f]{16}$/);
+    const suiteId = publishedSuite.id;
+    const version = await api.getSuiteVersion(suiteId, 1);
     assert.equal(version.status, 200, version.text);
     assert.deepEqual(version.data.source, {
       exploration_id: explorationId,
@@ -446,6 +450,7 @@ async function main() {
     const baselineRunId = await startRunFromWeb({
       root,
       page,
+      suiteId,
       buildId: builds.v1,
     });
     const baselineState = await waitRunTerminal(api, baselineRunId);
@@ -480,6 +485,7 @@ async function main() {
     const candidateRunId = await startRunFromWeb({
       root,
       page,
+      suiteId,
       buildId: builds.v2,
     });
     const candidateState = await waitRunTerminal(api, candidateRunId);
@@ -541,6 +547,7 @@ async function main() {
     const restored = await fetch(`${site.origin}/__health-mode?mode=normal`);
     assert.equal(restored.status, 200);
     const selectedRun = await createRunViaApi(api, {
+      suiteId,
       buildId: builds.v3,
       selection: { kind: "selected", pairs: [{ case_id: caseId, row_id: "row-1" }] },
       key: "verify-replay-retest-selected-01",
@@ -572,6 +579,7 @@ async function main() {
     const fullRunId = await startRunFromWeb({
       root,
       page,
+      suiteId,
       buildId: builds.v3,
     });
     const fullState = await waitRunTerminal(api, fullRunId);

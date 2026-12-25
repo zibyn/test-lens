@@ -338,7 +338,8 @@ async function main() {
     const getRequest = (id) =>
       api.request("GET", `/api/v1/exploration-requests/${id}`).then((res) => res.data);
     assert.equal((await api.request("GET", "/api/v1/suites")).data.total, 0);
-    assert.equal((await api.request("GET", "/api/v1/systems")).data.total, 0);
+    const seededSystems = await api.request("GET", "/api/v1/systems");
+    assert.ok(seededSystems.data.items.some((item) => item.id === SYSTEM_ID));
 
     const { browser: launched } = await launchChromium();
     browser = launched;
@@ -471,8 +472,11 @@ async function main() {
     const suitesAfter = await api.request("GET", "/api/v1/suites").then((res) => res.data);
     assert.equal(suitesAfter.total, 0, "探索与复核不得自动发布任务版本");
 
-    // 复核后明确转用例：补充读取稳定标记的步骤与独立期望，再经网页发布。
-    const replaySuiteId = "explore-replay";
+    // 复核后明确转用例：确认页面直接展示最新确认动作，补充读取稳定标记的步骤与独立期望，再经网页发布。
+    await page.getByLabel("测试集名称", { exact: true }).waitFor();
+    await page.getByText(/open：打开站内路径/).first().waitFor();
+    await page.getByLabel("测试集名称", { exact: true }).fill("真实探索回放");
+    await page.getByText(/草稿已保存/).waitFor();
     const readStepId = "verify-read";
     const waitStepId = "verify-wait";
     const draft = await waitUntil(async () => {
@@ -480,7 +484,13 @@ async function main() {
         "GET",
         `/api/v1/suite-drafts?source_exploration_id=${finished.result.id}&kind=discovery&limit=100`,
       );
-      return res.data.items.find((item) => item.source?.review_id === confirmedReview.id) ?? null;
+      return (
+        res.data.items.find(
+          (item) =>
+            item.source?.review_id === confirmedReview.id &&
+            item.content.name === "真实探索回放",
+        ) ?? null
+      );
     }, "等待网页生成任务草稿超时", 20_000);
     const content = draft.content;
     const steps = Array.isArray(content.steps) ? [...content.steps] : [];
@@ -529,12 +539,12 @@ async function main() {
     const updatedDraft = await api.request("PUT", `/api/v1/suite-drafts/${draft.id}`, {
       body: {
         expected_revision: draft.revision,
-        target_suite_id: replaySuiteId,
+        target_suite_id: draft.target_suite_id,
         base_version: 0,
         source: { exploration_id: finished.result.id, review_id: confirmedReview.id },
         content: {
           ...content,
-          suiteId: replaySuiteId,
+          suiteId: draft.target_suite_id,
           name: "真实探索回放",
           goal: exploration.goal,
           caseId: "case-1",
@@ -563,14 +573,22 @@ async function main() {
     await page.goto(`${root}explorations/${finished.result.id}`, {
       waitUntil: "domcontentloaded",
     });
-    await page.locator("#draft-steps").waitFor();
-    await page.getByLabel("测试集 ID").fill(replaySuiteId);
-    await page.getByLabel("测试集名称").fill("真实探索回放");
-    const expectedInput = page.getByLabel("检查项 1 预期值");
+    await page.getByLabel("测试集名称", { exact: true }).waitFor();
+    assert.equal(await page.getByLabel("测试集名称", { exact: true }).inputValue(), "真实探索回放");
+    await page.getByRole("button", { name: "编辑检查项 1", exact: true }).click();
+    const expectedInput = page.getByLabel("用例 1 检查项 1 预期值");
     await expectedInput.waitFor();
     await expectedInput.fill("正常");
+    await page.getByText("缺少的配置", { exact: true }).waitFor({ state: "detached" });
     await page.getByRole("button", { name: "发布测试集版本", exact: true }).click();
     await page.getByText("测试集版本已发布", { exact: true }).waitFor();
+    const suitesAfterPublish = await api.request("GET", "/api/v1/suites");
+    const publishedSuite = suitesAfterPublish.data.items.find(
+      (item) => item.name === "真实探索回放",
+    );
+    assert.ok(publishedSuite, "发布后应生成真实探索回放测试集");
+    assert.match(publishedSuite.id, /^suite_[0-9a-f]{16}$/);
+    const replaySuiteId = publishedSuite.id;
     const version = await api.getSuiteVersion(replaySuiteId, 1);
     assert.equal(version.status, 200, version.text);
     assert.deepEqual(version.data.source, {
@@ -585,10 +603,7 @@ async function main() {
     assert.equal(spec.cases[0].checks[0].expected, "正常");
 
     // 关闭隔离实例的模型后，回放刚发布的同一版本并核对真实标记与判定。
-    await api.request("POST", "/api/v1/systems", {
-      body: { id: SYSTEM_ID, name: "见微真实探索回放", description: "" },
-      expect: [201],
-    });
+    await api.createSystem({ id: SYSTEM_ID, name: "见微真实探索回放", description: "" });
     const build = await api.request("POST", `/api/v1/systems/${SYSTEM_ID}/builds`, {
       body: { build: "explore-v1" },
       expect: [201],

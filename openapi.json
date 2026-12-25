@@ -4535,6 +4535,17 @@
           "block": {
             "type": "boolean",
             "title": "Block"
+          },
+          "dependsOnWindow": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependsonwindow"
           }
         },
         "additionalProperties": false,

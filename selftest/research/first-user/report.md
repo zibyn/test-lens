@@ -3,6 +3,7 @@
 - 状态：**未验证（UNVERIFIED）**。
 - 原因：尚无真实首次使用者参与独立作答，因此不填写任何通过率或误放行比例；报告与记录中不使用 0% 或“通过”代替未验证。
 - 自动化与受控样例记录见[工作台两条路径验收记录](../workbench-acceptance.md)，它们只证明工程行为，不代表真人理解效果。
+- 工单 07 的探索清单新增自动化覆盖（`frontend/tests/exploration-confirmation.test.mjs`、`frontend/tests/exploration-ux.test.mjs`、`backend/tests/test_suite_drafts.py`、`backend/tests/test_browser_replay.py` 与回放/探索验收脚本）只验证接口来源约束、确认后初始化动作、独立预期缺口、窗口依赖往返与可见控件操作。真实模型探索成功率（`make verify-online-exploration`）与首次使用者是否能分辨参考读取文字和独立预期仍须单独记录；没有真实参与者时，下方冻结策略与所有比例保持 `unverified`。
 
 ## 记录口径
 

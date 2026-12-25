@@ -336,6 +336,76 @@ async def test_only_confirmed_steps_publish(client: AsyncClient) -> None:
     assert original["safe_actions"][0]["action"] == "open"
 
 
+async def test_stale_steps_draft_rejected_after_review_change(client: AsyncClient) -> None:
+    exploration = await _create_exploration()
+    confirm1 = await _review(client, exploration["id"], "CONFIRMED", "replay-stale-confirm-01")
+    source1 = {"exploration_id": exploration["id"], "review_id": confirm1["id"]}
+    created_res = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-stale",
+            "base_version": 0,
+            "source": source1,
+            "content": _replay_content(),
+        },
+    )
+    assert created_res.status_code == 201, created_res.text
+    created = created_res.json()
+    revised = await _review(client, exploration["id"], "NEEDS_EVIDENCE", "replay-stale-needs-01")
+    stale_publish = await client.post(
+        f"/api/v1/suite-drafts/{created['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-stale-publish-01"},
+    )
+    assert stale_publish.status_code == 409, stale_publish.text
+    assert stale_publish.json()["code"] == "REVIEW_NOT_CONFIRMED"
+    assert stale_publish.json()["field"] == "source.review_id"
+    assert (await client.get("/api/v1/suites/replay-stale")).status_code == 404
+    stale_update = await client.put(
+        f"/api/v1/suite-drafts/{created['id']}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "replay-stale",
+            "base_version": 0,
+            "source": source1,
+            "content": _replay_content(name="旧来源草稿"),
+        },
+    )
+    assert stale_update.status_code == 409, stale_update.text
+    assert stale_update.json()["code"] == "REVIEW_NOT_CONFIRMED"
+
+    confirm2 = await _review(client, exploration["id"], "CONFIRMED", "replay-stale-confirm-02")
+    still_stale = await client.post(
+        f"/api/v1/suite-drafts/{created['id']}/publish",
+        json={"expected_revision": 1, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-stale-publish-02"},
+    )
+    assert still_stale.status_code == 409, still_stale.text
+    assert still_stale.json()["code"] == "REVIEW_NOT_CONFIRMED"
+    assert revised["id"] != confirm2["id"]
+    source2 = {"exploration_id": exploration["id"], "review_id": confirm2["id"]}
+    updated = await client.put(
+        f"/api/v1/suite-drafts/{created['id']}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "replay-stale",
+            "base_version": 0,
+            "source": source2,
+            "content": _replay_content(),
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    published = await client.post(
+        f"/api/v1/suite-drafts/{created['id']}/publish",
+        json={"expected_revision": 2, "expected_version": 0},
+        headers={"Idempotency-Key": "replay-stale-publish-03"},
+    )
+    assert published.status_code == 201, published.text
+    version = (await client.get("/api/v1/suites/replay-stale/versions/1")).json()
+    assert version["source"] == source2
+
+
 async def test_manual_gap_excluded_from_replay(client: AsyncClient) -> None:
     seeded = await seed_history_sample(
         url="http://127.0.0.1:9/selftest",

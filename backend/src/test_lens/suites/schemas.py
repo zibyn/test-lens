@@ -200,6 +200,7 @@ class DiscoveryCheckDraft(StrictModel):
     expectedType: Literal["text", "int", "bool"]
     expectedRowKey: ShortText = ""
     block: StrictBool
+    dependsOnWindow: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DiscoveryStepDraft(StrictModel):
