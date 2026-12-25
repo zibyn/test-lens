@@ -955,6 +955,7 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
   await page.getByRole('button', { name: '为用例 2 添加检查项' }).click()
   await page.getByRole('button', { name: '高级编辑用例 2' }).click()
   await page.getByLabel('用例 2 第 1 步站内路径', { exact: true }).fill('/selftest')
+  await page.getByLabel('用例 2 检查项 1 预期值', { exact: true }).fill('/selftest')
 
   await page.getByRole('button', { name: '发布测试集 v1' }).click()
   await page.getByText('测试集版本已发布', { exact: true }).waitFor()
@@ -1092,7 +1093,7 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
             id: 'check-1',
             actual: 'facts.step-1.url',
             op: 'eq',
-            expected: '',
+            expected: '/selftest',
             block: true,
           },
         ],
