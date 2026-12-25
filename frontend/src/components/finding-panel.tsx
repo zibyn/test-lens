@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useRef, useState, type FormEvent } from 'react'
-import { api, formatApiError, unwrap } from '@/api/client'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { RunLink } from '@/components/run-link'
@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
@@ -21,7 +22,13 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  buildRegressionCandidate,
+  previewRegressionCollection,
+  type RegressionOrigin,
+} from '@/lib/collect-regression'
 import { formatMs, shortId } from '@/lib/format'
+import { columnLabel } from '@/lib/suite-editor'
 import {
   checkStatusMeta,
   decisionMeta,
@@ -38,6 +45,7 @@ type Finding = components['schemas']['Finding']
 type FindingState = components['schemas']['FindingState']
 type FindingOrigin = components['schemas']['FindingOrigin']
 type FindingRetest = components['schemas']['FindingRetest']
+type ManualSuiteDraft = components['schemas']['ManualSuiteDraft']
 
 export type RetestSource = 'live' | 'imported'
 export type RetestScope = 'selected' | 'all'
@@ -354,6 +362,636 @@ export function FindingCreateForm({
   )
 }
 
+function rawInputValue(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'number') return String(value)
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function checkOpLabel(op: string): string {
+  if (op === 'eq') return '等于'
+  if (op === 'gte') return '至少'
+  if (op === 'lte') return '至多'
+  return '评分'
+}
+
+function expectedText(expected: unknown): string {
+  if (
+    expected !== null &&
+    typeof expected === 'object' &&
+    !Array.isArray(expected) &&
+    typeof (expected as { $?: unknown }).$ === 'string'
+  ) {
+    const ref = (expected as { $: string }).$
+    return ref.startsWith('row.') ? `样例字段“${columnLabel(ref.slice(4))}”` : ref
+  }
+  return formatValue(expected)
+}
+
+export function RegressionCollectForm({
+  origin,
+  onClose,
+}: {
+  origin: RegressionOrigin
+  onClose?: () => void
+}) {
+  const queryClient = useQueryClient()
+  const [targetChoice, setTargetChoice] = useState<string>('new')
+  const [variantEnabled, setVariantEnabled] = useState(false)
+  const [variantRowId, setVariantRowId] = useState('')
+  const [variantInputs, setVariantInputs] = useState<Record<string, string> | null>(null)
+  const [saved, setSaved] = useState<{
+    draftId: string
+    targetSuiteId: string
+    revision: number
+  } | null>(null)
+  const [saveConflict, setSaveConflict] = useState<string | null>(null)
+  const savingRef = useRef(false)
+
+  const frozenQuery = useQuery({
+    queryKey: ['suites', origin.suite_id, 'versions', origin.suite_version],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/suites/{suite_id}/versions/{version}', {
+          params: {
+            path: { suite_id: origin.suite_id, version: origin.suite_version },
+          },
+        }),
+      ),
+    retry: false,
+  })
+
+  const draftsQuery = useQuery({
+    queryKey: ['suite-drafts', { target: origin.suite_id, kind: 'manual', collect: true }],
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/suite-drafts', {
+          params: {
+            query: {
+              kind: 'manual',
+              target_suite_id: origin.suite_id,
+              limit: 100,
+            },
+          },
+        }),
+      ),
+    retry: false,
+  })
+
+  const existingDrafts = useMemo(
+    () =>
+      (draftsQuery.data?.items ?? []).filter(
+        (item): item is ManualSuiteDraft =>
+          item.kind === 'manual' &&
+          item.published === null &&
+          item.target_suite_id === origin.suite_id,
+      ),
+    [draftsQuery.data, origin.suite_id],
+  )
+
+  const candidateState = useMemo(() => {
+    if (!frozenQuery.data) return null
+    try {
+      return { candidate: buildRegressionCandidate({ frozen: frozenQuery.data, origin }) }
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) }
+    }
+  }, [frozenQuery.data, origin])
+  const candidate = candidateState && 'candidate' in candidateState ? candidateState.candidate : null
+
+  const selectedDraft =
+    targetChoice === 'new'
+      ? null
+      : existingDrafts.find((draft) => draft.id === targetChoice) ?? null
+  const missingTarget =
+    targetChoice !== 'new' && draftsQuery.data !== undefined && selectedDraft === null
+
+  const target = useMemo(() => {
+    if (targetChoice === 'new') return { kind: 'new' as const }
+    if (!selectedDraft) return null
+    return { kind: 'existing' as const, draft: selectedDraft }
+  }, [targetChoice, selectedDraft])
+
+  const variantConversion = useMemo(() => {
+    if (!candidate || !variantEnabled || variantInputs === null) {
+      return { values: undefined as Record<string, unknown> | undefined, issues: [] as Array<{ key: string; message: string }> }
+    }
+    const values: Record<string, unknown> = {}
+    const issues: Array<{ key: string; message: string }> = []
+    for (const column of candidate.columns) {
+      const raw = variantInputs[column.key] ?? rawInputValue(candidate.rowValues[column.key])
+      if (column.type === 'int') {
+        const trimmed = raw.trim()
+        if (!/^-?\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
+          issues.push({ key: column.key, message: '请输入整数' })
+          values[column.key] = raw
+        } else {
+          values[column.key] = Number(trimmed)
+        }
+      } else if (column.type === 'bool') {
+        if (raw !== 'true' && raw !== 'false') {
+          issues.push({ key: column.key, message: '请选择是或否' })
+          values[column.key] = raw
+        } else {
+          values[column.key] = raw === 'true'
+        }
+      } else {
+        values[column.key] = raw
+      }
+    }
+    return { values, issues }
+  }, [candidate, variantEnabled, variantInputs])
+
+  const preview = useMemo(() => {
+    if (!candidate || !target) return null
+    return previewRegressionCollection({
+      candidate,
+      target,
+      ...(variantEnabled
+        ? {
+            variant: {
+              enabled: true,
+              rowId: variantRowId,
+              values: variantConversion.values,
+            },
+          }
+        : {}),
+    })
+  }, [candidate, target, variantEnabled, variantRowId, variantConversion.values])
+
+  const canCommit =
+    preview?.canCommit === true &&
+    variantConversion.issues.length === 0 &&
+    saved === null &&
+    saveConflict === null
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      if (!preview || !preview.canCommit || variantConversion.issues.length > 0) {
+        throw new Error('当前预览不可保存')
+      }
+      if (preview.createPayload) {
+        return unwrap(
+          await api.POST('/api/v1/suite-drafts', { body: preview.createPayload }),
+        )
+      }
+      if (preview.updatePayload && targetChoice !== 'new') {
+        return unwrap(
+          await api.PUT('/api/v1/suite-drafts/{draft_id}', {
+            params: { path: { draft_id: targetChoice } },
+            body: preview.updatePayload,
+          }),
+        )
+      }
+      throw new Error('缺少可保存的草稿内容')
+    },
+    onSuccess: (draft) => {
+      setSaveConflict(null)
+      setSaved({
+        draftId: draft.id,
+        targetSuiteId: draft.target_suite_id,
+        revision: draft.revision,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['suite-drafts'] })
+    },
+    onError: (error) => {
+      if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
+        setSaveConflict('草稿已被更新，请重新核对；当前预览已保留。')
+        return
+      }
+    },
+    onSettled: () => {
+      savingRef.current = false
+    },
+  })
+
+  function resetSaveFeedback() {
+    setSaveConflict(null)
+    setSaved(null)
+    saveMutation.reset()
+  }
+
+  function changeTarget(next: string) {
+    resetSaveFeedback()
+    setTargetChoice(next)
+  }
+
+  function beginVariant() {
+    if (!candidate) return
+    resetSaveFeedback()
+    const initial: Record<string, string> = {}
+    for (const column of candidate.columns) {
+      initial[column.key] = rawInputValue(candidate.rowValues[column.key])
+    }
+    setVariantInputs(initial)
+    setVariantRowId('')
+    setVariantEnabled(true)
+  }
+
+  function cancelVariant() {
+    setVariantEnabled(false)
+    setVariantInputs(null)
+    setVariantRowId('')
+  }
+
+  async function handleRecheck() {
+    saveMutation.reset()
+    setSaveConflict(null)
+    await draftsQuery.refetch()
+  }
+
+  const originHeadingId = `collect-regression-${origin.trial_id}-${origin.check_id}`
+  const nonConflictError =
+    saveMutation.isError &&
+    !saveConflict &&
+    !(isApiError(saveMutation.error) && saveMutation.error.code === 'REVISION_CONFLICT')
+
+  return (
+    <section
+      aria-label="收录为回归用例"
+      aria-labelledby={originHeadingId}
+      className="flex flex-col gap-4 rounded-lg border bg-background p-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-col gap-1">
+          <div id={originHeadingId} className="text-sm font-medium">收录为回归用例</div>
+          <p className="text-xs text-muted-foreground">
+            按原运行与样例测试读取冻结的测试集版本，不使用最新版；仅确认后写入草稿，不修改原报告、原测试问题、复验状态或已发布版本，也不自动发布、执行或送模型。
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {candidate && (
+            <Button variant="outline" size="sm" asChild>
+              <a href={candidate.retestLink}>复测原版本（v{candidate.suiteVersion}）</a>
+            </Button>
+          )}
+          {onClose && (
+            <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+              取消
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span>
+          原运行 <span className="font-mono">{origin.run_id}</span>
+        </span>
+        <span>
+          样例测试 <span className="font-mono">{origin.trial_id}</span>
+        </span>
+        {origin.finding_id && (
+          <span>
+            测试问题 <span className="font-mono">{origin.finding_id}</span>
+          </span>
+        )}
+        <span>
+          目标检查项 <span className="font-mono">{origin.check_id}</span>
+        </span>
+        <span>
+          原测试集版本 <span className="font-mono">{origin.suite_id}</span> v{origin.suite_version}
+        </span>
+      </div>
+
+      {frozenQuery.isPending && <LoadingState label="加载原测试集版本…" />}
+      {frozenQuery.isError && (
+        <ErrorAlert
+          action={
+            <Button variant="outline" size="sm" onClick={() => void frozenQuery.refetch()}>
+              重试
+            </Button>
+          }
+        >
+          加载原测试集版本失败：{formatApiError(frozenQuery.error)}
+        </ErrorAlert>
+      )}
+      {candidateState && 'error' in candidateState && (
+        <ErrorAlert>{candidateState.error}</ErrorAlert>
+      )}
+
+      {candidate && (
+        <>
+          <section className="flex flex-col gap-2">
+            <div className="text-sm font-medium">原始输入</div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>字段</TableHead>
+                  <TableHead>原始值</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {candidate.columns.map((column) => (
+                  <TableRow key={column.key}>
+                    <TableCell>
+                      {columnLabel(column.key)}{' '}
+                      <span className="font-mono text-xs text-muted-foreground">{column.key}</span>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs whitespace-normal break-all">
+                      {formatValue(candidate.rowValues[column.key])}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </section>
+
+          <section className="flex flex-col gap-2">
+            <div className="text-sm font-medium">独立预期与检查项</div>
+            <ul className="flex flex-col gap-1">
+              {candidate.checks.map((check) => {
+                const isTarget = check.id === candidate.targetCheckId
+                const hasExpected = 'expected' in check
+                const block = 'block' in check ? (check.block ? '关键项' : '非关键项') : ''
+                const windowDependency =
+                  'depends_on_window' in check && check.depends_on_window === true
+                    ? '依赖完整观察窗口'
+                    : 'depends_on_window' in check && check.depends_on_window === false
+                      ? '不要求完整观察窗口'
+                      : '未声明观察窗口依赖'
+                return (
+                  <li
+                    key={check.id}
+                    className="flex flex-wrap items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                  >
+                    {isTarget && (
+                      <span className="font-medium text-primary">目标检查项</span>
+                    )}
+                    <span className="font-mono">{check.id}</span>
+                    <span>
+                      {check.actual} {checkOpLabel(check.op)}{' '}
+                      {hasExpected ? expectedText(check.expected) : ''}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {block}
+                      {block ? ' · ' : ''}
+                      {windowDependency}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+
+          <Field>
+            <FieldLabel htmlFor={`collect-target-${origin.trial_id}-${origin.check_id}`}>
+              目标草稿
+            </FieldLabel>
+            <NativeSelect
+              id={`collect-target-${origin.trial_id}-${origin.check_id}`}
+              value={targetChoice}
+              onChange={(event) => changeTarget(event.target.value)}
+            >
+              <NativeSelectOption value="new">
+                新建回归草稿（基准 v{candidate.suiteVersion}）
+              </NativeSelectOption>
+              {existingDrafts.map((draft) => (
+                <NativeSelectOption key={draft.id} value={draft.id}>
+                  已有草稿 {draft.id}（r{draft.revision}，基准 v{draft.base_version}）
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <FieldDescription>
+              只列出同一测试集尚未发布的已有回归草稿；来源或执行方式不兼容时会提示另建草稿。
+            </FieldDescription>
+          </Field>
+          {draftsQuery.isError && (
+            <ErrorAlert
+              action={
+                <Button variant="outline" size="sm" onClick={() => void draftsQuery.refetch()}>
+                  重试
+                </Button>
+              }
+            >
+              加载已有草稿失败：{formatApiError(draftsQuery.error)}
+            </ErrorAlert>
+          )}
+          {missingTarget && (
+            <Alert variant="destructive">
+              <AlertTitle>目标草稿已不可用</AlertTitle>
+              <AlertDescription>目标草稿可能已发布、被删除或列表已更新，请重新选择目标草稿。</AlertDescription>
+            </Alert>
+          )}
+
+          {preview?.status === 'blocked' && (
+            <Alert variant="destructive">
+              <AlertTitle>当前来源不能复制到手工草稿</AlertTitle>
+              <AlertDescription>
+                <p>{preview.blockedReason}</p>
+                <div className="flex flex-wrap gap-2">
+                  {preview.explorationLink && (
+                    <Button variant="outline" size="sm" asChild>
+                      <a href={preview.explorationLink}>返回探索复核</a>
+                    </Button>
+                  )}
+                </div>
+              </AlertDescription>
+            </Alert>
+          )}
+          {preview?.status === 'incompatible' && (
+            <Alert variant="destructive">
+              <AlertTitle>目标草稿不兼容</AlertTitle>
+              <AlertDescription>
+                <p>{preview.incompatibility}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => changeTarget('new')}
+                >
+                  改为新建草稿
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+          {preview?.status === 'duplicate' && (
+            <Alert>
+              <AlertTitle>已收录</AlertTitle>
+              <AlertDescription>
+                <p>{preview.conflicts[0] ?? '相同输入、规则和取证已存在。'}</p>
+                <p>可直接使用上方“复测原版本”，或修改成新样例后收录到草稿。</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={beginVariant}
+                >
+                  修改为新样例
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+          {preview?.status === 'collectable' && (
+            <Alert>
+              <AlertTitle>收录预览</AlertTitle>
+              <AlertDescription>
+                <p>目标：{preview.targetLabel}</p>
+                <p>
+                  将写入用例 {preview.resolvedCaseId} 的样例 {preview.resolvedRowId}
+                  {preview.variant ? '（新样例）' : ''}；保留该用例全部检查、必要步骤或来源、参数引用与窗口依赖，不复制其他样例、实际值、证据、附件或登录数据。
+                </p>
+                <p>
+                  草稿级来源回链记录原运行 {preview.sourceLink.run_id}、样例测试{' '}
+                  {preview.sourceLink.trial_id}
+                  {preview.sourceLink.finding_id ? `、测试问题 ${preview.sourceLink.finding_id}` : ''}
+                  、检查项 {preview.sourceLink.check_id}；该链接不是探索复核 source，也不等于复验关系。
+                </p>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {variantEnabled && candidate && preview && (
+            <FieldGroup className="grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2">
+              <Field className="sm:col-span-2">
+                <FieldLabel htmlFor={`collect-row-id-${origin.trial_id}-${origin.check_id}`}>
+                  新样例编号
+                </FieldLabel>
+                <Input
+                  id={`collect-row-id-${origin.trial_id}-${origin.check_id}`}
+                  value={variantRowId || preview.resolvedRowId}
+                  onChange={(event) => {
+                    setVariantRowId(event.target.value)
+                    saveMutation.reset()
+                  }}
+                  autoComplete="off"
+                />
+                <FieldDescription>
+                  编号冲突时自动使用稳定编号，用例内的样例字段引用保持不变。
+                </FieldDescription>
+              </Field>
+              {candidate.columns.map((column) => {
+                const inputId = `collect-variant-${origin.trial_id}-${origin.check_id}-${column.key}`
+                const issue = variantConversion.issues.find((item) => item.key === column.key)
+                const raw =
+                  variantInputs?.[column.key] ?? rawInputValue(candidate.rowValues[column.key])
+                return (
+                  <Field key={column.key} data-invalid={issue ? true : undefined}>
+                    <FieldLabel htmlFor={inputId}>{columnLabel(column.key)}</FieldLabel>
+                    {column.type === 'bool' ? (
+                      <NativeSelect
+                        id={inputId}
+                        value={raw}
+                        onChange={(event) => {
+                          setVariantInputs((current) => ({
+                            ...(current ?? {}),
+                            [column.key]: event.target.value,
+                          }))
+                          saveMutation.reset()
+                        }}
+                      >
+                        <NativeSelectOption value="true">是</NativeSelectOption>
+                        <NativeSelectOption value="false">否</NativeSelectOption>
+                      </NativeSelect>
+                    ) : (
+                      <Input
+                        id={inputId}
+                        inputMode={column.type === 'int' ? 'numeric' : undefined}
+                        value={raw}
+                        onChange={(event) => {
+                          setVariantInputs((current) => ({
+                            ...(current ?? {}),
+                            [column.key]: event.target.value,
+                          }))
+                          saveMutation.reset()
+                        }}
+                        autoComplete="off"
+                      />
+                    )}
+                    <FieldError>{issue?.message}</FieldError>
+                  </Field>
+                )
+              })}
+              <div className="sm:col-span-2">
+                <Button type="button" variant="ghost" size="sm" onClick={cancelVariant}>
+                  恢复原样
+                </Button>
+              </div>
+            </FieldGroup>
+          )}
+
+          {preview &&
+            preview.status !== 'duplicate' &&
+            preview.status !== 'blocked' &&
+            preview.status !== 'incompatible' &&
+            preview.conflicts.length > 0 && (
+              <Alert>
+                <AlertTitle>编号与引用处理</AlertTitle>
+                <AlertDescription>
+                  <ul className="list-disc pl-5 text-xs">
+                    {preview.conflicts.map((message) => (
+                      <li key={message}>{message}</li>
+                    ))}
+                  </ul>
+                </AlertDescription>
+              </Alert>
+            )}
+
+          {saveConflict && (
+            <Alert variant="destructive">
+              <AlertTitle>目标草稿已有新修订</AlertTitle>
+              <AlertDescription>
+                <p>{saveConflict}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleRecheck()}
+                >
+                  重新核对
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+          {nonConflictError && (
+            <ErrorAlert>保存草稿失败：{formatApiError(saveMutation.error)}</ErrorAlert>
+          )}
+          {saved && (
+            <Alert>
+              <AlertTitle>已收录到回归草稿</AlertTitle>
+              <AlertDescription>
+                <p>
+                  草稿 <span className="font-mono">{saved.draftId}</span>（修订 r{saved.revision}）
+                  已保存；尚未发布、执行或送模型，原报告、问题、复验状态与已发布版本保持不变。
+                </p>
+                <Button variant="outline" size="sm" asChild>
+                  <a href={`/suites/${encodeURIComponent(saved.targetSuiteId)}#suite-draft-list`}>
+                    继续编辑回归草稿
+                  </a>
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={!canCommit || saveMutation.isPending}
+              onClick={() => {
+                if (!canCommit || savingRef.current) return
+                savingRef.current = true
+                saveMutation.mutate()
+              }}
+            >
+              {saveMutation.isPending && <Spinner data-icon="inline-start" />}
+              确认收录到草稿
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              仅确认后保存草稿；打开来源、取消或完成收录不会修改原报告、原问题、复验状态或已发布版本。
+            </span>
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
 export function FindingPanel({ run }: { run: Run }) {
   const query = useQuery({
     queryKey: ['findings', run.id],
@@ -452,7 +1090,23 @@ function EvidenceEntries({ origin }: { origin: FindingOrigin }) {
 function FindingCard({ finding }: { finding: Finding }) {
   const queryClient = useQueryClient()
   const [runId, setRunId] = useState('')
+  const [collectOpen, setCollectOpen] = useState(false)
   const origin = finding.origin
+  const collectOrigin: RegressionOrigin = {
+    run_id: origin.run_id,
+    trial_id: origin.trial_id,
+    finding_id: finding.id,
+    check_id: origin.check_id,
+    case_id: origin.case_id,
+    row_id: origin.row_id,
+    suite_id: origin.suite_id,
+    suite_version: origin.suite_version,
+    rep: origin.rep,
+    system_id: origin.system_id,
+    build_id: origin.build_id,
+    repeats: origin.repeats,
+    source_kind: origin.source,
+  }
   const associate = useMutation({
     mutationFn: async () =>
       unwrap(
@@ -593,6 +1247,30 @@ function FindingCard({ finding }: { finding: Finding }) {
             </Link>
           </Button>
         </div>
+      </section>
+
+      <section className="flex flex-col gap-2 rounded-md border border-dashed p-3">
+        <div className="text-sm font-medium">收录为回归用例</div>
+        <p className="text-xs text-muted-foreground">
+          按原运行冻结的测试集版本，把目标样例和规则带入新建回归草稿或兼容的已有草稿；原报告、问题、复验状态与已发布版本保持不变。
+        </p>
+        <div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setCollectOpen((open) => !open)}
+          >
+            {collectOpen ? '收起收录回归用例' : '从测试问题收录回归用例'}
+          </Button>
+        </div>
+        {collectOpen && (
+          <RegressionCollectForm
+            key={finding.id}
+            origin={collectOrigin}
+            onClose={() => setCollectOpen(false)}
+          />
+        )}
       </section>
 
       <section className="flex flex-col gap-2 rounded-md border border-dashed p-3">

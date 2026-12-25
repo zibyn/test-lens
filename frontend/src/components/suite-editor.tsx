@@ -1,6 +1,7 @@
 import { PlusIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { SampleImportPanel } from '@/components/suite-sample-import'
+import { readRegressionSources } from '@/lib/collect-regression'
 import { DISCOVERY_BROWSER_OPS } from '@/lib/discovery-draft'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -2023,6 +2024,7 @@ export function SuiteEditor({
   }, [showErrors, issues])
 
   const casesIssues = issues.filter((issue) => issue.path === 'cases')
+  const regressionSources = readRegressionSources(state.uiMeta)
 
   return (
     <div id={`${idPrefix}-editor-root`} className="flex flex-col gap-6">
@@ -2050,6 +2052,53 @@ export function SuiteEditor({
           <FieldError>{issueAt(issues, 'goal', showErrors)}</FieldError>
         </Field>
       </FieldGroup>
+
+      {regressionSources.length > 0 && (
+        <section
+          id={`${idPrefix}-regression-sources`}
+          aria-label="草稿级来源回链"
+          className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3"
+        >
+          <h3 className="text-sm font-medium">收录来源（草稿级回链）</h3>
+          <p className="text-xs text-muted-foreground">
+            以下记录回归用例来自哪次运行、样例测试、可选测试问题与检查项；该链接不等于复验关系，也不是发布后的探索复核 source。
+          </p>
+          <ul className="flex flex-col gap-2 text-xs">
+            {regressionSources.map((source, index) => (
+              <li
+                key={`${source.run_id}:${source.trial_id}:${source.check_id}:${source.case_id}:${source.row_id}:${index}`}
+                className="flex flex-wrap gap-x-3 gap-y-1 rounded-md border bg-background px-2 py-1.5"
+              >
+                <a
+                  href={`/runs/${encodeURIComponent(source.run_id)}`}
+                  className="font-mono underline underline-offset-3 hover:text-foreground"
+                >
+                  原运行 {source.run_id}
+                </a>
+                <span>
+                  样例测试 <span className="font-mono">{source.trial_id}</span>
+                </span>
+                {source.finding_id && (
+                  <span>
+                    测试问题 <span className="font-mono">{source.finding_id}</span>
+                  </span>
+                )}
+                <span>
+                  检查项 <span className="font-mono">{source.check_id}</span>
+                </span>
+                <span>
+                  原样例 <span className="font-mono">{source.case_id}/{source.row_id}</span>
+                  {source.rep === undefined ? '' : ` 第 ${source.rep} 次`}
+                </span>
+                <span>
+                  原测试集版本 <span className="font-mono">{source.suite_id}</span> v
+                  {source.suite_version}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="flex flex-col gap-4">
         <div className="flex flex-wrap items-start justify-between gap-2">

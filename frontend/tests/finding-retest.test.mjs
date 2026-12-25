@@ -1404,3 +1404,389 @@ test('自动关联失败时保留已创建运行并可只重试关联', async (t
     runsAfter,
   )
 })
+
+test('从失败收录回归：原版与最新预期不同仍取原版、已收录不重复、冲突不污染旧报告', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'collect_regression',
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await api.createSystem({ id: 'collect-app', name: '收录回归应用' })
+  const build = (await api.createBuild('collect-app', { build: 'v1' })).data
+  const suiteV1 = {
+    name: '订单数量回归样例',
+    goal: '核对完整观察窗口内的订单创建数量',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        id: 'orders',
+        name: '订单核对',
+        rows: [
+          { id: 'target', values: { object: '订单-甲', expected: 0 } },
+          { id: 'other', values: { object: '订单-乙', expected: 0 } },
+        ],
+        sources: { business: { count: 'int' } },
+        checks: [
+          {
+            id: 'count_matches',
+            actual: 'facts.business.count',
+            op: 'eq',
+            expected: { $: 'row.expected' },
+            block: true,
+            depends_on_window: true,
+          },
+        ],
+      },
+    ],
+  }
+  await api.saveSuiteVersion('collect-regression', suiteV1)
+  const suiteV2 = {
+    ...structuredClone(suiteV1),
+    cases: [
+      {
+        ...structuredClone(suiteV1.cases[0]),
+        rows: [{ id: 'target', values: { object: '订单-甲', expected: 5 } }],
+        checks: [
+          ...structuredClone(suiteV1.cases[0].checks),
+          {
+            id: 'latest_only',
+            actual: 'facts.business.count',
+            op: 'lte',
+            expected: 10,
+            block: false,
+          },
+        ],
+      },
+    ],
+  }
+  const observations = [
+    {
+      case_id: 'orders',
+      row_id: 'target',
+      rep: 1,
+      source_id: 'origin-target',
+      evidence: [
+        {
+          source: 'business',
+          step: 1,
+          object: '订单-甲',
+          observed_at_ms: 1760000400001,
+          facts: { count: 1 },
+          window_completeness: 'complete',
+        },
+      ],
+    },
+    {
+      case_id: 'orders',
+      row_id: 'other',
+      rep: 1,
+      source_id: 'origin-other',
+      evidence: [
+        {
+          source: 'business',
+          step: 1,
+          object: '订单-乙',
+          observed_at_ms: 1760000400002,
+          facts: { count: 1 },
+          window_completeness: 'complete',
+        },
+      ],
+    },
+  ]
+  const origin = await api.importRun(
+    {
+      system_id: 'collect-app',
+      build_id: build.id,
+      suite: { id: 'collect-regression', version: 1 },
+      repeats: 1,
+      selection: { kind: 'all' },
+      source_label: 'collect-origin',
+      observations,
+    },
+    'collect-regression-origin-01',
+  )
+  const originTrials = await api.listTrials(origin.id)
+  const targetTrial = originTrials.items.find((trial) => trial.row_id === 'target')
+  const finding = (
+    await api.request('POST', '/api/v1/findings', {
+      body: {
+        run_id: origin.id,
+        trial_id: targetTrial.id,
+        check_id: 'count_matches',
+        title: '订单数量回归问题',
+      },
+      expect: [201],
+    })
+  ).data
+  await api.saveSuiteVersion('collect-regression', suiteV2, 1)
+
+  const originRunBefore = await api.getRun(origin.id)
+  const originGateBefore = await api.getGateDecision(origin.id)
+  const originReportBefore = await api.getReport(origin.id, 'analysis')
+  const findingBefore = (
+    await api.request('GET', `/api/v1/findings/${finding.id}`, { expect: [200] })
+  ).data
+  const runsBefore = (
+    await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })
+  ).data.total
+  const suiteV1Before = await api.getSuiteVersion('collect-regression', 1)
+  const suiteV2Before = await api.getSuiteVersion('collect-regression', 2)
+
+  const versionRequests = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/v1/suites/collect-regression/versions/')) {
+      versionRequests.push(url.pathname)
+    }
+  })
+
+  await page.goto(`${root}runs/${origin.id}`)
+  await page.getByText('订单数量回归问题', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '从测试问题收录回归用例' }).click()
+  const collect = page.getByRole('region', { name: '收录为回归用例' })
+  await collect.getByText('收录预览', { exact: true }).waitFor()
+  assert.ok(
+    versionRequests.includes('/api/v1/suites/collect-regression/versions/1'),
+    '应收录时读取原运行冻结的测试集版本 v1',
+  )
+  assert.ok(
+    !versionRequests.includes('/api/v1/suites/collect-regression/versions/2'),
+    '不得改用最新版 v2',
+  )
+  const expectedRow = collect.getByRole('row').filter({ hasText: 'expected' })
+  assert.match(await expectedRow.innerText(), /期望显示/)
+  assert.match(await expectedRow.innerText(), /0/)
+  assert.doesNotMatch(await expectedRow.innerText(), /5/)
+  const collectText = await collect.innerText()
+  assert.match(collectText, /目标检查项/)
+  assert.match(collectText, /count_matches/)
+  assert.match(collectText, /依赖完整观察窗口/)
+  assert.doesNotMatch(collectText, /latest_only/)
+  assert.match(collectText, /原测试集版本 collect-regression v1/)
+  assert.ok(
+    await collect.getByRole('link', { name: /复测原版本（v1）/ }).getAttribute('href').then((href) =>
+      href?.startsWith('/runs/import?'),
+    ),
+  )
+
+  await collect.getByRole('button', { name: '确认收录到草稿' }).click()
+  await collect.getByText('已收录到回归草稿', { exact: true }).waitFor()
+  let drafts = (
+    await api.request('GET', '/api/v1/suite-drafts?kind=manual&target_suite_id=collect-regression', {
+      expect: [200],
+    })
+  ).data
+  assert.equal(drafts.total, 1)
+  const createdDraft = drafts.items[0]
+  assert.equal(createdDraft.kind, 'manual')
+  assert.equal(createdDraft.target_suite_id, 'collect-regression')
+  assert.equal(createdDraft.base_version, 1)
+  assert.equal(createdDraft.source, null)
+  assert.equal(createdDraft.published, null)
+  assert.deepEqual(createdDraft.content.spec.cases.map((item) => item.id), ['orders'])
+  assert.deepEqual(createdDraft.content.spec.cases[0].rows, [
+    { id: 'target', values: { object: '订单-甲', expected: 0 } },
+  ])
+  assert.deepEqual(createdDraft.content.spec.cases[0].checks, suiteV1.cases[0].checks)
+  assert.deepEqual(createdDraft.content.spec.cases[0].sources, suiteV1.cases[0].sources)
+  assert.equal(createdDraft.content.spec.execution_binding, 'external_sources')
+  assert.deepEqual(createdDraft.content.ui.regressionSources, [
+    {
+      run_id: origin.id,
+      trial_id: targetTrial.id,
+      finding_id: finding.id,
+      check_id: 'count_matches',
+      case_id: 'orders',
+      row_id: 'target',
+      suite_id: 'collect-regression',
+      suite_version: 1,
+      rep: 1,
+    },
+  ])
+  assert.equal((await api.getSuiteVersion('collect-regression', 3)).status, 404)
+  assert.equal((await api.getSuiteVersion('collect-regression', 1)).data.spec.name, suiteV1.name)
+  assert.deepEqual(await api.getRun(origin.id), originRunBefore)
+  assert.deepEqual(await api.getGateDecision(origin.id), originGateBefore)
+  assert.equal(await api.getReport(origin.id, 'analysis'), originReportBefore)
+  assert.deepEqual(
+    (await api.request('GET', `/api/v1/findings/${finding.id}`, { expect: [200] })).data,
+    findingBefore,
+  )
+
+  // 编辑期间在清单里保留草稿级来源回链，可跳回原运行。
+  await page.goto(`${root}suites/collect-regression`)
+  await page.getByText('本测试集草稿', { exact: true }).waitFor()
+  await page
+    .getByRole('row')
+    .filter({ hasText: createdDraft.id })
+    .getByRole('button', { name: '继续编辑草稿' })
+    .click()
+  await page.getByLabel('测试集名称', { exact: true }).waitFor()
+  const backlinkRegion = page.getByRole('region', { name: '草稿级来源回链' })
+  await backlinkRegion.getByText('收录来源（草稿级回链）', { exact: true }).waitFor()
+  const backlinkText = await backlinkRegion.innerText()
+  assert.match(backlinkText, new RegExp(`原运行 ${origin.id}`))
+  assert.match(backlinkText, new RegExp(`样例测试 ${targetTrial.id}`))
+  assert.match(backlinkText, new RegExp(`测试问题 ${finding.id}`))
+  assert.match(backlinkText, /检查项 count_matches/)
+  assert.match(backlinkText, /原样例 orders\/target 第 1 次/)
+  assert.match(backlinkText, /原测试集版本 collect-regression v1/)
+  assert.equal(
+    await backlinkRegion.getByRole('link', { name: `原运行 ${origin.id}` }).getAttribute('href'),
+    `/runs/${origin.id}`,
+  )
+
+  // 已收录不重复：重新打开并选择该草稿时显示已收录，确认不可用。
+  await page.goto(`${root}runs/${origin.id}`)
+  await page.getByText('订单数量回归问题', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '从测试问题收录回归用例' }).click()
+  const duplicateForm = page.getByRole('region', { name: '收录为回归用例' })
+  await duplicateForm.getByText('收录预览', { exact: true }).waitFor()
+  await duplicateForm.getByLabel('目标草稿', { exact: true }).selectOption(createdDraft.id)
+  await duplicateForm.getByText('已收录', { exact: true }).waitFor()
+  const duplicateConfirm = duplicateForm.getByRole('button', { name: '确认收录到草稿' })
+  assert.equal(await duplicateConfirm.isDisabled(), true)
+  assert.match(
+    await duplicateForm.getByRole('alert').filter({ hasText: '已收录' }).innerText(),
+    /orders.*target|target.*orders/,
+  )
+  assert.equal(
+    (await api.request('GET', `/api/v1/suite-drafts/${createdDraft.id}`, { expect: [200] })).data
+      .revision,
+    1,
+  )
+
+  // 修改成新样例：稳定编号、保留引用并写入已有草稿。
+  await duplicateForm.getByRole('button', { name: '修改为新样例' }).click()
+  const rowIdInput = duplicateForm.getByLabel('新样例编号', { exact: true })
+  await waitUntil(async () => (await rowIdInput.inputValue()) === 'target-2', '新样例未分配稳定编号')
+  await duplicateForm.getByLabel('期望显示', { exact: true }).fill('2')
+  await duplicateForm.getByText(/（新样例）/).waitFor()
+  await duplicateForm.getByRole('button', { name: '确认收录到草稿' }).click()
+  await duplicateForm.getByText('已收录到回归草稿', { exact: true }).waitFor()
+  const afterVariant = (
+    await api.request('GET', `/api/v1/suite-drafts/${createdDraft.id}`, { expect: [200] })
+  ).data
+  assert.equal(afterVariant.revision, 2)
+  assert.deepEqual(afterVariant.content.spec.cases[0].rows, [
+    { id: 'target', values: { object: '订单-甲', expected: 0 } },
+    { id: 'target-2', values: { object: '订单-甲', expected: 2 } },
+  ])
+  assert.deepEqual(afterVariant.content.spec.cases[0].checks, suiteV1.cases[0].checks)
+  assert.deepEqual(afterVariant.content.ui.regressionSources, createdDraft.content.ui.regressionSources)
+
+  // 失败样例详情也能进入收录；取消不写入任何内容。
+  await page.goto(`${root}runs/${origin.id}`)
+  await page.getByText('订单数量回归问题', { exact: true }).waitFor()
+  await page.getByRole('row').filter({ hasText: 'target' }).first().click()
+  await page.getByText('样例输入', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '收录为回归', exact: true }).first().click()
+  const trialCollect = page.getByRole('region', { name: '收录为回归用例' })
+  await trialCollect.getByText('收录预览', { exact: true }).waitFor()
+  const trialCollectText = await trialCollect.innerText()
+  assert.match(trialCollectText, /样例测试/)
+  assert.doesNotMatch(trialCollectText, new RegExp(`测试问题 ${finding.id}`))
+  await trialCollect.getByRole('button', { name: '取消', exact: true }).click()
+  await trialCollect.waitFor({ state: 'detached' })
+  const afterCancel = (
+    await api.request('GET', `/api/v1/suite-drafts/${createdDraft.id}`, { expect: [200] })
+  ).data
+  assert.deepEqual(afterCancel, afterVariant)
+
+  // 目标草稿有新修订：保留本地预览并要求重新核对，冲突不覆盖草稿也不污染旧报告。
+  await page.goto(`${root}runs/${origin.id}`)
+  await page.getByText('订单数量回归问题', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '从测试问题收录回归用例' }).click()
+  const conflictForm = page.getByRole('region', { name: '收录为回归用例' })
+  await conflictForm.getByText('收录预览', { exact: true }).waitFor()
+  await conflictForm.getByLabel('目标草稿', { exact: true }).selectOption(createdDraft.id)
+  await conflictForm.getByText('已收录', { exact: true }).waitFor()
+  await conflictForm.getByRole('button', { name: '修改为新样例' }).click()
+  await conflictForm.getByLabel('期望显示', { exact: true }).fill('7')
+  await conflictForm.getByText(/target-3/).first().waitFor()
+
+  const externalContent = structuredClone(afterVariant.content)
+  externalContent.spec.name = '其他会话已更新的回归草稿'
+  const externalUpdate = (
+    await api.request('PUT', `/api/v1/suite-drafts/${createdDraft.id}`, {
+      body: {
+        expected_revision: afterVariant.revision,
+        target_suite_id: createdDraft.target_suite_id,
+        base_version: createdDraft.base_version,
+        content: externalContent,
+        source: null,
+      },
+      expect: [200],
+    })
+  ).data
+  assert.equal(externalUpdate.revision, 3)
+
+  await conflictForm.getByRole('button', { name: '确认收录到草稿' }).click()
+  await conflictForm.getByText('目标草稿已有新修订', { exact: true }).waitFor()
+  await conflictForm
+    .getByText('草稿已被更新，请重新核对；当前预览已保留。', { exact: true })
+    .waitFor()
+  assert.equal(await conflictForm.getByLabel('期望显示', { exact: true }).inputValue(), '7')
+  await conflictForm.getByText('收录预览', { exact: true }).waitFor()
+  assert.equal(
+    await conflictForm.getByRole('button', { name: '确认收录到草稿' }).isDisabled(),
+    true,
+  )
+  const afterConflict = (
+    await api.request('GET', `/api/v1/suite-drafts/${createdDraft.id}`, { expect: [200] })
+  ).data
+  assert.equal(afterConflict.revision, 3)
+  assert.equal(afterConflict.content.spec.name, '其他会话已更新的回归草稿')
+  assert.equal(afterConflict.content.spec.cases[0].rows.length, 2)
+
+  await conflictForm.getByRole('button', { name: '重新核对' }).click()
+  await waitUntil(
+    async () =>
+      !(await conflictForm.getByRole('button', { name: '确认收录到草稿' }).isDisabled()),
+    '重新核对后应可再次确认',
+  )
+  assert.equal(await conflictForm.getByLabel('期望显示', { exact: true }).inputValue(), '7')
+  await conflictForm.getByRole('button', { name: '确认收录到草稿' }).click()
+  await conflictForm.getByText('已收录到回归草稿', { exact: true }).waitFor()
+  const finalDraft = (
+    await api.request('GET', `/api/v1/suite-drafts/${createdDraft.id}`, { expect: [200] })
+  ).data
+  assert.equal(finalDraft.revision, 4)
+  assert.equal(finalDraft.content.spec.name, '其他会话已更新的回归草稿')
+  assert.deepEqual(finalDraft.content.spec.cases[0].rows, [
+    { id: 'target', values: { object: '订单-甲', expected: 0 } },
+    { id: 'target-2', values: { object: '订单-甲', expected: 2 } },
+    { id: 'target-3', values: { object: '订单-甲', expected: 7 } },
+  ])
+  assert.deepEqual(finalDraft.content.spec.cases[0].checks, suiteV1.cases[0].checks)
+  assert.equal(finalDraft.source, null)
+  assert.equal(finalDraft.published, null)
+
+  assert.deepEqual(await api.getRun(origin.id), originRunBefore)
+  assert.deepEqual(await api.getGateDecision(origin.id), originGateBefore)
+  assert.equal(await api.getReport(origin.id, 'analysis'), originReportBefore)
+  assert.deepEqual(
+    (await api.request('GET', `/api/v1/findings/${finding.id}`, { expect: [200] })).data,
+    findingBefore,
+  )
+  assert.equal(
+    (await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })).data.total,
+    runsBefore,
+  )
+  assert.deepEqual(await api.getSuiteVersion('collect-regression', 1), suiteV1Before)
+  assert.deepEqual(await api.getSuiteVersion('collect-regression', 2), suiteV2Before)
+  assert.equal((await api.getSuiteVersion('collect-regression', 3)).status, 404)
+})

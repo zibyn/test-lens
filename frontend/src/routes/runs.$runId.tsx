@@ -17,6 +17,7 @@ import { EvidenceMediaList } from '@/components/evidence-media'
 import {
   FindingCreateForm,
   FindingPanel,
+  RegressionCollectForm,
   clearAssociationFailure,
   ensureRetestAssociation,
   readAssociationFailure,
@@ -60,6 +61,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import type { RegressionOrigin } from '@/lib/collect-regression'
 import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
 import {
@@ -947,7 +949,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                                         关闭
                                       </Button>
                                     </div>
-                                    <TrialContent trialId={trial.id} active={active} />
+                                    <TrialContent trialId={trial.id} active={active} run={run} />
                                   </div>
                                 </TableCell>
                               </TableRow>
@@ -2047,7 +2049,15 @@ function TraceDiagnostics({ artifacts }: { artifacts: TrialDetail['artifacts'] }
   )
 }
 
-function TrialContent({ trialId, active = false }: { trialId: string; active?: boolean }) {
+function TrialContent({
+  trialId,
+  active = false,
+  run,
+}: {
+  trialId: string
+  active?: boolean
+  run?: Run
+}) {
   const trial = useQuery({
     queryKey: ['trials', trialId],
     queryFn: async () =>
@@ -2075,7 +2085,7 @@ function TrialContent({ trialId, active = false }: { trialId: string; active?: b
       </ErrorAlert>
     )
   }
-  return <TrialDetailSections detail={trial.data} />
+  return <TrialDetailSections detail={trial.data} run={run} />
 }
 
 interface BrowserOperation {
@@ -2240,9 +2250,28 @@ function BrowserOperations({ artifacts }: { artifacts: TrialDetail['artifacts'] 
   )
 }
 
-function TrialDetailSections({ detail }: { detail: TrialDetail }) {
+function TrialDetailSections({ detail, run }: { detail: TrialDetail; run?: Run }) {
   const { row, result, evidence = [], attempts, artifacts } = detail
   const [findingCheckId, setFindingCheckId] = useState<string | null>(null)
+  const [collectCheckId, setCollectCheckId] = useState<string | null>(null)
+  const collectOrigin: RegressionOrigin | null =
+    run && collectCheckId
+      ? {
+          run_id: detail.trial.run_id,
+          trial_id: detail.trial.id,
+          finding_id: null,
+          check_id: collectCheckId,
+          case_id: detail.trial.case_id,
+          row_id: detail.trial.row_id,
+          suite_id: run.suite.id,
+          suite_version: run.suite.version,
+          rep: detail.trial.rep,
+          system_id: run.system.id,
+          build_id: run.build.id,
+          repeats: run.repeats,
+          source_kind: run.source.kind,
+        }
+      : null
 
   return (
     <div className="flex flex-col gap-6">
@@ -2320,14 +2349,30 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                       </TableCell>
                       <TableCell className="text-xs whitespace-normal">
                         {check.status === 'FAIL' ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() => setFindingCheckId(check.id)}
-                          >
-                            建立测试问题
-                          </Button>
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setFindingCheckId(check.id)}
+                            >
+                              建立测试问题
+                            </Button>
+                            {run && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                onClick={() =>
+                                  setCollectCheckId((current) =>
+                                    current === check.id ? null : check.id,
+                                  )
+                                }
+                              >
+                                收录为回归
+                              </Button>
+                            )}
+                          </div>
                         ) : check.status === 'UNKNOWN' ? (
                           <span className="text-warning">缺证检查项，请先补证</span>
                         ) : (
@@ -2345,6 +2390,13 @@ function TrialDetailSections({ detail }: { detail: TrialDetail }) {
                 runId={detail.trial.run_id}
                 trialId={detail.trial.id}
                 checkId={findingCheckId}
+              />
+            )}
+            {collectOrigin && (
+              <RegressionCollectForm
+                key={`${detail.trial.id}:${collectOrigin.check_id}`}
+                origin={collectOrigin}
+                onClose={() => setCollectCheckId(null)}
               />
             )}
             <details>
