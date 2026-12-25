@@ -5,7 +5,7 @@
 本文区分两类入口：
 
 - **网页在线入口**：登录后保存或启动受控探索、发起服务器浏览器回归、只读观看实时画面、同页接管登录并交还、复核发布浏览器步骤，以及在关闭模型后复测。浏览器进程与模型调用都在服务器侧完成。
-- **项目侧接入**：通过 API 导入外部观测、比较版本或读取报告。旧探索 CLI、外部写入探索结果路由 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js` 与 `selftest/run.mjs --url/--build` 手动实例自测均已移除（破坏性变更），不再提供手动发起执行的命令通道；外部调用方改用工作台发起探索/测试，或通过「导入评测」/ `POST /api/v1/runs/import` 提交已有观测。历史探索只读查询、复核、草稿与附件保持可用。模型验收统一由服务端托管入口执行，不能以项目侧命令补救服务端模型缺口。
+- **项目侧接入**：通过 API 导入外部观测、比较版本或读取报告。旧探索 CLI、外部写入探索结果路由 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js` 以及平台自测入口均已移除（破坏性变更），不再提供手动发起执行的命令通道；外部调用方改用工作台发起探索/测试，或通过「导入评测」/ `POST /api/v1/runs/import` 提交已有观测。历史探索只读查询、复核、草稿与附件保持可用。模型验收统一由服务端托管入口执行，不能以项目侧命令补救服务端模型缺口。
 
 ## 1. 首次初始化：准备配置
 
@@ -218,7 +218,7 @@ make verify-online-browser
 - `make verify-online-exploration` 在授权模型可用时走真实模型探索全链路：探索带稳定标记的页面、网页复核确认并发布、关闭该隔离实例的模型后回放同一版本并核对标记与判定；`make verify-online-replay` 使用固定历史样本验证复核发布与复验，两者分别记录，不互相替代。
 - `make verify-online-browser` 串行复用前六个入口，一项未就绪或失败仍继续其余独立检查，并在 `runner/.runs/acceptance/<时间>/` 保留脱敏的 `acceptance.md`、`acceptance.json` 与日志。
 - 自动化范围与完整验收分开：完整验收还需要获授权模型端点、真实站点授权、真人同页登录和另一台电脑的普通浏览器实测。缺少这些条件时对应项明确标为未验证，命令返回非零；禁止用同机隔离上下文冒充跨设备实测。隔离运行时验收只证明隔离测试站上的双会话并发、容量拒绝与回收，真实站点兼容性及真实站点上的高并发/长期性能与容量调优未验证，需用获授权真实站点另行取证。
-- 人工记录格式与填写要求见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)。通过 `node selftest/acceptance.mjs --manual <记录.json>` 合并人工结果；人工作答必须注明是否首次独立完成、首次完成耗时与求助。
+- 人工记录格式与填写要求见 [`acceptance-template.md`](acceptance-template.md)。通过 `node runner/bin/verify-online-browser.js --manual <记录.json>` 合并人工结果；人工作答必须注明是否首次独立完成、首次完成耗时与求助。
 
 ## 6. 升级与升级前后核对
 
@@ -265,7 +265,7 @@ make verify-online-browser
 
 ## 10. 隔离测试模式与项目侧 CLI（保留工具）
 
-仅隔离测试实例可设置 `TEST_LENS_ISOLATED_TEST_MODE=1` 运行旧的无账号自测；该模式会关闭身份校验并将主体视为管理员，禁止在生产或启用服务端浏览器时使用。隔离验收脚本会在临时库迁移后、启动 API/worker 前，若传入的旧环境变量非空则调用 `test_lens.import_config` 写入临时库，并为隔离测试模式提供测试用 `APP_ENCRYPTION_KEY`。
+仅隔离测试实例可设置 `TEST_LENS_ISOLATED_TEST_MODE=1` 运行旧的无账号测试模式；该模式会关闭身份校验并将主体视为管理员，禁止在生产或启用服务端浏览器时使用。隔离验收脚本会在临时库迁移后、启动 API/worker 前，若传入的旧环境变量非空则调用 `test_lens.import_config` 写入临时库，并为隔离测试模式提供测试用 `APP_ENCRYPTION_KEY`。
 
 受保护部署中保留的项目侧工具（外部观测导入、版本比较与只读查询）使用服务端签发的受限令牌。令牌写入权限为 `600` 的文件，不进入 URL、日志或导入文件，也不出现在终端输出中：
 

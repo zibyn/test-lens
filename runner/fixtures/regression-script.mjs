@@ -22,7 +22,7 @@ export default async function run(ctx) {
   }
 
   if (ctx.caseId === "suite") {
-    const path = "/suites/test-lens-selftest";
+    const path = "/suites/test-lens-regression";
     await ctx.act({ type: "navigate", url: origin + path });
     await ctx.act({
       type: "click", selector: `tr[aria-expanded] :text-is("v${values.version}")`,

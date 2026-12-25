@@ -7,9 +7,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-import { redactSecrets } from "../runner/lib/evidence.js";
+import { redactSecrets } from "../lib/evidence.js";
 
-const ROOT = path.resolve(import.meta.dirname, "..");
+const ROOT = path.resolve(import.meta.dirname, "../..");
 const RUN_ROOT = path.join(ROOT, "runner", ".runs", "acceptance");
 
 const CHECKS = [
@@ -552,11 +552,11 @@ const USAGE = `串行运行隔离验收入口，生成区分自动化、第三�
 
 用法:
   make verify-online-browser
-  node selftest/acceptance.mjs [--manual <人工验收记录.json>]
+  node runner/bin/verify-online-browser.js [--manual <人工验收记录.json>]
 
 环境变量:
   EXPLORATION_MODEL_BASE_URL / EXPLORATION_MODEL_NAME / EXPLORATION_MODEL_API_KEY  授权兼容模型端点
-  人工验收记录格式见 selftest/acceptance-template.md。`;
+  人工验收记录格式见 docs/acceptance-template.md。`;
 
 async function main() {
   const { values } = parseArgs({

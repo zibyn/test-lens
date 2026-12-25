@@ -76,7 +76,7 @@ function verification({
   const unknown = trials.filter((item) => item.verdict === "UNKNOWN").length;
   return {
     version: 1,
-    kind: "selftest-verification",
+    kind: "verification",
     status: "PASS",
     sealed: {
       status: "PASS",
@@ -102,9 +102,9 @@ function verification({
         system: { id: "test-lens", name: "Test Lens" },
         build,
         task: {
-          suite_id: "test-lens-selftest",
+          suite_id: "test-lens-regression",
           suite_version: suiteVersion,
-          suite_name: "Test Lens 自测",
+          suite_name: "Test Lens 回归检查",
         },
         selection,
         scope,
@@ -135,7 +135,7 @@ async function writeSide(dir, name, data) {
   return file;
 }
 
-test("同一实际构建的两次自测输出按维度对比且不能推断设计改善", async () => {
+test("同一实际构建的两次验收输出按维度对比且不能推断设计改善", async () => {
   await withTempDir(async (dir) => {
     const baselineFile = await writeSide(dir, "baseline", verification());
     const candidateFile = await writeSide(
@@ -281,7 +281,7 @@ function uiReview({
   viewport = VIEWPORT,
   browserVersion = "chromium 156.0.0.0",
   checkVersion = "ui-review-v1",
-  task = { system_id: "test-lens", suite_id: "test-lens-selftest", suite_version: 1 },
+  task = { system_id: "test-lens", suite_id: "test-lens-regression", suite_version: 1 },
   data = {
     scope,
     selection:
@@ -1601,7 +1601,7 @@ test("输出目录必须独立，不能与输入或封存文件同目录", async
   });
 });
 
-test("两次同构建自测记录不同且未登记提交时不能推断设计改善", async () => {
+test("两次同构建验收记录不同且未登记提交时不能推断设计改善", async () => {
   await withTempDir(async (dir) => {
     const baselineFile = await writeSide(
       dir,

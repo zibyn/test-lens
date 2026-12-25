@@ -30,7 +30,6 @@ test('探索发布的版本通过导入评测提交只读回归，系统更名�
   const page = await browser.newPage()
   await page.goto(root)
   await page.getByText('还没有测试运行', { exact: true }).waitFor()
-  assert.equal(await page.getByText(/selftest\/run\.mjs/).count(), 0)
   const url = root + 'systems/test-lens'
   await api.createSystem({ id: 'test-lens', name: 'Test Lens' })
   const { data: build } = await api.createBuild('test-lens', { build: 'candidate' })

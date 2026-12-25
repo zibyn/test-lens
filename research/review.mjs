@@ -38,7 +38,7 @@ function parseArgs(argv) {
 }
 
 const USAGE = `用法:
-  node selftest/research/review.mjs --verification <verification.json> --policy <冻结策略.json> [--answers <匿名作答.jsonl>] [--output decision-review.json]`;
+  node research/review.mjs --verification <verification.json> --policy <冻结策略.json> [--answers <匿名作答.jsonl>] [--output decision-review.json]`;
 
 async function readJson(file, label) {
   let source;

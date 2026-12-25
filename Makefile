@@ -1,4 +1,4 @@
-.PHONY: help install infra migrate import-config dev-api dev-worker dev-web test test-ux lint typecheck openapi self-test verify-browser verify-decision verify-browser-runtime verify-online-run verify-online-exploration verify-online-view verify-online-login verify-online-replay verify-online-browser up down logs
+.PHONY: help install infra migrate import-config dev-api dev-worker dev-web test test-ux lint typecheck openapi verify-browser verify-decision verify-browser-runtime verify-online-run verify-online-exploration verify-online-view verify-online-login verify-online-replay verify-online-browser up down logs
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -43,10 +43,7 @@ typecheck: ## 前后端类型检查
 	cd backend && uv run ty check
 	cd frontend && pnpm typecheck
 
-self-test: ## 在隔离实例上自测 Test Lens，保留截图、判定与报告，无需模型
-	node selftest/run.mjs
-
-verify-browser: ## 执行器与前端工程测试、浏览器边界与自测
+verify-browser: ## 执行器与前端工程测试
 	cd runner && pnpm verify
 
 verify-decision: ## 版本对比与 CI 退出码验收（独立进程检查 0/1/2、局部复测与不可比）
@@ -71,7 +68,7 @@ verify-online-replay: ## 从脱敏探索记录发布浏览器步骤回放并在�
 	node runner/bin/verify-online-replay.js
 
 verify-online-browser: ## 串行服务端交付验收（隔离入口、外部条件与人工记录分开标记）
-	node selftest/acceptance.mjs
+	node runner/bin/verify-online-browser.js
 
 openapi: ## 导出 OpenAPI 并刷新前端类型
 	cd backend && uv run test-lens-openapi ../openapi.json

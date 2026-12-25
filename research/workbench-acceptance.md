@@ -48,7 +48,7 @@
 
 ```bash
 node --test --test-concurrency=1 frontend/tests/acceptance-path.test.mjs frontend/tests/assistant-outcomes.test.mjs frontend/tests/finding-retest.test.mjs frontend/tests/run-list.test.mjs
-node --test selftest/research/decisions.test.mjs
+node --test research/decisions.test.mjs
 ```
 
 - 定向浏览器测试：32 项通过，0 项失败（含工作台入口与普通用户/管理员可见性、系统路径版本不符与无权读取及失败样例复测、助手两批导入/对比/问题/局部与全量复验、导航与筛选回归）。

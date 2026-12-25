@@ -2,13 +2,13 @@
 
 **见微是一个以用户任务为中心的持续评测平台。** 它帮助产品、设计和研发团队在每次迭代中判断用户能否完成任务、哪些步骤出现了退化，以及修复是否有效。
 
-**刚登记的构建，历史列表里显示了吗？** 即使登记接口返回成功，页面也可能漏掉这条记录。见微的自测会打开系统详情页，按构建 ID 查找记录，核对页面上的版本号与接口返回值，并保存截图和检查结果。
+**刚登记的构建，历史列表里显示了吗？** 即使登记接口返回成功，页面也可能漏掉这条记录。见微的浏览器步骤会打开系统详情页，按构建 ID 查找记录，核对页面上的版本号与接口返回值，并保存截图和检查结果。
 
 你可以让智能体先探索产品，也可以直接接入已有的测试脚本。团队确认验收条件后，见微把浏览器操作、接口响应和业务记录关联到同一次试验。开发者可以据此定位失败步骤，在修复后用同一标准复测。
 
 **第一次使用，请看[测试人员指南](docs/testing-workflow.md)**。用「找回登记记录」和「助手重试后只创建一条任务」两个例子，了解从哪里开始、要准备什么、如何判断修复是否有效。
 
-[领域词表](GLOSSARY.md) · [领域划分与职责建议](docs/domain-design.md) · [当前架构](docs/architecture.md) · [产品规划](docs/product-plan.md) · [自测与多维测评设计](docs/evaluation.md) · [快速开始](#快速开始) · [接入自己的项目](#接入自己的项目) · [在-ci-中比较版本](#在-ci-中比较版本) · [本地开发](#本地开发)
+[领域词表](GLOSSARY.md) · [领域划分与职责建议](docs/domain-design.md) · [当前架构](docs/architecture.md) · [产品规划](docs/product-plan.md) · [多维测评设计](docs/evaluation.md) · [快速开始](#快速开始) · [接入自己的项目](#接入自己的项目) · [在-ci-中比较版本](#在-ci-中比较版本) · [本地开发](#本地开发)
 
 ## 从用户目标开始
 
@@ -32,35 +32,19 @@
 
 ## 快速开始
 
-### 运行一次无需模型的自测
+### 运行测试与本地环境
 
 准备 Docker Compose v2、Make、Python 3.14、uv、Node.js 24、pnpm 和 Chrome。在仓库根目录运行以下命令。首次配置时，如需自定义端口或凭据，可将 [`.env.example`](.env.example) 复制为 `.env`。
 
 ```bash
 make install
 make infra
-make self-test
+make migrate
+make test
+make test-ux
 ```
 
-自测会启动临时数据库、API 和前端，用真实浏览器检查见微自身。它核对系统名称和构建历史，展开已发布的测试集版本，再逐项比较工作台与健康接口显示的依赖状态。找不到浏览器时，可用 `TEST_LENS_CHROMIUM_EXECUTABLE` 指定 Chrome 的可执行文件路径。
-
-全量自测的单次结论应为 `CLEAR`，包含以下 5 行。
-
-```text
-catalog/test_lens  PASS
-health/database  PASS
-health/redis  PASS
-health/storage  PASS
-suite/published  PASS
-```
-
-隔离自测还会单独复测 `catalog/test_lens` 一行。两次都从运行列表点进详情，核对范围、通过次数、报告入口和构建证据。局部通过时，列表和详情都要提示仍需全量回归。只要页面核对失败，命令就会失败，即使单次结论已经是 `CLEAR`。
-
-两次执行共覆盖 5 个不同的输入行。局部复测重复了其中一行。脚本能验证提示出现，真人是否理解提示仍待研究。自测结束后会清理临时实例，报告和截图保留在本地。终端会打印 `runner/.runs/regressions/` 下的本次运行目录。打开 `test.md` 查看逐项检查，打开 `analysis.md` 查看门禁依据。
-
-每次自测还会在全量运行目录写出 `verification.json`。它列出每次运行的运行 ID、系统、构建、任务版本、选择范围、浏览器版本、视口、试验证据和相对文件引用，并汇总两次运行、5 个不同输入行、6 次试验。封存结果的通过率与输入行覆盖完整度分开记录，页面核对单列，不计入通过率。核对本地证据时只接受所属运行目录内的相对路径；未授权路径、跨运行引用或附件摘要不符都会记为缺证并使命令失败。页面核对失败时仍会写出核对清单，保留已采集的运行、证据和失败步骤。真人理解、模型探索和产品效果在清单中标记为未采集，不显示通过。
-
-想了解一项任务怎么写，可以对照[自测任务定义](selftest/suite.json)和[浏览器执行脚本](selftest/regression.mjs)。前者定义预期结果，后者负责操作页面和采集事实。
+`make test` 使用真实 PostgreSQL、Redis 与 RustFS 运行后端测试；`make test-ux` 在隔离实例上运行浏览器交互回归。其它验收入口见[本地开发](#本地开发)的命令表。找不到浏览器时，可用 `TEST_LENS_CHROMIUM_EXECUTABLE` 指定 Chrome 的可执行文件路径。
 
 ### 在工作台保留运行记录
 
@@ -72,7 +56,7 @@ make up
 
 访问入口由管理员在被测对象页维护，自动登录凭据与构建历史核验目标在 **站点** 页面（`/targets/credentials`、`/targets/catalog`）维护并存入数据库，修改即时对新请求与新登录生效，无需重启 backend/worker。管理员账号通过 `python -m test_lens.identity.cli create-user --username admin --admin` 创建，也可用 `grant-admin` / `revoke-admin` 调整；自动登录凭据密码使用 `APP_ENCRYPTION_KEY` 加密且只写不读。旧部署可通过 `make import-config` 从 `BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 一次性导入后再删除旧变量，详见[部署文档](docs/deployment.md#1-首次初始化准备配置)。
 
-工作台中的测试运行和探索都从页面发起；平台不提供在已有实例上用命令创建运行或登记测试资产的入口。需要核对平台自身时，使用下方的隔离自测 `make self-test`。
+工作台中的测试运行和探索都从页面发起；平台不提供在已有实例上用命令创建运行或登记测试资产的入口。本地验证使用 `make test`、`make test-ux` 与下方验收入口。
 
 ### 普通用户从登录到复验的网页路径
 
@@ -86,7 +70,7 @@ make up
 4. **查结果和复验。** 关闭工作台后后台任务继续，可从运行列表找回。打开详情核对各样例的结果和证据，从失败检查建立测试问题，修复后分别完成局部复测与全量回归；导入复测会尝试自动关联，关联失败只重试关联。按需选择旧版运行对比。旧报告保持只读可查。
 5. **退出登录。** 当前会话会撤销，本地缓存会清理。平台按单团队共享测试记录。
 
-服务端验收入口见[部署与交付验收](docs/deployment.md#5-就绪检查与验收命令)和[验收记录模板](selftest/acceptance-template.md)。没有获授权模型、真实站点、真人登录或另一台电脑时，各项分别标为未验证，不写成全部通过。工作台两条路径的受控样例与隔离 Chrome 记录见[工作台两条路径验收记录](selftest/research/workbench-acceptance.md)；首次使用者入口选择、手抄次数与理解核查尚无真实参与者，见[首次使用者任务单](selftest/research/first-user/report.md)，状态为未验证。
+服务端验收入口见[部署与交付验收](docs/deployment.md#5-就绪检查与验收命令)和[验收记录模板](docs/acceptance-template.md)。没有获授权模型、真实站点、真人登录或另一台电脑时，各项分别标为未验证，不写成全部通过。工作台两条路径的受控样例与隔离 Chrome 记录见[工作台两条路径验收记录](research/workbench-acceptance.md)；首次使用者入口选择、手抄次数与理解核查尚无真实参与者，见[首次使用者任务单](research/first-user/report.md)，状态为未验证。
 
 ## 接入自己的项目
 
@@ -104,7 +88,7 @@ make up
 
 创建请求使用 `Idempotency-Key`，同一幂等键必须与同一次提交内容匹配：重复提交相同键和相同载荷会返回原编号，修改内容会返回冲突。创建响应丢失且尚未取得编号时，可在原页面保留原键和相同载荷安全重试；修改目标、网址或访问入口后会按新提交创建。URL 与浏览器本地存储不会保存完整目标、账号或复核理由。
 
-**破坏性变更**：旧的项目侧探索 CLI、外部写入探索结果接口 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js`，以及 `selftest/run.mjs --url/--build` 在已有实例手动发起自测的入口均已移除，不再提供兼容写口或手动命令通道。外部调用方需改用工作台发起探索与测试，或通过「导入评测」及 `POST /api/v1/runs/import` 提交已有观测记录。历史探索记录、复核、草稿、附件、外部观测导入、版本比较、离线分析和访问令牌继续可用。离线分析沿用 `runner/lib/model.js` 与 `TEST_LENS_MODEL_COMMAND` 读取已脱敏结果。
+**破坏性变更**：旧的项目侧探索 CLI、外部写入探索结果接口 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js`，以及在已有实例手动发起自测的入口与 `make self-test` 平台自测均已移除，不再提供兼容写口或手动命令通道。外部调用方需改用工作台发起探索与测试，或通过「导入评测」及 `POST /api/v1/runs/import` 提交已有观测记录。历史探索记录、复核、草稿、附件、外部观测导入、版本比较、离线分析和访问令牌继续可用。离线分析沿用 `runner/lib/model.js` 与 `TEST_LENS_MODEL_COMMAND` 读取已脱敏结果。
 
 打开探索记录，沿步骤核对观察结果（包括填写、按键与脱敏后的输入值）。智能体结论、模型声明、证据缺口、停止原因与人工复核状态分开显示；尚未复核时显示 **待复核**。你可以驳回发现、要求补证，或选择 **确认并生成草稿**。复核只追加人工决定与理由，不改写原模型声明、证据缺口、停止原因或版本发布状态，旧决定保留在复核历史中。复核页、任务工作台、首页最近任务和探索列表显示同一轮最新决定，刷新与重新登录后保持一致；补证或驳回后不再保留旧的已确认草稿入口。补充输入行、证据来源和验收条件后，点击 **发布测试集版本**。每次发布都会保留原版本，便于按原标准复验。
 
@@ -161,7 +145,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 下一步要验证什么
 
-当前版本支持由服务器浏览器与模型执行的工作台探索、平台执行与导入评测、受控构建历史核对、外部观测导入、版本对比和问题复验。工作台两条完整路径（系统路径与助手评测路径）已有隔离自动化与 Chrome 操作记录（[工作台两条路径验收记录](selftest/research/workbench-acceptance.md)），但受控合成样例和隔离站点不能代替真实业务效果。**真实站点、真实模型、另一台电脑和真人理解均为未验证**；[首次使用者任务单](selftest/research/first-user/report.md) 尚无真实参与者，不填写通过率。[产品规划](docs/product-plan.md)中的后续重点包括以下四项。
+当前版本支持由服务器浏览器与模型执行的工作台探索、平台执行与导入评测、受控构建历史核对、外部观测导入、版本对比和问题复验。工作台两条完整路径（系统路径与助手评测路径）已有隔离自动化与 Chrome 操作记录（[工作台两条路径验收记录](research/workbench-acceptance.md)），但受控合成样例和隔离站点不能代替真实业务效果。**真实站点、真实模型、另一台电脑和真人理解均为未验证**；[首次使用者任务单](research/first-user/report.md) 尚无真实参与者，不填写通过率。[产品规划](docs/product-plan.md)中的后续重点包括以下四项。
 
 - **跨入口验证。** 分别通过页面和产品内的智能体执行同一任务，核对共同的业务结果，记录对话轮数、工具调用和成本。
 - **关联服务端证据。** 将浏览器步骤与已有 APM 中的请求链路、日志和业务事件关联，帮助开发者追查页面异常发生在哪个服务。
@@ -170,7 +154,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 本地开发
 
-前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给自测与开发验证工具。
+前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给开发验证与隔离验收脚本。
 
 完成 `make install` 和 `make infra` 后，运行 `make migrate`。在三个终端中分别启动 `make dev-api`、`make dev-worker` 和 `make dev-web`，访问 [Vite 开发站点](http://localhost:5173)。本地 API 与容器 API 默认共用 8010 端口，请选择一种启动方式。
 
@@ -180,11 +164,11 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 | `make lint`、`make typecheck` | 检查前后端代码规范和类型 |
 | `make openapi` | 从后端导出 OpenAPI 并生成前端类型 |
 | `make test-ux` | 并行在隔离实例验证探索、草稿、回归、对比和复测（默认 4 个测试文件并发，每个平台动态分配 Redis 库；可用 `TEST_UX_CONCURRENCY=1` 串行） |
-| `make verify-browser` | 执行执行器与前端工程测试、浏览器边界与自测；真实模型探索验收统一由 `make verify-online-exploration` 执行，未授权时报告未验证 |
+| `make verify-browser` | 执行执行器与前端工程测试；真实模型探索验收统一由 `make verify-online-exploration` 执行，未授权时报告未验证 |
 | `make verify-browser-runtime` | 在隔离 Compose 项目验证服务端浏览器沙箱、双会话并发、容量拒绝、打开/点击/读取与回收 |
 | `make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` | 在隔离全栈经网页验收首次无模型回归、只读观看、同页登录接管、固定历史样本的复核发布与复验 |
 | `make verify-online-exploration` | 使用获授权兼容模型端点验证探索报告、网页复核发布并关闭模型回放同一版本的全链路；未配置时标为未验证 |
-| `make verify-online-browser` | 串行运行上述隔离验收入口，区分自动化范围与完整验收；缺少真实模型、真实站点、真人登录或另一台电脑时标为未验证并返回非零。记录模板见[验收记录模板](selftest/acceptance-template.md) |
+| `make verify-online-browser` | 串行运行上述隔离验收入口，区分自动化范围与完整验收；缺少真实模型、真实站点、真人登录或另一台电脑时标为未验证并返回非零。记录模板见[验收记录模板](docs/acceptance-template.md) |
 | `make verify-decision` | 验证版本比较与 CI 退出码 |
 | `make -C runner/analysis verify` | 检查分析结果的证据引用和模型不可用时的行为 |
 | `make logs`、`make down` | 查看容器日志、停止服务 |

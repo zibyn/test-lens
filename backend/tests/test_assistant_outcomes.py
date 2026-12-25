@@ -7,11 +7,7 @@ from conftest import create_build, create_system, fixture, save_suite
 from httpx import AsyncClient
 
 EXAMPLES_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "selftest"
-    / "research"
-    / "online-regression"
-    / "examples.json"
+    Path(__file__).resolve().parents[2] / "research" / "online-regression" / "examples.json"
 )
 
 

@@ -5,7 +5,7 @@
 
 ```bash
 make verify-online-browser
-node selftest/acceptance.mjs --manual /path/to/manual-acceptance.json
+node runner/bin/verify-online-browser.js --manual /path/to/manual-acceptance.json
 ```
 
 脚本输出目录为 `runner/.runs/acceptance/<时间>/`，保留 `acceptance.md`、`acceptance.json` 与每个入口的脱敏日志：
@@ -41,7 +41,7 @@ node selftest/acceptance.mjs --manual /path/to/manual-acceptance.json
 | 登录接管 | `make verify-online-login` | 同一标签页等待登录、接管、断线重连换代、交还身份核验、错误身份保持暂停、取消与登录等待超时回收名额；真实站点登录默认未验证 |
 | 固定历史样本复核发布与复验 | `make verify-online-replay` | 从固定脱敏历史样本复核发布浏览器步骤、关闭模型后执行基线、制造显示变化、建立问题、局部与全量复验并核对旧报告不变；与真实模型全链路分开记录 |
 
-真实模型探索全链路与固定历史样本回放分开保留在各自入口日志与验收记录的 `online-exploration`、`online-replay` 条目中，不互相替代。工程自测（`make lint`、`make typecheck`、`make test`、`make test-ux`、`make verify-decision`、`make self-test`、`runner` 测试）与上述验收命令分开记录，不互相替代。
+真实模型探索全链路与固定历史样本回放分开保留在各自入口日志与验收记录的 `online-exploration`、`online-replay` 条目中，不互相替代。工程验证（`make lint`、`make typecheck`、`make test`、`make test-ux`、`make verify-decision`、`runner` 测试）与上述验收命令分开记录，不互相替代。
 
 ## 三、第三方接入与外部条件
 

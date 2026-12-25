@@ -20,7 +20,7 @@
     {
       "id": "hands_on",
       "label": "实操",
-      "description": "在隔离自测实例中独立打开运行列表、详情和报告，可自行点击和取证。"
+      "description": "在隔离实例中独立打开运行列表、详情和报告，可自行点击和取证。"
     }
   ],
   "response_fields": [

@@ -180,7 +180,7 @@ function loadRecord() {
   const configured = String(process.env.TEST_LENS_REPLAY_RECORD || "").trim();
   const recordPath = configured
     ? path.resolve(configured)
-    : path.join(ROOT, "selftest", "replay-exploration.json");
+    : path.join(ROOT, "runner", "fixtures", "replay-exploration.json");
   if (!existsSync(recordPath)) {
     throw new Error(`缺少脱敏探索记录: ${recordPath}`);
   }

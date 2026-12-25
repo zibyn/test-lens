@@ -2,7 +2,7 @@
   "version": 1,
   "kind": "assistant-outcomes-controlled-demo",
   "synthetic": true,
-  "source_examples": "selftest/research/online-regression/examples.json",
+  "source_examples": "research/online-regression/examples.json",
   "scenario": "重试后只应创建一条研究任务：助手在四个样例中均声称已创建，平台按完整观察窗口内的独立业务记录核对实际创建数量。",
   "human_review_status": "未验证",
   "system": {

@@ -36,7 +36,7 @@ from test_lens.shared.ids import new_id
 from test_lens.shared.schemas import ID_PATTERN
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-REPLAY_RECORD_PATH = REPO_ROOT / "selftest" / "replay-exploration.json"
+REPLAY_RECORD_PATH = REPO_ROOT / "runner" / "fixtures" / "replay-exploration.json"
 DEFAULT_BUSINESS_DB = "test_lens"
 DEFAULT_BUDGET: dict[str, int] = {
     "max_steps": 8,

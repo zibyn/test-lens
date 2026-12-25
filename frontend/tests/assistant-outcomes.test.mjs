@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import demo from '../../backend/tests/fixtures/assistant-outcomes.json' with { type: 'json' }
 import windowDefinitions from '../../backend/tests/fixtures/assistant-window-definitions.json' with { type: 'json' }
-import examples from '../../selftest/research/online-regression/examples.json' with { type: 'json' }
+import examples from '../../research/online-regression/examples.json' with { type: 'json' }
 import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'

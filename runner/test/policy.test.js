@@ -249,12 +249,12 @@ test("预算必须是有限整数且满足下界，非法值不能绕过预算�
 
 test("托管站点策略放行全部网络请求，动作仅接受结构化操作", () => {
   const hosted = normalizeHostedPolicy({
-    entry_url: "https://lens.test/self-test",
+    entry_url: "https://lens.test/hosted",
     allowed_origins: ["https://lens.test"],
     dependency_origins: ["https://static.lens.test"],
   });
   assert.deepEqual(hosted.allowedOrigins, ["https://lens.test", "https://static.lens.test"]);
-  assert.deepEqual(hosted.entryUrl, "https://lens.test/self-test");
+  assert.deepEqual(hosted.entryUrl, "https://lens.test/hosted");
   assert.equal(hosted.allowAllNetwork, true);
   const usage = { steps: 0, modelCalls: 0, elapsedMs: 0 };
   assert.equal(networkAllowed(hosted, "https://other.test/api/page", "POST"), true);

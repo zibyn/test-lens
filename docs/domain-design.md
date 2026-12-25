@@ -152,10 +152,10 @@ flowchart TD
 
 ## 5. 落地次序和验收
 
-已确认的 12 项工单、依赖和分批验收见[领域与使用流程改造方案](domain-refactor-plan.md)。2026-12-24 在 `feat/target-config-db` 上已按 A → B → C 批次落地 01–12 的改动：用词统一、失败与缺证分开、提交前核对、封存与可比条件、复测自动关联、助手模板与按样例导入，以及按用户任务组织的工作台。**2026-12-25 调整**：访问入口归属被测对象、删除运行环境并改由步骤推导执行方式已写入第 1–4 节并落地；下表记录的是调整前与调整中的验证结果。下表按验证主题归纳，可观察边界已由公开接口与浏览器自动化/受控样例核对，**不能证明的内容仍未验证**，详见[测试人员指南](testing-workflow.md)与[工作台两条路径验收记录](../selftest/research/workbench-acceptance.md)。
+已确认的 12 项工单、依赖和分批验收见[领域与使用流程改造方案](domain-refactor-plan.md)。2026-12-24 在 `feat/target-config-db` 上已按 A → B → C 批次落地 01–12 的改动：用词统一、失败与缺证分开、提交前核对、封存与可比条件、复测自动关联、助手模板与按样例导入，以及按用户任务组织的工作台。**2026-12-25 调整**：访问入口归属被测对象、删除运行环境并改由步骤推导执行方式已写入第 1–4 节并落地；下表记录的是调整前与调整中的验证结果。下表按验证主题归纳，可观察边界已由公开接口与浏览器自动化/受控样例核对，**不能证明的内容仍未验证**，详见[测试人员指南](testing-workflow.md)与[工作台两条路径验收记录](../research/workbench-acceptance.md)。
 
 - **已由自动化/受控样例验证**：同一幂等键不重复创建、跨对象与越权拒绝、失败与缺证分别统计、局部复测与全量复验分离、旧报告字节保持不变；系统路径可见一项版本不符和一项无权读取，仅复测失败样例时排除只出现未知的样例；助手路径从模板到两批导入、对比、建问题、局部与全量复验使用四条合成样例。
-- **未验证**：真实被测对象访问入口、真实模型端点、另一台电脑与真实业务材料；首次使用者的入口选择、手抄编号次数、对局部通过与缺证的解释。相关任务单[首次使用者任务单](../selftest/research/first-user/task-sheet.md)与[报告](../selftest/research/first-user/report.md)标记为 `unverified`，不填写虚构通过率，也不把自动化通过记成真人效果。
+- **未验证**：真实被测对象访问入口、真实模型端点、另一台电脑与真实业务材料；首次使用者的入口选择、手抄编号次数、对局部通过与缺证的解释。相关任务单[首次使用者任务单](../research/first-user/task-sheet.md)与[报告](../research/first-user/report.md)标记为 `unverified`，不填写虚构通过率，也不把自动化通过记成真人效果。
 
 | 顺序 | 变更与验收 | 能观察到的边界 | 不能证明的内容 | 测试先行 |
 | --- | --- | --- | --- | --- |
@@ -175,7 +175,7 @@ uv run pytest -q tests/test_domain.py tests/test_api.py tests/test_identity_admi
   tests/test_findings.py tests/test_worker.py tests/test_browser_target_runtime.py
 ```
 
-调整网页交互时在仓库根目录运行 `make test-ux`（工作台与两条路径的定向验证：`node --test --test-concurrency=1 frontend/tests/acceptance-path.test.mjs frontend/tests/assistant-outcomes.test.mjs frontend/tests/finding-retest.test.mjs frontend/tests/run-list.test.mjs`），首次使用者记录规则运行 `node --test selftest/research/decisions.test.mjs`；修改接口模型时按项目要求执行 `make openapi`。
+调整网页交互时在仓库根目录运行 `make test-ux`（工作台与两条路径的定向验证：`node --test --test-concurrency=1 frontend/tests/acceptance-path.test.mjs frontend/tests/assistant-outcomes.test.mjs frontend/tests/finding-retest.test.mjs frontend/tests/run-list.test.mjs`），首次使用者记录规则运行 `node --test research/decisions.test.mjs`；修改接口模型时按项目要求执行 `make openapi`。
 
 ## 6. 为什么这样划分
 

@@ -12,7 +12,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { serveFrontend } from "../../frontend/tests/serve.mjs";
-import onlineSuite from "../../selftest/online-suite.json" with { type: "json" };
+import onlineSuite from "../fixtures/online-suite.json" with { type: "json" };
 import { launchChromium } from "../lib/browser.js";
 import { redactSecrets } from "../lib/evidence.js";
 import { startIsolatedPlatform } from "../lib/isolated-platform.js";

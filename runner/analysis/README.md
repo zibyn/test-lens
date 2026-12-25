@@ -1,4 +1,4 @@
-# 分析 Test Lens 自测结果
+# 分析 Test Lens 验收结果
 
 `analyze.js` 读取一份探索记录或版本对比结果，生成单独的本地中文分析文件。它只读取结构化摘要和引用，不读取附件原文，也不会改写原始报告、门禁、用例或数据库。
 
@@ -8,7 +8,7 @@
 
 ### 分析版本对比
 
-选择同一实例中两个已封存、可比较的自测运行。把候选和基线的运行 ID 分别赋给 shell 变量 `candidate` 和 `baseline`。默认 API 地址为 `http://localhost:8010`。
+选择同一实例中两个已封存、可比较的运行。把候选和基线的运行 ID 分别赋给 shell 变量 `candidate` 和 `baseline`。默认 API 地址为 `http://localhost:8010`。
 
 ```bash
 node runner/bin/compare.js --run "$candidate" --baseline "$baseline" --json --output decision.json
@@ -19,10 +19,10 @@ node runner/analysis/bin/analyze.js --input decision.json
 
 ### 分析已有脱敏探索记录
 
-离线分析只读取已脱敏的结构化探索记录，不调用探索执行入口。可直接传入工作台探索详情导出的接口响应，或仓库中保留的脱敏样本，例如 [复核回放样本](../../selftest/replay-exploration.json)：
+离线分析只读取已脱敏的结构化探索记录，不调用探索执行入口。可直接传入工作台探索详情导出的接口响应，或仓库中保留的脱敏样本，例如 [复核回放样本](../fixtures/replay-exploration.json)：
 
 ```bash
-node runner/analysis/bin/analyze.js --input selftest/replay-exploration.json
+node runner/analysis/bin/analyze.js --input runner/fixtures/replay-exploration.json
 ```
 
 也可传入执行器保存的探索 `result.json` 或含 `steps` 证据快照的探索接口响应。回归执行器的 `result.json` 需要先通过运行 ID 做版本对比。
@@ -110,7 +110,7 @@ node runner/analysis/bin/compare-design.js \
 make -C runner/analysis verify
 ```
 
-`samples/` 存放手工构造的离线测试夹具。它们按 [自测定义](../../selftest/suite.json) 和工作台界面编写，覆盖展开健康检查、系统名称变为 `Test Lens Preview`、缺少系统名称证据和两次自测无差异。夹具中的 ID、时间和结论仅供验证分析逻辑，不代表实际运行结果。
+`samples/` 存放手工构造的离线测试夹具。它们按 [回归检查定义](../fixtures/regression-suite.json) 和工作台界面编写，覆盖展开健康检查、系统名称变为 `Test Lens Preview`、缺少系统名称证据和两次运行无差异。夹具中的 ID、时间和结论仅供验证分析逻辑，不代表实际运行结果。
 
 `verify` 使用内置 `node --test` 和本地模型替身，无需数据库或真实模型。
 

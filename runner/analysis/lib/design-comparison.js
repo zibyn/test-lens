@@ -1,4 +1,4 @@
-// Read-only dimension-wise comparison of selftest results across two builds.
+// Read-only dimension-wise comparison of verification results across two builds.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";

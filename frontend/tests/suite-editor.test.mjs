@@ -7,7 +7,7 @@ import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
 import windowDefinitions from '../../backend/tests/fixtures/assistant-window-definitions.json' with { type: 'json' }
-import onlineSuite from '../../selftest/online-suite.json' with { type: 'json' }
+import onlineSuite from '../../runner/fixtures/online-suite.json' with { type: 'json' }
 import { checklistSpec, parseChecklistTemplate } from '../src/lib/checklist-template.ts'
 import * as suiteEditor from '../src/lib/suite-editor.ts'
 import { serveFrontend } from './serve.mjs'

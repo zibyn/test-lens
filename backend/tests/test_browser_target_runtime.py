@@ -28,7 +28,9 @@ from test_lens.identity import service as identity_service
 from test_lens.shared.errors import ApiError
 
 ROOT = Path(__file__).resolve().parents[2]
-ONLINE_SUITE = json.loads((ROOT / "selftest" / "online-suite.json").read_text(encoding="utf-8"))
+ONLINE_SUITE = json.loads(
+    (ROOT / "runner" / "fixtures" / "online-suite.json").read_text(encoding="utf-8")
+)
 BUDGET = {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 30_000}
 
 

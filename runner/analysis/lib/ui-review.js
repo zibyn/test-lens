@@ -1,4 +1,4 @@
-// Independent read-only UI review of self-test page observations.
+// Independent read-only UI review of verification page observations.
 import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 

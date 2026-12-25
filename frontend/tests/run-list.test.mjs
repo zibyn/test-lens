@@ -3,7 +3,7 @@ import test from 'node:test'
 import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
-import suite from '../../selftest/suite.json' with { type: 'json' }
+import suite from '../../runner/fixtures/regression-suite.json' with { type: 'json' }
 import { browserHealthTemplateSpec } from '../src/lib/browser-health-template.ts'
 import * as runStatus from '../src/lib/run-status.ts'
 import { serveFrontend } from './serve.mjs'

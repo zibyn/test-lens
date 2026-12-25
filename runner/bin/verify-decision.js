@@ -6,20 +6,68 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { serveFrontend } from "../../frontend/tests/serve.mjs";
-import { prepareRegression } from "../../selftest/run.mjs";
-import suite from "../../selftest/suite.json" with { type: "json" };
 import { launchChromium } from "../lib/browser.js";
 import { loadHistorySamples } from "../lib/history-samples.js";
 import { startIsolatedPlatform } from "../lib/isolated-platform.js";
 import { PlatformClient } from "../lib/platform.js";
 import { newSubmissionKey, runRegression } from "../lib/regression.js";
+import suite from "../fixtures/regression-suite.json" with { type: "json" };
 
 const RUNNER_DIR = path.resolve(import.meta.dirname, "..");
 const COMPARE_BIN = path.join(RUNNER_DIR, "bin", "compare.js");
 const BACKEND_DIR = path.resolve(RUNNER_DIR, "..", "backend");
 const HISTORY_FIXTURE = path.join(BACKEND_DIR, "tests", "fixtures", "pre-upgrade-history.json");
 const BACKEND_PYTHON = path.join(BACKEND_DIR, ".venv", "bin", "python");
+const REGRESSION_SYSTEM_ID = "test-lens";
+const REGRESSION_SUITE_ID = "test-lens-regression";
 const checks = [];
+
+async function prepareRegression({ platform, origin }, build) {
+  const current = await platform.getSuiteVersion(REGRESSION_SUITE_ID, 1);
+  if (current.status === 200) {
+    assert.deepEqual(
+      current.data.spec,
+      suite,
+      `${REGRESSION_SUITE_ID}@1 已存在且定义不符，未覆盖`,
+    );
+  }
+  const existing = await platform.getSystem(REGRESSION_SYSTEM_ID);
+  if (existing.status === 404) {
+    const created = await platform.createSystem({
+      id: REGRESSION_SYSTEM_ID,
+      name: "Test Lens",
+    });
+    assert.equal(created.status, 201, "回归系统登记失败");
+  } else {
+    assert.equal(existing.data.name, "Test Lens", "系统标识 test-lens 已被其他系统使用");
+  }
+  if (current.status === 404) await platform.saveSuiteVersion(REGRESSION_SUITE_ID, suite);
+  const builds = await platform.listBuilds(REGRESSION_SYSTEM_ID);
+  if (!builds.items.some((item) => item.build === build)) {
+    const created = await platform.createBuild(REGRESSION_SYSTEM_ID, { build });
+    assert.equal(created.status, 201, "回归构建登记失败");
+  }
+  return {
+    version: 1,
+    kind: "regression",
+    idempotency_key: newSubmissionKey(),
+    api_url: origin,
+    approved_task: {
+      system_id: REGRESSION_SYSTEM_ID,
+      build,
+      suite_id: REGRESSION_SUITE_ID,
+      suite_version: 1,
+      repeats: 1,
+    },
+    selection: { kind: "all" },
+    target: {
+      url: `${origin}/systems/${REGRESSION_SYSTEM_ID}`,
+      authorized_origins: [origin],
+      audit_origin: origin,
+    },
+    script: "runner/fixtures/regression-script.mjs",
+  };
+}
 
 function sha256(text) {
   return createHash("sha256").update(text).digest("hex");
@@ -825,7 +873,7 @@ async function main() {
       return "重复次数与测试集版本不兼容均解释原因";
     });
 
-    await checkAsync("浏览器全量自测可放行，单行复测不可替代全量", async () => {
+    await checkAsync("浏览器全量回归可放行，单行复测不可替代全量", async () => {
       await using resources = new AsyncDisposableStack();
       const server = await serveFrontend(baseUrl);
       resources.defer(() => server.close());

@@ -1,6 +1,6 @@
 # 核对真人对运行范围的理解
 
-这里是一次本地真人核查的任务单、匿名作答格式与离线判定规则。它复用同次自测的 `verification.json`，不修改运行、报告或门禁，也不把这些统计写回平台。
+这里是一次本地真人核查的任务单、匿名作答格式与离线判定规则。它读取核验清单 `verification.json`，不修改运行、报告或门禁，也不把这些统计写回平台。
 
 ## 任务单与参与者可见信息
 
@@ -13,11 +13,11 @@
 ## 本地流程
 
 1. 主持人复制并填写冻结策略，固定目标 `run_id`、`baseline_run_id` 和门禁要求。
-2. 参与者在隔离自测界面或静态截图上完成任务单，主持人导入匿名作答（JSON 数组或逐行 JSONL）。
+2. 参与者在隔离实例界面或静态截图上完成任务单，主持人导入匿名作答（JSON 数组或逐行 JSONL）。
 3. 运行离线判定，写出 `decision-review.json`：
 
 ```bash
-node selftest/research/review.mjs \
+node research/review.mjs \
   --verification runner/.runs/regressions/<运行目录>/verification.json \
   --policy <主持人冻结策略.json> \
   --answers <匿名作答.jsonl> \
@@ -38,7 +38,7 @@ node selftest/research/review.mjs \
 
 ## 当前验证状态
 
-本仓库尚未取得真实参与者样本，因此真实运行的无样本输出为 `unverified`。规则由 `selftest/research/decisions.test.mjs` 中的合成输入验证；若之后取得真实样本，应另附脱敏复核记录，并确保由参与者本人完成，不用脚本代替作答。
+本仓库尚未取得真实参与者样本，因此真实运行的无样本输出为 `unverified`。规则由 `research/decisions.test.mjs` 中的合成输入验证；若之后取得真实样本，应另附脱敏复核记录，并确保由参与者本人完成，不用脚本代替作答。
 
 ## 首次使用者两条路径任务单
 

@@ -26,7 +26,9 @@ from test_lens.config import Settings, settings
 from test_lens.execution.worker import Supervisor
 
 ROOT = Path(__file__).resolve().parents[2]
-ONLINE_SUITE = json.loads((ROOT / "selftest" / "online-suite.json").read_text(encoding="utf-8"))
+ONLINE_SUITE = json.loads(
+    (ROOT / "runner" / "fixtures" / "online-suite.json").read_text(encoding="utf-8")
+)
 TARGET_ORIGIN = "http://127.0.0.1:9"
 
 

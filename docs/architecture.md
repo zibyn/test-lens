@@ -122,17 +122,15 @@ flowchart LR
 8. 样例测试提交在单事务内写入执行终态、尝试、附件与评测结果；执行服务协调封存事务，校验租约/尝试/终态/清单完整性，写入 `Summary`、`Report`（含默认发布检查结论）并把运行置为 `FINISHED` 或 `CANCELLED`。局部复测产生新运行，关联问题时仍要求全量复验才能核验解决，原报告不变。
 9. `GET /api/v1/artifacts/{artifact_id}` 检查关联运行或探索请求和保留期限，从 RustFS 读取附件并校验大小与 SHA-256。汇总、单次结论与报告接口只读已封存结果。
 
-### 平台自测与部署验收
+### 部署验收
 
-`make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。自测脚本在本地运行[浏览器脚本](../selftest/regression.mjs)并通过同源代理调用 `POST /api/v1/runs/import`，登记系统、构建和[测试集版本](../selftest/suite.json)。平台按测试集规则判定每个样例并封存报告。自测核对样例测试详情中的证据、页面发布检查、报告终态与接口结果。此流程无需 Worker 或模型。
-
-服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目以双会话配置验证执行器与沙箱、容量拒绝、名额释放和清理，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布浏览器步骤复验，`make verify-online-exploration` 使用获授权兼容模型端点验证探索报告、网页复核发布与关闭模型后的同版本回放全链路，与固定历史样本回放 `make verify-online-replay` 分开记录。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。工作台入口与系统/助手两条完整路径另有隔离自动化（[`frontend/tests/acceptance-path.test.mjs`](../frontend/tests/acceptance-path.test.mjs)、`assistant-outcomes.test.mjs`、`finding-retest.test.mjs`、`run-list.test.mjs`）和连接 Chrome 的隔离走查，记录见[工作台两条路径验收记录](../selftest/research/workbench-acceptance.md)；首次使用者独立作答与真人理解仍为未验证，任务单见[首次使用者报告](../selftest/research/first-user/report.md)。
+服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目以双会话配置验证执行器与沙箱、容量拒绝、名额释放和清理，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布浏览器步骤复验，`make verify-online-exploration` 使用获授权兼容模型端点验证探索报告、网页复核发布与关闭模型后的同版本回放全链路，与固定历史样本回放 `make verify-online-replay` 分开记录。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`acceptance-template.md`](acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。工作台入口与系统/助手两条完整路径另有隔离自动化（[`frontend/tests/acceptance-path.test.mjs`](../frontend/tests/acceptance-path.test.mjs)、`assistant-outcomes.test.mjs`、`finding-retest.test.mjs`、`run-list.test.mjs`）和连接 Chrome 的隔离走查，记录见[工作台两条路径验收记录](../research/workbench-acceptance.md)；首次使用者独立作答与真人理解仍为未验证，任务单见[首次使用者报告](../research/first-user/report.md)。
 
 不执行写操作的回归无需重置数据；涉及写操作时应使用可恢复的测试环境。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。托管站点的写操作同样应由管理员配置成对的 `reset_url` 与 `cleanup_url`，未配置钩子的站点保持只读友好行为，不会把缺失的重置记录显示成已重置。
 
-自测分两步。先验证测试集各样例和封存结果，再从运行列表打开该次运行，按被测版本证据所在样例核对来源、对象和本地附件引用。隔离模式另跑一次只选对应样例的局部复测，验证列表和详情的复测提示。页面核对失败会让命令失败，但不会改写已经封存的单次结论。自测能证明的范围见[多维测评设计](evaluation.md)。
+各验收入口能证明的范围见[多维测评设计](evaluation.md)。
 
-平台保存事实和附件引用。浏览器截图、索引和未脱敏的 Playwright 追踪文件留在执行器本地。可按样例测试的用例、样例和重复序号在 `result.json` 中找到对应的 `rep-*/attachments/index.json`，用 `attachment_ref` 匹配索引中的 `ref`。自测结束后释放临时实例，保留本地证据和两份报告。平台不提供在已有实例上通过命令行手动发起自测的入口。
+平台保存事实和附件引用。浏览器截图、索引和未脱敏的 Playwright 追踪文件留在执行器本地。可按样例测试的用例、样例和重复序号在 `result.json` 中找到对应的 `rep-*/attachments/index.json`，用 `attachment_ref` 匹配索引中的 `ref`。平台不提供在已有实例上通过命令行手动发起运行的入口。
 
 ## 3. 技术选型
 

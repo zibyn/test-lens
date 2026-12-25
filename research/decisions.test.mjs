@@ -12,7 +12,7 @@ const REVIEW_CLI = fileURLToPath(new URL("./review.mjs", import.meta.url));
 
 const verification = {
   version: 1,
-  kind: "selftest-verification",
+  kind: "verification",
   status: "PASS",
   sealed: {
     status: "PASS",

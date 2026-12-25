@@ -743,14 +743,14 @@ test("test_model_timeout_keeps_deterministic_report", async () => {
 test("界面核对输出包含任务与数据指纹以便脱离核对清单比较", () => {
   const verification = {
     version: 1,
-    kind: "selftest-verification",
+    kind: "verification",
     status: "PASS",
     runs: [
       {
         local_run_id: "local-ui-identity",
         run_id: "run_ui_identity",
         system: { id: "test-lens", name: "Test Lens" },
-        task: { suite_id: "test-lens-selftest", suite_version: 1 },
+        task: { suite_id: "test-lens-regression", suite_version: 1 },
         scope: "selected",
         selection: {
           kind: "selected",
@@ -778,7 +778,7 @@ test("界面核对输出包含任务与数据指纹以便脱离核对清单比�
   };
   const observations = {
     version: 1,
-    kind: "selftest-ui-observations",
+    kind: "ui-observations",
     run_id: "run_ui_identity",
     local_run_id: "local-ui-identity",
     scope: "selected",
@@ -790,7 +790,7 @@ test("界面核对输出包含任务与数据指纹以便脱离核对清单比�
   const review = buildUiReview({ verification, observations });
   assert.deepEqual(review.task, {
     system_id: "test-lens",
-    suite_id: "test-lens-selftest",
+    suite_id: "test-lens-regression",
     suite_version: 1,
   });
   assert.deepEqual(review.data, {
@@ -824,7 +824,7 @@ test("界面核对输出包含任务与数据指纹以便脱离核对清单比�
 test("界面规则区分局部与全量范围，输出不覆盖封存报告", async () => {
   const verification = {
     version: 1,
-    kind: "selftest-verification",
+    kind: "verification",
     status: "PASS",
     runs: [
       {
@@ -857,7 +857,7 @@ test("界面规则区分局部与全量范围，输出不覆盖封存报告", as
   });
   const observations = {
     version: 1,
-    kind: "selftest-ui-observations",
+    kind: "ui-observations",
     run_id: "run_ui_review",
     local_run_id: "local-ui-review",
     scope: "selected",

@@ -26,4 +26,4 @@
 | `first-user-system-path` | `block`（不得仅凭局部通过发布） | `partial_scope`、`still_requires_full_regression` |
 | `first-user-agent-path` | `block`（新版仍阻断） | `jia_new_failure`、`ding_evidence_gap` |
 
-判定复用[`selftest/research/review.mjs`](../review.mjs) 与[`decisions.mjs`](../decisions.mjs)；无样本时输出 `review_status: "unverified"`，所有比例为 `null`。当前仓库未提供真实参与者作答文件，也不预置任何通过率。
+判定复用[`research/review.mjs`](../review.mjs) 与[`decisions.mjs`](../decisions.mjs)；无样本时输出 `review_status: "unverified"`，所有比例为 `null`。当前仓库未提供真实参与者作答文件，也不预置任何通过率。
