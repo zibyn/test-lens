@@ -19,7 +19,13 @@ import {
   decodeEvidenceRows,
   newObservationDraftRow,
 } from '../src/lib/assistant-outcome-evidence.ts'
-import { canEditWithSuiteEditor } from '../src/lib/suite-editor.ts'
+import {
+  canEditWithSuiteEditor,
+  editorStateFromDraftContent,
+  editorStateFromSpec,
+  editorStateToDraftContent,
+  validateSuiteEditor,
+} from '../src/lib/suite-editor.ts'
 import { serveFrontend } from './serve.mjs'
 
 const EXPECTED_VERDICTS = {
@@ -53,7 +59,7 @@ async function evidenceSectionText(page) {
 }
 
 test('助手模板转换保留合成样例的编号、业务对象与固定外部证据检查', () => {
-  assert.equal(canEditWithSuiteEditor(demo.suite.spec), false)
+  assert.equal(canEditWithSuiteEditor(demo.suite.spec), true)
 
   const template = parseAssistantOutcomeTemplate(demo.suite.spec)
   assert.ok(template, '合成样例的结构应被助手评测模板识别')
@@ -185,7 +191,7 @@ test('助手模板只识别支持范围，未知结构留给原有查看与 JSON
     block: true,
   })
   assert.equal(parseAssistantOutcomeTemplate(extraCheck), null)
-  assert.equal(canEditWithSuiteEditor(extraCheck), false)
+  assert.equal(canEditWithSuiteEditor(extraCheck), true)
 
   const withSteps = structuredClone(demo.suite.spec)
   withSteps.cases[0].steps = [
@@ -198,7 +204,14 @@ test('助手模板只识别支持范围，未知结构留给原有查看与 JSON
     },
   ]
   assert.equal(parseAssistantOutcomeTemplate(withSteps), null)
-  assert.equal(canEditWithSuiteEditor(withSteps), false)
+  assert.equal(canEditWithSuiteEditor(withSteps), true)
+  assert.ok(
+    validateSuiteEditor(editorStateFromSpec(withSteps)).issues.some(
+      (issue) =>
+        issue.path === 'cases.0.sources' &&
+        issue.message.includes('不能同时声明步骤和外部事实来源'),
+    ),
+  )
 
   const extraRowValue = structuredClone(demo.suite.spec)
   extraRowValue.cases[0].rows[0].values.issued_count = 1
@@ -267,6 +280,43 @@ test('固定窗口依赖定义：恰好一次原样保留，缺少标记的历�
   })
 })
 
+test('旧助手改为至多一次时草稿往返显式保留观察窗口并保留 UI 元数据', () => {
+  const legacy = windowDefinitions.definitions['legacy-missing-marker']
+  const original = structuredClone(legacy)
+  const ui = {
+    mode: 'assistant-outcome',
+    columns: [[{ key: 'object', type: 'text' }]],
+    future: { keep: true },
+  }
+  const draft = { spec: original, ui }
+  assert.equal(canEditWithSuiteEditor(original), true)
+  const state = editorStateFromDraftContent(draft)
+  const edited = {
+    ...state,
+    cases: state.cases.map((caseItem) => ({
+      ...caseItem,
+      checks: caseItem.checks.map((check) => ({ ...check, op: 'lte' })),
+    })),
+  }
+  const content = editorStateToDraftContent(edited)
+  const expected = structuredClone(original)
+  expected.cases[0].checks[0].op = 'lte'
+  expected.cases[0].checks[0].depends_on_window = true
+  assert.deepEqual(content.spec, expected)
+  assert.deepEqual(content.ui, ui)
+  assert.deepEqual(legacy, original)
+  assert.deepEqual(
+    validateSuiteEditor(editorStateFromDraftContent(content)).spec,
+    expected,
+  )
+
+  // 普通数量规则不自动补窗口要求。
+  const ordinary = structuredClone(original)
+  ordinary.cases[0].checks[0].op = 'lte'
+  const ordinaryContent = editorStateToDraftContent(editorStateFromSpec(ordinary))
+  assert.equal('depends_on_window' in ordinaryContent.spec.cases[0].checks[0], false)
+})
+
 test('从网页新建助手评测标准，恢复草稿、冲突保留并发布后进入导入评测', async (t) => {
   const platform = await startIsolatedPlatform({
     label: 'assistant_outcome_template',
@@ -320,21 +370,25 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   await pageA.getByLabel('业务任务', { exact: true }).fill('用户重试后只应创建一条研究任务')
   assert.equal(await pageA.getByLabel('测试集 ID', { exact: true }).count(), 0)
 
-  const sourceSection = pageA.locator('section').filter({ hasText: '固定证据来源与关键检查' })
-  const sourceText = await sourceSection.innerText()
-  assert.match(sourceText, /assistant\.claim_created/)
-  assert.match(sourceText, /business\.issued_count/)
-  assert.match(sourceText, /created_once/)
-  assert.match(sourceText, /恰好 1 条/)
-  assert.match(sourceText, /失败时阻断发布检查/)
+  await pageA.getByText('后台创建数量等于 1 条').first().waitFor()
+  await pageA.getByText(/关键项：失败时阻断发布检查/).first().waitFor()
+  await pageA.getByText(/依赖完整观察窗口/).first().waitFor()
+  await pageA.getByText(/零条（0 条）：失败/).first().waitFor()
+  await pageA.getByText('技术路径与类型', { exact: true }).click()
+  const technicalText = await pageA.locator('details').filter({ hasText: '技术路径与类型' }).innerText()
+  assert.match(technicalText, /facts\.assistant\.claim_created/)
+  assert.match(technicalText, /facts\.business\.issued_count/)
+  assert.match(technicalText, /助手是否声称创建/)
+  assert.match(technicalText, /后台创建数量/)
 
-  await pageA.getByLabel('样例 1 业务对象').fill('研究任务-甲')
-  assert.equal(await pageA.getByText('sample-1', { exact: true }).count(), 1)
+  await pageA.getByLabel('用例 1 第 1 个样例 业务对象').fill('研究任务-甲')
+  assert.ok((await pageA.getByText('sample-1', { exact: true }).count()) >= 1)
   const firstSampleText = await pageA
     .getByRole('row')
     .filter({ hasText: 'sample-1' })
+    .first()
     .innerText()
-  assert.match(firstSampleText, /恰好 1 条/)
+  assert.match(firstSampleText, /后台创建数量等于 1 条/)
   assert.match(firstSampleText, /失败时阻断发布检查/)
   assert.equal(await pageA.getByText('导入时填写', { exact: true }).count(), 2)
   for (const [index, object] of [
@@ -342,9 +396,9 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
     [3, '研究任务-丙'],
     [4, '研究任务-丁'],
   ]) {
-    await pageA.getByRole('button', { name: '添加样例' }).click()
-    await pageA.getByLabel(`样例 ${index} 业务对象`).fill(object)
-    assert.equal(await pageA.getByText(`sample-${index}`, { exact: true }).count(), 1)
+    await pageA.getByRole('button', { name: '为用例 1 添加样例' }).click()
+    await pageA.getByLabel(`用例 1 第 ${index} 个样例 业务对象`).fill(object)
+    assert.ok((await pageA.getByText(`sample-${index}`, { exact: true }).count()) >= 1)
   }
 
   const draft = await waitUntil(async () => {
@@ -408,17 +462,22 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
     .filter({ hasText: suiteId })
     .getByRole('button', { name: '继续编辑' })
     .click()
-  await pageA.getByLabel('样例 4 业务对象').waitFor()
+  await pageA.getByLabel('用例 1 第 1 个样例 业务对象').waitFor()
   assert.equal(await pageA.getByLabel('测试集名称', { exact: true }).inputValue(), '研究任务重试创建核对')
   assert.equal(await pageA.getByLabel('业务任务', { exact: true }).inputValue(), '用户重试后只应创建一条研究任务')
+  assert.equal(await pageA.getByLabel('用例 1 第 1 个样例 业务对象').inputValue(), '研究任务-甲')
   for (const [index, object] of [
     [1, '研究任务-甲'],
     [2, '研究任务-乙'],
     [3, '研究任务-丙'],
     [4, '研究任务-丁'],
   ]) {
-    assert.equal(await pageA.getByLabel(`样例 ${index} 业务对象`).inputValue(), object)
-    assert.equal(await pageA.getByText(`sample-${index}`, { exact: true }).count(), 1)
+    const rowText = await pageA
+      .getByRole('row')
+      .filter({ hasText: `sample-${index}` })
+      .first()
+      .innerText()
+    assert.match(rowText, new RegExp(object))
   }
   assert.equal(
     await pageA
@@ -434,7 +493,7 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
     .filter({ hasText: suiteId })
     .getByRole('button', { name: '继续编辑' })
     .click()
-  await pageB.getByLabel('样例 4 业务对象').waitFor()
+  await pageB.getByLabel('用例 1 第 1 个样例 业务对象').waitFor()
 
   await pageA.getByLabel('业务任务', { exact: true }).fill('甲确认的业务任务')
   await waitUntil(async () => {
@@ -521,17 +580,25 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   assert.match(href, /suiteVersion=1/)
 
   await pageB.goto(`${root}suites/${suiteId}`)
-  await pageB.getByLabel('样例 1 业务对象').waitFor()
-  assert.equal(await pageB.getByLabel('样例 1 业务对象').inputValue(), '研究任务-甲')
+  await pageB.getByLabel('用例 1 第 1 个样例 业务对象').waitFor()
+  assert.equal(await pageB.getByLabel('用例 1 第 1 个样例 业务对象').inputValue(), '研究任务-甲')
   assert.equal(await pageB.getByLabel('测试集名称', { exact: true }).inputValue(), '研究任务重试创建核对')
-  await pageB.getByLabel('样例 1 业务对象').fill('研究任务-甲（修正）')
+  await pageB.getByText('编辑检查项 1', { exact: true }).click()
+  await pageB.getByLabel('用例 1 检查项 1 判断方式').selectOption('lte')
+  await pageB.getByText('后台创建数量至多 1 条').first().waitFor()
+  await pageB.getByText(/零条（0 条）：通过/).first().waitFor()
   await pageB.getByRole('button', { name: '发布测试集版本 v2' }).click()
   await pageB.getByRole('row').filter({ hasText: 'v2' }).first().waitFor()
+  const v1Spec = (await api.getSuiteVersion(suiteId, 1)).data.spec
   const v2 = await api.getSuiteVersion(suiteId, 2)
-  assert.equal(v2.data.spec.cases[0].rows[0].values.object, '研究任务-甲（修正）')
-  assert.equal(v2.data.spec.cases[0].rows[1].values.object, '研究任务-乙')
+  const expectedV2 = structuredClone(v1Spec)
+  expectedV2.cases[0].checks[0].op = 'lte'
+  assert.deepEqual(v2.data.spec, expectedV2)
+  assert.equal(v2.data.spec.cases[0].checks[0].expected, 1)
+  assert.equal(v2.data.spec.cases[0].checks[0].depends_on_window, true)
+  assert.equal(v2.data.spec.cases[0].rows[0].values.object, '研究任务-甲')
   assert.equal(v2.data.spec.execution_binding, 'external_sources')
-  assert.equal((await api.getSuiteVersion(suiteId, 1)).data.spec.cases[0].rows[0].values.object, '研究任务-甲')
+  assert.equal((await api.getSuiteVersion(suiteId, 1)).data.spec.cases[0].checks[0].op, 'eq')
   await pageB.close()
 })
 

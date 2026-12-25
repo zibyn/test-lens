@@ -6,7 +6,6 @@ import type { components } from '@/api/schema'
 import { DraftSaveStatus } from '@/components/checklist-template'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
-import { AssistantOutcomeTemplateEditor } from '@/components/assistant-outcome-template'
 import { SuiteEditor } from '@/components/suite-editor'
 import { PageHeader } from '@/components/page-header'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -40,11 +39,8 @@ import { CHECKLIST_TEMPLATE_NAME } from '@/lib/checklist-template'
 import {
   ASSISTANT_OUTCOME_EDIT_MODE,
   ASSISTANT_OUTCOME_TEMPLATE_NAME,
-  assistantOutcomeDraftContent,
-  newAssistantOutcomeTemplateState,
   parseAssistantOutcomeDraftContent,
-  validateAssistantOutcomeTemplate,
-  type AssistantOutcomeTemplateState,
+  parseAssistantOutcomeTemplate,
 } from '@/lib/assistant-outcome-template'
 import {
   DraftSaveError,
@@ -70,7 +66,7 @@ import {
 } from '@/lib/suite-editor'
 
 type ManualSuiteDraft = components['schemas']['ManualSuiteDraft']
-type SuiteTemplateKind = TemplateKind | 'assistant-outcome'
+type SuiteTemplateKind = TemplateKind
 type TemplateSelection = SuiteTemplateKind | ''
 
 const CONFLICT_MESSAGE =
@@ -113,25 +109,18 @@ function canOpenStepsDraft(draft: ManualSuiteDraft | null): boolean {
 
 function initialTemplateKind(initialDraft: ManualSuiteDraft | null): TemplateSelection {
   if (!initialDraft) return ''
+  const ui = initialDraft.content.ui as { mode?: unknown } | undefined
+  if (ui?.mode === ASSISTANT_OUTCOME_EDIT_MODE) return 'assistant-outcome'
   if (parseAssistantOutcomeDraftContent(initialDraft.content)) return 'assistant-outcome'
+  if (parseAssistantOutcomeTemplate(initialDraft.content.spec)) return 'assistant-outcome'
   const name = (initialDraft.content.spec as { name?: unknown } | undefined)?.name
   if (name === BROWSER_HEALTH_TEMPLATE_NAME) return 'browser-health'
   if (name === CHECKLIST_TEMPLATE_NAME) return 'catalog-build'
   return ''
 }
 
-function initialAssistantState(
-  initialDraft: ManualSuiteDraft | null,
-): AssistantOutcomeTemplateState | null {
-  if (!initialDraft) return null
-  return parseAssistantOutcomeDraftContent(initialDraft.content)
-}
-
 function initialProtectedDraft(initialDraft: ManualSuiteDraft | null): ManualSuiteDraft | null {
   if (!initialDraft) return null
-  if (parseAssistantOutcomeDraftContent(initialDraft.content)) return null
-  const ui = initialDraft.content.ui as { mode?: unknown } | undefined
-  if (ui?.mode === ASSISTANT_OUTCOME_EDIT_MODE) return initialDraft
   return canOpenStepsDraft(initialDraft) ? null : initialDraft
 }
 
@@ -140,27 +129,14 @@ function initialSuiteState(
   start: StartChoice | null,
 ): SuiteEditorState {
   if (initialDraft) {
-    if (initialAssistantState(initialDraft) !== null || initialProtectedDraft(initialDraft) !== null) {
+    if (initialProtectedDraft(initialDraft) !== null) {
       return templateSuiteState('catalog-build')
     }
     return editorStateFromDraftContent(initialDraft.content)
   }
   if (start?.kind === 'goal') return goalSuiteState(start.goal)
-  if (start?.kind === 'template' && start.template !== 'assistant-outcome') {
-    return templateSuiteState(start.template)
-  }
+  if (start?.kind === 'template') return templateSuiteState(start.template)
   return templateSuiteState('catalog-build')
-}
-
-function initialAssistantFor(
-  initialDraft: ManualSuiteDraft | null,
-  start: StartChoice | null,
-): AssistantOutcomeTemplateState | null {
-  if (initialDraft) return initialAssistantState(initialDraft)
-  if (start?.kind === 'template' && start.template === 'assistant-outcome') {
-    return newAssistantOutcomeTemplateState()
-  }
-  return null
 }
 
 function initialTemplateSelection(
@@ -177,9 +153,6 @@ function initialBaseline(
   start: StartChoice | null,
 ): string | null {
   if (initialDraft || start?.kind !== 'template') return null
-  if (start.template === 'assistant-outcome') {
-    return JSON.stringify(assistantOutcomeDraftContent(newAssistantOutcomeTemplateState()))
-  }
   return JSON.stringify(editorStateToDraftContent(templateSuiteState(start.template)))
 }
 
@@ -199,7 +172,7 @@ function SuitesPage({
   const [published, setPublished] = useState<{
     suiteId: string
     version: number
-    templateKind: TemplateSelection
+    external: boolean
   } | null>(null)
 
   const suites = useQuery({
@@ -219,7 +192,7 @@ function SuitesPage({
   }
 
   if (published) {
-    const assistantPublished = published.templateKind === 'assistant-outcome'
+    const externalPublished = published.external
     return (
       <div className="flex flex-col gap-6">
         <PageHeader
@@ -230,7 +203,7 @@ function SuitesPage({
           <CardHeader>
             <CardTitle>测试集版本已发布</CardTitle>
             <CardDescription>
-              {assistantPublished
+              {externalPublished
                 ? '发布成功，下一步可导入外部观测记录；刚发布的测试集版本已自动选定。'
                 : '发布成功，下一步仍需开始测试；刚发布的测试集版本已自动选定。'}
             </CardDescription>
@@ -243,13 +216,13 @@ function SuitesPage({
                 <Badge variant="success">v{published.version}</Badge>
               </AlertTitle>
               <AlertDescription>
-                {assistantPublished
+                {externalPublished
                   ? '发布不会自动开始测试或调用模型。下一步在导入评测填写助手答复与独立业务记录，由服务端按标准判定。'
                   : '发布不会自动开始测试。下一步在运行页选择被测对象、被测版本与测试集版本；执行方式按步骤自动推导。'}
               </AlertDescription>
             </Alert>
             <div className="flex flex-wrap gap-2">
-              {assistantPublished ? (
+              {externalPublished ? (
                 <Button asChild>
                   <Link
                     to="/runs/import"
@@ -550,7 +523,7 @@ function SuiteDraftComposer({
   onPublished: (published: {
     suiteId: string
     version: number
-    templateKind: TemplateSelection
+    external: boolean
   }) => void
   onDraftRemoved: () => void
 }) {
@@ -561,9 +534,6 @@ function SuiteDraftComposer({
   )
   const [suiteState, setSuiteState] = useState<SuiteEditorState>(() =>
     initialSuiteState(initialDraft, initialStart),
-  )
-  const [assistantState, setAssistantState] = useState<AssistantOutcomeTemplateState | null>(
-    () => initialAssistantFor(initialDraft, initialStart),
   )
   const [protectedDraft, setProtectedDraft] = useState<ManualSuiteDraft | null>(() =>
     initialProtectedDraft(initialDraft),
@@ -579,23 +549,9 @@ function SuiteDraftComposer({
   )
   const autoSaveOnMount = useRef(!initialDraft && initialStart.kind === 'goal')
 
-  const usingAssistantTemplate =
-    templateKind === 'assistant-outcome' && assistantState !== null && protectedDraft === null
-  const draftContent = useMemo(
-    () =>
-      usingAssistantTemplate && assistantState
-        ? assistantOutcomeDraftContent(assistantState)
-        : editorStateToDraftContent(suiteState),
-    [assistantState, suiteState, usingAssistantTemplate],
-  )
+  const draftContent = useMemo(() => editorStateToDraftContent(suiteState), [suiteState])
   const draftKey = useMemo(() => JSON.stringify(draftContent), [draftContent])
-  const editorValidation = useMemo(
-    () =>
-      usingAssistantTemplate && assistantState
-        ? validateAssistantOutcomeTemplate(assistantState)
-        : validateSuiteEditor(suiteState),
-    [assistantState, suiteState, usingAssistantTemplate],
-  )
+  const editorValidation = useMemo(() => validateSuiteEditor(suiteState), [suiteState])
   const serverDraft = useServerDraft(
     'manual',
     {
@@ -628,6 +584,7 @@ function SuiteDraftComposer({
       expectedRevision: number
       expectedVersion: number
       key: string
+      external: boolean
     }) => {
       return await unwrap(
         await api.POST('/api/v1/suite-drafts/{draft_id}/publish', {
@@ -639,14 +596,14 @@ function SuiteDraftComposer({
         }),
       )
     },
-    onSuccess: async (ref) => {
+    onSuccess: async (ref, variables) => {
       pendingDraftPublish.clear()
       setFormError(null)
       setShowEditorErrors(false)
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
       await queryClient.invalidateQueries({ queryKey: ['suites', ref.id] })
       await queryClient.invalidateQueries({ queryKey: ['suite-drafts'] })
-      onPublished({ suiteId: ref.id, version: ref.version, templateKind })
+      onPublished({ suiteId: ref.id, version: ref.version, external: variables.external })
     },
     onError: (error) => {
       if (isApiError(error) && error.code === 'REVISION_CONFLICT') {
@@ -670,14 +627,7 @@ function SuiteDraftComposer({
     setFormError(null)
     setProtectedDraft(null)
     setPendingTemplate(null)
-    if (kind === 'assistant-outcome') {
-      const next = newAssistantOutcomeTemplateState()
-      setAssistantState(next)
-      setBaseline(JSON.stringify(assistantOutcomeDraftContent(next)))
-      return
-    }
     const next = templateSuiteState(kind)
-    setAssistantState(null)
     setSuiteState(next)
     setBaseline(JSON.stringify(editorStateToDraftContent(next)))
   }
@@ -717,6 +667,7 @@ function SuiteDraftComposer({
         expectedRevision: submission.expectedRevision,
         expectedVersion: submission.expectedVersion,
         key: submission.key,
+        external: spec.execution_binding === 'external_sources',
       })
     } catch (error) {
       if (error instanceof DraftSaveError) {
@@ -805,7 +756,7 @@ function SuiteDraftComposer({
                     ? '示例会查询被测版本记录并核对登记版本：需要在被测版本下配置构建历史查询配置。套用后可以修改被测对象、编号、期望版本、查询步骤和检查项。'
                     : templateKind === 'browser-health'
                       ? '示例会打开 /selftest、点击“展开”并逐行读取 PostgreSQL、Redis、RustFS 的状态：需要为被测对象配置访问入口。套用后可以修改步骤、定位方式和期望值。'
-                      : '示例面向“助手重试后只创建一次”的评测标准：按业务对象核对助手声称已创建与独立业务记录的实际创建数量，固定 assistant 与 business 两类外部证据。无需先探索或手写 JSON，填写业务对象并确认关键检查“恰好 1 条”即可保存草稿并发布。'}
+                      : '示例面向助手“重试后只创建一次”的初始标准：按业务对象核对助手声称已创建与独立业务记录的实际创建数量。模板只提供起点，可继续修改读哪个值、等于/至少/至多、固定值或样例预期、是否关键和是否依赖完整观察窗口。'}
                 </p>
               </div>
             )}
@@ -823,7 +774,7 @@ function SuiteDraftComposer({
               <Alert>
                 <AlertTitle>此草稿包含无法无损编辑的结构</AlertTitle>
                 <AlertDescription>
-                  为避免静默删字段或把外部证据来源改成步骤，当前草稿保留原始内容且未自动改写。原始定义如下；如需重新开始，请放弃草稿或改选参考模板。
+                  为避免静默删字段或丢失评分项、复杂嵌套值和不支持的步骤，当前草稿保留原始内容且未自动改写。原始定义如下；如需重新开始，请放弃草稿或改选参考模板。
                 </AlertDescription>
               </Alert>
               <pre className="max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed">
@@ -833,29 +784,16 @@ function SuiteDraftComposer({
           ) : (
             <>
               <DraftSaveStatus draft={serverDraft} />
-              {usingAssistantTemplate && assistantState ? (
-                <AssistantOutcomeTemplateEditor
-                  state={assistantState}
-                  onChange={(next) => {
-                    setAssistantState(next)
-                    setFormError(null)
-                  }}
-                  issues={editorValidation.issues}
-                  showErrors={showEditorErrors}
-                  idPrefix="new-suite"
-                />
-              ) : (
-                <SuiteEditor
-                  state={suiteState}
-                  onChange={(next) => {
-                    setSuiteState(next)
-                    setFormError(null)
-                  }}
-                  issues={editorValidation.issues}
-                  showErrors={showEditorErrors}
-                  idPrefix="new-suite"
-                />
-              )}
+              <SuiteEditor
+                state={suiteState}
+                onChange={(next) => {
+                  setSuiteState(next)
+                  setFormError(null)
+                }}
+                issues={editorValidation.issues}
+                showErrors={showEditorErrors}
+                idPrefix="new-suite"
+              />
             </>
           )}
 

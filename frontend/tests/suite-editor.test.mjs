@@ -3,6 +3,7 @@ import test from 'node:test'
 import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
+import windowDefinitions from '../../backend/tests/fixtures/assistant-window-definitions.json' with { type: 'json' }
 import onlineSuite from '../../selftest/online-suite.json' with { type: 'json' }
 import { checklistSpec, parseChecklistTemplate } from '../src/lib/checklist-template.ts'
 import * as suiteEditor from '../src/lib/suite-editor.ts'
@@ -35,6 +36,228 @@ test('清单模板解析接受当前与旧版用例名，并拒绝未知结构',
   const badStructure = structuredClone(legacy)
   badStructure.cases[0].checks[0].block = false
   assert.equal(parseChecklistTemplate(badStructure), null)
+})
+
+test('外部来源用例可编辑，旧助手改规则时显式保留隐式窗口保护', () => {
+  const legacy = windowDefinitions.definitions['legacy-missing-marker']
+  const original = structuredClone(legacy)
+  assert.equal(suiteEditor.canEditWithSuiteEditor(legacy), true)
+  const state = suiteEditor.editorStateFromSpec(legacy)
+  const unchanged = suiteEditor.validateSuiteEditor(state)
+  assert.deepEqual(unchanged.issues, [])
+  assert.deepEqual(unchanged.spec, legacy)
+  assert.equal(
+    suiteEditor.isImplicitWindowProtected(state.cases[0], state.cases[0].checks[0]),
+    true,
+  )
+  assert.match(suiteEditor.describeCheck(state.cases[0].checks[0], state.cases[0]), /依赖完整观察窗口/)
+
+  const edited = {
+    ...state,
+    cases: state.cases.map((caseItem) => ({
+      ...caseItem,
+      checks: caseItem.checks.map((check) => ({ ...check, op: 'lte' })),
+    })),
+  }
+  const { spec, issues } = suiteEditor.validateSuiteEditor(edited)
+  assert.deepEqual(issues, [])
+  const expected = structuredClone(original)
+  expected.cases[0].checks[0].op = 'lte'
+  expected.cases[0].checks[0].depends_on_window = true
+  assert.deepEqual(spec, expected)
+  assert.deepEqual(legacy, original)
+  assert.match(suiteEditor.describeCheck(edited.cases[0].checks[0], edited.cases[0]), /至多 1 条/)
+  assert.match(
+    suiteEditor.describeCheck(edited.cases[0].checks[0], edited.cases[0]),
+    /依赖完整观察窗口/,
+  )
+
+  const content = suiteEditor.editorStateToDraftContent(edited)
+  const restored = suiteEditor.editorStateFromDraftContent(content)
+  assert.deepEqual(suiteEditor.validateSuiteEditor(restored).spec, expected)
+
+  // 普通数量规则不自动加窗口要求。
+  const ordinary = structuredClone(original)
+  ordinary.cases[0].checks[0].op = 'lte'
+  assert.equal(suiteEditor.canEditWithSuiteEditor(ordinary), true)
+  const ordinaryState = suiteEditor.editorStateFromSpec(ordinary)
+  const ordinarySpec = suiteEditor.validateSuiteEditor(ordinaryState).spec
+  assert.equal('depends_on_window' in ordinarySpec.cases[0].checks[0], false)
+})
+
+test('外部数量检查按完整窗口的零一二次和缺证展示判定', () => {
+  assert.deepEqual(suiteEditor.previewCountOutcomes('eq', 1), {
+    zero: 'FAIL',
+    one: 'PASS',
+    two: 'FAIL',
+  })
+  assert.deepEqual(suiteEditor.previewCountOutcomes('lte', 1), {
+    zero: 'PASS',
+    one: 'PASS',
+    two: 'FAIL',
+  })
+  assert.deepEqual(suiteEditor.previewCountOutcomes('gte', 1), {
+    zero: 'FAIL',
+    one: 'PASS',
+    two: 'PASS',
+  })
+
+  const definition = {
+    name: '后台创建数量',
+    goal: '核对完整观察窗口内的创建数量',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        id: 'orders',
+        name: '后台创建记录核对',
+        rows: [{ id: 'sample-1', values: { object: '订单-甲' } }],
+        sources: { business: { issued_count: 'int' } },
+        checks: [
+          {
+            id: 'created_at_most_once',
+            actual: 'facts.business.issued_count',
+            op: 'lte',
+            expected: 1,
+            block: true,
+            depends_on_window: true,
+          },
+        ],
+      },
+    ],
+  }
+  const state = suiteEditor.editorStateFromSpec(definition)
+  const check = state.cases[0].checks[0]
+  assert.match(suiteEditor.describeCheck(check, state.cases[0]), /后台创建数量至多 1 条/)
+  const preview = suiteEditor.describeCheckPreview(check, state.cases[0], state.cases[0].rows[0])
+  assert.ok(preview)
+  assert.match(preview, /零条（0 条）：通过/)
+  assert.match(preview, /1 条：通过/)
+  assert.match(preview, /2 条：失败/)
+  assert.match(preview, /缺证：无法判定/)
+  assert.match(preview, /窗口未核实：无法判定/)
+
+  const ordinary = structuredClone(definition)
+  delete ordinary.cases[0].checks[0].depends_on_window
+  const ordinaryState = suiteEditor.editorStateFromSpec(ordinary)
+  const ordinaryPreview = suiteEditor.describeCheckPreview(
+    ordinaryState.cases[0].checks[0],
+    ordinaryState.cases[0],
+    ordinaryState.cases[0].rows[0],
+  )
+  assert.ok(ordinaryPreview)
+  assert.doesNotMatch(ordinaryPreview, /窗口未核实/)
+})
+
+test('手工外部来源用例可建多个并定位类型不匹配、缺预期、缺证和混用问题', () => {
+  const goal = suiteEditor.goalSuiteState('核对后台创建数量')
+  const first = suiteEditor.newExternalCase(goal.cases)
+  first.name = '后台创建数量核对'
+  first.rows = [{ id: 'sample-1', values: { object: '订单-甲' } }]
+  first.sources = [{ name: 'business', fields: [{ name: 'issued_count', type: 'int' }] }]
+  first.checks = [suiteEditor.newExternalCheck(first, 'created_at_most_once')]
+  first.checks[0].op = 'lte'
+  first.checks[0].expectedLiteral = '1'
+  const second = suiteEditor.newExternalCase([first])
+  second.rows = [{ id: 'sample-2', values: { object: '订单-乙' } }]
+  const state = {
+    ...goal,
+    cases: [first, { ...second, sources: [], checks: [] }],
+  }
+  const valid = suiteEditor.validateSuiteEditor({ ...state, cases: [first] })
+  assert.deepEqual(valid.issues, [])
+  assert.deepEqual(valid.spec, {
+    name: '核对后台创建数量',
+    goal: '核对后台创建数量',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        id: 'case-1',
+        name: '后台创建数量核对',
+        rows: [{ id: 'sample-1', values: { object: '订单-甲' } }],
+        sources: { business: { issued_count: 'int' } },
+        checks: [
+          {
+            id: 'created_at_most_once',
+            actual: 'facts.business.issued_count',
+            op: 'lte',
+            expected: 1,
+            block: true,
+          },
+        ],
+      },
+    ],
+  })
+  assert.equal(second.id, 'case-2')
+  const missingEvidence = suiteEditor.validateSuiteEditor({ ...goal, cases: [second] })
+  assert.ok(
+    missingEvidence.issues.some(
+      (issue) => issue.path === 'cases.0.sources' && issue.message.includes('外部事实来源'),
+    ),
+  )
+  assert.ok(missingEvidence.issues.some((issue) => issue.path === 'cases.0.checks'))
+
+  const invalidState = {
+    ...goal,
+    cases: [
+      {
+        ...first,
+        checks: [
+          { ...first.checks[0], id: 'bad_type', expectedLiteral: '1', expectedType: 'text' },
+          { ...first.checks[0], id: 'missing_field', actual: 'facts.business.missing' },
+          { ...first.checks[0], id: 'missing_expected', expectedSource: 'row', expectedRowKey: 'missing' },
+        ],
+      },
+    ],
+  }
+  const invalid = suiteEditor.validateSuiteEditor(invalidState)
+  assert.ok(
+    invalid.issues.some(
+      (issue) =>
+        issue.path === 'cases.0.checks.0.expected' && issue.message.includes('预期类型不匹配'),
+    ),
+  )
+  assert.ok(
+    invalid.issues.some(
+      (issue) => issue.path === 'cases.0.checks.1.actual' && issue.message.includes('missing'),
+    ),
+  )
+  assert.ok(
+    invalid.issues.some(
+      (issue) =>
+        issue.path === 'cases.0.checks.2.expected' && issue.message.includes('不存在'),
+    ),
+  )
+  assert.ok(suiteEditor.editorStateToDraftContent(invalidState).spec.cases.length === 1)
+
+  const mixed = {
+    name: '混用步骤与外部来源',
+    goal: '核对混用问题',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        ...suiteEditor.editorStateToDraftContent({ ...goal, cases: [first] }).spec.cases[0],
+        steps: [
+          {
+            id: 'open',
+            uses: 'browser.open@1',
+            role: 'reader',
+            args: { path: '/selftest' },
+            timeout_ms: 30000,
+          },
+        ],
+      },
+    ],
+  }
+  assert.equal(suiteEditor.canEditWithSuiteEditor(mixed), true)
+  const mixedState = suiteEditor.editorStateFromSpec(mixed)
+  const mixedValidation = suiteEditor.validateSuiteEditor(mixedState)
+  assert.ok(
+    mixedValidation.issues.some(
+      (issue) =>
+        issue.path === 'cases.0.sources' &&
+        issue.message.includes('不能同时声明步骤和外部事实来源'),
+    ),
+  )
 })
 
 function conditionedDefinition() {
@@ -329,6 +552,86 @@ test('只写业务目标即可保存和恢复未完成草稿，模板切换先�
   )
 })
 
+test('手工新建外部来源用例，编辑至多规则并保留未完成草稿', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'suite_external_case' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await page.goto(`${root}suites`)
+  await page.getByLabel('业务目标', { exact: true }).fill('核对后台创建数量')
+  await page.getByRole('button', { name: '从业务目标开始' }).click()
+  await page.getByRole('button', { name: '添加外部来源用例' }).click()
+  await page.getByRole('button', { name: '高级编辑用例 1' }).click()
+  await page.getByLabel('用例 1 名称').fill('后台创建数量核对')
+  await page.getByRole('button', { name: '为用例 1 添加来源' }).click()
+  await page.getByLabel('用例 1 来源 1 名称').fill('business')
+  await page.getByLabel('用例 1 来源 1 字段 1 名称').fill('issued_count')
+  await page.getByRole('button', { name: '为用例 1 添加检查项' }).click()
+  await page.getByLabel('用例 1 检查项 1 判断方式').selectOption('lte')
+  await page.getByLabel('用例 1 检查项 1 预期值').fill('1')
+  await page.getByRole('button', { name: '返回用例 1 清单' }).click()
+  await page.getByText('后台创建数量至多 1 条').first().waitFor()
+  await page.getByText(/零条（0 条）：通过/).first().waitFor()
+  await page.getByText('技术路径与类型', { exact: true }).click()
+  await page.getByText(/facts\.business\.issued_count/).first().waitFor()
+  await page.getByLabel('用例 1 第 1 个样例 业务对象').fill('订单-甲')
+
+  await page.getByRole('button', { name: '添加外部来源用例' }).click()
+  await page.getByText('case-2', { exact: true }).waitFor()
+  const incompleteDraft = await waitUntil(async () => {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    const item = res.data.items[0]
+    return item?.content?.spec?.cases?.length === 2 ? item : null
+  }, '未完成的外部来源草稿未保存')
+  assert.equal(incompleteDraft.content.spec.cases[0].checks[0].op, 'lte')
+  assert.equal(incompleteDraft.content.spec.cases[1].id, 'case-2')
+
+  await page.getByRole('button', { name: '高级编辑用例 2' }).click()
+  await page.getByRole('button', { name: '删除用例 2', exact: true }).click()
+  await page.getByRole('button', { name: '发布测试集 v1' }).click()
+  await page.getByText('测试集版本已发布', { exact: true }).waitFor()
+  const suites = await api.request('GET', '/api/v1/suites')
+  const suite = suites.data.items[0]
+  assert.ok(suite)
+  const version = await api.getSuiteVersion(suite.id, 1)
+  assert.deepEqual(version.data.spec, {
+    name: '核对后台创建数量',
+    goal: '核对后台创建数量',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        id: 'case-1',
+        name: '后台创建数量核对',
+        rows: [{ id: 'sample-1', values: { object: '订单-甲' } }],
+        sources: { business: { issued_count: 'int' } },
+        checks: [
+          {
+            id: 'check-1',
+            actual: 'facts.business.issued_count',
+            op: 'lte',
+            expected: 1,
+            block: true,
+          },
+        ],
+      },
+    ],
+  })
+
+  await page.goto(`${root}suites/${suite.id}`)
+  await page.getByRole('row').filter({ hasText: 'v1' }).first().click()
+  await page.getByText('版本详情', { exact: true }).waitFor()
+  await page.getByText('后台创建数量至多 1 条').first().waitFor()
+  await page.getByText(/零条（0 条）：通过/).first().waitFor()
+})
+
 test('普通模式默认控件数受限，且必需预期与关键项仍可见', async (t) => {
   const platform = await startIsolatedPlatform({ label: 'suite_controls' })
   t.after(() => platform.stop())
@@ -361,11 +664,11 @@ test('普通模式默认控件数受限，且必需预期与关键项仍可见',
   await page.getByText(/正常/).first().waitFor()
 
   await page.getByRole('radio', { name: '助手重试后只创建一次', exact: true }).click()
-  await page.getByLabel('样例 1 业务对象').waitFor()
+  await page.getByLabel('用例 1 第 1 个样例 业务对象').waitFor()
   const assistantCount = await countControls()
   assert.ok(assistantCount <= 3, `助手默认控件数为 ${assistantCount}，超过 3`)
-  await page.getByText('恰好 1 条').first().waitFor()
-  await page.getByText('失败时阻断发布检查').first().waitFor()
+  await page.getByText('后台创建数量等于 1 条').first().waitFor()
+  await page.getByText(/失败时阻断发布检查/).first().waitFor()
   console.log(
     `默认控件数：构建查询 ${buildCount}，健康检查 ${healthCount}，助手 ${assistantCount}`,
   )

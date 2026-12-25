@@ -1,11 +1,29 @@
 import type { components } from '@/api/schema'
 import type { SuiteDefinition } from '@/lib/exploration'
+import {
+  ASSISTANT_OUTCOME_EDIT_MODE,
+  ASSISTANT_OUTCOME_OBJECT_COLUMNS,
+  assistantOutcomeSpec,
+  newAssistantOutcomeTemplateState,
+} from './assistant-outcome-template.ts'
 import { browserHealthTemplateSpec } from './browser-health-template.ts'
 import { checklistSpec, newChecklistTemplateState } from './checklist-template.ts'
 
 export type DraftSuiteDefinition = SuiteDefinition
 
 export type ColumnType = 'text' | 'int' | 'bool'
+export type EvidenceMode = 'steps' | 'external'
+export type FactType = 'int' | 'bool' | 'str' | 'number' | 'scalar' | 'json'
+
+export interface EditorSourceField {
+  name: string
+  type: string
+}
+
+export interface EditorSource {
+  name: string
+  fields: EditorSourceField[]
+}
 
 export interface EditorColumn {
   key: string
@@ -56,13 +74,16 @@ export interface EditorCheck {
   expectedRowKey: string
   block: boolean
   dependsOnWindow?: boolean
+  implicitWindow?: boolean
 }
 
 export interface EditorCase {
   id: string
   name: string
+  mode: EvidenceMode
   columns: EditorColumn[]
   rows: EditorRow[]
+  sources: EditorSource[]
   steps: EditorStep[]
   checks: EditorCheck[]
 }
@@ -70,7 +91,10 @@ export interface EditorCase {
 export interface SuiteEditorState {
   name: string
   goal: string
+  binding?: 'steps' | 'external_sources'
   cases: EditorCase[]
+  uiMode?: string
+  uiMeta?: Record<string, unknown>
 }
 
 export interface EditorIssue {
@@ -78,7 +102,7 @@ export interface EditorIssue {
   message: string
 }
 
-export type TemplateKind = 'catalog-build' | 'browser-health'
+export type TemplateKind = 'catalog-build' | 'browser-health' | 'assistant-outcome'
 
 export const LOCAL_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const TESTID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
@@ -103,10 +127,23 @@ export const COLUMN_LABELS: Record<string, string> = {
   label: '显示项',
   testid: '测试标识',
   expected: '期望显示',
+  object: '业务对象',
 }
 
 export function columnLabel(key: string): string {
   return COLUMN_LABELS[key] ?? key
+}
+
+export const FIELD_LABELS: Record<string, string> = {
+  object: '业务对象',
+  claim_created: '助手是否声称创建',
+  issued_count: '后台创建数量',
+  count: '数量',
+  status: '状态',
+}
+
+export function fieldLabel(key: string): string {
+  return FIELD_LABELS[key] ?? key
 }
 
 export const COLUMN_TYPE_OPTIONS: { value: ColumnType; label: string }[] = [
@@ -114,6 +151,31 @@ export const COLUMN_TYPE_OPTIONS: { value: ColumnType; label: string }[] = [
   { value: 'int', label: '整数' },
   { value: 'bool', label: '是/否' },
 ]
+
+export const FACT_TYPE_OPTIONS: { value: FactType; label: string }[] = [
+  { value: 'str', label: '文本' },
+  { value: 'int', label: '整数' },
+  { value: 'bool', label: '是/否' },
+  { value: 'number', label: '数值' },
+  { value: 'scalar', label: '标量' },
+  { value: 'json', label: 'JSON' },
+]
+
+const FACT_TYPES = new Set<string>(FACT_TYPE_OPTIONS.map((option) => option.value))
+
+export function factTypeLabel(type: string): string {
+  return FACT_TYPE_OPTIONS.find((option) => option.value === type)?.label ?? type
+}
+
+function factTypeToColumnType(type: string): ColumnType {
+  if (type === 'int') return 'int'
+  if (type === 'bool') return 'bool'
+  return 'text'
+}
+
+function columnTypeLabel(type: ColumnType): string {
+  return type === 'text' ? '文本' : type === 'int' ? '整数' : '是/否'
+}
 
 export type OutputDef = { name: string; label: string; type: ColumnType | 'scalar' | 'json' }
 export type ArgDef = { name: string; label: string; type: ColumnType }
@@ -343,8 +405,10 @@ export function newEditorCase(existing: EditorCase[]): EditorCase {
   const caseItem: EditorCase = {
     id,
     name: '新用例',
+    mode: 'steps',
     columns: [{ key: 'input', type: 'text' }],
     rows: [],
+    sources: [],
     steps: [],
     checks: [],
   }
@@ -363,10 +427,67 @@ export function newBlankCase(existing: EditorCase[]): EditorCase {
       existing.map((item) => item.id),
     ),
     name: '新用例',
+    mode: 'steps',
     columns: [{ key: 'input', type: 'text' }],
     rows: [],
+    sources: [],
     steps: [],
     checks: [],
+  }
+}
+
+export function newExternalSource(existing: EditorSource[]): EditorSource {
+  return {
+    name: suggestUniqueId(
+      'source',
+      existing.map((source) => source.name),
+    ),
+    fields: [{ name: 'value', type: 'int' }],
+  }
+}
+
+export function newExternalField(source: EditorSource): EditorSourceField {
+  return {
+    name: suggestUniqueId(
+      'field',
+      source.fields.map((field) => field.name),
+    ),
+    type: 'int',
+  }
+}
+
+export function newExternalCase(existing: EditorCase[]): EditorCase {
+  const id = suggestUniqueId(
+    'case',
+    existing.map((item) => item.id),
+  )
+  const caseItem: EditorCase = {
+    id,
+    name: '外部取证用例',
+    mode: 'external',
+    columns: [{ key: 'object', type: 'text' }],
+    rows: [],
+    sources: [],
+    steps: [],
+    checks: [],
+  }
+  caseItem.rows = [newEditorRow(caseItem)]
+  return caseItem
+}
+
+export function newExternalCheck(caseItem: EditorCase, id: string): EditorCheck {
+  const source = caseItem.sources[0]
+  const field = source?.fields[0]
+  const type = field ? factTypeToColumnType(field.type) : 'int'
+  return {
+    id,
+    actual: source && field ? `facts.${source.name}.${field.name}` : '',
+    op: 'eq',
+    expectedSource: 'literal',
+    expectedLiteral: type === 'bool' ? 'true' : type === 'int' ? '0' : '',
+    expectedType: type,
+    expectedRowKey: '',
+    block: true,
   }
 }
 
@@ -467,8 +588,9 @@ function checkFromSpec(
     expectedType: 'text',
     expectedRowKey: '',
     block: raw.block,
-    ...('depends_on_window' in raw && raw.depends_on_window === true
-      ? { dependsOnWindow: true }
+    ...('depends_on_window' in raw &&
+    (raw.depends_on_window === true || raw.depends_on_window === false)
+      ? { dependsOnWindow: raw.depends_on_window }
       : {}),
   }
   if (isVarRef(raw.expected)) {
@@ -514,12 +636,91 @@ function columnsFromUi(ui: unknown, index: number): EditorColumn[] | null {
   return result
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function parseUi(value: unknown): {
+  uiMode?: string
+  uiMeta?: Record<string, unknown>
+} {
+  if (!isRecord(value)) return {}
+  const { mode, columns: _columns, ...extra } = value
+  const uiMode = typeof mode === 'string' ? mode : undefined
+  const uiMeta = Object.keys(extra).length > 0 ? extra : undefined
+  return {
+    ...(uiMode === undefined ? {} : { uiMode }),
+    ...(uiMeta === undefined ? {} : { uiMeta }),
+  }
+}
+
+function sourcesFromSpec(raw: unknown): EditorSource[] {
+  if (!isRecord(raw)) return []
+  const sources: EditorSource[] = []
+  for (const [name, fields] of Object.entries(raw)) {
+    if (!isRecord(fields)) continue
+    const parsedFields: EditorSourceField[] = []
+    for (const [fieldName, fieldType] of Object.entries(fields)) {
+      if (typeof fieldType === 'string') {
+        parsedFields.push({ name: fieldName, type: fieldType })
+      }
+    }
+    sources.push({ name, fields: parsedFields })
+  }
+  return sources
+}
+
+function isLegacyAssistantCaseShape(caseItem: EditorCase): boolean {
+  if (caseItem.steps.length > 0 || caseItem.sources.length !== 2) return false
+  const assistant = caseItem.sources.find((source) => source.name === 'assistant')
+  const business = caseItem.sources.find((source) => source.name === 'business')
+  if (!assistant || !business) return false
+  return (
+    assistant.fields.length === 1 &&
+    assistant.fields[0].name === 'claim_created' &&
+    assistant.fields[0].type === 'bool' &&
+    business.fields.length === 1 &&
+    business.fields[0].name === 'issued_count' &&
+    business.fields[0].type === 'int'
+  )
+}
+
+function isLegacyAssistantCheckShape(check: EditorCheck): boolean {
+  return (
+    check.id === 'created_once' &&
+    check.actual === 'facts.business.issued_count' &&
+    check.op === 'eq' &&
+    check.expectedSource === 'literal' &&
+    check.expectedType === 'int' &&
+    check.expectedLiteral === '1' &&
+    check.block === true
+  )
+}
+
+export function isImplicitWindowProtected(caseItem: EditorCase, check: EditorCheck): boolean {
+  return (
+    check.implicitWindow === true &&
+    isLegacyAssistantCaseShape(caseItem) &&
+    isLegacyAssistantCheckShape(check)
+  )
+}
+
+function rawCheckHadWindow(raw: unknown): boolean {
+  return isRecord(raw) && 'depends_on_window' in raw
+}
+
 export function editorStateFromSpec(spec: unknown, ui?: unknown): SuiteEditorState {
   const value = (spec ?? {}) as Partial<SuiteDefinition>
   const cases = Array.isArray(value.cases) ? value.cases : []
+  const binding =
+    value.execution_binding === 'steps' || value.execution_binding === 'external_sources'
+      ? value.execution_binding
+      : undefined
   return {
     name: typeof value.name === 'string' ? value.name : '',
     goal: typeof value.goal === 'string' ? value.goal : '',
+    ...(binding ? { binding } : {}),
+    ...parseUi(ui),
     cases: cases.map((rawCase, index): EditorCase => {
       const rows = Array.isArray(rawCase.rows) ? rawCase.rows : []
       let columns = columnsFromUi(ui, index)
@@ -551,30 +752,56 @@ export function editorStateFromSpec(spec: unknown, ui?: unknown): SuiteEditorSta
         }
         return { id: row.id, values }
       })
-      const steps = Array.isArray(rawCase.steps) ? rawCase.steps.map(stepFromSpec) : []
-      const checks = Array.isArray(rawCase.checks)
-        ? rawCase.checks
-            .map(checkFromSpec)
-            .filter((item): item is EditorCheck => item !== null)
-        : []
-      return {
+      const rawSteps = Array.isArray(rawCase.steps) ? rawCase.steps : []
+      const steps = rawSteps.map(stepFromSpec)
+      const sources = sourcesFromSpec((rawCase as { sources?: unknown }).sources)
+      const rawChecks = Array.isArray(rawCase.checks) ? rawCase.checks : []
+      const checks = rawChecks
+        .map(checkFromSpec)
+        .filter((item): item is EditorCheck => item !== null)
+      const caseItem: EditorCase = {
         id: rawCase.id,
         name: rawCase.name,
+        mode: sources.length > 0 ? 'external' : 'steps',
         columns,
         rows: editorRows,
+        sources,
         steps,
         checks,
       }
+      if (isLegacyAssistantCaseShape(caseItem)) {
+        let checkCursor = 0
+        rawChecks.forEach((rawCheck) => {
+          const parsed = checkFromSpec(rawCheck)
+          if (parsed === null) return
+          const check = caseItem.checks[checkCursor]
+          checkCursor += 1
+          if (check && !rawCheckHadWindow(rawCheck) && isLegacyAssistantCheckShape(check)) {
+            check.implicitWindow = true
+          }
+        })
+      }
+      return caseItem
     }),
   }
 }
 
 export function templateSuiteState(kind: TemplateKind): SuiteEditorState {
+  if (kind === 'assistant-outcome') {
+    const spec = assistantOutcomeSpec(newAssistantOutcomeTemplateState())
+    const columns = ASSISTANT_OUTCOME_OBJECT_COLUMNS.map((items) =>
+      items.map((column) => ({ key: column.key, type: column.type })),
+    )
+    return editorStateFromSpec(spec, {
+      mode: ASSISTANT_OUTCOME_EDIT_MODE,
+      columns,
+    })
+  }
   const spec =
     kind === 'browser-health'
       ? browserHealthTemplateSpec()
       : checklistSpec(newChecklistTemplateState())
-  return editorStateFromSpec(spec)
+  return { ...editorStateFromSpec(spec), uiMode: 'suite-editor' }
 }
 
 export function autoSuiteName(goal: string): string {
@@ -586,7 +813,9 @@ export function goalSuiteState(goal: string): SuiteEditorState {
   return {
     name: autoSuiteName(goal),
     goal: goal.trim(),
+    binding: 'steps',
     cases: [],
+    uiMode: 'suite-editor',
   }
 }
 
@@ -614,23 +843,39 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value)
 }
 
-export function canEditWithSuiteEditor(spec: SuiteDefinition): boolean {
+function editorSpecSupported(spec: SuiteDefinition, allowEmptyCases: boolean): boolean {
   if (!spec || typeof spec !== 'object') return false
-  if (spec.execution_binding === 'external_sources') return false
-  if (!Array.isArray(spec.cases) || spec.cases.length === 0) return false
+  if (!Array.isArray(spec.cases) || (!allowEmptyCases && spec.cases.length === 0)) return false
+  if (typeof spec.name !== 'string' || typeof spec.goal !== 'string') return false
+  if (spec.execution_binding !== 'steps' && spec.execution_binding !== 'external_sources') {
+    return false
+  }
   for (const testCase of spec.cases) {
-    if (testCase.sources && Object.keys(testCase.sources).length > 0) return false
+    if (testCase.sources !== undefined) {
+      if (!isRecord(testCase.sources)) return false
+      for (const fields of Object.values(testCase.sources)) {
+        if (!isRecord(fields)) return false
+        for (const type of Object.values(fields)) {
+          if (typeof type !== 'string' || !FACT_TYPES.has(type)) return false
+        }
+      }
+    }
     const steps = testCase.steps ?? []
-    if (steps.length === 0) return false
+    if (steps.length === 0 && Object.keys(testCase.sources ?? {}).length === 0) return false
     for (const step of steps) {
       if (!getOp(step.uses)) return false
       if (containsUnsupportedRef(step.args)) return false
     }
     for (const check of testCase.checks) {
       if (check.op === 'score') return false
+      if (containsUnsupportedRef(check.expected)) return false
     }
   }
-  return losslessEditorRoundtrip(spec)
+  return true
+}
+
+export function canEditWithSuiteEditor(spec: SuiteDefinition): boolean {
+  return editorSpecSupported(spec, false) && losslessEditorRoundtrip(spec)
 }
 
 function losslessEditorRoundtrip(spec: SuiteDefinition, ui?: unknown): boolean {
@@ -647,23 +892,24 @@ export function canEditDraftContent(content: unknown): boolean {
   const value = content as { spec?: unknown; ui?: unknown }
   const spec = value.spec as SuiteDefinition
   if (!spec || typeof spec !== 'object') return false
-  const mode =
-    value.ui !== null && typeof value.ui === 'object'
-      ? (value.ui as { mode?: unknown }).mode
-      : undefined
-  if (mode === 'suite-editor') {
-    if (
-      value.ui !== null &&
-      typeof value.ui === 'object' &&
-      Object.keys(value.ui as Record<string, unknown>).some(
-        (key) => key !== 'mode' && key !== 'columns',
-      )
-    ) {
-      return false
-    }
-    return losslessEditorRoundtrip(spec, value.ui)
-  }
-  return canEditWithSuiteEditor(spec)
+  if (value.ui !== undefined && value.ui !== null && !isRecord(value.ui)) return false
+  return (
+    editorSpecSupported(spec, true) &&
+    losslessEditorRoundtrip(spec, value.ui) &&
+    draftUiEditable(spec, value.ui)
+  )
+}
+
+function draftUiEditable(spec: SuiteDefinition, ui: unknown): boolean {
+  if (!isRecord(ui)) return true
+  if ('mode' in ui && typeof ui.mode !== 'string') return false
+  if (!('columns' in ui)) return true
+  if (!Array.isArray(ui.columns)) return false
+  const state = editorStateFromSpec(spec, ui)
+  const expected = state.cases.map((caseItem) =>
+    caseItem.columns.map((column) => ({ key: column.key, type: column.type })),
+  )
+  return canonicalJson(ui.columns) === canonicalJson(expected)
 }
 
 function cellScalar(
@@ -857,29 +1103,72 @@ function compileStep(
   return wire
 }
 
+function resolveActualField(
+  caseItem: EditorCase,
+  actual: string,
+  issues: EditorIssue[] | null,
+  path: string,
+): { sourceType: string | null; outputType: OutputDef['type'] | null } {
+  const parts = actual.split('.')
+  const external = caseItem.sources.length > 0
+  if (parts.length !== 3 || parts[0] !== 'facts') {
+    issues?.push({
+      path: `${path}.actual`,
+      message: external ? '请选择要读取的外部来源字段' : '请选择要读取的步骤输出',
+    })
+    return { sourceType: null, outputType: null }
+  }
+  const source = caseItem.sources.find((item) => item.name === parts[1])
+  if (source) {
+    const field = source.fields.find((item) => item.name === parts[2])
+    if (!field) {
+      issues?.push({ path: `${path}.actual`, message: `来源 ${parts[1]} 没有声明字段 ${parts[2]}` })
+      return { sourceType: null, outputType: null }
+    }
+    if (caseItem.steps.length > 0) {
+      issues?.push({
+        path: `${path}.sources`,
+        message: '同一用例不能同时声明步骤和外部事实来源',
+      })
+    }
+    return { sourceType: field.type, outputType: null }
+  }
+  if (external && caseItem.steps.length === 0) {
+    issues?.push({ path: `${path}.actual`, message: `未声明的来源：${parts[1]}` })
+    return { sourceType: null, outputType: null }
+  }
+  const step = caseItem.steps.find((item) => item.id === parts[1])
+  if (!step) {
+    issues?.push({ path: `${path}.actual`, message: `步骤不存在：${parts[1]}` })
+    return { sourceType: null, outputType: null }
+  }
+  const op = getOp(step.uses)
+  const output = op?.outputs.find((item) => item.name === parts[2])
+  if (!output) {
+    issues?.push({ path: `${path}.actual`, message: '该步骤没有这个输出字段' })
+    return { sourceType: null, outputType: null }
+  }
+  return { sourceType: null, outputType: output.type }
+}
+
 function compileCheck(
   check: EditorCheck,
   caseItem: EditorCase,
   path: string,
   issues: EditorIssue[] | null,
 ): Record<string, unknown> {
-  const parts = check.actual.split('.')
-  let outputType: OutputDef['type'] | null = null
-  if (parts.length !== 3 || parts[0] !== 'facts') {
-    issues?.push({ path: `${path}.actual`, message: '请选择要读取的步骤输出' })
-  } else {
-    const step = caseItem.steps.find((item) => item.id === parts[1])
-    if (!step) {
-      issues?.push({ path: `${path}.actual`, message: `步骤不存在：${parts[1]}` })
-    } else {
-      const op = getOp(step.uses)
-      const output = op?.outputs.find((item) => item.name === parts[2])
-      if (!output) {
-        issues?.push({ path: `${path}.actual`, message: '该步骤没有这个输出字段' })
-      } else {
-        outputType = output.type
-      }
-    }
+  const { sourceType, outputType } = resolveActualField(caseItem, check.actual, issues, path)
+  const expectedColumnType =
+    sourceType === 'int'
+      ? 'int'
+      : sourceType === 'bool'
+        ? 'bool'
+        : sourceType === 'str'
+          ? 'text'
+          : null
+  const expectedLabel = sourceType !== null ? '来源字段' : '步骤输出'
+  if (sourceType !== null && check.op !== 'eq' && sourceType !== 'int') {
+    issues?.push({ path: `${path}.actual`, message: '大小比较只支持整数来源字段' })
   }
   let expected: unknown
   if (check.expectedSource === 'row') {
@@ -894,18 +1183,11 @@ function compileCheck(
       if (check.op !== 'eq' && column?.type !== 'int') {
         issues?.push({ path: `${path}.expected`, message: '大小比较只支持整数样例字段' })
       }
-      if (
-        column &&
-        outputType &&
-        outputType !== 'scalar' &&
-        outputType !== 'json' &&
-        column.type !== outputType
-      ) {
+      const referenceType = expectedColumnType ?? (outputType === 'scalar' || outputType === 'json' ? null : outputType)
+      if (column && referenceType && column.type !== referenceType) {
         issues?.push({
           path: `${path}.expected`,
-          message: `该步骤输出是${
-            outputType === 'bool' ? '是/否' : outputType === 'int' ? '整数' : '文本'
-          }，引用的样例字段类型不匹配`,
+          message: `该${expectedLabel}是${columnTypeLabel(referenceType)}，引用的样例字段类型不匹配`,
         })
       }
     }
@@ -933,19 +1215,21 @@ function compileCheck(
     if (check.op !== 'eq' && check.expectedType !== 'int') {
       issues?.push({ path: `${path}.expected`, message: '大小比较的预期必须是整数' })
     }
-    if (
-      outputType &&
-      outputType !== 'scalar' &&
-      outputType !== 'json' &&
-      outputType !== check.expectedType
-    ) {
+    const referenceType = expectedColumnType ?? (outputType === 'scalar' || outputType === 'json' ? null : outputType)
+    if (referenceType && referenceType !== check.expectedType) {
       issues?.push({
         path: `${path}.expected`,
-        message: `该步骤输出是${
-          outputType === 'bool' ? '是/否' : outputType === 'int' ? '整数' : '文本'
-        }，预期类型不匹配`,
+        message: `该${expectedLabel}是${columnTypeLabel(referenceType)}，预期类型不匹配`,
       })
     }
+  }
+  let dependsOnWindow = check.dependsOnWindow
+  if (
+    check.implicitWindow === true &&
+    dependsOnWindow === undefined &&
+    !(isLegacyAssistantCaseShape(caseItem) && isLegacyAssistantCheckShape(check))
+  ) {
+    dependsOnWindow = true
   }
   return {
     id: check.id,
@@ -953,7 +1237,7 @@ function compileCheck(
     op: check.op,
     expected,
     block: check.block,
-    ...(check.dependsOnWindow ? { depends_on_window: true } : {}),
+    ...(dependsOnWindow !== undefined ? { depends_on_window: dependsOnWindow } : {}),
   }
 }
 
@@ -964,6 +1248,18 @@ function buildSpec(
   if (state.name.trim() === '') issues?.push({ path: 'name', message: '请填写测试集名称' })
   if (state.goal.trim() === '') issues?.push({ path: 'goal', message: '请填写业务任务' })
   if (state.cases.length === 0) issues?.push({ path: 'cases', message: '至少需要一个用例' })
+  const allExternal = state.cases.every(
+    (caseItem) => caseItem.mode === 'external' || caseItem.sources.length > 0,
+  )
+  const allSteps = state.cases.every(
+    (caseItem) => caseItem.mode === 'steps' && caseItem.sources.length === 0,
+  )
+  let binding: 'steps' | 'external_sources' =
+    state.binding ?? (allExternal && state.cases.length > 0 ? 'external_sources' : 'steps')
+  if (state.cases.length > 0) {
+    if (allExternal && binding === 'steps') binding = 'external_sources'
+    else if (allSteps && binding === 'external_sources') binding = 'steps'
+  }
   const seenCases = new Set<string>()
   const cases = state.cases.map((caseItem, caseIndex) => {
     const prefix = `cases.${caseIndex}`
@@ -1032,8 +1328,64 @@ function buildSpec(
       return { id: rowId, values }
     })
 
-    if (caseItem.steps.length === 0) {
-      issues?.push({ path: `${prefix}.steps`, message: '至少需要一个执行步骤' })
+    const seenSources = new Set<string>()
+    const sources: Record<string, Record<string, string>> = {}
+    caseItem.sources.forEach((source, sourceIndex) => {
+      const sourcePath = `${prefix}.sources.${sourceIndex}`
+      const sourceName = source.name.trim()
+      if (!sourceName) {
+        issues?.push({ path: sourcePath, message: '请填写来源名' })
+      } else if (!LOCAL_ID_PATTERN.test(sourceName)) {
+        issues?.push({
+          path: sourcePath,
+          message: '来源名需以字母开头，仅包含字母、数字、下划线或短横线',
+        })
+      } else if (seenSources.has(sourceName)) {
+        issues?.push({ path: sourcePath, message: `重复的来源名：${sourceName}` })
+      }
+      seenSources.add(sourceName)
+      if (source.fields.length === 0) {
+        issues?.push({ path: sourcePath, message: `来源 ${sourceName || sourceIndex + 1} 至少声明一个字段` })
+      }
+      const fields: Record<string, string> = {}
+      const seenFields = new Set<string>()
+      source.fields.forEach((field, fieldIndex) => {
+        const fieldPath = `${sourcePath}.fields.${fieldIndex}`
+        const fieldName = field.name.trim()
+        const fieldType = field.type.trim()
+        if (!fieldName) {
+          issues?.push({ path: fieldPath, message: '请填写字段名' })
+        } else if (!LOCAL_ID_PATTERN.test(fieldName)) {
+          issues?.push({
+            path: fieldPath,
+            message: '字段名需以字母开头，仅包含字母、数字、下划线或短横线',
+          })
+        } else if (seenFields.has(fieldName)) {
+          issues?.push({ path: fieldPath, message: `重复的字段名：${fieldName}` })
+        }
+        seenFields.add(fieldName)
+        if (!FACT_TYPES.has(fieldType)) {
+          issues?.push({ path: fieldPath, message: `字段类型不受支持：${fieldType || '（未选择）'}` })
+        }
+        if (fieldName) fields[fieldName] = fieldType
+      })
+      if (sourceName) sources[sourceName] = fields
+    })
+
+    const hasSources = caseItem.sources.length > 0
+    const hasSteps = caseItem.steps.length > 0
+    if (hasSources && hasSteps) {
+      issues?.push({
+        path: `${prefix}.sources`,
+        message: '同一用例不能同时声明步骤和外部事实来源',
+      })
+    }
+    if (!hasSources && !hasSteps) {
+      if (caseItem.mode === 'external') {
+        issues?.push({ path: `${prefix}.sources`, message: '至少需要一个外部事实来源' })
+      } else {
+        issues?.push({ path: `${prefix}.steps`, message: '至少需要一个执行步骤' })
+      }
     }
     const seenSteps = new Set<string>()
     const steps = caseItem.steps.map((step, stepIndex) => {
@@ -1079,14 +1431,15 @@ function buildSpec(
       id: caseId,
       name: caseItem.name.trim(),
       rows,
-      steps,
+      ...(Object.keys(sources).length > 0 ? { sources } : {}),
+      ...(steps.length > 0 ? { steps } : {}),
       checks,
     }
   })
   return {
     name: state.name.trim(),
     goal: state.goal.trim(),
-    execution_binding: 'steps',
+    execution_binding: binding,
     cases: cases as DraftSuiteDefinition['cases'],
   }
 }
@@ -1102,7 +1455,11 @@ export function validateSuiteEditor(state: SuiteEditorState): {
 
 export interface ManualDraftPayload {
   spec: DraftSuiteDefinition
-  ui: { columns: EditorColumn[][]; mode?: 'suite-editor' | 'assistant-outcome' }
+  ui: {
+    columns: EditorColumn[][]
+    mode?: string
+    [key: string]: unknown
+  }
 }
 
 export function editorStateToDraftContent(state: SuiteEditorState): ManualDraftPayload {
@@ -1110,7 +1467,8 @@ export function editorStateToDraftContent(state: SuiteEditorState): ManualDraftP
   return {
     spec,
     ui: {
-      mode: 'suite-editor',
+      ...(state.uiMeta ?? {}),
+      mode: state.uiMode ?? 'suite-editor',
       columns: state.cases.map((caseItem) =>
         caseItem.columns.map((column) => ({ key: column.key, type: column.type })),
       ),
@@ -1179,7 +1537,116 @@ export function describeLocator(locator: EditorLocator): string {
   return locator.nth.trim() ? `${target}（第 ${locator.nth.trim()} 个）` : target
 }
 
+export function findActualSourceField(
+  caseItem: EditorCase,
+  actual: string,
+): { source: EditorSource; field: EditorSourceField } | null {
+  const parts = actual.split('.')
+  if (parts.length !== 3 || parts[0] !== 'facts') return null
+  const source = caseItem.sources.find((item) => item.name === parts[1])
+  if (!source) return null
+  const field = source.fields.find((item) => item.name === parts[2])
+  return field ? { source, field } : null
+}
+
+export function expectedTypeForCheck(caseItem: EditorCase, check: EditorCheck): ColumnType {
+  const fact = findActualSourceField(caseItem, check.actual)
+  if (fact) return factTypeToColumnType(fact.field.type)
+  return check.expectedType
+}
+
+export type CountOutcome = 'PASS' | 'FAIL'
+
+export function previewCountOutcomes(
+  op: EditorCheck['op'],
+  expected: number,
+): { zero: CountOutcome; one: CountOutcome; two: CountOutcome } {
+  const outcome = (count: number): CountOutcome => {
+    if (op === 'eq') return count === expected ? 'PASS' : 'FAIL'
+    if (op === 'gte') return count >= expected ? 'PASS' : 'FAIL'
+    return count <= expected ? 'PASS' : 'FAIL'
+  }
+  return { zero: outcome(0), one: outcome(1), two: outcome(2) }
+}
+
+function checkExpectedInt(
+  check: EditorCheck,
+  caseItem: EditorCase,
+  row?: EditorRow,
+): number | null {
+  if (check.expectedSource === 'row') {
+    const key = check.expectedRowKey.trim()
+    if (!key) return null
+    const column = caseItem.columns.find((item) => item.key === key)
+    if (!column || column.type !== 'int') return null
+    const sourceRow = row ?? caseItem.rows[0]
+    const raw = sourceRow?.values[key]?.trim() ?? ''
+    return /^-?\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null
+  }
+  if (check.expectedType !== 'int') return null
+  const raw = check.expectedLiteral.trim()
+  return /^-?\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null
+}
+
+function checkActualIsInt(caseItem: EditorCase, check: EditorCheck): boolean {
+  const fact = findActualSourceField(caseItem, check.actual)
+  if (fact) return fact.field.type === 'int'
+  const parts = check.actual.split('.')
+  if (parts.length !== 3 || parts[0] !== 'facts') return false
+  const step = caseItem.steps.find((item) => item.id === parts[1])
+  const output = step ? getOp(step.uses)?.outputs.find((item) => item.name === parts[2]) : null
+  return output?.type === 'int'
+}
+
+function checkRequiresWindow(caseItem: EditorCase, check: EditorCheck): boolean {
+  if (check.dependsOnWindow === true) return true
+  if (check.dependsOnWindow === false) return false
+  return check.implicitWindow === true && isLegacyAssistantCaseShape(caseItem)
+}
+
+export function describeCheckPreview(
+  check: EditorCheck,
+  caseItem: EditorCase,
+  row?: EditorRow,
+): string | null {
+  if (!checkActualIsInt(caseItem, check)) return null
+  const expected = checkExpectedInt(check, caseItem, row)
+  if (expected === null) return null
+  const outcomes = previewCountOutcomes(check.op, expected)
+  const verdict = (status: CountOutcome) => (status === 'PASS' ? '通过' : '失败')
+  const parts = [
+    `零条（0 条）：${verdict(outcomes.zero)}`,
+    `1 条：${verdict(outcomes.one)}`,
+    `2 条：${verdict(outcomes.two)}`,
+    '缺证：无法判定',
+  ]
+  if (checkRequiresWindow(caseItem, check)) parts.push('窗口未核实：无法判定')
+  return `完整观察窗口：${parts.join('，')}`
+}
+
 export function describeCheck(check: EditorCheck, caseItem: EditorCase): string {
+  const fact = findActualSourceField(caseItem, check.actual)
+  if (fact) {
+    const opLabel = check.op === 'eq' ? '等于' : check.op === 'gte' ? '至少' : '至多'
+    const expected =
+      check.expectedSource === 'row'
+        ? `样例字段“${columnLabel(check.expectedRowKey || '（未选择）')}”`
+        : check.expectedType === 'bool'
+          ? check.expectedLiteral === 'true'
+            ? '是'
+            : '否'
+          : check.expectedLiteral || '（未填写）'
+    const numeric =
+      check.expectedSource === 'literal' &&
+      check.expectedType === 'int' &&
+      /^-?\d+$/.test(check.expectedLiteral.trim())
+    const unit = fact.field.type === 'int' && numeric ? ' 条' : ''
+    const flags = [
+      check.block ? '关键项：失败时阻断发布检查' : '非关键项：失败不阻断发布检查',
+      checkRequiresWindow(caseItem, check) ? '依赖完整观察窗口' : '不要求完整观察窗口',
+    ]
+    return `${fieldLabel(fact.field.name)}${opLabel} ${expected}${unit}（${flags.join('，')}）`
+  }
   const parts = check.actual.split('.')
   let actualLabel = check.actual
   if (parts.length === 3 && parts[0] === 'facts') {
@@ -1187,7 +1654,7 @@ export function describeCheck(check: EditorCheck, caseItem: EditorCase): string 
     const output = step ? getOp(step.uses)?.outputs.find((item) => item.name === parts[2]) : null
     actualLabel = `${parts[1]} 的${output ? `“${output.label}”` : parts[2]}`
   }
-  const opLabel = check.op === 'eq' ? '等于' : check.op === 'gte' ? '大于等于' : '小于等于'
+  const opLabel = check.op === 'eq' ? '等于' : check.op === 'gte' ? '至少' : '至多'
   const expected =
     check.expectedSource === 'row'
       ? `样例字段“${columnLabel(check.expectedRowKey || '（未选择）')}”`

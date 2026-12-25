@@ -8,18 +8,28 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   COLUMN_TYPE_OPTIONS,
+  FACT_TYPE_OPTIONS,
   HOSTED_ROLE_OPTIONS,
   OPS,
   autoSuiteName,
   columnLabel,
   describeCheck,
+  describeCheckPreview,
   editorStateToDraftContent,
   emptyArg,
+  expectedTypeForCheck,
+  factTypeLabel,
+  fieldLabel,
   getOp,
+  isImplicitWindowProtected,
   newBlankCase,
   newEditorCheck,
   newEditorRow,
   newEditorStep,
+  newExternalCase,
+  newExternalCheck,
+  newExternalField,
+  newExternalSource,
   renameColumnInCase,
   type ColumnType,
   type EditorArgValue,
@@ -29,6 +39,8 @@ import {
   type EditorIssue,
   type EditorLocator,
   type EditorRow,
+  type EditorSource,
+  type EditorSourceField,
   type EditorStep,
   type SuiteEditorState,
 } from '@/lib/suite-editor'
@@ -46,10 +58,34 @@ function nextId(prefix: string, existing: string[]): string {
 }
 
 function describeCaseBasis(caseItem: EditorCase): string {
+  if (caseItem.sources.length > 0) {
+    const external = `外部事实来源：${caseItem.sources
+      .map(
+        (source) =>
+          `${source.name || '（来源名）'}（${source.fields
+            .map((field) => fieldLabel(field.name || '（字段）'))
+            .join('、') || '还没有字段'}）`,
+      )
+      .join('；')}`
+    if (caseItem.steps.length === 0) return external
+    return `${external}；执行步骤：${caseItem.steps
+      .map((step) => `${step.id || '（步骤 ID）'}：${getOp(step.uses)?.label ?? step.uses}`)
+      .join('；')}`
+  }
   if (caseItem.steps.length === 0) return '还没有执行步骤'
   return caseItem.steps
     .map((step) => `${step.id || '（步骤 ID）'}：${getOp(step.uses)?.label ?? step.uses}`)
     .join('；')
+}
+
+function caseIsExternal(caseItem: EditorCase): boolean {
+  return caseItem.mode === 'external' || caseItem.sources.length > 0
+}
+
+function newCheckForCase(caseItem: EditorCase, id: string): EditorCheck {
+  if (caseIsExternal(caseItem)) return newExternalCheck(caseItem, id)
+  const firstStep = caseItem.steps[0]
+  return newEditorCheck(firstStep?.uses ?? 'browser.open@1', firstStep?.id ?? '', id)
 }
 
 function sampleSummary(caseItem: EditorCase, row: EditorRow): string {
@@ -265,6 +301,235 @@ function LocatorFields({
         />
       )}
       <FieldError>{error}</FieldError>
+    </div>
+  )
+}
+
+function ExternalCheckEditor({
+  check,
+  index,
+  caseIndex,
+  caseItem,
+  row,
+  onChange,
+  onRemove,
+  issues,
+  showErrors,
+  idPrefix,
+  showTechnical = false,
+}: {
+  check: EditorCheck
+  index: number
+  caseIndex: number
+  caseItem: EditorCase
+  row?: EditorRow
+  onChange: (next: EditorCheck) => void
+  onRemove: () => void
+  issues: EditorIssue[]
+  showErrors: boolean
+  idPrefix: string
+  showTechnical?: boolean
+}) {
+  const options = caseItem.sources.flatMap((source) =>
+    source.fields.map((field) => ({
+      value: `facts.${source.name}.${field.name}`,
+      label: showTechnical
+        ? `${fieldLabel(field.name)}（${source.name}.${field.name}）`
+        : fieldLabel(field.name),
+      type: field.type,
+    })),
+  )
+  const selected = options.find((option) => option.value === check.actual)
+  const expectedType = expectedTypeForCheck(caseItem, check)
+  const label = (key: string) => `用例 ${caseIndex + 1} 检查项 ${index + 1} ${key}`
+  const implicit = isImplicitWindowProtected(caseItem, check)
+  const windowChecked =
+    check.dependsOnWindow === true ||
+    (check.dependsOnWindow === undefined && check.implicitWindow === true)
+  const preview = describeCheckPreview(check, caseItem, row)
+
+  function changeActual(value: string) {
+    const option = options.find((item) => item.value === value)
+    const nextType: ColumnType =
+      option?.type === 'int' ? 'int' : option?.type === 'bool' ? 'bool' : 'text'
+    onChange({
+      ...check,
+      actual: value,
+      expectedType: nextType,
+      expectedLiteral: nextType === 'bool' ? 'true' : nextType === 'int' ? '0' : '',
+    })
+  }
+
+  function changeOp(value: EditorCheck['op']) {
+    if (value !== 'eq' && check.expectedType !== 'int') {
+      onChange({
+        ...check,
+        op: value,
+        expectedType: 'int',
+        expectedLiteral: '0',
+        expectedSource: 'literal',
+      })
+      return
+    }
+    onChange({ ...check, op: value })
+  }
+
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border p-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="grid flex-1 gap-3 sm:grid-cols-2">
+          <Field data-invalid={issueAt(issues, `${idPrefix}.actual`, showErrors) ? true : undefined}>
+            <FieldLabel htmlFor={`${idPrefix}-actual`}>读取哪个值</FieldLabel>
+            <NativeSelect
+              id={`${idPrefix}-actual`}
+              aria-label={label('读取值')}
+              value={check.actual}
+              onChange={(event) => changeActual(event.target.value)}
+            >
+              {check.actual && !selected && (
+                <NativeSelectOption value={check.actual}>
+                  {check.actual}（来源中不存在）
+                </NativeSelectOption>
+              )}
+              <NativeSelectOption value="">请选择外部来源字段</NativeSelectOption>
+              {options.map((option) => (
+                <NativeSelectOption key={option.value} value={option.value}>
+                  {option.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${idPrefix}-op`}>判断方式</FieldLabel>
+            <NativeSelect
+              id={`${idPrefix}-op`}
+              aria-label={label('判断方式')}
+              value={check.op}
+              onChange={(event) => changeOp(event.target.value as EditorCheck['op'])}
+            >
+              <NativeSelectOption value="eq">等于</NativeSelectOption>
+              <NativeSelectOption value="gte">至少</NativeSelectOption>
+              <NativeSelectOption value="lte">至多</NativeSelectOption>
+            </NativeSelect>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${idPrefix}-expected-source`}>预期来源</FieldLabel>
+            <NativeSelect
+              id={`${idPrefix}-expected-source`}
+              aria-label={label('预期来源')}
+              value={check.expectedSource}
+              onChange={(event) =>
+                onChange({
+                  ...check,
+                  expectedSource: event.target.value as EditorCheck['expectedSource'],
+                })
+              }
+            >
+              <NativeSelectOption value="literal">固定值</NativeSelectOption>
+              <NativeSelectOption value="row">引用样例字段</NativeSelectOption>
+            </NativeSelect>
+          </Field>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label={label('删除')}
+          onClick={onRemove}
+        >
+          <Trash2Icon />
+          删除检查项 {index + 1}
+        </Button>
+      </div>
+      <FieldError>{issueAt(issues, `${idPrefix}.id`, showErrors)}</FieldError>
+      <FieldError>{issueAt(issues, `${idPrefix}.actual`, showErrors)}</FieldError>
+      {check.expectedSource === 'row' ? (
+        <Field data-invalid={issueAt(issues, `${idPrefix}.expected`, showErrors) ? true : undefined}>
+          <FieldLabel htmlFor={`${idPrefix}-expected-row`}>引用样例字段</FieldLabel>
+          <NativeSelect
+            id={`${idPrefix}-expected-row`}
+            aria-label={label('引用样例字段')}
+            value={check.expectedRowKey}
+            onChange={(event) => onChange({ ...check, expectedRowKey: event.target.value })}
+          >
+            <NativeSelectOption value="">请选择样例字段</NativeSelectOption>
+            {caseItem.columns.map((column) => (
+              <NativeSelectOption
+                key={column.key}
+                value={column.key}
+                disabled={check.op !== 'eq' && column.type !== 'int'}
+              >
+                {columnLabel(column.key)}（{column.key}）
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </Field>
+      ) : (
+        <Field data-invalid={issueAt(issues, `${idPrefix}.expected`, showErrors) ? true : undefined}>
+          <FieldLabel htmlFor={`${idPrefix}-expected-literal`}>预期值</FieldLabel>
+          {expectedType === 'bool' ? (
+            <NativeSelect
+              id={`${idPrefix}-expected-literal`}
+              aria-label={label('预期值')}
+              value={check.expectedLiteral}
+              onChange={(event) => onChange({ ...check, expectedLiteral: event.target.value })}
+              className="w-fit"
+            >
+              <NativeSelectOption value="">请选择</NativeSelectOption>
+              <NativeSelectOption value="true">是（true）</NativeSelectOption>
+              <NativeSelectOption value="false">否（false）</NativeSelectOption>
+            </NativeSelect>
+          ) : (
+            <Input
+              id={`${idPrefix}-expected-literal`}
+              aria-label={label('预期值')}
+              inputMode={expectedType === 'int' ? 'numeric' : undefined}
+              value={check.expectedLiteral}
+              onChange={(event) => onChange({ ...check, expectedLiteral: event.target.value })}
+              autoComplete="off"
+            />
+          )}
+        </Field>
+      )}
+      <FieldError>{issueAt(issues, `${idPrefix}.expected`, showErrors)}</FieldError>
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            aria-label={label('失败时阻断发布检查')}
+            checked={check.block}
+            onCheckedChange={(checked) => onChange({ ...check, block: checked === true })}
+          />
+          关键项：失败时阻断发布检查
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            aria-label={label('依赖完整观察窗口')}
+            checked={windowChecked}
+            onCheckedChange={(checked) =>
+              onChange({
+                ...check,
+                dependsOnWindow: checked === true ? true : false,
+                implicitWindow: undefined,
+              })
+            }
+          />
+          依赖完整观察窗口
+        </label>
+        {implicit && (
+          <span className="text-xs text-muted-foreground">
+            此规则沿用旧版助手隐式观察窗口保护；修改规则后会显式保留“依赖完整观察窗口”。
+          </span>
+        )}
+        <span className="text-xs text-muted-foreground">
+          不勾选时仍计为失败，只是不阻断发布检查；评分项单独统计。
+        </span>
+      </div>
+      {preview && <p className="text-xs text-muted-foreground">{preview}</p>}
+      {showTechnical && (
+        <p className="font-mono text-xs text-muted-foreground">
+          技术路径：{check.actual || '（未选择）'}
+        </p>
+      )}
     </div>
   )
 }
@@ -532,13 +797,17 @@ function CheckEditor({
   }
 
   function changeOp(value: EditorCheck['op']) {
-    onChange({
-      ...check,
-      op: value,
-      ...(value !== 'eq'
-        ? { expectedType: 'int' as const, expectedLiteral: '0', expectedSource: 'literal' as const }
-        : {}),
-    })
+    if (value !== 'eq' && check.expectedType !== 'int') {
+      onChange({
+        ...check,
+        op: value,
+        expectedType: 'int' as const,
+        expectedLiteral: '0',
+        expectedSource: 'literal' as const,
+      })
+      return
+    }
+    onChange({ ...check, op: value })
   }
 
   return (
@@ -575,8 +844,8 @@ function CheckEditor({
               onChange={(event) => changeOp(event.target.value as EditorCheck['op'])}
             >
               <NativeSelectOption value="eq">等于</NativeSelectOption>
-              <NativeSelectOption value="gte">大于等于</NativeSelectOption>
-              <NativeSelectOption value="lte">小于等于</NativeSelectOption>
+              <NativeSelectOption value="gte">至少</NativeSelectOption>
+              <NativeSelectOption value="lte">至多</NativeSelectOption>
             </NativeSelect>
           </Field>
           <Field>
@@ -783,13 +1052,57 @@ function CaseEditor({
   }
 
   function addCheck() {
-    const firstStep = caseItem.steps[0]
-    const uses = firstStep?.uses ?? 'browser.open@1'
-    const check = newEditorCheck(uses, firstStep?.id ?? '', nextId(
-      'check',
-      caseItem.checks.map((item) => item.id),
-    ))
+    const check = newCheckForCase(
+      caseItem,
+      nextId(
+        'check',
+        caseItem.checks.map((item) => item.id),
+      ),
+    )
     onChange({ ...caseItem, checks: [...caseItem.checks, check] })
+  }
+
+  function updateSource(index: number, next: EditorSource) {
+    onChange({
+      ...caseItem,
+      sources: caseItem.sources.map((source, i) => (i === index ? next : source)),
+    })
+  }
+
+  function addSource() {
+    onChange({ ...caseItem, sources: [...caseItem.sources, newExternalSource(caseItem.sources)] })
+  }
+
+  function removeSource(index: number) {
+    onChange({ ...caseItem, sources: caseItem.sources.filter((_, i) => i !== index) })
+  }
+
+  function updateField(
+    sourceIndex: number,
+    fieldIndex: number,
+    next: EditorSourceField,
+  ) {
+    const source = caseItem.sources[sourceIndex]
+    if (!source) return
+    updateSource(sourceIndex, {
+      ...source,
+      fields: source.fields.map((field, i) => (i === fieldIndex ? next : field)),
+    })
+  }
+
+  function addField(sourceIndex: number) {
+    const source = caseItem.sources[sourceIndex]
+    if (!source) return
+    updateSource(sourceIndex, { ...source, fields: [...source.fields, newExternalField(source)] })
+  }
+
+  function removeField(sourceIndex: number, fieldIndex: number) {
+    const source = caseItem.sources[sourceIndex]
+    if (!source) return
+    updateSource(sourceIndex, {
+      ...source,
+      fields: source.fields.filter((_, i) => i !== fieldIndex),
+    })
   }
 
   return (
@@ -1008,53 +1321,216 @@ function CaseEditor({
         </div>
       </section>
 
-      <section className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h4 className="text-sm font-medium">执行步骤</h4>
-            <p className="text-xs text-muted-foreground">
-              按顺序执行；每个步骤的输出会成为检查项可读取的事实。
-            </p>
+      {(caseItem.mode === 'external' || caseItem.sources.length > 0) && (
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-medium">外部事实来源</h4>
+              <p className="text-xs text-muted-foreground">
+                声明取证来源与字段；检查项会按“来源.字段”读取对应事实。字段名是保存用的技术标识。
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`为用例 ${caseIndex + 1} 添加来源`}
+              onClick={addSource}
+            >
+              <PlusIcon />
+              添加来源
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-label={`为用例 ${caseIndex + 1} 添加步骤`}
-            onClick={addStep}
-          >
-            <PlusIcon />
-            添加步骤
-          </Button>
-        </div>
-        <FieldError>{issueAt(issues, `${casePath}.steps`, showErrors)}</FieldError>
-        {caseItem.steps.map((step, stepIndex) => (
-          <StepEditor
-            key={stepIndex}
-            step={step}
-            index={stepIndex}
-            caseIndex={caseIndex}
-            caseItem={caseItem}
-            onChange={(next) => updateStep(stepIndex, next)}
-            onRemove={() =>
-              onChange({
-                ...caseItem,
-                steps: caseItem.steps.filter((_, i) => i !== stepIndex),
-              })
-            }
-            issues={issues}
-            showErrors={showErrors}
-            idPrefix={`${casePath}.steps.${stepIndex}`}
-          />
-        ))}
-      </section>
+          <FieldError>{issueAt(issues, `${casePath}.sources`, showErrors)}</FieldError>
+          {caseItem.sources.length === 0 && (
+            <p className="text-xs text-muted-foreground">还没有外部事实来源。</p>
+          )}
+          {caseItem.sources.map((source, sourceIndex) => (
+            <div
+              key={sourceIndex}
+              className="flex flex-col gap-3 rounded-md border bg-muted/20 p-3"
+              data-invalid={
+                issueAt(issues, `${casePath}.sources.${sourceIndex}`, showErrors) ? true : undefined
+              }
+            >
+              <div className="flex flex-wrap items-end gap-3">
+                <Field
+                  data-invalid={
+                    issueAt(issues, `${casePath}.sources.${sourceIndex}`, showErrors)
+                      ? true
+                      : undefined
+                  }
+                >
+                  <FieldLabel htmlFor={`${casePath}-source-${sourceIndex}`}>来源名</FieldLabel>
+                  <Input
+                    id={`${casePath}-source-${sourceIndex}`}
+                    aria-label={`用例 ${caseIndex + 1} 来源 ${sourceIndex + 1} 名称`}
+                    value={source.name}
+                    onChange={(event) =>
+                      updateSource(sourceIndex, { ...source, name: event.target.value })
+                    }
+                    autoComplete="off"
+                    className="h-8 w-48 font-mono text-xs"
+                  />
+                </Field>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label={`为用例 ${caseIndex + 1} 来源 ${sourceIndex + 1} 添加字段`}
+                  onClick={() => addField(sourceIndex)}
+                >
+                  <PlusIcon />
+                  添加字段
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`删除用例 ${caseIndex + 1} 来源 ${sourceIndex + 1}`}
+                  onClick={() => removeSource(sourceIndex)}
+                >
+                  <Trash2Icon />
+                  删除来源
+                </Button>
+              </div>
+              <FieldError>
+                {issueAt(issues, `${casePath}.sources.${sourceIndex}`, showErrors)}
+              </FieldError>
+              <div className="overflow-x-auto rounded-md border bg-background">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted/40">
+                    <tr className="text-left text-xs font-medium">
+                      <th className="px-2 py-2">字段名</th>
+                      <th className="px-2 py-2">类型</th>
+                      <th className="px-2 py-2">显示为</th>
+                      <th className="px-2 py-2" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {source.fields.map((field, fieldIndex) => (
+                      <tr key={fieldIndex} className="border-t">
+                        <td className="px-2 py-2">
+                          <Input
+                            aria-label={`用例 ${caseIndex + 1} 来源 ${sourceIndex + 1} 字段 ${fieldIndex + 1} 名称`}
+                            value={field.name}
+                            onChange={(event) =>
+                              updateField(sourceIndex, fieldIndex, {
+                                ...field,
+                                name: event.target.value,
+                              })
+                            }
+                            autoComplete="off"
+                            className="h-7 font-mono text-xs"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <NativeSelect
+                            aria-label={`用例 ${caseIndex + 1} 来源 ${sourceIndex + 1} 字段 ${fieldIndex + 1} 类型`}
+                            size="sm"
+                            value={field.type}
+                            onChange={(event) =>
+                              updateField(sourceIndex, fieldIndex, {
+                                ...field,
+                                type: event.target.value,
+                              })
+                            }
+                          >
+                            {!FACT_TYPE_OPTIONS.some((option) => option.value === field.type) && (
+                              <NativeSelectOption value={field.type}>
+                                {field.type || '（未选择）'}
+                              </NativeSelectOption>
+                            )}
+                            {FACT_TYPE_OPTIONS.map((option) => (
+                              <NativeSelectOption key={option.value} value={option.value}>
+                                {option.label}（{option.value}）
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </td>
+                        <td className="px-2 py-2 text-xs text-muted-foreground">
+                          {fieldLabel(field.name || '（字段）')}
+                          <span className="block font-mono">
+                            facts.{source.name || '（来源）'}.{field.name || '（字段）'}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            aria-label={`删除用例 ${caseIndex + 1} 来源 ${sourceIndex + 1} 字段 ${fieldIndex + 1}`}
+                            onClick={() => removeField(sourceIndex, fieldIndex)}
+                          >
+                            <Trash2Icon />
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <FieldError>
+                {source.fields.map((_, fieldIndex) =>
+                  issueAt(issues, `${casePath}.sources.${sourceIndex}.fields.${fieldIndex}`, showErrors),
+                )}
+              </FieldError>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {(caseItem.mode !== 'external' || caseItem.steps.length > 0) && (
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-medium">执行步骤</h4>
+              <p className="text-xs text-muted-foreground">
+                按顺序执行；每个步骤的输出会成为检查项可读取的事实。
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`为用例 ${caseIndex + 1} 添加步骤`}
+              onClick={addStep}
+            >
+              <PlusIcon />
+              添加步骤
+            </Button>
+          </div>
+          <FieldError>{issueAt(issues, `${casePath}.steps`, showErrors)}</FieldError>
+          {caseItem.steps.map((step, stepIndex) => (
+            <StepEditor
+              key={stepIndex}
+              step={step}
+              index={stepIndex}
+              caseIndex={caseIndex}
+              caseItem={caseItem}
+              onChange={(next) => updateStep(stepIndex, next)}
+              onRemove={() =>
+                onChange({
+                  ...caseItem,
+                  steps: caseItem.steps.filter((_, i) => i !== stepIndex),
+                })
+              }
+              issues={issues}
+              showErrors={showErrors}
+              idPrefix={`${casePath}.steps.${stepIndex}`}
+            />
+          ))}
+        </section>
+      )}
 
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h4 className="text-sm font-medium">检查项</h4>
             <p className="text-xs text-muted-foreground">
-              读取步骤输出并与固定值或样例字段比较；不满足时该样例判为失败。
+              {caseIsExternal(caseItem)
+                ? '读取外部来源字段并与固定值或样例字段比较；不满足时该样例判为失败。'
+                : '读取步骤输出并与固定值或样例字段比较；不满足时该样例判为失败。'}
             </p>
           </div>
           <Button
@@ -1069,25 +1545,47 @@ function CaseEditor({
           </Button>
         </div>
         <FieldError>{issueAt(issues, `${casePath}.checks`, showErrors)}</FieldError>
-        {caseItem.checks.map((check, checkIndex) => (
-          <CheckEditor
-            key={checkIndex}
-            check={check}
-            index={checkIndex}
-            caseIndex={caseIndex}
-            caseItem={caseItem}
-            onChange={(next) => updateCheck(checkIndex, next)}
-            onRemove={() =>
-              onChange({
-                ...caseItem,
-                checks: caseItem.checks.filter((_, i) => i !== checkIndex),
-              })
-            }
-            issues={issues}
-            showErrors={showErrors}
-            idPrefix={`${casePath}.checks.${checkIndex}`}
-          />
-        ))}
+        {caseItem.checks.map((check, checkIndex) =>
+          caseIsExternal(caseItem) ? (
+            <ExternalCheckEditor
+              key={checkIndex}
+              check={check}
+              index={checkIndex}
+              caseIndex={caseIndex}
+              caseItem={caseItem}
+              row={caseItem.rows[0]}
+              onChange={(next) => updateCheck(checkIndex, next)}
+              onRemove={() =>
+                onChange({
+                  ...caseItem,
+                  checks: caseItem.checks.filter((_, i) => i !== checkIndex),
+                })
+              }
+              issues={issues}
+              showErrors={showErrors}
+              idPrefix={`${casePath}.checks.${checkIndex}`}
+              showTechnical
+            />
+          ) : (
+            <CheckEditor
+              key={checkIndex}
+              check={check}
+              index={checkIndex}
+              caseIndex={caseIndex}
+              caseItem={caseItem}
+              onChange={(next) => updateCheck(checkIndex, next)}
+              onRemove={() =>
+                onChange({
+                  ...caseItem,
+                  checks: caseItem.checks.filter((_, i) => i !== checkIndex),
+                })
+              }
+              issues={issues}
+              showErrors={showErrors}
+              idPrefix={`${casePath}.checks.${checkIndex}`}
+            />
+          ),
+        )}
       </section>
 
     </div>
@@ -1125,6 +1623,66 @@ function IssueGaps({
   )
 }
 
+export function SuiteReadableView({ state }: { state: SuiteEditorState }) {
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      <div>
+        <p className="font-medium">{state.name}</p>
+        {state.goal && <p className="text-xs text-muted-foreground">{state.goal}</p>}
+      </div>
+      {state.cases.map((caseItem, caseIndex) => (
+        <div key={caseItem.id} className="flex flex-col gap-2 rounded-md border p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-medium">用例 {caseIndex + 1}：{caseItem.name}</h3>
+            <span className="font-mono text-xs text-muted-foreground">{caseItem.id}</span>
+            <Badge variant="outline">{caseIsExternal(caseItem) ? '外部事实来源' : '执行步骤'}</Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">{describeCaseBasis(caseItem)}</p>
+          <div className="overflow-x-auto rounded-md border">
+            <table className="w-full text-xs">
+              <thead className="bg-muted/40">
+                <tr className="text-left">
+                  <th className="px-2 py-1.5">样例编号</th>
+                  {caseItem.columns.map((column) => (
+                    <th key={column.key} className="px-2 py-1.5">
+                      {columnLabel(column.key)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {caseItem.rows.map((row) => (
+                  <tr key={row.id} className="border-t">
+                    <td className="px-2 py-1.5 font-mono">{row.id}</td>
+                    {caseItem.columns.map((column) => (
+                      <td key={column.key} className="px-2 py-1.5">
+                        {row.values[column.key] || '（未填写）'}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ul className="flex flex-col gap-1">
+            {caseItem.checks.map((check, checkIndex) => {
+              const preview = caseIsExternal(caseItem)
+                ? describeCheckPreview(check, caseItem, caseItem.rows[0])
+                : null
+              return (
+                <li key={checkIndex}>
+                  <span>{describeCheck(check, caseItem)}</span>
+                  {preview && <span className="block text-muted-foreground">{preview}</span>}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function SuiteEditor({
   state,
   onChange,
@@ -1140,6 +1698,7 @@ export function SuiteEditor({
 }) {
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({})
   const [selectedSamples, setSelectedSamples] = useState<Record<string, number>>({})
+  const [openChecks, setOpenChecks] = useState<Record<string, boolean>>({})
   const caseRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const previousShowErrors = useRef(false)
 
@@ -1152,6 +1711,10 @@ export function SuiteEditor({
 
   function addCase() {
     onChange({ ...state, cases: [...state.cases, newBlankCase(state.cases)] })
+  }
+
+  function addExternalCase() {
+    onChange({ ...state, cases: [...state.cases, newExternalCase(state.cases)] })
   }
 
   function removeCase(index: number) {
@@ -1225,11 +1788,8 @@ export function SuiteEditor({
   function addCheck(caseIndex: number) {
     const caseItem = state.cases[caseIndex]
     if (!caseItem) return
-    const firstStep = caseItem.steps[0]
-    const uses = firstStep?.uses ?? 'browser.open@1'
-    const check = newEditorCheck(
-      uses,
-      firstStep?.id ?? '',
+    const check = newCheckForCase(
+      caseItem,
       nextId(
         'check',
         caseItem.checks.map((item) => item.id),
@@ -1291,6 +1851,8 @@ export function SuiteEditor({
       rest.startsWith('columns') ||
       rest === 'steps' ||
       rest.startsWith('steps.') ||
+      rest === 'sources' ||
+      rest.startsWith('sources.') ||
       rest === 'checks' ||
       rest.startsWith('checks.')
     ) {
@@ -1410,14 +1972,26 @@ export function SuiteEditor({
               逐项核对每个用例的输入样例、验收条件、核对依据和待补内容；定位方式、超时、类型、引用和完整定义可在高级编辑中展开。
             </p>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={addCase} data-add-case>
-            <PlusIcon />
-            添加用例
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={addExternalCase}
+              data-add-external-case
+            >
+              <PlusIcon />
+              添加外部来源用例
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={addCase} data-add-case>
+              <PlusIcon />
+              添加用例
+            </Button>
+          </div>
         </div>
         {state.cases.length === 0 && (
           <div className="flex flex-col gap-2 rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-            <p>还没有用例。点击“添加用例”后继续补充样例、步骤和检查项。</p>
+            <p>还没有用例。点击“添加用例”或“添加外部来源用例”后继续补充样例、取证来源、步骤和检查项。</p>
             {casesIssues.length > 0 && <IssueGaps issues={casesIssues} onFix={fixIssue} />}
           </div>
         )}
@@ -1430,6 +2004,10 @@ export function SuiteEditor({
             (issue) => !new RegExp(`^cases\\.${caseIndex}\\.rows\\.\\d+\\.`).test(issue.path),
           )
           const isAdvanced = advancedOpen[caseItem.id] === true
+          const external = caseIsExternal(caseItem)
+          const sourceFieldColumns = caseItem.sources.flatMap((source) =>
+            source.fields.map((field) => ({ source, field })),
+          )
           const rawSelected = selectedSamples[caseItem.id] ?? 0
           const selectedIndex =
             caseItem.rows.length > 0 ? Math.min(rawSelected, caseItem.rows.length - 1) : 0
@@ -1439,13 +2017,29 @@ export function SuiteEditor({
               <span className="text-xs text-muted-foreground">还没有检查项</span>
             ) : (
               <ul className="flex flex-col gap-1">
-                {caseItem.checks.map((check, checkIndex) => (
-                  <li key={checkIndex}>{describeCheck(check, caseItem)}</li>
-                ))}
+                {caseItem.checks.map((check, checkIndex) => {
+                  const preview = external
+                    ? describeCheckPreview(check, caseItem, selectedRow)
+                    : null
+                  return (
+                    <li key={checkIndex}>
+                      <span>{describeCheck(check, caseItem)}</span>
+                      {preview && (
+                        <span className="block text-muted-foreground">{preview}</span>
+                      )}
+                    </li>
+                  )
+                })}
               </ul>
             )
           const basisNode = (
-            <span className={caseItem.steps.length === 0 ? 'text-xs text-muted-foreground' : undefined}>
+            <span
+              className={
+                caseItem.steps.length === 0 && !external
+                  ? 'text-xs text-muted-foreground'
+                  : undefined
+              }
+            >
               {describeCaseBasis(caseItem)}
             </span>
           )
@@ -1461,7 +2055,7 @@ export function SuiteEditor({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-medium">用例 {caseIndex + 1}</h3>
-                  {isAdvanced ? (
+                  {isAdvanced || external ? (
                     <span className="text-sm">
                       {caseItem.name || '（未填写用例名称）'}
                     </span>
@@ -1488,7 +2082,7 @@ export function SuiteEditor({
                     </Field>
                   )}
                   <span className="font-mono text-xs text-muted-foreground">{caseItem.id}</span>
-                  <Badge variant="outline">用例定义</Badge>
+                  <Badge variant="outline">{external ? '外部事实来源' : '执行步骤'}</Badge>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {!isAdvanced && (
@@ -1503,26 +2097,30 @@ export function SuiteEditor({
                         <PlusIcon />
                         添加样例
                       </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={`为用例 ${caseIndex + 1} 添加步骤`}
-                        onClick={() => addStep(caseIndex)}
-                      >
-                        <PlusIcon />
-                        添加步骤
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={`为用例 ${caseIndex + 1} 添加检查项`}
-                        onClick={() => addCheck(caseIndex)}
-                      >
-                        <PlusIcon />
-                        添加检查项
-                      </Button>
+                      {!external && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          aria-label={`为用例 ${caseIndex + 1} 添加步骤`}
+                          onClick={() => addStep(caseIndex)}
+                        >
+                          <PlusIcon />
+                          添加步骤
+                        </Button>
+                      )}
+                      {!external && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          aria-label={`为用例 ${caseIndex + 1} 添加检查项`}
+                          onClick={() => addCheck(caseIndex)}
+                        >
+                          <PlusIcon />
+                          添加检查项
+                        </Button>
+                      )}
                     </>
                   )}
                   <Button
@@ -1572,6 +2170,11 @@ export function SuiteEditor({
                         <tr className="text-left text-xs font-medium">
                           <th className="px-2 py-2">用例</th>
                           <th className="px-2 py-2">输入样例</th>
+                          {sourceFieldColumns.map(({ source, field }, columnIndex) => (
+                            <th key={`${source.name}.${field.name}-${columnIndex}`} className="px-2 py-2">
+                              {fieldLabel(field.name)}
+                            </th>
+                          ))}
                           <th className="px-2 py-2">验收条件</th>
                           <th className="px-2 py-2">核对依据</th>
                           <th className="px-2 py-2">待补内容</th>
@@ -1587,6 +2190,14 @@ export function SuiteEditor({
                             <td className="px-2 py-2 text-xs text-muted-foreground">
                               还没有样例
                             </td>
+                            {sourceFieldColumns.map(({ source, field }, columnIndex) => (
+                              <td
+                                key={`${source.name}.${field.name}-${columnIndex}`}
+                                className="px-2 py-2 text-xs text-muted-foreground"
+                              >
+                                导入时填写
+                              </td>
+                            ))}
                             <td className="px-2 py-2 text-xs">{checksNode}</td>
                             <td className="px-2 py-2 text-xs">{basisNode}</td>
                             <td className="px-2 py-2 text-xs text-muted-foreground">
@@ -1623,6 +2234,14 @@ export function SuiteEditor({
                                     {sampleSummary(caseItem, row)}
                                   </span>
                                 </td>
+                                {sourceFieldColumns.map(({ source, field }, columnIndex) => (
+                                  <td
+                                    key={`${source.name}.${field.name}-${columnIndex}`}
+                                    className="px-2 py-2 text-xs text-muted-foreground"
+                                  >
+                                    导入时填写
+                                  </td>
+                                ))}
                                 <td className="px-2 py-2 text-xs">{checksNode}</td>
                                 <td className="px-2 py-2 text-xs">{basisNode}</td>
                                 <td className="px-2 py-2 text-xs">
@@ -1745,6 +2364,138 @@ export function SuiteEditor({
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {external && (
+                    <section className="flex flex-col gap-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h4 className="text-sm font-medium">验收条件与判定预览</h4>
+                          <p className="text-xs text-muted-foreground">
+                            按业务含义选择读取哪个值、等于/至少/至多与预期值；零条是否通过、缺证和窗口未核实的判定会随规则更新。
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          aria-label={`为用例 ${caseIndex + 1} 添加检查项`}
+                          onClick={() => addCheck(caseIndex)}
+                        >
+                          <PlusIcon />
+                          添加检查项
+                        </Button>
+                      </div>
+                      <FieldError>{issueAt(issues, `${prefix}.checks`, showErrors)}</FieldError>
+                      {caseItem.checks.some((check) =>
+                        isImplicitWindowProtected(caseItem, check),
+                      ) && (
+                        <p className="text-xs text-muted-foreground">
+                          旧版助手规则依赖隐式观察窗口保护；修改规则后会显式保留“依赖完整观察窗口”。
+                        </p>
+                      )}
+                      {caseItem.checks.length === 0 && (
+                        <p className="text-xs text-muted-foreground">还没有检查项。</p>
+                      )}
+                      {caseItem.checks.map((check, checkIndex) => {
+                        const preview = describeCheckPreview(check, caseItem, selectedRow)
+                        return (
+                          <div
+                            key={checkIndex}
+                            className="flex flex-col gap-2 rounded-md border p-3"
+                            data-invalid={
+                              issueAt(issues, `${prefix}.checks.${checkIndex}`, showErrors)
+                                ? true
+                                : undefined
+                            }
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-medium">{describeCheck(check, caseItem)}</p>
+                                {preview && (
+                                  <p className="text-xs text-muted-foreground">{preview}</p>
+                                )}
+                              </div>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() =>
+                                  updateCase(caseIndex, {
+                                    ...caseItem,
+                                    checks: caseItem.checks.filter((_, i) => i !== checkIndex),
+                                  })
+                                }
+                                aria-label={`删除用例 ${caseIndex + 1} 检查项 ${checkIndex + 1}`}
+                              >
+                                <Trash2Icon />
+                              </Button>
+                            </div>
+                            <div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  setOpenChecks((previous) => ({
+                                    ...previous,
+                                    [`${caseItem.id}:${checkIndex}`]: !previous[`${caseItem.id}:${checkIndex}`],
+                                  }))
+                                }
+                              >
+                                编辑检查项 {checkIndex + 1}
+                              </Button>
+                            </div>
+                            {openChecks[`${caseItem.id}:${checkIndex}`] && (
+                              <ExternalCheckEditor
+                                check={check}
+                                index={checkIndex}
+                                caseIndex={caseIndex}
+                                caseItem={caseItem}
+                                row={selectedRow}
+                                onChange={(next) =>
+                                  updateCase(caseIndex, {
+                                    ...caseItem,
+                                    checks: caseItem.checks.map((item, i) =>
+                                      i === checkIndex ? next : item,
+                                    ),
+                                  })
+                                }
+                                onRemove={() =>
+                                  updateCase(caseIndex, {
+                                    ...caseItem,
+                                    checks: caseItem.checks.filter((_, i) => i !== checkIndex),
+                                  })
+                                }
+                                issues={issues}
+                                showErrors={showErrors}
+                                idPrefix={`${prefix}.checks.${checkIndex}`}
+                              />
+                            )}
+                          </div>
+                        )
+                      })}
+                      <details className="rounded-md border p-3 text-xs">
+                        <summary className="cursor-pointer font-medium">技术路径与类型</summary>
+                        {sourceFieldColumns.length === 0 ? (
+                          <p className="mt-2 text-muted-foreground">
+                            还没有外部来源字段，请到高级编辑中添加来源与字段。
+                          </p>
+                        ) : (
+                          <ul className="mt-2 flex flex-col gap-1 text-muted-foreground">
+                            {sourceFieldColumns.map(({ source, field }, fieldIndex) => (
+                              <li key={`${source.name}.${field.name}-${fieldIndex}`}>
+                                {fieldLabel(field.name)}：
+                                <span className="font-mono">
+                                  facts.{source.name}.{field.name}
+                                </span>
+                                （{factTypeLabel(field.type)}）
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </details>
+                    </section>
                   )}
                 </>
               )}

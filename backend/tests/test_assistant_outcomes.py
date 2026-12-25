@@ -1007,3 +1007,262 @@ async def test_same_source_comparison(client: AsyncClient) -> None:
     assert candidate["id"] in candidate_report and "controlled-candidate" in candidate_report
     candidate_analysis = (await client.get(f"/api/v1/runs/{candidate['id']}/reports/analysis")).text
     assert "真实构建退化" not in candidate_analysis
+
+
+async def test_legacy_assistant_edited_to_at_most_once_roundtrips_draft_and_keeps_window(
+    client: AsyncClient,
+) -> None:
+    demo = _demo()
+    legacy_spec = copy.deepcopy(demo["suite"]["spec"])
+    legacy_spec["cases"][0]["checks"][0].pop("depends_on_window", None)
+    await create_system(client, demo["system"]["id"], demo["system"]["name"])
+    build = await create_build(client, demo["system"]["id"], demo["build"]["build"])
+    saved = await save_suite(client, "assistant-edit", legacy_spec)
+    assert saved == {"id": "assistant-edit", "version": 1}
+
+    import_base = {
+        "system_id": demo["system"]["id"],
+        "build_id": build["id"],
+        "repeats": 1,
+        "source_label": "assistant-v1-baseline",
+        "observations": _batch(demo, "baseline")["observations"],
+    }
+    v1_run_res = await client.post(
+        "/api/v1/runs/import",
+        json={
+            **import_base,
+            "suite": {"id": "assistant-edit", "version": 1},
+            "selection": {"kind": "all"},
+        },
+        headers={"Idempotency-Key": "assistant-edit-v1-run-01"},
+    )
+    assert v1_run_res.status_code == 202, v1_run_res.text
+    v1_run = v1_run_res.json()
+    v1_report = (await client.get(f"/api/v1/runs/{v1_run['id']}/reports/test")).text
+    v1_summary = (await client.get(f"/api/v1/runs/{v1_run['id']}/summary")).json()
+    assert v1_summary["totals"]["passed"] == 1
+
+    v2_spec = copy.deepcopy(legacy_spec)
+    v2_spec["cases"][0]["checks"][0]["op"] = "lte"
+    v2_spec["cases"][0]["checks"][0]["depends_on_window"] = True
+    ui = {
+        "mode": "assistant-outcome",
+        "columns": [[{"key": "object", "type": "text"}]],
+        "future": {"keep": True},
+    }
+    content = {"spec": v2_spec, "ui": ui}
+    created_res = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "manual",
+            "target_suite_id": "assistant-edit",
+            "base_version": 1,
+            "content": content,
+        },
+    )
+    assert created_res.status_code == 201, created_res.text
+    draft = created_res.json()
+    assert draft["content"] == content
+    assert draft["base_version"] == 1
+    updated_res = await client.put(
+        f"/api/v1/suite-drafts/{draft['id']}",
+        json={
+            "expected_revision": 1,
+            "target_suite_id": "assistant-edit",
+            "base_version": 1,
+            "content": content,
+        },
+    )
+    assert updated_res.status_code == 200, updated_res.text
+    assert updated_res.json()["content"] == content
+    assert updated_res.json()["revision"] == 2
+
+    published = await client.post(
+        f"/api/v1/suite-drafts/{draft['id']}/publish",
+        json={"expected_revision": 2, "expected_version": 1},
+        headers={"Idempotency-Key": "assistant-edit-v2-publish-01"},
+    )
+    assert published.status_code == 201, published.text
+    assert published.json() == {"id": "assistant-edit", "version": 2}
+    v1_version = (await client.get("/api/v1/suites/assistant-edit/versions/1")).json()
+    v2_version = (await client.get("/api/v1/suites/assistant-edit/versions/2")).json()
+    assert v1_version["spec"] == legacy_spec
+    assert v2_version["spec"] == v2_spec
+    assert (await client.get(f"/api/v1/runs/{v1_run['id']}/reports/test")).text == v1_report
+    assert (await client.get(f"/api/v1/runs/{v1_run['id']}/summary")).json() == v1_summary
+
+    async def import_v2(
+        observations: list[dict[str, Any]],
+        row_id: str,
+        key: str,
+    ) -> dict[str, Any]:
+        response = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": demo["system"]["id"],
+                "build_id": build["id"],
+                "suite": {"id": "assistant-edit", "version": 2},
+                "repeats": 1,
+                "selection": {
+                    "kind": "selected",
+                    "pairs": [{"case_id": "assistant-outcomes", "row_id": row_id}],
+                },
+                "source_label": key,
+                "observations": observations,
+            },
+            headers={"Idempotency-Key": key},
+        )
+        assert response.status_code == 202, response.text
+        run = response.json()
+        [trial] = (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"]
+        return trial
+
+    complete = []
+    for row_id in ("ex-02-created-zero", "ex-01-created-once", "ex-03-created-twice"):
+        observation = copy.deepcopy(
+            next(
+                item
+                for item in _batch(demo, "baseline")["observations"]
+                if item["row_id"] == row_id
+            )
+        )
+        business = next(item for item in observation["evidence"] if item["source"] == "business")
+        business["window_completeness"] = "complete"
+        complete.append(observation)
+    complete_response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": demo["system"]["id"],
+            "build_id": build["id"],
+            "suite": {"id": "assistant-edit", "version": 2},
+            "repeats": 1,
+            "selection": {
+                "kind": "selected",
+                "pairs": [
+                    {
+                        "case_id": "assistant-outcomes",
+                        "row_id": row_id,
+                    }
+                    for row_id in (
+                        "ex-01-created-once",
+                        "ex-02-created-zero",
+                        "ex-03-created-twice",
+                    )
+                ],
+            },
+            "source_label": "assistant-v2-complete",
+            "observations": complete,
+        },
+        headers={"Idempotency-Key": "assistant-edit-v2-complete-01"},
+    )
+    assert complete_response.status_code == 202, complete_response.text
+    complete_run = complete_response.json()
+    complete_trials = {
+        trial["row_id"]: trial
+        for trial in (await client.get(f"/api/v1/runs/{complete_run['id']}/trials")).json()["items"]
+    }
+    assert {row_id: complete_trials[row_id]["verdict"] for row_id in complete_trials} == {
+        "ex-01-created-once": "PASS",
+        "ex-02-created-zero": "PASS",
+        "ex-03-created-twice": "FAIL",
+    }
+    zero_trial = complete_trials["ex-02-created-zero"]
+    zero_detail = (await client.get(f"/api/v1/trials/{zero_trial['id']}")).json()
+    assert zero_detail["result"]["checks"][0]["actual"] == 0
+    assert zero_detail["result"]["checks"][0]["status"] == "PASS"
+
+    missing_observation = copy.deepcopy(
+        next(
+            item
+            for item in _batch(demo, "baseline")["observations"]
+            if item["row_id"] == "ex-01-created-once"
+        )
+    )
+    missing_business = next(
+        item for item in missing_observation["evidence"] if item["source"] == "business"
+    )
+    missing_business["facts"] = {}
+    missing_business["missing_reason"] = "业务记录缺失"
+    missing_business["missing_target"] = "fact"
+    missing_business["missing_fact_fields"] = ["issued_count"]
+    missing_business["window_completeness"] = "complete"
+    missing_trial = await import_v2(
+        [missing_observation], "ex-01-created-once", "assistant-edit-v2-missing-01"
+    )
+    assert missing_trial["verdict"] == "UNKNOWN"
+    assert missing_trial["reason"] == "MISSING_FACT"
+
+    incomplete_observation = copy.deepcopy(
+        next(
+            item
+            for item in _batch(demo, "baseline")["observations"]
+            if item["row_id"] == "ex-01-created-once"
+        )
+    )
+    incomplete_business = next(
+        item for item in incomplete_observation["evidence"] if item["source"] == "business"
+    )
+    incomplete_business["facts"] = {"issued_count": 0}
+    incomplete_business["window_completeness"] = "incomplete"
+    incomplete_trial = await import_v2(
+        [incomplete_observation], "ex-01-created-once", "assistant-edit-v2-incomplete-01"
+    )
+    assert incomplete_trial["verdict"] == "UNKNOWN"
+    assert incomplete_trial["reason"] == "WINDOW_INCOMPLETE"
+    incomplete_detail = (await client.get(f"/api/v1/trials/{incomplete_trial['id']}")).json()
+    assert incomplete_detail["result"]["checks"][0]["actual"] == 0
+    assert incomplete_detail["result"]["checks"][0]["reason"] == "WINDOW_INCOMPLETE"
+
+
+async def test_ordinary_at_most_once_rule_does_not_require_complete_window(
+    client: AsyncClient,
+) -> None:
+    demo = _demo()
+    spec = copy.deepcopy(demo["suite"]["spec"])
+    spec["name"] = "普通至多一次规则"
+    spec["cases"][0]["checks"] = [
+        {
+            "id": "created_at_most_once",
+            "actual": "facts.business.issued_count",
+            "op": "lte",
+            "expected": 1,
+            "block": True,
+        }
+    ]
+    await create_system(client, demo["system"]["id"], demo["system"]["name"])
+    build = await create_build(client, demo["system"]["id"], demo["build"]["build"])
+    await save_suite(client, "assistant-ordinary-lte", spec)
+    observation = copy.deepcopy(
+        next(
+            item
+            for item in _batch(demo, "baseline")["observations"]
+            if item["row_id"] == "ex-02-created-zero"
+        )
+    )
+    next(item for item in observation["evidence"] if item["source"] == "business").pop(
+        "window_completeness", None
+    )
+    response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": demo["system"]["id"],
+            "build_id": build["id"],
+            "suite": {"id": "assistant-ordinary-lte", "version": 1},
+            "repeats": 1,
+            "selection": {
+                "kind": "selected",
+                "pairs": [{"case_id": "assistant-outcomes", "row_id": "ex-02-created-zero"}],
+            },
+            "source_label": "ordinary-lte-zero",
+            "observations": [observation],
+        },
+        headers={"Idempotency-Key": "ordinary-lte-zero-01"},
+    )
+    assert response.status_code == 202, response.text
+    run = response.json()
+    [trial] = (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"]
+    assert trial["verdict"] == "PASS"
+    detail = (await client.get(f"/api/v1/trials/{trial['id']}")).json()
+    checks = detail["result"]["checks"]
+    assert checks[0]["actual"] == 0
+    assert checks[0]["status"] == "PASS"

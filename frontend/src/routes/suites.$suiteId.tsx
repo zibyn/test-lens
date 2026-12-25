@@ -14,11 +14,10 @@ import type { components } from '@/api/schema'
 import {
   BrowserHealthReadable,
 } from '@/components/browser-health-template'
-import { AssistantOutcomeTemplateEditor } from '@/components/assistant-outcome-template'
 import { ChecklistReadable, DraftSaveStatus } from '@/components/checklist-template'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
-import { SuiteEditor } from '@/components/suite-editor'
+import { SuiteEditor, SuiteReadableView } from '@/components/suite-editor'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -45,13 +44,6 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import {
-  assistantOutcomeDraftContent,
-  parseAssistantOutcomeDraftContent,
-  parseAssistantOutcomeTemplate,
-  validateAssistantOutcomeTemplate,
-  type AssistantOutcomeTemplateState,
-} from '@/lib/assistant-outcome-template'
 import { parseBrowserHealthTemplate } from '@/lib/browser-health-template'
 import { parseChecklistTemplate } from '@/lib/checklist-template'
 import { DraftSaveError, useServerDraft } from '@/lib/discovery-draft'
@@ -79,9 +71,7 @@ const CONFLICT_MESSAGE = '测试集版本已被更新，本次未创建版本。
 type EditorMode = 'editor' | 'json'
 
 function canVisualEdit(spec: SuiteDefinition): boolean {
-  return (
-    parseAssistantOutcomeTemplate(spec) !== null || canEditWithSuiteEditor(spec)
-  )
+  return canEditWithSuiteEditor(spec)
 }
 
 export const Route = createFileRoute('/suites/$suiteId')({ component: SuiteDetailRoute })
@@ -196,9 +186,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
   function resumeDraft(draft: ManualSuiteDraft) {
     const spec = draft.content.spec as SuiteDefinition
     const sourceVersion = draft.base_version >= 1 ? draft.base_version : suite?.latest_version ?? 1
-    const visualDraft =
-      parseAssistantOutcomeDraftContent(draft.content) !== null ||
-      canEditDraftContent(draft.content)
+    const visualDraft = canEditDraftContent(draft.content)
     setEditorBase((prev) => ({
       sourceVersion,
       expectedVersion: draft.base_version,
@@ -498,10 +486,25 @@ function VersionDetail({ spec }: { spec: SuiteDefinition }) {
       </>
     )
   }
+  if (canEditWithSuiteEditor(spec)) {
+    return (
+      <>
+        <SuiteReadableView state={editorStateFromSpec(spec)} />
+        <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            完整定义（JSON）
+          </summary>
+          <pre className="mt-2 max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed">
+            {JSON.stringify(spec, null, 2)}
+          </pre>
+        </details>
+      </>
+    )
+  }
   return (
     <>
       <p className="text-xs text-muted-foreground">
-        此版本包含高级步骤、外部事实或自定义结构，无法无损还原为中文清单，仅展示完整定义。
+        此版本包含评分项、复杂嵌套值或不在清单编辑器范围内的步骤，无法无损还原为中文清单，仅展示完整定义。
       </p>
       <pre className="max-h-96 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed">
         {JSON.stringify(spec, null, 2)}
@@ -522,30 +525,16 @@ function SuiteVersionEditorCard({
   onDraftRemoved: () => void
 }) {
   const queryClient = useQueryClient()
-  const assistantBase = useMemo(() => parseAssistantOutcomeTemplate(base.spec), [base.spec])
-  const initialAssistant = initialDraft
-    ? parseAssistantOutcomeDraftContent(initialDraft.content)
-    : null
   const canEditor = useMemo(
     () =>
-      assistantBase !== null ||
-      initialAssistant !== null ||
-      (initialDraft !== null
+      initialDraft !== null
         ? canEditDraftContent(initialDraft.content)
-        : canEditWithSuiteEditor(base.spec)),
-    [assistantBase, base.spec, initialAssistant, initialDraft],
+        : canEditWithSuiteEditor(base.spec),
+    [base.spec, initialDraft],
   )
   const [mode, setMode] = useState<EditorMode>(base.mode)
-  const [usingAssistantTemplate, setUsingAssistantTemplate] = useState(
-    assistantBase !== null || initialAssistant !== null,
-  )
-  const [assistantState, setAssistantState] = useState<AssistantOutcomeTemplateState | null>(
-    () => initialAssistant ?? assistantBase,
-  )
   const [editorState, setEditorState] = useState<SuiteEditorState>(() =>
-    initialDraft && initialAssistant === null
-      ? editorStateFromDraftContent(initialDraft.content)
-      : editorStateFromSpec(base.spec),
+    initialDraft ? editorStateFromDraftContent(initialDraft.content) : editorStateFromSpec(base.spec),
   )
   const [showEditorErrors, setShowEditorErrors] = useState(false)
   const [specJson, setSpecJson] = useState(() => JSON.stringify(base.spec, null, 2))
@@ -557,19 +546,10 @@ function SuiteVersionEditorCard({
   const pendingVersionPublish = usePendingPublish<PendingPublish>()
   const pendingDraftPublish = usePendingPublish<DraftPublishSubmission>()
   const draftContent = useMemo(
-    () =>
-      usingAssistantTemplate && assistantState
-        ? assistantOutcomeDraftContent(assistantState)
-        : editorStateToDraftContent(editorState),
-    [assistantState, editorState, usingAssistantTemplate],
+    () => editorStateToDraftContent(editorState),
+    [editorState],
   )
-  const validation = useMemo(
-    () =>
-      usingAssistantTemplate && assistantState
-        ? validateAssistantOutcomeTemplate(assistantState)
-        : validateSuiteEditor(editorState),
-    [assistantState, editorState, usingAssistantTemplate],
-  )
+  const validation = useMemo(() => validateSuiteEditor(editorState), [editorState])
   const serverDraft = useServerDraft(
     'manual',
     {
@@ -779,26 +759,10 @@ function SuiteVersionEditorCard({
         setSpecError('定义必须是 JSON 对象')
         return
       }
-      const assistantTemplate = parseAssistantOutcomeTemplate(parsed)
-      if (assistantTemplate) {
-        setAssistantState(assistantTemplate)
-        setUsingAssistantTemplate(true)
-        setShowEditorErrors(false)
-        setSpecError(null)
-        setMode('editor')
+      if (!canEditWithSuiteEditor(parsed as SuiteDefinition)) {
+        setSpecError('当前 JSON 包含评分项、复杂嵌套值或不支持的步骤，请继续使用高级 JSON 定义。')
         return
       }
-      if (
-        !canEditDraftContent({
-          spec: parsed,
-          ui: { mode: 'suite-editor' },
-        })
-      ) {
-        setSpecError('当前 JSON 包含外部事实来源或不支持的步骤，请继续使用高级 JSON 定义。')
-        return
-      }
-      setAssistantState(null)
-      setUsingAssistantTemplate(false)
       setEditorState(editorStateFromSpec(parsed as SuiteDefinition))
       setShowEditorErrors(false)
       setSpecError(null)
@@ -809,6 +773,8 @@ function SuiteVersionEditorCard({
     setSpecError(null)
     setMode('json')
   }
+
+  const externalSuite = validation.spec.execution_binding === 'external_sources'
 
   return (
     <Card>
@@ -835,7 +801,7 @@ function SuiteVersionEditorCard({
           </ToggleGroup>
           {!canEditor && (
             <span className="text-xs text-muted-foreground">
-              此版本包含外部事实来源或不在可视化编辑器范围内的步骤，只能编辑完整 JSON 定义。
+              此版本包含评分项、复杂嵌套值或不在可视化编辑器范围内的步骤，只能编辑完整 JSON 定义。
             </span>
           )}
         </div>
@@ -849,7 +815,7 @@ function SuiteVersionEditorCard({
             <AlertDescription>
               <span className="flex flex-wrap items-center gap-2">
                 版本历史已保留旧版本。
-                {usingAssistantTemplate || assistantBase !== null ? (
+                {externalSuite ? (
                   <Button variant="outline" size="xs" asChild>
                     <Link
                       to="/runs/import"
@@ -876,29 +842,16 @@ function SuiteVersionEditorCard({
         {mode === 'editor' ? (
           <form onSubmit={handleEditorSubmit} className="flex flex-col gap-4">
             <DraftSaveStatus draft={serverDraft} />
-            {usingAssistantTemplate && assistantState ? (
-              <AssistantOutcomeTemplateEditor
-                state={assistantState}
-                onChange={(next) => {
-                  setAssistantState(next)
-                  setFormError(null)
-                }}
-                issues={validation.issues}
-                showErrors={showEditorErrors}
-                idPrefix="edit-suite"
-              />
-            ) : (
-              <SuiteEditor
-                state={editorState}
-                onChange={(next) => {
-                  setEditorState(next)
-                  setFormError(null)
-                }}
-                issues={validation.issues}
-                showErrors={showEditorErrors}
-                idPrefix="edit-suite"
-              />
-            )}
+            <SuiteEditor
+              state={editorState}
+              onChange={(next) => {
+                setEditorState(next)
+                setFormError(null)
+              }}
+              issues={validation.issues}
+              showErrors={showEditorErrors}
+              idPrefix="edit-suite"
+            />
             {showEditorErrors && validation.issues.length > 0 && (
               <Alert variant="destructive">
                 <AlertTitle>
