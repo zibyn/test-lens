@@ -530,6 +530,100 @@ test('执行方式不兼容或来源是探索复核时不生成无法运行的�
   }
 })
 
+function literalRowSuite() {
+  return {
+    id: 'suite-literal-row',
+    version: 1,
+    created_ms: 1_760_000_000_000,
+    source: null,
+    spec: {
+      name: '字面量 row 文本回归',
+      goal: '核对字面量 row. 文本不新增样例列',
+      execution_binding: 'steps',
+      cases: [
+        {
+          id: 'text-case',
+          name: '文本检查',
+          rows: [{ id: 'target', values: { input: 'hello' } }],
+          steps: [
+            {
+              id: 'read',
+              uses: 'build.field@1',
+              role: 'reader',
+              args: { field: 'commit' },
+              timeout_ms: 10000,
+            },
+            {
+              id: 'inspect',
+              uses: 'text.inspect@1',
+              role: 'reader',
+              args: { text: 'row.attention' },
+              timeout_ms: 10000,
+            },
+          ],
+          checks: [
+            { id: 'present', actual: 'facts.inspect.present', op: 'eq', expected: true, block: true },
+            { id: 'read_text', actual: 'facts.read.text', op: 'eq', expected: 'row.note', block: true },
+          ],
+        },
+      ],
+    },
+  }
+}
+
+test('步骤字面量中的 row. 文本不当作样例引用新增列，仅识别对象引用与 when.path', () => {
+  const frozen = literalRowSuite()
+  const literalOrigin = {
+    ...origin,
+    suite_id: 'suite-literal-row',
+    case_id: 'text-case',
+    row_id: 'target',
+    check_id: 'present',
+    suite_version: 1,
+  }
+  const candidate = buildRegressionCandidate({ frozen, origin: literalOrigin })
+  assert.deepEqual(candidate.columns, [{ key: 'input', type: 'text' }])
+  assert.deepEqual(candidate.caseDef.rows, [{ id: 'target', values: { input: 'hello' } }])
+  const preview = previewRegressionCollection({ candidate, target: { kind: 'new' } })
+  assert.equal(preview.status, 'collectable')
+  const state = editorStateFromDraftContent(preview.nextContent)
+  assert.deepEqual(validateSuiteEditor(state).issues, [])
+  assert.deepEqual(editorStateToDraftContent(state).ui.columns, [[{ key: 'input', type: 'text' }]])
+
+  const refSuite = structuredClone(frozen)
+  refSuite.spec.cases[0].steps = [
+    {
+      id: 'read',
+      uses: 'build.field@1',
+      role: 'reader',
+      args: { field: 'commit' },
+      timeout_ms: 10000,
+      when: { path: 'row.condition', equals: 'go' },
+    },
+    {
+      id: 'inspect',
+      uses: 'text.inspect@1',
+      role: 'reader',
+      args: { text: { $: 'row.extra' } },
+      timeout_ms: 10000,
+    },
+  ]
+  refSuite.spec.cases[0].checks = [
+    { id: 'present', actual: 'facts.inspect.present', op: 'eq', expected: true, block: true },
+  ]
+  const refCandidate = buildRegressionCandidate({ frozen: refSuite, origin: literalOrigin })
+  assert.deepEqual(
+    refCandidate.columns
+      .map(({ key, type }) => ({ key, type }))
+      .sort((left, right) => left.key.localeCompare(right.key)),
+    [
+      { key: 'condition', type: 'text' },
+      { key: 'extra', type: 'text' },
+      { key: 'input', type: 'text' },
+    ],
+  )
+})
+
 test('草稿级来源回链在清单编辑往返后保留，且不写入发布定义', () => {
   const candidate = buildRegressionCandidate({ frozen: stepSuite(1), origin })
   const preview = previewRegressionCollection({

@@ -68,7 +68,8 @@ import { cn } from '@/lib/utils'
 type SuiteDefinition = components['schemas']['SuiteDefinition']
 type ManualSuiteDraft = components['schemas']['ManualSuiteDraft']
 
-const CONFLICT_MESSAGE = '测试集版本已被更新，本次未创建版本。请核对版本历史后重试。'
+const CONFLICT_MESSAGE =
+  '测试集版本已被更新，本次未创建版本。请重新核对基准版本后重新提交；当前输入已保留。'
 type EditorMode = 'editor' | 'json'
 
 function canVisualEdit(spec: SuiteDefinition): boolean {
@@ -262,6 +263,7 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
               key={`${activeBase.nonce}-${activeBase.draft?.id ?? 'new'}`}
               suiteId={suiteId}
               base={activeBase}
+              latestVersion={suite.latest_version}
               initialDraft={activeBase.draft}
               onDraftRemoved={clearDraftFromEditor}
             />
@@ -524,11 +526,13 @@ function VersionDetail({ spec }: { spec: SuiteDefinition }) {
 function SuiteVersionEditorCard({
   suiteId,
   base,
+  latestVersion,
   initialDraft,
   onDraftRemoved,
 }: {
   suiteId: string
   base: EditorBase
+  latestVersion: number
   initialDraft: ManualSuiteDraft | null
   onDraftRemoved: () => void
 }) {
@@ -541,6 +545,9 @@ function SuiteVersionEditorCard({
     [base.spec, initialDraft],
   )
   const [mode, setMode] = useState<EditorMode>(base.mode)
+  const [baseVersion, setBaseVersion] = useState(base.expectedVersion)
+  const [versionConflict, setVersionConflict] = useState(false)
+  const [checkingBase, setCheckingBase] = useState(false)
   const [editorState, setEditorState] = useState<SuiteEditorState>(() =>
     initialDraft ? editorStateFromDraftContent(initialDraft.content) : editorStateFromSpec(base.spec),
   )
@@ -562,7 +569,7 @@ function SuiteVersionEditorCard({
     'manual',
     {
       target_suite_id: suiteId,
-      base_version: base.expectedVersion,
+      base_version: baseVersion,
       source: null,
       content: draftContent,
     },
@@ -619,7 +626,8 @@ function SuiteVersionEditorCard({
     },
     onError: async (error) => {
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
-        setFormError(CONFLICT_MESSAGE)
+        setFormError(null)
+        setVersionConflict(true)
         await queryClient.invalidateQueries({ queryKey: ['suites', suiteId] })
         return
       }
@@ -667,13 +675,33 @@ function SuiteVersionEditorCard({
       }
       if (isApiError(error) && error.code === 'VERSION_CONFLICT') {
         pendingDraftPublish.clear()
-        setFormError(CONFLICT_MESSAGE)
+        setFormError(null)
+        setVersionConflict(true)
         await queryClient.invalidateQueries({ queryKey: ['suites', suiteId] })
         return
       }
       setFormError(formatApiError(error))
     },
   })
+
+  async function recheckBaseVersion() {
+    setCheckingBase(true)
+    setFormError(null)
+    setSpecError(null)
+    try {
+      const latest = await unwrap(
+        await api.GET('/api/v1/suites/{suite_id}', {
+          params: { path: { suite_id: suiteId } },
+        }),
+      )
+      setBaseVersion(latest.latest_version)
+      setVersionConflict(false)
+    } catch (error) {
+      setFormError(`重新核对基准版本失败：${formatApiError(error)}`)
+    } finally {
+      setCheckingBase(false)
+    }
+  }
 
   async function discardEditorDraft() {
     try {
@@ -689,7 +717,7 @@ function SuiteVersionEditorCard({
   function mutateVersion(spec: SuiteDefinition) {
     const fingerprint = JSON.stringify({
       suiteId,
-      expectedVersion: base.expectedVersion,
+      expectedVersion: baseVersion,
       spec,
     })
     const submission = pendingVersionPublish.resolve(fingerprint, (key) => ({
@@ -698,7 +726,7 @@ function SuiteVersionEditorCard({
     }))
     saveVersion.mutate({
       spec,
-      expectedVersion: base.expectedVersion,
+      expectedVersion: baseVersion,
       key: submission.key,
     })
   }
@@ -786,11 +814,17 @@ function SuiteVersionEditorCard({
         setSpecError('定义必须是 JSON 对象')
         return
       }
-      if (!canEditWithSuiteEditor(parsed as SuiteDefinition)) {
+      const parsedSpec = parsed as SuiteDefinition
+      const previousUi = editorStateToDraftContent(editorState).ui as Record<string, unknown>
+      if (canEditDraftContent({ spec: parsedSpec, ui: previousUi })) {
+        setEditorState(editorStateFromSpec(parsedSpec, previousUi))
+      } else if (canEditWithSuiteEditor(parsedSpec)) {
+        const { columns: _columns, ...meta } = previousUi
+        setEditorState(editorStateFromSpec(parsedSpec, meta))
+      } else {
         setSpecError('当前 JSON 包含评分项、复杂嵌套值或不支持的步骤，请继续使用高级 JSON 定义。')
         return
       }
-      setEditorState(editorStateFromSpec(parsed as SuiteDefinition))
       setShowEditorErrors(false)
       setSpecError(null)
       setMode('editor')
@@ -808,7 +842,7 @@ function SuiteVersionEditorCard({
       <CardHeader>
         <CardTitle>追加测试集版本</CardTitle>
         <CardDescription>
-          当前从测试集版本 v{base.sourceVersion} 开始修改，发布后会生成新的测试集版本 v{base.expectedVersion + 1}，
+          当前从测试集版本 v{base.sourceVersion} 开始修改，发布后会生成新的测试集版本 v{baseVersion + 1}，
           旧测试集版本保持不变。如果期间已有更新的版本，发布会提示冲突并保留当前输入。
         </CardDescription>
       </CardHeader>
@@ -832,6 +866,15 @@ function SuiteVersionEditorCard({
             </span>
           )}
         </div>
+        <p className="text-xs text-muted-foreground">当前基准测试集版本：v{baseVersion}</p>
+        {latestVersion > baseVersion && !versionConflict && (
+          <Alert>
+            <AlertTitle>草稿基准版本较旧</AlertTitle>
+            <AlertDescription>
+              当前草稿基于 v{baseVersion}，测试集最新版本为 v{latestVersion}。请先点击“重新核对基准版本”再发布；已有版本不会被修改。
+            </AlertDescription>
+          </Alert>
+        )}
 
         {publishedVersion !== null && (
           <Alert>
@@ -910,8 +953,19 @@ function SuiteVersionEditorCard({
                 )}
                 {preparingPublish || publishDraft.isPending
                   ? '提交中…'
-                  : `发布测试集版本 v${base.expectedVersion + 1}`}
+                  : `发布测试集版本 v${baseVersion + 1}`}
               </Button>
+              {!versionConflict && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={checkingBase || preparingPublish || publishDraft.isPending}
+                  onClick={() => void recheckBaseVersion()}
+                >
+                  {checkingBase && <Spinner data-icon="inline-start" />}
+                  {checkingBase ? '核对中…' : '重新核对基准版本'}
+                </Button>
+              )}
               {(serverDraft.draftId !== null || serverDraft.dirty) && (
                 <Button type="button" variant="outline" onClick={() => setDiscardOpen(true)}>
                   放弃草稿
@@ -955,7 +1009,7 @@ function SuiteVersionEditorCard({
                 className="min-h-72 resize-y font-mono text-xs leading-relaxed"
               />
               <FieldDescription>
-                默认载入 v{base.sourceVersion} 定义；保存后生成 v{base.expectedVersion + 1}。
+                默认载入 v{base.sourceVersion} 定义；保存后生成 v{baseVersion + 1}。
               </FieldDescription>
               <FieldError>{specError}</FieldError>
             </Field>
@@ -964,6 +1018,17 @@ function SuiteVersionEditorCard({
                 {saveVersion.isPending && <Spinner data-icon="inline-start" />}
                 {saveVersion.isPending ? '提交中…' : '保存新版本'}
               </Button>
+              {!versionConflict && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={checkingBase || saveVersion.isPending}
+                  onClick={() => void recheckBaseVersion()}
+                >
+                  {checkingBase && <Spinner data-icon="inline-start" />}
+                  {checkingBase ? '核对中…' : '重新核对基准版本'}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -986,24 +1051,24 @@ function SuiteVersionEditorCard({
             </div>
           </form>
         )}
-        {formError && (
+        {versionConflict && (
           <ErrorAlert
             action={
-              formError === CONFLICT_MESSAGE ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void queryClient.invalidateQueries({ queryKey: ['suites', suiteId] })}
-                >
-                  刷新详情
-                </Button>
-              ) : undefined
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={checkingBase}
+                onClick={() => void recheckBaseVersion()}
+              >
+                {checkingBase ? '核对中…' : '重新核对基准版本'}
+              </Button>
             }
           >
-            {formError}
+            {CONFLICT_MESSAGE}
           </ErrorAlert>
         )}
+        {formError && <ErrorAlert>{formError}</ErrorAlert>}
       </CardContent>
     </Card>
   )

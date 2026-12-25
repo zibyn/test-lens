@@ -95,17 +95,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function collectRowRefs(value: unknown, refs: Set<string>): void {
-  if (typeof value === 'string') {
-    if (value.startsWith('row.')) refs.add(value.slice(4))
-    return
-  }
   if (Array.isArray(value)) {
     for (const item of value) collectRowRefs(item, refs)
     return
   }
   if (!isRecord(value)) return
   if (Object.keys(value).length === 1 && typeof value.$ === 'string') {
-    collectRowRefs(value.$, refs)
+    if (value.$.startsWith('row.')) refs.add(value.$.slice(4))
     return
   }
   for (const item of Object.values(value)) collectRowRefs(item, refs)
@@ -121,7 +117,13 @@ function candidateColumns(caseDef: CaseDefinition, row: CaseDefinition['rows'][n
   const refs = new Set<string>()
   for (const key of Object.keys(row.values ?? {})) refs.add(key)
   const allRefs = new Set<string>()
-  for (const step of caseDef.steps ?? []) collectRowRefs(step, allRefs)
+  for (const step of caseDef.steps ?? []) {
+    collectRowRefs(step, allRefs)
+    const when = (step as { when?: unknown }).when
+    if (isRecord(when) && typeof when.path === 'string' && when.path.startsWith('row.')) {
+      allRefs.add(when.path.slice(4))
+    }
+  }
   for (const check of caseDef.checks ?? []) {
     if ('expected' in check) collectRowRefs(check.expected, allRefs)
   }

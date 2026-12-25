@@ -4,7 +4,108 @@ import { launchChromium } from '../../runner/lib/browser.js'
 import { loadHistorySamples } from '../../runner/lib/history-samples.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
+import { normalizeDraft, validateDiscoveryDraft } from '../src/lib/discovery-draft.ts'
 import { serveFrontend } from './serve.mjs'
+
+test('探索外部检查清单校验来源字段类型与逐行期望列', () => {
+  const draft = normalizeDraft({
+    suiteId: 'suite_external_validation',
+    name: '外部检查校验',
+    goal: '核对来源字段类型与逐行期望',
+    caseId: 'case-1',
+    caseName: '外部用例',
+    binding: 'external_sources',
+    rows: [
+      {
+        id: 'row-1',
+        fields: [
+          { key: 'object', type: 'text', value: '订单-甲' },
+          { key: 'expected', type: 'int', value: '1' },
+          { key: 'label', type: 'text', value: '' },
+        ],
+      },
+      {
+        id: 'row-2',
+        fields: [
+          { key: 'object', type: 'text', value: '订单-乙' },
+          { key: 'expected', type: 'int', value: '2' },
+        ],
+      },
+      {
+        id: 'row-3',
+        fields: [
+          { key: 'object', type: 'text', value: '订单-丙' },
+          { key: 'expected', type: 'bool', value: 'true' },
+          { key: 'label', type: 'text', value: '丙' },
+        ],
+      },
+    ],
+    sources: [
+      {
+        name: 'business',
+        fields: [
+          { name: 'issued_count', type: 'int' },
+          { name: 'title', type: 'str' },
+        ],
+      },
+    ],
+    steps: [],
+    checks: [
+      {
+        id: 'literal_type',
+        actual: 'facts.business.issued_count',
+        op: 'eq',
+        expectedMode: 'literal',
+        expectedLiteral: '1',
+        expectedType: 'text',
+        expectedRowKey: '',
+        block: true,
+      },
+      {
+        id: 'row_type',
+        actual: 'facts.business.issued_count',
+        op: 'eq',
+        expectedMode: 'row',
+        expectedLiteral: '',
+        expectedType: 'int',
+        expectedRowKey: 'expected',
+        block: true,
+      },
+      {
+        id: 'row_text',
+        actual: 'facts.business.title',
+        op: 'eq',
+        expectedMode: 'row',
+        expectedLiteral: '',
+        expectedType: 'text',
+        expectedRowKey: 'label',
+        block: true,
+      },
+      {
+        id: 'row_compare',
+        actual: 'facts.business.title',
+        op: 'gte',
+        expectedMode: 'literal',
+        expectedLiteral: '1',
+        expectedType: 'int',
+        expectedRowKey: '',
+        block: true,
+      },
+    ],
+  })
+  const issues = validateDiscoveryDraft(draft)
+  const has = (path, text) =>
+    assert.ok(
+      issues.some((issue) => issue.path === path && issue.message.includes(text)),
+      `缺少 ${path} 上的 ${text}，实际：${JSON.stringify(issues)}`,
+    )
+  has('cases.0.checks.0.expected', '预期类型不匹配')
+  has('cases.0.rows.2.values.expected', '类型不匹配')
+  has('cases.0.rows.1.values.label', '缺少期望列')
+  has('cases.0.rows.0.values.label', '缺少独立期望值')
+  has('cases.0.checks.3.actual', '大小比较只支持整数来源字段')
+  has('cases.0.checks.3.expected', '预期类型不匹配')
+})
 
 test('探索复核确认资格与保留操作', async (t) => {
   const platform = await startIsolatedPlatform({ label: 'exploration_confirmation' })

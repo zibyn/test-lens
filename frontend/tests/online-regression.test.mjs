@@ -721,3 +721,154 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     await racePage.close()
   })
 })
+
+test('回归草稿切换清单与高级 JSON 保留来源元数据', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'regression_draft_mode' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  const suiteId = 'regression-draft-suite'
+  const v1Spec = {
+    name: '订单数量回归样例',
+    goal: '核对完整观察窗口内的订单创建数量',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        id: 'orders',
+        name: '订单核对',
+        rows: [{ id: 'target', values: { object: '订单-甲', expected: 0 } }],
+        sources: { business: { count: 'int' } },
+        checks: [
+          {
+            id: 'count_matches',
+            actual: 'facts.business.count',
+            op: 'eq',
+            expected: { $: 'row.expected' },
+            block: true,
+            depends_on_window: true,
+          },
+        ],
+      },
+    ],
+  }
+  await api.saveSuiteVersion(suiteId, v1Spec)
+  const v2Spec = structuredClone(v1Spec)
+  v2Spec.cases[0].rows = [{ id: 'target', values: { object: '订单-甲', expected: 5 } }]
+  await api.saveSuiteVersion(suiteId, v2Spec, 1)
+
+  const link = {
+    run_id: 'run_origin',
+    trial_id: 'trial_target',
+    finding_id: null,
+    check_id: 'count_matches',
+    case_id: 'orders',
+    row_id: 'target',
+    suite_id: suiteId,
+    suite_version: 1,
+    rep: 1,
+  }
+  const draftContent = {
+    spec: structuredClone(v1Spec),
+    ui: {
+      mode: 'suite-editor',
+      columns: [
+        [
+          { key: 'object', type: 'text' },
+          { key: 'expected', type: 'int' },
+        ],
+      ],
+      regressionSources: [link],
+      candidateNotes: {
+        orders: { key: 'candidate-1', scenario: '候选场景', expected: '期望', additional: 'keep' },
+      },
+    },
+  }
+  const created = await api.request('POST', '/api/v1/suite-drafts', {
+    body: {
+      kind: 'manual',
+      target_suite_id: suiteId,
+      base_version: 1,
+      content: draftContent,
+      source: null,
+    },
+    expect: [201],
+  })
+  const draftId = created.data.id
+
+  await page.goto(`${root}suites/${suiteId}`)
+  await page.getByText('本测试集草稿', { exact: true }).waitFor()
+  await page
+    .getByRole('row')
+    .filter({ hasText: draftId })
+    .getByRole('button', { name: '继续编辑草稿' })
+    .click()
+  await page.getByLabel('测试集名称', { exact: true }).waitFor()
+  const backlink = page.getByRole('region', { name: '草稿级来源回链' })
+  await backlink.getByText('收录来源（草稿级回链）', { exact: true }).waitFor()
+
+  await page.getByRole('radio', { name: '高级 JSON 定义', exact: true }).click()
+  await page.getByLabel('定义 JSON').waitFor()
+  await page.getByRole('radio', { name: '可视化编辑', exact: true }).click()
+  await page.getByLabel('测试集名称', { exact: true }).waitFor()
+  await backlink.getByText('收录来源（草稿级回链）', { exact: true }).waitFor()
+  await page.getByLabel('测试集名称', { exact: true }).fill('切换模式后的回归定义')
+  await waitUntil(async () => {
+    const res = await api.request('GET', `/api/v1/suite-drafts/${draftId}`, { expect: [200] })
+    return res.data.content.spec.name === '切换模式后的回归定义'
+  }, '模式切换后的编辑未保存')
+  const saved = (
+    await api.request('GET', `/api/v1/suite-drafts/${draftId}`, { expect: [200] })
+  ).data
+  assert.deepEqual(saved.content.ui.regressionSources, [link])
+  assert.equal(saved.content.ui.candidateNotes.orders.additional, 'keep')
+  assert.deepEqual(saved.content.ui.columns, draftContent.ui.columns)
+  assert.equal(saved.base_version, 1)
+
+  await page.getByText('草稿基准版本较旧', { exact: true }).waitFor()
+  await page.getByText('当前基准测试集版本：v1', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '重新核对基准版本', exact: true }).waitFor()
+  await page.getByRole('button', { name: '发布测试集版本 v2', exact: true }).click()
+  await page.getByText(/测试集版本已被更新，本次未创建版本/).waitFor()
+  assert.equal(
+    await page.getByLabel('测试集名称', { exact: true }).inputValue(),
+    '切换模式后的回归定义',
+  )
+  assert.equal((await api.getSuiteVersion(suiteId, 3)).status, 404)
+  await page.getByRole('button', { name: '重新核对基准版本', exact: true }).click()
+  await page.getByText('当前基准测试集版本：v2', { exact: true }).waitFor()
+  await waitUntil(async () => {
+    const res = await api.request('GET', `/api/v1/suite-drafts/${draftId}`, { expect: [200] })
+    return res.data.base_version === 2
+  }, '重新核对基准版本后未更新草稿基准')
+  const rebased = (
+    await api.request('GET', `/api/v1/suite-drafts/${draftId}`, { expect: [200] })
+  ).data
+  assert.deepEqual(rebased.content.ui.regressionSources, [link])
+  assert.equal(rebased.content.ui.candidateNotes.orders.additional, 'keep')
+  assert.equal(rebased.content.spec.name, '切换模式后的回归定义')
+
+  const v1Before = await api.getSuiteVersion(suiteId, 1)
+  const v2Before = await api.getSuiteVersion(suiteId, 2)
+  await page.getByRole('button', { name: '发布测试集版本 v3', exact: true }).click()
+  await page.getByRole('alert').filter({ hasText: /已发布/ }).waitFor()
+  const v3 = await api.getSuiteVersion(suiteId, 3)
+  assert.equal(v3.status, 200)
+  assert.equal(v3.data.spec.name, '切换模式后的回归定义')
+  assert.deepEqual(v3.data.spec.cases[0].rows, [
+    { id: 'target', values: { object: '订单-甲', expected: 0 } },
+  ])
+  assert.deepEqual(await api.getSuiteVersion(suiteId, 1), v1Before)
+  assert.deepEqual(await api.getSuiteVersion(suiteId, 2), v2Before)
+  const publishedDraft = (
+    await api.request('GET', `/api/v1/suite-drafts/${draftId}`, { expect: [200] })
+  ).data
+  assert.equal(publishedDraft.published.version, 3)
+})

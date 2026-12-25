@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, ApiError, formatApiError, isApiError, unwrap } from '@/api/client'
+import { api, ApiError, formatApiError, isApiError, unwrap } from '../api/client.ts'
 import type { components } from '@/api/schema'
 import {
   FACT_ID_PATTERN,
@@ -8,8 +8,8 @@ import {
   type Exploration,
   type FactType,
   type SourceDraft,
-} from '@/lib/exploration'
-import { newClientId } from '@/lib/ids'
+} from './exploration.ts'
+import { newClientId } from './ids.ts'
 import {
   newEditorStep,
   type EditorArgValue,
@@ -22,7 +22,7 @@ import {
   type EditorSource,
   type EditorStep,
   type SuiteEditorState,
-} from '@/lib/suite-editor'
+} from './suite-editor.ts'
 
 export type ValueType = 'text' | 'int' | 'bool'
 export type ExpectedMode = 'literal' | 'row'
@@ -1183,7 +1183,7 @@ export function validateDiscoveryDraft(draft: DiscoveryDraft): EditorIssue[] {
 
   if (draft.sources.length === 0) push(`${casePath}.sources`, '至少声明一个外部事实来源')
   const builtSources: Record<string, Record<string, string>> = {}
-  const factOptions = new Set<string>()
+  const factTypes = new Map<string, string>()
   draft.sources.forEach((source, sourceIndex) => {
     const sourcePath = `${casePath}.sources.${sourceIndex}`
     const sourceName = source.name.trim()
@@ -1212,22 +1212,67 @@ export function validateDiscoveryDraft(draft: DiscoveryDraft): EditorIssue[] {
         return
       }
       fields[fieldName] = field.type
-      if (FACT_ID_PATTERN.test(sourceName)) factOptions.add(`facts.${sourceName}.${fieldName}`)
+      if (FACT_ID_PATTERN.test(sourceName)) {
+        factTypes.set(`facts.${sourceName}.${fieldName}`, field.type)
+      }
     })
     if (FACT_ID_PATTERN.test(sourceName) && !(sourceName in builtSources)) {
       builtSources[sourceName] = fields
     }
   })
+  const expectedTypeForSource = (type: string | undefined): ValueType | null => {
+    if (type === 'int') return 'int'
+    if (type === 'bool') return 'bool'
+    if (type === 'str') return 'text'
+    return null
+  }
+  const typeLabel = (type: ValueType) =>
+    type === 'text' ? '文本' : type === 'int' ? '整数' : '是/否'
+  const matchesType = (value: unknown, type: ValueType) => {
+    if (type === 'int') return typeof value === 'number'
+    if (type === 'bool') return typeof value === 'boolean'
+    return typeof value === 'string'
+  }
   draft.checks.forEach((check, checkIndex) => {
     const label = `第 ${checkIndex + 1} 项检查项`
     const checkPath = `${casePath}.checks.${checkIndex}`
-    if (!factOptions.has(check.actual)) {
+    const actualType = factTypes.get(check.actual)
+    if (actualType === undefined) {
       push(`${checkPath}.actual`, `${label}需选择已声明的事实字段`)
+    } else if (check.op !== 'eq' && actualType !== 'int') {
+      push(`${checkPath}.actual`, `${label}大小比较只支持整数来源字段`)
     }
+    const expectedColumnType = expectedTypeForSource(actualType)
     if (check.expectedMode === 'row') {
       const key = check.expectedRowKey.trim()
       if (!key || !rowKeys.has(key)) {
         push(`${checkPath}.expected`, `${label}需选择输入列`)
+      } else {
+        builtRows.forEach((row, rowIndex) => {
+          const rowPath = `${casePath}.rows.${rowIndex}.values.${key}`
+          if (!(key in row.values)) {
+            push(rowPath, `第 ${rowIndex + 1} 行（${row.id}）缺少期望列 ${key}`)
+            return
+          }
+          const value = row.values[key]
+          if (expectedColumnType && !matchesType(value, expectedColumnType)) {
+            push(
+              rowPath,
+              `第 ${rowIndex + 1} 行（${row.id}）该来源字段是${typeLabel(expectedColumnType)}，引用的样例字段类型不匹配`,
+            )
+            return
+          }
+          if (check.op !== 'eq' && typeof value !== 'number') {
+            push(
+              rowPath,
+              `第 ${rowIndex + 1} 行（${row.id}）大小比较只支持整数样例字段 ${key}`,
+            )
+            return
+          }
+          if (expectedColumnType === 'text' && typeof value === 'string' && !value.trim()) {
+            push(rowPath, `第 ${rowIndex + 1} 行（${row.id}）缺少独立期望值 ${key}`)
+          }
+        })
       }
     } else {
       const parsed = parseLiteral(check.expectedType, check.expectedLiteral)
@@ -1238,6 +1283,12 @@ export function validateDiscoveryDraft(draft: DiscoveryDraft): EditorIssue[] {
         typeof parsed.value !== 'number'
       ) {
         push(`${checkPath}.expected`, `${label}使用 ${check.op} 时预期应为整数`)
+      }
+      if (expectedColumnType && expectedColumnType !== check.expectedType) {
+        push(
+          `${checkPath}.expected`,
+          `${label}该来源字段是${typeLabel(expectedColumnType)}，预期类型不匹配`,
+        )
       }
     }
   })
