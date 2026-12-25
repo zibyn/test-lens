@@ -11,3 +11,7 @@ frontend/node_modules/
 frontend/dist/
 .scratch/
 .DS_Store
+.claude/
+backend/.playwright-cli/
+backend/home.yaml
+backend/run-detail.yaml
