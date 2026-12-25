@@ -267,6 +267,9 @@ async function startRunFromWeb({ root, page, systemId, buildId, suiteId, version
   await page.getByLabel("被测对象", { exact: true }).selectOption(systemId);
   await page.getByLabel("被测版本", { exact: true }).selectOption(buildId);
   await page.getByLabel("运行环境", { exact: true }).selectOption(environmentId);
+  if (environmentId === "browser") {
+    await page.getByLabel("访问入口", { exact: true }).selectOption("health");
+  }
   await page.getByRole("radio", { name: "全量测试", exact: true }).click();
   await page.getByRole("button", { name: "开始测试", exact: true }).click();
   await page.waitForURL(/\/runs\/run_[0-9a-f]+/);
@@ -352,9 +355,9 @@ async function main() {
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await page.waitForURL((url) => url.pathname === "/");
 
-    // 无需先登记构建或创建测试集：选择授权站点、填写目标后点击“开始探索”。
+    // 无需先登记构建或创建测试集：选择访问入口、填写目标后点击“开始探索”。
     await page.goto(`${root}explorations/new`, { waitUntil: "domcontentloaded" });
-    await page.getByLabel("授权站点", { exact: true }).selectOption("health");
+    await page.getByLabel("访问入口", { exact: true }).selectOption("health");
     assert.equal(await page.getByLabel("网址", { exact: true }).inputValue(), `${frontendUrl}/selftest`);
     await page
       .getByLabel("目标", { exact: true })
@@ -598,7 +601,6 @@ async function main() {
         id: "browser",
         name: "服务器浏览器（真实探索回放）",
         adapter: "browser",
-        config: { target_id: "health" },
       },
       expect: [201],
     });

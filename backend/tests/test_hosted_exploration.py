@@ -23,7 +23,6 @@ from test_lens.config import settings
 REQUEST_BODY: dict[str, Any] = {
     "url": "https://example.org/systems",
     "goal": "找到系统列表入口",
-    "authorized_origins": ["https://example.org"],
     "budget": {"max_steps": 6, "max_model_calls": 4, "max_duration_ms": 60_000},
 }
 
@@ -1121,7 +1120,6 @@ async def test_exploration_evidence_owner(
     body = {
         "url": f"{health_site.origin}/selftest",
         "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
-        "authorized_origins": [health_site.origin],
         "target_id": "health",
         "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
     }
@@ -1282,7 +1280,6 @@ async def test_exploration_report_links_model_findings_to_real_steps(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -1376,7 +1373,6 @@ async def test_action_only_findings_are_unverified(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -1484,7 +1480,6 @@ async def test_report_deduplicates_attachment_gaps(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -1646,7 +1641,6 @@ async def test_read_value_survives_missing_capture(
         {
             "url": f"{health_site.origin}/feedback",
             "goal": "读取反馈值并核对证据",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 6, "max_model_calls": 5, "max_duration_ms": 30_000},
         },
@@ -1736,7 +1730,6 @@ async def test_read_value_survives_missing_capture(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "展开健康检查并核对截图",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -1973,7 +1966,6 @@ async def test_exploration_missing_screenshot_marks_attachment_and_keeps_facts(
             {
                 "url": f"{origin}/app",
                 "goal": "读取反馈值",
-                "authorized_origins": [origin],
                 "target_id": "missing-shot-site",
                 "budget": {"max_steps": 4, "max_model_calls": 3, "max_duration_ms": 20_000},
             },
@@ -2072,7 +2064,6 @@ async def test_hosted_exploration_reset_and_cleanup_hooks(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -2138,7 +2129,6 @@ async def test_hosted_exploration_reset_failure_and_cleanup_failure(
             {
                 "url": f"{health_site.origin}/selftest",
                 "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
-                "authorized_origins": [health_site.origin],
                 "target_id": "health",
                 "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
             },
@@ -2236,7 +2226,6 @@ async def test_hosted_exploration_timeout_calls_cleanup_hook(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "超时后仍清理测试数据",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 800},
         },
@@ -2321,7 +2310,6 @@ async def test_hosted_exploration_executor_lost_calls_cleanup_hook(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "展开健康检查并确认 PostgreSQL、Redis、RustFS 正常",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -2418,7 +2406,6 @@ async def test_hosted_exploration_fill_and_press_form(
         {
             "url": f"{health_site.origin}/form",
             "goal": "填写标题和敏感字段并提交表单",
-            "authorized_origins": [health_site.origin],
             "target_id": "form-site",
             "budget": {"max_steps": 8, "max_model_calls": 8, "max_duration_ms": 30_000},
         },
@@ -2555,7 +2542,6 @@ async def test_autonomous_submit_once_without_approval(
         {
             "url": f"{health_site.origin}/form",
             "goal": "填写标题、选择城市并提交一笔测试订单",
-            "authorized_origins": [health_site.origin],
             "target_id": "form-site",
             "budget": {"max_steps": 8, "max_model_calls": 8, "max_duration_ms": 30_000},
         },
@@ -2685,7 +2671,6 @@ async def test_login_after_submit_does_not_resend(
         {
             "url": f"{origin}/checkout",
             "goal": "提交一笔测试订单，登录后核对结果且不重复提交",
-            "authorized_origins": [origin],
             "target_id": "checkout-site",
             "budget": {"max_steps": 8, "max_model_calls": 8, "max_duration_ms": 30_000},
         },
@@ -2822,7 +2807,6 @@ async def test_hosted_exploration_sensitive_snapshot_raw_executor_value_redacted
         {
             "url": f"{health_site.origin}/form",
             "goal": "填写敏感字段",
-            "authorized_origins": [health_site.origin],
             "target_id": "form-site",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -2961,7 +2945,6 @@ async def test_hosted_exploration_select_check_hover_wait(
         {
             "url": f"{health_site.origin}/controls",
             "goal": "选择城市、勾选、悬停并等待页面到达",
-            "authorized_origins": [health_site.origin],
             "target_id": "controls-site",
             "budget": {"max_steps": 16, "max_model_calls": 16, "max_duration_ms": 45_000},
         },
@@ -3145,7 +3128,6 @@ async def test_model_failure_hints_and_site_unreachable(
             {
                 "url": f"{health_site.origin}/selftest",
                 "goal": "展开健康检查",
-                "authorized_origins": [health_site.origin],
                 "target_id": "health",
                 "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
             },
@@ -3198,7 +3180,6 @@ async def test_model_failure_hints_and_site_unreachable(
         {
             "url": f"{dead_origin}/selftest",
             "goal": "打开不可达站点",
-            "authorized_origins": [dead_origin],
             "target_id": "dead",
             "budget": {"max_steps": 2, "max_model_calls": 1, "max_duration_ms": 10_000},
         },
@@ -3326,7 +3307,6 @@ async def test_model_redirect_not_followed(
             {
                 "url": f"{health_site.origin}/selftest",
                 "goal": "展开健康检查并确认状态",
-                "authorized_origins": [health_site.origin],
                 "target_id": "health",
                 "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
             },
@@ -3380,7 +3360,6 @@ async def test_login_page_stops_hosted_capture(
         {
             "url": f"{health_site.origin}/evidence-login",
             "goal": "登录后查看页面",
-            "authorized_origins": [health_site.origin],
             "target_id": "login",
             "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
         },
@@ -3493,7 +3472,6 @@ async def test_hosted_exploration_auto_login(
         {
             "url": f"{origin}/login",
             "goal": "只根据工作台首页回答：是否显示应用标记",
-            "authorized_origins": [origin],
             "target_id": "auto-login-site",
             "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
         },
@@ -3617,7 +3595,6 @@ async def test_hosted_exploration_auto_login_credential_missing_keeps_gap(
         {
             "url": f"{origin}/login",
             "goal": "登录后查看应用首页",
-            "authorized_origins": [origin],
             "target_id": "auto-login-missing-credential",
             "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
         },
@@ -3703,7 +3680,6 @@ async def test_hosted_exploration_auto_login_resolves_credential_from_database(
             {
                 "url": f"{origin}/start",
                 "goal": "登录后查看应用页面",
-                "authorized_origins": [origin],
                 "target_id": "auto-login-db",
                 "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
             },
@@ -3795,7 +3771,6 @@ async def test_hosted_exploration_auto_login_credential_unavailable(
             {
                 "url": f"{origin}/start",
                 "goal": "登录后查看应用页面",
-                "authorized_origins": [origin],
                 "target_id": target_id,
                 "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
             },
@@ -3908,7 +3883,6 @@ async def test_auto_login_landing_missing_replaces_stale_action_screenshot(
             {
                 "url": f"{origin}/start",
                 "goal": "登录后查看应用首页",
-                "authorized_origins": [origin],
                 "target_id": "auto-login-stale-shot",
                 "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
             },
@@ -4053,7 +4027,6 @@ async def test_auto_login_landing_evidence_after_ask_user_without_pending_action
             {
                 "url": f"{origin}/start",
                 "goal": "登录后查看工作台是否显示应用标记",
-                "authorized_origins": [origin],
                 "target_id": "auto-login-ask-user",
                 "budget": {"max_steps": 4, "max_model_calls": 3, "max_duration_ms": 20_000},
             },
@@ -4189,7 +4162,6 @@ async def test_sensitive_page_stop_copy_with_login_policy(
         {
             "url": f"{origin}/evidence",
             "goal": "查看证据页",
-            "authorized_origins": [origin],
             "target_id": "sensitive-login-policy",
             "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
         },
@@ -4268,7 +4240,6 @@ async def test_cancel_running_worker_and_active_session(
             {
                 "url": f"{site.origin}/selftest",
                 "goal": "展开健康检查",
-                "authorized_origins": [site.origin],
                 "target_id": "health",
                 "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 20_000},
             },
@@ -4360,7 +4331,6 @@ async def test_supervisor_claims_exploration(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "展开健康检查",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 4, "max_model_calls": 3, "max_duration_ms": 15_000},
         },
@@ -4453,7 +4423,6 @@ async def test_exploration_login_precheck_retries_unfinished_action(
             {
                 "url": f"{origin}/app",
                 "goal": "点击执行动作",
-                "authorized_origins": [origin],
                 "target_id": "login-site",
                 "budget": {"max_steps": 4, "max_model_calls": 4, "max_duration_ms": 20_000},
             },
@@ -4593,7 +4562,6 @@ async def test_login_precheck_requires_target_still_matches(
             {
                 "url": f"{origin}/app",
                 "goal": "点击执行动作",
-                "authorized_origins": [origin],
                 "target_id": "login-site",
                 "budget": {"max_steps": 4, "max_model_calls": 4, "max_duration_ms": 20_000},
             },
@@ -4676,7 +4644,6 @@ async def test_unknown_action_is_bounded_by_model_budget(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "只接受受支持的动作",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
         },
@@ -4747,7 +4714,6 @@ async def test_out_of_scope_navigation_stops_before_request(
             {
                 "url": f"{health_site.origin}/selftest",
                 "goal": "不得访问未授权地址",
-                "authorized_origins": [health_site.origin],
                 "target_id": "health",
                 "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 10_000},
             },
@@ -4846,7 +4812,6 @@ async def test_dependency_origin_only_allows_resources_not_pages(
                 {
                     "url": f"{health_site.origin}{path}",
                     "goal": "核对来源与页面边界",
-                    "authorized_origins": [health_site.origin],
                     "target_id": "dependency-site",
                     "budget": {"max_steps": 4, "max_model_calls": 3, "max_duration_ms": 20_000},
                 },
@@ -4939,7 +4904,6 @@ async def test_site_revocation_after_observe_stops_before_model(
         {
             "url": f"{health_site.origin}/selftest",
             "goal": "站点撤销后停止且不把页面内容发给模型",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -4957,7 +4921,7 @@ async def test_site_revocation_after_observe_stops_before_model(
     assert detail["execution"]["progress"]["model_calls"] == 0
     assert model_server.requests == []
     exploration = (await client.get(f"/api/v1/explorations/{detail['result']['id']}")).json()
-    assert any("未配置授权站点" in note for note in exploration["missing_evidence"])
+    assert any("未配置访问入口" in note for note in exploration["missing_evidence"])
     assert "只读自测视图" not in json.dumps(exploration, ensure_ascii=False)
 
 
@@ -5030,7 +4994,6 @@ async def test_read_feedback_survives_navigation(
         {
             "url": f"{health_site.origin}/feedback",
             "goal": "读取反馈值并转页后据此结束",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 12, "max_model_calls": 10, "max_duration_ms": 45_000},
         },
@@ -5136,7 +5099,6 @@ async def test_repeated_cycle_stops_without_duplicate_effect(
         {
             "url": f"{health_site.origin}/cycle",
             "goal": "反复点击循环按钮时停止且不重复写入",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 10, "max_model_calls": 8, "max_duration_ms": 45_000},
         },
@@ -5252,7 +5214,6 @@ async def test_changed_control_counts_as_progress(
         {
             "url": f"{health_site.origin}/feedback",
             "goal": "改变选项与勾选状态并确认算作进展",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 12, "max_model_calls": 10, "max_duration_ms": 45_000},
         },
@@ -5381,7 +5342,6 @@ async def test_stale_index_and_unexecuted_observation_failure_are_corrected(
         {
             "url": f"{health_site.origin}/feedback",
             "goal": "纠正失效索引和未执行读取失败",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 8, "max_model_calls": 6, "max_duration_ms": 45_000},
         },
@@ -5504,7 +5464,6 @@ async def test_uncertain_write_stops_immediately_without_resend(
         {
             "url": f"{health_site.origin}/cycle",
             "goal": "写动作结果未知时立即停止",
-            "authorized_origins": [health_site.origin],
             "target_id": "health",
             "budget": {"max_steps": 8, "max_model_calls": 6, "max_duration_ms": 45_000},
         },
@@ -5593,7 +5552,6 @@ async def test_uncertain_write_stops_without_replay(
         {
             "url": f"{health_site.origin}/checkout",
             "goal": "提交订单后失联时标记结果未知且不重放",
-            "authorized_origins": [health_site.origin],
             "target_id": "checkout-site",
             "budget": {"max_steps": 8, "max_model_calls": 6, "max_duration_ms": 45_000},
         },
@@ -5679,7 +5637,6 @@ async def test_late_or_conflicting_reply_cannot_resume(
             {
                 "url": f"{origin}/app",
                 "goal": "根据项目读取应用页",
-                "authorized_origins": [origin],
                 "target_id": "question-site",
                 "budget": {
                     "max_steps": 6,
@@ -5857,7 +5814,6 @@ async def test_late_or_conflicting_reply_cannot_resume(
         {
             "url": f"{origin}/app",
             "goal": "缺少交互编号",
-            "authorized_origins": [origin],
             "target_id": "question-site",
         },
     )
@@ -5995,7 +5951,6 @@ async def test_clarification_never_collects_login_input(
         {
             "url": f"{origin}/app",
             "goal": "登录后确认项目",
-            "authorized_origins": [origin],
             "target_id": "login-question-site",
             "budget": {
                 "max_steps": 6,

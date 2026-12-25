@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, StrictInt, StringConstraints, ValidationInfo, field_validator
+from pydantic import Field, StrictInt, ValidationInfo, field_validator
 
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, StrictModel
@@ -289,13 +289,9 @@ class ExplorationBudget(StrictModel):
         return value
 
 
-OriginText = Annotated[str, StringConstraints(min_length=1, max_length=512)]
-
-
 class SaveExplorationRequest(StrictModel):
     url: str = Field(min_length=1, max_length=2048)
     goal: str = Field(min_length=1, max_length=4000)
-    authorized_origins: list[OriginText] = Field(min_length=1, max_length=20)
     budget: ExplorationBudget | None = None
     target_id: IdStr | None = None
     retry_of_request_id: IdStr | None = None
@@ -313,12 +309,6 @@ class SaveExplorationRequest(StrictModel):
         if not trimmed:
             raise ValueError("探索目标不能为空")
         return trimmed
-
-    @field_validator("authorized_origins")
-    @classmethod
-    def _origins(cls, values: list[str]) -> list[str]:
-        normalized = [http_origin(value) for value in values]
-        return list(dict.fromkeys(normalized))
 
 
 class ExplorationExecutionState(StrEnum):
@@ -430,7 +420,6 @@ class ExplorationRequest(StrictModel):
     id: IdStr
     url: str
     goal: str
-    authorized_origins: list[str]
     budget: ExplorationBudget
     target_id: IdStr | None = None
     retry_of_request_id: IdStr | None = None

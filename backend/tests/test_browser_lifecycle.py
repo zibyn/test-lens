@@ -276,7 +276,6 @@ async def _seed_browser(
         "browser",
         "服务器浏览器",
         "browser",
-        {"target_id": "health"},
     )
     await save_suite(client, "health-check", ONLINE_SUITE)
     await _configure_target(
@@ -298,6 +297,7 @@ def _run_payload(
         "system_id": "test-lens",
         "build_id": build_id,
         "environment_id": environment_id,
+        "target_id": "health",
         "suite": {"id": "health-check", "version": 1},
         "repeats": repeats,
         "selection": selection or {"kind": "all"},

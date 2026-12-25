@@ -397,24 +397,22 @@ def select_target(
     targets: list[TargetConfig],
     *,
     url: str,
-    authorized_origins: list[str],
     target_id: str | None,
 ) -> TargetConfig | None:
     if not targets:
         if target_id is not None:
-            raise TargetSelectionError("TARGET_NOT_CONFIGURED", "探索请求关联的站点未配置")
+            raise TargetSelectionError("TARGET_NOT_CONFIGURED", "探索请求关联的访问入口未配置")
         return None
-    requested_origins = set(authorized_origins)
     if target_id is not None:
         target = next((item for item in targets if item.id == target_id), None)
         if target is None:
-            raise TargetSelectionError("TARGET_NOT_CONFIGURED", "探索请求关联的站点未配置")
-        if not target_allows_url(target, url) or not requested_origins.issubset(
-            target.allowed_origins
-        ):
-            raise TargetSelectionError("TARGET_URL_INVALID", "探索网址必须位于所选站点的入口来源内")
+            raise TargetSelectionError("TARGET_NOT_CONFIGURED", "探索请求关联的访问入口未配置")
+        if not target_allows_url(target, url):
+            raise TargetSelectionError(
+                "TARGET_URL_INVALID", "探索网址必须位于所选访问入口的允许范围内"
+            )
         return target
     for target in targets:
-        if target_allows_url(target, url) and requested_origins.issubset(target.allowed_origins):
+        if target_allows_url(target, url):
             return target
-    raise TargetSelectionError("TARGET_NOT_CONFIGURED", "未找到与探索网址匹配的站点")
+    raise TargetSelectionError("TARGET_NOT_CONFIGURED", "未找到与探索网址匹配的访问入口")

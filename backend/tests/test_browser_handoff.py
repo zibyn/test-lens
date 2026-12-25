@@ -800,9 +800,7 @@ async def _seed_login_run(
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(
-        client, "browser-login", "登录浏览器", "browser", {"target_id": "login-site"}
-    )
+    await create_environment(client, "browser-login", "登录浏览器", "browser")
     await save_suite(client, "login-check", spec if spec is not None else _suite(tag))
     await seed_browser_targets([_login_target(site_origin, account=account, workspace=workspace)])
     return build
@@ -850,6 +848,7 @@ async def _start_run(
             "system_id": "test-lens",
             "build_id": build_id,
             "environment_id": "browser-login",
+            "target_id": "login-site",
             "suite": {"id": "login-check", "version": 1},
             "repeats": 1,
             "selection": {"kind": "selected", "pairs": [{"case_id": "login", "row_id": "flow"}]},
@@ -1391,6 +1390,7 @@ async def test_login_wait_does_not_extend_total_deadline(
                 "system_id": "test-lens",
                 "build_id": build["id"],
                 "environment_id": "browser-login",
+                "target_id": "login-site",
                 "suite": {"id": "login-check", "version": 1},
                 "repeats": 1,
                 "selection": {
@@ -1475,6 +1475,7 @@ async def test_login_wait_renewal_keeps_total_deadline(
                 "system_id": "test-lens",
                 "build_id": build["id"],
                 "environment_id": "browser-login",
+                "target_id": "login-site",
                 "suite": {"id": "login-check", "version": 1},
                 "repeats": 1,
                 "selection": {
@@ -1550,7 +1551,6 @@ async def test_revoked_exploration_browser_session_reference_rejected(
         json={
             "url": f"{site.origin}/login?tag={tag}",
             "goal": "登录后读取应用页的标签页标记",
-            "authorized_origins": [site.origin],
             "target_id": "login-site",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -1611,7 +1611,6 @@ async def test_exploration_handoff_resumes_same_tab(
         json={
             "url": f"{site.origin}/login?tag={tag}",
             "goal": "登录后读取应用页的标签页标记",
-            "authorized_origins": [site.origin],
             "target_id": "login-site",
             "budget": {"max_steps": 5, "max_model_calls": 4, "max_duration_ms": 30_000},
         },
@@ -1725,7 +1724,6 @@ async def test_login_visible_in_task_list(
         json={
             "url": f"{site.origin}/login?tag={tag}",
             "goal": "登录后读取应用页的标签页标记",
-            "authorized_origins": [site.origin],
             "target_id": "login-site",
             "budget": {
                 "max_steps": 5,
@@ -1825,7 +1823,6 @@ async def test_exploration_wait_spares_active_time_without_extending_deadline(
         json={
             "url": f"{site.origin}{login_path}",
             "goal": "两次登录后读取标签页标记",
-            "authorized_origins": [site.origin],
             "target_id": "login-site",
             "budget": {
                 "max_steps": 8,
@@ -1965,7 +1962,6 @@ async def test_exploration_wait_timeout_releases_slot(
         json={
             "url": f"{site.origin}/login?tag={tag}",
             "goal": "登录等待超时",
-            "authorized_origins": [site.origin],
             "target_id": "login-site",
             "budget": {
                 "max_steps": 5,
@@ -2056,7 +2052,6 @@ async def test_clarification_resumes_same_session_once(
         json={
             "url": f"{site.origin}/login?tag={tag}",
             "goal": "登录后确认项目并读取标签页标记",
-            "authorized_origins": [site.origin],
             "target_id": "login-site",
             "budget": {
                 "max_steps": 8,
@@ -2243,7 +2238,6 @@ async def test_manual_takeover_after_inflight_action(
         json={
             "url": f"{site.origin}/",
             "goal": "核对展开后的页面并继续",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 8,
@@ -2424,7 +2418,6 @@ async def test_manual_takeover_then_continue_via_reply(
         json={
             "url": f"{site.origin}/",
             "goal": "接管后通过工作台答复继续",
-            "authorized_origins": [site.origin],
             "target_id": "login-open-site",
             "budget": {
                 "max_steps": 8,
@@ -2547,7 +2540,6 @@ async def test_old_controller_cannot_input_after_resume(
         json={
             "url": f"{site.origin}/",
             "goal": "验证旧控制连接不能继续输入",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 8,
@@ -2730,7 +2722,6 @@ async def test_manual_to_login_requires_verification(
         json={
             "url": f"{site.origin}/checkout",
             "goal": "接管期间进入登录页，核验后继续",
-            "authorized_origins": [site.origin],
             "target_id": "login-open-site",
             "budget": {
                 "max_steps": 8,
@@ -2932,7 +2923,6 @@ async def test_manual_login_switch_failure_stops_without_login_wait(
         json={
             "url": f"{site.origin}/checkout",
             "goal": "人工进入登录页时切换登录等待失败",
-            "authorized_origins": [site.origin],
             "target_id": "login-switch-failure-site",
             "budget": {
                 "max_steps": 8,
@@ -3099,7 +3089,6 @@ async def test_login_revoke_during_manual_control_revokes_executor(
         json={
             "url": f"{site.origin}/",
             "goal": "人工控制期间撤销登录接口",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 8,
@@ -3235,7 +3224,6 @@ async def test_manual_pause_continue_and_supplement_preserve_context(
         json={
             "url": f"{site.origin}/",
             "goal": "核对订单状态并保留原始目标",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 8,
@@ -3364,7 +3352,6 @@ async def test_pause_does_not_replace_pending_question(
         json={
             "url": f"{site.origin}/",
             "goal": "核对指定项目",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 8,
@@ -3457,7 +3444,6 @@ async def test_manual_sensitive_page_without_login_policy_stops_safely(
         json={
             "url": f"{site.origin}/checkout",
             "goal": "人工进入未配置策略的登录敏感页",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 6,
@@ -3583,7 +3569,6 @@ async def test_manual_control_disconnect_freezes_and_reconnects(
         json={
             "url": f"{site.origin}/",
             "goal": "验证人工控制断线冻结与重连换代",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 8,
@@ -3717,7 +3702,6 @@ async def test_pause_before_dispatch_enters_manual_pause(
         json={
             "url": f"{site.origin}/",
             "goal": "派发前已请求暂停仍可人工继续",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 6,
@@ -3804,7 +3788,6 @@ async def test_manual_pause_cancel_takes_priority(
         json={
             "url": f"{site.origin}/",
             "goal": "取消优先于人工暂停",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 6,
@@ -3891,7 +3874,6 @@ async def test_manual_pause_cancel_takes_priority(
             json={
                 "url": f"{site.origin}/",
                 "goal": "取消优先于人工暂停",
-                "authorized_origins": [site.origin],
                 "target_id": "open-site",
                 "budget": {
                     "max_steps": 6,
@@ -3979,7 +3961,6 @@ async def test_manual_control_cancel_keeps_one_interval(
         json={
             "url": f"{site.origin}/",
             "goal": "接管后断线重连再取消仍保留一段介入",
-            "authorized_origins": [site.origin],
             "target_id": "open-site",
             "budget": {
                 "max_steps": 8,

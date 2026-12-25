@@ -247,6 +247,7 @@ async function createRunViaApi(api, { buildId, selection, key }) {
       system_id: SYSTEM_ID,
       build_id: buildId,
       environment_id: "browser",
+      target_id: "health",
       suite: { id: SUITE_ID, version: 1 },
       repeats: 1,
       selection,
@@ -264,6 +265,7 @@ async function startRunFromWeb({ root, page, buildId, expectSelection = "全量�
   await page.getByLabel("被测对象", { exact: true }).selectOption(SYSTEM_ID);
   await page.getByLabel("被测版本", { exact: true }).selectOption(buildId);
   await page.getByLabel("运行环境", { exact: true }).selectOption("browser");
+  await page.getByLabel("访问入口", { exact: true }).selectOption("health");
   await page.getByRole("radio", { name: expectSelection, exact: true }).click();
   await page.getByRole("button", { name: "开始测试", exact: true }).click();
   await page.waitForURL(/\/runs\/run_[0-9a-f]+/);
@@ -336,7 +338,6 @@ async function main() {
           stop_reason: loaded.record.stop_reason,
           steps: loaded.record.steps,
           missing_evidence: loaded.record.missing_evidence,
-          authorized_origins: [site.origin],
           budget: { max_steps: 8, max_model_calls: 8, max_duration_ms: 30_000 },
           target_id: "health",
         });
@@ -363,7 +364,6 @@ async function main() {
         id: "browser",
         name: "服务器浏览器（回放健康检查）",
         adapter: "browser",
-        config: { target_id: "health" },
       },
       expect: [201],
     });

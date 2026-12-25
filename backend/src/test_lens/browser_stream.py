@@ -130,16 +130,13 @@ async def _run_target_allowed(frozen: dict[str, Any] | None, user_id: str) -> An
     if not isinstance(policy, dict):
         return None
     entry_url = policy.get("entry_url")
-    raw_origins = policy.get("allowed_origins")
-    if not isinstance(entry_url, str) or not isinstance(raw_origins, list):
+    if not isinstance(entry_url, str):
         return None
-    origins = [item for item in raw_origins if isinstance(item, str)]
     target_id = frozen.get("id")
     try:
         return await authorize_execution_target(
             user_id,
             url=entry_url,
-            authorized_origins=origins,
             target_id=target_id if isinstance(target_id, str) else None,
         )
     except ExplorationAccessError:
@@ -216,13 +213,11 @@ async def resolve_stream_target(session_id: str, principal: Principal) -> Stream
             raise ApiError(404, "NOT_FOUND", "浏览器会话不存在或已结束")
         target_id = execution.target_id or request.target_id
         url = request.url
-        origins = list(request.authorized_origins)
         owner_user_id = record.owner_user_id or principal.user_id
     try:
         target_config = await authorize_execution_target(
             owner_user_id,
             url=url,
-            authorized_origins=origins,
             target_id=target_id,
         )
     except ExplorationAccessError as exc:

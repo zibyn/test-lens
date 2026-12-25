@@ -356,16 +356,13 @@ class _LiveRunner:
         if not isinstance(policy, dict):
             return "TARGET_NOT_CONFIGURED"
         entry_url = policy.get("entry_url")
-        raw_origins = policy.get("allowed_origins")
-        if not isinstance(entry_url, str) or not isinstance(raw_origins, list):
+        if not isinstance(entry_url, str):
             return "TARGET_NOT_CONFIGURED"
-        origins = [item for item in raw_origins if isinstance(item, str)]
         target_id = frozen.get("id")
         try:
             await authorize_execution_target(
                 self.run_record.owner_user_id,
                 url=entry_url,
-                authorized_origins=origins,
                 target_id=target_id if isinstance(target_id, str) else None,
             )
         except ExplorationAccessError as exc:
@@ -603,7 +600,6 @@ class _LiveRunner:
                     await authorize_execution_target(
                         self.run_record.owner_user_id,
                         url=entry_url or f"{entry_origin}/",
-                        authorized_origins=[entry_origin] if entry_origin else [],
                         target_id=target_id,
                     )
                 except ExplorationAccessError as exc:

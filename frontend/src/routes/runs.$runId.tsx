@@ -720,6 +720,19 @@ function RunDetailPage({ runId }: { runId: string }) {
                       '—'
                     )}
                   </Meta>
+                  {run.target && (
+                    <Meta label="访问入口">
+                      <span className="text-sm">{run.target.name ?? run.target.id}</span>{' '}
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {run.target.id}
+                      </span>
+                      {run.target.entry_url && (
+                        <div className="mt-1 font-mono text-xs text-muted-foreground">
+                          {run.target.entry_url}
+                        </div>
+                      )}
+                    </Meta>
+                  )}
                   <Meta label="测试集">
                     <span className="text-sm">{run.suite.name}</span>{' '}
                     <span className="font-mono text-xs text-muted-foreground">

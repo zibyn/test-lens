@@ -34,6 +34,12 @@ const PASSWORD = "verify-password-1";
 const TASKSITE_ABNORMAL = "health-abnormal";
 const TASKSITE_MISSING = "health-missing";
 const TASKSITE_SLOW = "health-slow";
+const TARGET_FOR_ENV = {
+  browser: "health",
+  "browser-abnormal": TASKSITE_ABNORMAL,
+  "browser-missing": TASKSITE_MISSING,
+  "browser-slow": TASKSITE_SLOW,
+};
 const token = randomBytes(24).toString("hex");
 
 function sanitize(value) {
@@ -204,17 +210,16 @@ async def main():
             session.add(SystemModel(id="test-lens", name="见微测试部署", description="", created_ms=1))
             await session.flush()
             session.add(BuildModel(id="bld_online_v1", system_id="test-lens", build="online-v1", commit=None, created_ms=2))
-            for index, (env_id, name, target_id) in enumerate([
-                ("browser", "服务器浏览器（见微健康检查）", "health"),
-                ("browser-abnormal", "故障对照（异常）", "health-abnormal"),
-                ("browser-missing", "故障对照（缺证）", "health-missing"),
-                ("browser-slow", "慢速验证（取消与恢复）", "health-slow"),
+            for index, (env_id, name) in enumerate([
+                ("browser", "服务器浏览器（见微健康检查）"),
+                ("browser-abnormal", "故障对照（异常）"),
+                ("browser-missing", "故障对照（缺证）"),
+                ("browser-slow", "慢速验证（取消与恢复）"),
             ]):
                 session.add(EnvironmentModel(
                     id=env_id,
                     name=name,
                     adapter="browser",
-                    config={"target_id": target_id},
                     created_ms=10 + index,
                 ))
     await engine.dispose()
@@ -277,6 +282,7 @@ async function startRunFromWeb({ root, page, environmentId, repeats }) {
   await page.getByLabel("被测对象", { exact: true }).selectOption(SYSTEM_ID);
   await page.getByLabel("被测版本", { exact: true }).selectOption(BUILD_ID);
   await page.getByLabel("运行环境", { exact: true }).selectOption(environmentId);
+  await page.getByLabel("访问入口", { exact: true }).selectOption(TARGET_FOR_ENV[environmentId]);
   await page.getByRole("radio", { name: "全量测试", exact: true }).click();
   if (repeats !== undefined) {
     await page.getByLabel("重复次数（1-10）", { exact: true }).fill(String(repeats));
@@ -308,6 +314,7 @@ async function createRunFromApi(api, { environmentId, key, selection }) {
       system_id: SYSTEM_ID,
       build_id: BUILD_ID,
       environment_id: environmentId,
+      target_id: TARGET_FOR_ENV[environmentId],
       suite: { id: SUITE_ID, version: 1 },
       repeats: 1,
       selection: selection ?? { kind: "all" },

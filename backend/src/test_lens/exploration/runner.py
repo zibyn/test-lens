@@ -52,6 +52,7 @@ from test_lens.exploration.model import (
     validate_ask_user_action,
 )
 from test_lens.exploration.models import ExplorationRequestModel
+from test_lens.exploration.schemas import http_url_origin
 from test_lens.identity import target_service
 from test_lens.identity.credentials import LoginCredentialError
 from test_lens.identity.targets import TargetConfig
@@ -1420,7 +1421,6 @@ class HostedExplorationRunner:
             target = await authorize_execution_target(
                 self.lease.owner_user_id,
                 url=self.request.url,
-                authorized_origins=list(self.request.authorized_origins),
                 target_id=self.lease.target_id or self.request.target_id,
             )
         except ExplorationAccessError as exc:
@@ -2510,7 +2510,7 @@ class HostedExplorationRunner:
             elements.append(entry)
         state = {
             "goal": self.request.goal,
-            "authorized_origins": list(self.request.authorized_origins),
+            "authorized_origins": [http_url_origin(self.request.url)],
             "remaining_budget": remaining,
             "previous_action_result": previous_feedback,
             "recent_actions": self._model_recent_actions(),

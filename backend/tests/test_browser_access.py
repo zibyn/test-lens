@@ -88,7 +88,6 @@ async def test_session_revocation(
         json={
             "url": "https://example.org/systems",
             "goal": "重新登录后找回",
-            "authorized_origins": ["https://example.org"],
             "budget": {"max_steps": 2, "max_model_calls": 1, "max_duration_ms": 10_000},
         },
         headers={
@@ -235,7 +234,6 @@ async def test_target_selection(
     body = {
         "url": "https://bob.example/private",
         "goal": "查看站点乙",
-        "authorized_origins": ["https://bob.example"],
         "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 30_000},
     }
     explicit = await alice.post(
@@ -259,7 +257,6 @@ async def test_target_selection(
         json={
             **body,
             "url": "http://127.0.0.1:4999/other",
-            "authorized_origins": ["http://127.0.0.1:4999"],
             "target_id": "site-a",
         },
         headers={"Idempotency-Key": "target-selection-003"},
@@ -267,25 +264,11 @@ async def test_target_selection(
     assert outside_entry.status_code == 422, outside_entry.text
     assert outside_entry.json()["code"] == "TARGET_URL_INVALID"
 
-    broadened = await alice.post(
-        "/api/v1/exploration-requests",
-        json={
-            **body,
-            "url": "http://127.0.0.1:4999/app/visible",
-            "authorized_origins": ["http://127.0.0.1:4999", "https://evil.example"],
-            "target_id": "site-a",
-        },
-        headers={"Idempotency-Key": "target-selection-004"},
-    )
-    assert broadened.status_code == 422, broadened.text
-    assert broadened.json()["code"] == "TARGET_URL_INVALID"
-
     valid = await alice.post(
         "/api/v1/exploration-requests",
         json={
             **body,
             "url": "http://127.0.0.1:4999/app/visible?tab=1",
-            "authorized_origins": ["http://127.0.0.1:4999"],
             "target_id": "site-a",
         },
         headers={"Idempotency-Key": "target-selection-005"},
@@ -297,7 +280,6 @@ async def test_target_selection(
         json={
             **body,
             "url": "http://127.0.0.1:4999/app/visible",
-            "authorized_origins": ["http://127.0.0.1:4999"],
         },
         headers={"Idempotency-Key": "target-selection-006"},
     )
@@ -308,7 +290,6 @@ async def test_target_selection(
 REQUEST_BODY = {
     "url": "https://example.org/systems",
     "goal": "找到系统列表入口",
-    "authorized_origins": ["https://example.org"],
     "budget": {"max_steps": 6, "max_model_calls": 4, "max_duration_ms": 60_000},
 }
 
@@ -502,7 +483,6 @@ async def test_identity_boundaries(
     body = {
         "url": "https://example.org/systems",
         "goal": "核对",
-        "authorized_origins": ["https://example.org"],
         "budget": {"max_steps": 2, "max_model_calls": 1, "max_duration_ms": 10_000},
     }
     no_csrf = await web.post(

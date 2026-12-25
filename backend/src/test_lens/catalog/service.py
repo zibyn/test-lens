@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -48,7 +47,6 @@ class EnvironmentSnapshot:
     id: str
     name: str
     adapter: str
-    config: dict[str, Any]
 
 
 async def load_system_snapshot(session: AsyncSession, system_id: str) -> SystemSnapshot:
@@ -86,7 +84,6 @@ async def load_environment_snapshot(
         id=row.id,
         name=row.name,
         adapter=row.adapter,
-        config=row.config,
     )
 
 
@@ -114,7 +111,6 @@ def _environment(row: EnvironmentModel) -> Environment:
         id=row.id,
         name=row.name,
         adapter=row.adapter,
-        config=row.config,
         created_ms=row.created_ms,
     )
 
@@ -273,13 +269,8 @@ async def list_environments(offset: int, limit: int) -> EnvironmentList:
 async def create_environment(payload: EnvironmentCreate) -> Environment:
     from test_lens.execution.adapters import get_adapter
 
-    adapter = get_adapter(payload.adapter)
-    if adapter is None:
+    if get_adapter(payload.adapter) is None:
         raise ApiError(422, "VALIDATION_ERROR", f"未知的适配器: {payload.adapter}", "adapter")
-    try:
-        adapter.validate_config(payload.config)
-    except ValueError as exc:
-        raise ApiError(422, "VALIDATION_ERROR", str(exc), "config") from exc
     created = now_ms()
     try:
         async with async_session_factory() as session:
@@ -290,7 +281,6 @@ async def create_environment(payload: EnvironmentCreate) -> Environment:
                         id=payload.id,
                         name=payload.name,
                         adapter=payload.adapter,
-                        config=payload.config,
                         created_ms=created,
                     )
                 )
@@ -305,6 +295,5 @@ async def create_environment(payload: EnvironmentCreate) -> Environment:
         id=payload.id,
         name=payload.name,
         adapter=payload.adapter,
-        config=payload.config,
         created_ms=created,
     )

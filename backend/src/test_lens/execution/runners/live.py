@@ -59,9 +59,7 @@ def main() -> int:
         )
         return 1
     try:
-        environment = adapter.create_environment(
-            context["build"], env_snapshot["config"], context.get("target")
-        )
+        environment = adapter.create_environment(context["build"], context.get("target"))
     except (StepFailure, ValueError) as exc:
         code = exc.code if isinstance(exc, StepFailure) else "INVALID_CONFIG"
         _write_message(

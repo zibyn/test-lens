@@ -214,7 +214,6 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
     return {
       url: parsed.href,
       goal: trimmedGoal,
-      authorized_origins: [parsed.origin],
       ...(selectedTarget ? { target_id: selectedTarget.id } : {}),
       ...(retryId ? { retry_of_request_id: retryId } : {}),
     }
@@ -358,7 +357,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
           <CardHeader>
             <CardTitle>选择访问入口并填写目标</CardTitle>
             <CardDescription>
-              先选择被测对象的访问入口、填写目标，入口网址会自动填入；可在入口范围内修改路径，不能扩大授权来源。
+              先选择被测对象的访问入口、填写目标，入口网址会自动填入；可在入口范围内修改路径，不能超出入口允许范围。
             </CardDescription>
           </CardHeader>
           <CardContent>

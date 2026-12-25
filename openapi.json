@@ -5102,11 +5102,6 @@
             "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
             "title": "Adapter"
           },
-          "config": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Config"
-          },
           "created_ms": {
             "type": "integer",
             "minimum": 0.0,
@@ -5119,7 +5114,6 @@
           "id",
           "name",
           "adapter",
-          "config",
           "created_ms"
         ],
         "title": "Environment"
@@ -5140,11 +5134,6 @@
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
             "title": "Adapter"
-          },
-          "config": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Config"
           }
         },
         "additionalProperties": false,
@@ -6439,13 +6428,6 @@
             "type": "string",
             "title": "Goal"
           },
-          "authorized_origins": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Authorized Origins"
-          },
           "budget": {
             "$ref": "#/components/schemas/ExplorationBudget"
           },
@@ -6521,7 +6503,6 @@
           "id",
           "url",
           "goal",
-          "authorized_origins",
           "budget",
           "status",
           "stage",
@@ -7585,6 +7566,18 @@
               }
             }
           },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
           "device": {
             "anyOf": [
               {
@@ -8435,6 +8428,16 @@
               }
             ]
           },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "suite": {
             "$ref": "#/components/schemas/SuiteSnapshot"
           },
@@ -8574,6 +8577,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/EnvironmentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetRef"
               },
               {
                 "type": "null"
@@ -8953,17 +8966,6 @@
             "minLength": 1,
             "title": "Goal"
           },
-          "authorized_origins": {
-            "items": {
-              "type": "string",
-              "maxLength": 512,
-              "minLength": 1
-            },
-            "type": "array",
-            "maxItems": 20,
-            "minItems": 1,
-            "title": "Authorized Origins"
-          },
           "budget": {
             "anyOf": [
               {
@@ -9003,8 +9005,7 @@
         "type": "object",
         "required": [
           "url",
-          "goal",
-          "authorized_origins"
+          "goal"
         ],
         "title": "SaveExplorationRequest"
       },
@@ -10020,6 +10021,54 @@
           "system_id"
         ],
         "title": "TargetConfig"
+      },
+      "TargetRef": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "entry_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Url"
+          },
+          "policy_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "TargetRef"
       },
       "Trial": {
         "properties": {

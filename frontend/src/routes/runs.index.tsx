@@ -53,7 +53,6 @@ import { isExternal } from '@/lib/regression'
 import {
   activePollInterval,
   collectFailedPairs,
-  environmentConfigMatchesPolicy,
   isActive,
   requiredAdapterForSuite,
   resolveEnvironmentSelection,
@@ -91,6 +90,7 @@ type RunField =
   | 'systemId'
   | 'buildId'
   | 'environmentId'
+  | 'targetId'
   | 'suiteId'
   | 'suiteVersion'
   | 'repeats'
@@ -110,6 +110,7 @@ const FIELD_IDS: Record<RunField, string> = {
   systemId: 'run-system',
   buildId: 'run-build',
   environmentId: 'run-environment',
+  targetId: 'run-target',
   suiteId: 'run-suite',
   suiteVersion: 'run-suite-version',
   repeats: 'run-repeats',
@@ -335,6 +336,13 @@ function RunsWorkspace({
       ? origin.environment_id
       : '',
   )
+  const [targetId, setTargetId] = useState(
+    finding &&
+      origin?.source === 'live' &&
+      typeof initialConditions?.target_id === 'string'
+      ? initialConditions.target_id
+      : '',
+  )
   const [suiteId, setSuiteId] = useState(
     finding ? finding.origin.suite_id : (search.suiteId ?? ''),
   )
@@ -524,14 +532,6 @@ function RunsWorkspace({
     typeof origin.conditions?.environment_adapter === 'string'
       ? origin.conditions.environment_adapter
       : null
-  const rawExpectedPolicy =
-    finding && origin?.source === 'live' ? origin.conditions?.execution_policy : null
-  const expectedPolicy =
-    rawExpectedPolicy !== null &&
-    typeof rawExpectedPolicy === 'object' &&
-    !Array.isArray(rawExpectedPolicy)
-      ? (rawExpectedPolicy as Record<string, unknown>)
-      : null
   const environmentResolution = resolveEnvironmentSelection({
     selectedId: environmentId,
     environments: environments.data?.items ?? [],
@@ -540,7 +540,6 @@ function RunsWorkspace({
     error: environments.isError,
     requiredAdapter,
     expectedAdapter,
-    expectedPolicy,
     allowDefault: !finding,
   })
   const effectiveEnvironmentId = environmentResolution.value
@@ -550,11 +549,9 @@ function RunsWorkspace({
       (environments.data?.items ?? []).filter(
         (env) =>
           (!requiredAdapter || env.adapter === requiredAdapter) &&
-          (!expectedAdapter || env.adapter === expectedAdapter) &&
-          (!expectedPolicy ||
-            environmentConfigMatchesPolicy(env.config, expectedPolicy)),
+          (!expectedAdapter || env.adapter === expectedAdapter),
       ),
-    [environments.data, requiredAdapter, expectedAdapter, expectedPolicy],
+    [environments.data, requiredAdapter, expectedAdapter],
   )
   const environmentIds = compatibleEnvironments.map((item) => item.id)
   const suiteRows = useMemo<SelectionRow[]>(() => {
@@ -663,11 +660,52 @@ function RunsWorkspace({
   const effectiveParent = parentResolution.item
 
   const environmentIsBrowser = effectiveEnvironment?.adapter === 'browser'
+  const browserExecution = requiresBrowser || environmentIsBrowser
   const browserTargetsQuery = useQuery({
     queryKey: ['browser-targets'],
     queryFn: async () => unwrap(await api.GET('/api/v1/browser-targets')),
-    enabled: Boolean(selectedSpec) && environmentIsBrowser && !external,
+    enabled: Boolean(selectedSpec) && browserExecution && !external,
   })
+  const systemBrowserTargets = useMemo(
+    () =>
+      effectiveSystemId
+        ? (browserTargetsQuery.data?.items ?? []).filter(
+            (target) => target.system_id === effectiveSystemId,
+          )
+        : [],
+    [browserTargetsQuery.data, effectiveSystemId],
+  )
+  const targetResolution = resolveOptionSelection({
+    selectedId: targetId,
+    items: systemBrowserTargets,
+    total: systemBrowserTargets.length,
+    pending: browserTargetsQuery.isPending,
+    error: browserTargetsQuery.isError,
+    allowDefault: false,
+  })
+  const effectiveTargetId = targetResolution.value
+  const effectiveTarget = targetResolution.item
+  let targetPrefillPrompt: string | null = null
+  if (
+    finding &&
+    origin?.source === 'live' &&
+    browserExecution &&
+    !browserTargetsQuery.isPending &&
+    !browserTargetsQuery.isError
+  ) {
+    if (targetResolution.status === 'valid') {
+      targetPrefillPrompt = null
+    } else if (
+      typeof origin.conditions?.target_id !== 'string' ||
+      origin.conditions.target_id === ''
+    ) {
+      targetPrefillPrompt = '原问题缺少原访问入口编号，无法自动带入，请显式重新选择访问入口。'
+    } else if (targetResolution.status === 'invalid') {
+      targetPrefillPrompt = `原访问入口 ${origin.conditions.target_id} 已失效或不属于当前被测对象，请显式重新选择访问入口。`
+    } else {
+      targetPrefillPrompt = `原访问入口 ${origin.conditions.target_id} 无法确认，请显式重新选择访问入口。`
+    }
+  }
 
   const failedTrialsQuery = useQuery({
     queryKey: [
@@ -711,9 +749,10 @@ function RunsWorkspace({
     mode: external && !mixed ? (assistantTemplate ? 'imported' : 'export') : 'live',
     environment: effectiveEnvironment,
     browserTargets: browserTargetsQuery.data?.items,
-    browserTargetsPending: browserTargetsQuery.isPending && environmentIsBrowser,
-    browserTargetsUnavailable: browserTargetsQuery.isError && environmentIsBrowser,
+    browserTargetsPending: browserTargetsQuery.isPending && browserExecution,
+    browserTargetsUnavailable: browserTargetsQuery.isError && browserExecution,
     systemId: effectiveSystemId || null,
+    targetId: effectiveTargetId || null,
     catalogQuerySystems,
   })
 
@@ -763,9 +802,9 @@ function RunsWorkspace({
     } else if (targetSummary.status === 'target-unavailable') {
       targetSummaryText = `运行环境：${envLabel} · 无法读取访问入口摘要，请稍后重试`
     } else if (targetSummary.status === 'target-unconfigured') {
-      targetSummaryText = `运行环境：${envLabel} · 未关联访问入口（缺少 target_id）`
+      targetSummaryText = `运行环境：${envLabel} · 请选择访问入口`
     } else {
-      targetSummaryText = `运行环境：${envLabel} · 关联入口 ${targetSummary.targetId ?? ''} 已失效或未授权`
+      targetSummaryText = `运行环境：${envLabel} · 访问入口 ${targetSummary.targetId ?? ''} 已失效或未授权`
     }
   } else if (targetSummary.adapter === 'catalog') {
     const envLabel = `${targetSummary.environment.name}（${targetSummary.environment.id}）`
@@ -820,11 +859,13 @@ function RunsWorkspace({
   function handleSystemChange(next: string) {
     setSystemId(next)
     setBuildId('')
+    setTargetId('')
     setParentRunId('')
     clearFieldError('systemId')
     clearFieldError('buildId')
+    clearFieldError('targetId')
     clearFieldError('parentId')
-    if (environmentIsBrowser && !external) void browserTargetsQuery.refetch()
+    if (browserExecution && !external) void browserTargetsQuery.refetch()
   }
 
   function handleSuiteChange(next: string) {
@@ -932,7 +973,7 @@ function RunsWorkspace({
     if (versionIssue) errors.suiteVersion = versionIssue.message
     else if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
     if (!external && !mixed) {
-      const envIssue = blocking('environment') ?? blocking('target')
+      const envIssue = blocking('environment')
       if (environmentPrefillPrompt) errors.environmentId = environmentPrefillPrompt
       else if (envIssue) errors.environmentId = envIssue.message
       else if (!effectiveEnvironmentId) {
@@ -941,6 +982,12 @@ function RunsWorkspace({
           : requiresBrowser
             ? '请选择浏览器运行环境'
             : '请选择运行环境'
+      }
+      if (browserExecution) {
+        const targetIssue = blocking('target')
+        if (targetPrefillPrompt) errors.targetId = targetPrefillPrompt
+        else if (targetIssue) errors.targetId = targetIssue.message
+        else if (!effectiveTargetId) errors.targetId = '请选择访问入口'
       }
     }
     const repeatsNumber = Number(repeats)
@@ -1010,6 +1057,7 @@ function RunsWorkspace({
       return
     }
     const body: LiveRunRequest = { ...task, environment_id: effectiveEnvironmentId, selection }
+    if (browserExecution) body.target_id = effectiveTargetId
     const deviceValue = device.trim()
     if (deviceValue) body.device = deviceValue
     const seedText = dataSeed.trim()
@@ -1449,6 +1497,72 @@ function RunsWorkspace({
                     )}
                   </FieldDescription>
                   <FieldError>{fieldErrors.environmentId ?? environmentPrefillPrompt}</FieldError>
+                </Field>
+              )}
+
+              {selectedSpec && !external && browserExecution && (
+                <Field
+                  data-invalid={fieldErrors.targetId || targetPrefillPrompt ? true : undefined}
+                >
+                  <FieldLabel htmlFor="run-target">访问入口</FieldLabel>
+                  <NativeSelect
+                    id="run-target"
+                    className="w-full"
+                    value={effectiveTargetId}
+                    disabled={systemBrowserTargets.length === 0}
+                    aria-invalid={
+                      fieldErrors.targetId || targetPrefillPrompt ? true : undefined
+                    }
+                    onChange={(event) => {
+                      setTargetId(event.target.value)
+                      clearFieldError('targetId')
+                    }}
+                  >
+                    {effectiveTargetId === '' && (
+                      <NativeSelectOption value="" disabled>
+                        {browserTargetsQuery.isPending
+                          ? '加载中…'
+                          : browserTargetsQuery.isError
+                            ? '加载失败'
+                            : !effectiveSystemId
+                              ? '请先选择被测对象'
+                              : systemBrowserTargets.length === 0
+                                ? '当前被测对象暂无访问入口'
+                                : '请选择访问入口'}
+                      </NativeSelectOption>
+                    )}
+                    {targetId && !systemBrowserTargets.some((item) => item.id === targetId) && (
+                      <NativeSelectOption value={targetId}>
+                        {browserTargetsQuery.isPending
+                          ? `${targetId}（加载中…）`
+                          : browserTargetsQuery.isError
+                            ? `${targetId}（加载失败，保留原选择）`
+                            : `已失效：${targetId}`}
+                      </NativeSelectOption>
+                    )}
+                    {systemBrowserTargets.map((target) => (
+                      <NativeSelectOption key={target.id} value={target.id}>
+                        {target.name}（{target.entry_url}）
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <FieldDescription>
+                    {browserTargetsQuery.isSuccess &&
+                    effectiveSystemId &&
+                    systemBrowserTargets.length === 0 ? (
+                      <>
+                        当前被测对象还没有访问入口，请先到{' '}
+                        <Link to="/systems/$systemId" params={{ systemId: effectiveSystemId }}>
+                          被测对象页
+                        </Link>{' '}
+                        新增访问入口。
+                      </>
+                    ) : (
+                      '只能选择当前被测对象的访问入口；入口地址与登录策略沿用访问入口配置。'
+                    )}
+                    {effectiveTarget ? ` 入口地址：${effectiveTarget.entry_url}` : ''}
+                  </FieldDescription>
+                  <FieldError>{fieldErrors.targetId ?? targetPrefillPrompt}</FieldError>
                 </Field>
               )}
 

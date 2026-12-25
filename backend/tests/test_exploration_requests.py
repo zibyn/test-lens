@@ -14,7 +14,6 @@ from test_lens.shared.db import engine
 REQUEST_BODY: dict[str, Any] = {
     "url": "https://example.org/systems",
     "goal": "找到系统列表入口",
-    "authorized_origins": ["https://example.org"],
     "budget": {"max_steps": 6, "max_model_calls": 4, "max_duration_ms": 60_000},
 }
 
@@ -30,7 +29,7 @@ async def test_request_replay(client: AsyncClient) -> None:
     assert saved["id"].startswith("req_")
     assert saved["url"] == REQUEST_BODY["url"]
     assert saved["goal"] == REQUEST_BODY["goal"]
-    assert saved["authorized_origins"] == ["https://example.org"]
+    assert "authorized_origins" not in saved
     assert saved["budget"] == REQUEST_BODY["budget"]
     assert saved["result"] is None
     assert saved["created_ms"] > 0
@@ -346,23 +345,11 @@ async def test_request_validation(client: AsyncClient) -> None:
     assert blank_goal.status_code == 422, blank_goal.text
     assert blank_goal.json()["field"] == "goal"
 
-    no_origins = await post({**REQUEST_BODY, "authorized_origins": []}, "invalid-no-origins")
-    assert no_origins.status_code == 422, no_origins.text
-    assert no_origins.json()["field"] == "authorized_origins"
-
-    unrelated_origin = await post(
-        {**REQUEST_BODY, "authorized_origins": ["https://other.example.org"]},
-        "invalid-unrelated-origin",
+    legacy_origins = await post(
+        {**REQUEST_BODY, "authorized_origins": ["https://example.org"]},
+        "invalid-legacy-origins",
     )
-    assert unrelated_origin.status_code == 422, unrelated_origin.text
-    assert unrelated_origin.json()["field"] == "authorized_origins"
-
-    origin_with_path = await post(
-        {**REQUEST_BODY, "authorized_origins": ["https://example.org/systems"]},
-        "invalid-origin-path",
-    )
-    assert origin_with_path.status_code == 422, origin_with_path.text
-    assert origin_with_path.json()["field"] == "authorized_origins"
+    assert legacy_origins.status_code == 422, legacy_origins.text
 
     for field, budget in (
         ("budget.max_steps", {**REQUEST_BODY["budget"], "max_steps": 0}),
@@ -514,7 +501,6 @@ async def test_server_default_budget_and_legacy_semantics(client: AsyncClient) -
         json={
             "url": REQUEST_BODY["url"],
             "goal": REQUEST_BODY["goal"],
-            "authorized_origins": REQUEST_BODY["authorized_origins"],
         },
         headers={"Idempotency-Key": "default-budget-001"},
     )

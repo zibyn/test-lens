@@ -45,7 +45,6 @@ from test_lens.exploration.schemas import (
     SafeLocator,
     SaveExplorationRequest,
     SaveExplorationReview,
-    http_url_origin,
 )
 from test_lens.identity import service as identity_service
 from test_lens.identity.principal import Principal
@@ -1066,7 +1065,6 @@ def _request_response(
             "id": row.id,
             "url": row.url,
             "goal": row.goal,
-            "authorized_origins": row.authorized_origins,
             "budget": row.budget,
             "target_id": row.target_id,
             "retry_of_request_id": row.retry_of_request_id,
@@ -1089,16 +1087,8 @@ async def create_request(
     idempotency_key: str | None,
     principal: Principal,
 ) -> ExplorationRequest:
-    if http_url_origin(payload.url) not in payload.authorized_origins:
-        raise ApiError(
-            422,
-            "VALIDATION_ERROR",
-            "授权来源必须包含目标网址的来源",
-            "authorized_origins",
-        )
     target_id = await identity_service.resolve_target(
         url=payload.url,
-        authorized_origins=payload.authorized_origins,
         target_id=payload.target_id,
     )
     wire = payload.model_dump(mode="json")
@@ -1122,7 +1112,6 @@ async def create_request(
         id=new_id("req"),
         url=payload.url,
         goal=payload.goal,
-        authorized_origins=wire["authorized_origins"],
         budget=budget,
         target_id=target_id,
         retry_of_request_id=payload.retry_of_request_id,
@@ -1310,7 +1299,6 @@ async def _authorize_request_target(row: ExplorationRequestModel, owner_user_id:
         target = await authorize_execution_target(
             owner_user_id,
             url=row.url,
-            authorized_origins=list(row.authorized_origins),
             target_id=row.target_id,
         )
     except ExplorationAccessError as exc:

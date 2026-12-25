@@ -242,10 +242,6 @@ class CatalogEnvironment(TrialEnvironment):
 class CatalogAdapter(EnvironmentAdapter):
     name = "catalog"
 
-    def validate_config(self, config: dict[str, Any]) -> None:
-        if config:
-            raise ValueError("catalog 环境不接受配置项")
-
     def capabilities(self) -> AdapterCapabilities:
         return AdapterCapabilities(
             operations=frozenset({"catalog.lookup@1"}),
@@ -253,8 +249,6 @@ class CatalogAdapter(EnvironmentAdapter):
         )
 
     def create_environment(
-        self, build: dict[str, Any], config: dict[str, Any], target: dict[str, Any] | None = None
+        self, build: dict[str, Any], target: dict[str, Any] | None = None
     ) -> CatalogEnvironment:
-        if config:
-            raise StepFailure("INVALID_CONFIG")
         return CatalogEnvironment(target)

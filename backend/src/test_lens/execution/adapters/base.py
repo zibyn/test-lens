@@ -36,15 +36,11 @@ class EnvironmentAdapter(ABC):
     name: str
 
     @abstractmethod
-    def validate_config(self, config: dict[str, Any]) -> None: ...
-
-    @abstractmethod
     def capabilities(self) -> AdapterCapabilities: ...
 
     @abstractmethod
     def create_environment(
         self,
         build: dict[str, Any],
-        config: dict[str, Any],
         target: dict[str, Any] | None = None,
     ) -> TrialEnvironment: ...

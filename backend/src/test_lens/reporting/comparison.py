@@ -107,7 +107,9 @@ def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
         return None
 
     policy_config = {
-        key: value for key, value in config.items() if key not in {"device", "data_seed", "seed"}
+        key: value
+        for key, value in config.items()
+        if key not in {"device", "data_seed", "seed", "target_id"}
     }
     operations = manifest.get("operations") or []
     allowed_connections = manifest.get("allowed_connections") or []
@@ -121,6 +123,7 @@ def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
         "source_kind": _mapping(manifest.get("source")).get("kind"),
         "operations": sorted(operations) if isinstance(operations, list) else operations,
         "environment_adapter": environment_map.get("adapter") if environment is not None else None,
+        "target_id": target.get("id"),
         "target_policy_version": target.get("policy_version"),
         "executor_version": target.get("executor_version"),
         "browser_version": target.get("browser_version"),
@@ -147,7 +150,8 @@ COMPARISON_DIMENSIONS: tuple[tuple[str, str], ...] = (
     ("repeats", "重复次数"),
     ("operations", "执行入口"),
     ("environment_adapter", "运行环境"),
-    ("target_policy_version", "授权站点策略"),
+    ("target_id", "访问入口"),
+    ("target_policy_version", "访问入口策略"),
     ("executor_version", "执行器版本"),
     ("browser_version", "浏览器版本"),
     ("device", "设备"),

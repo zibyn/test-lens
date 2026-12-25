@@ -116,12 +116,12 @@ def compile_plan(
         if environment is None or capabilities is None:
             _fail("VALIDATION_ERROR", "live 运行必须指定运行环境", "environment_id")
         if environment.adapter == "browser" and target is None:
-            _fail("VALIDATION_ERROR", "浏览器运行必须冻结站点授权策略", "environment_id")
+            _fail("VALIDATION_ERROR", "浏览器运行必须冻结访问入口授权策略", "target_id")
     else:
         if environment is not None or capabilities is not None:
             _fail("VALIDATION_ERROR", "导入运行不能指定运行环境", "environment_id")
         if target is not None:
-            _fail("VALIDATION_ERROR", "导入运行不能指定目标站点策略", "environment_id")
+            _fail("VALIDATION_ERROR", "导入运行不能指定访问入口策略", "target_id")
 
     all_rows = list(validated.rows)
     all_row_set = set(all_rows)
@@ -215,14 +215,12 @@ def compile_plan(
             "id": environment.id,
             "name": environment.name,
             "adapter": environment.adapter,
-            "config": environment.config,
         }
         if environment is not None
         else None
     )
     environment_adapter = environment.adapter if environment is not None else None
     observation_window = {"trial_timeout_ms": policy.trial_timeout_ms}
-    environment_config = environment.config if environment is not None else None
     allowed_connections = list(capabilities.allowed_connections) if capabilities else []
     target_policy_version = target.get("policy_version") if isinstance(target, dict) else None
     browser_version = target.get("browser_version") if isinstance(target, dict) else None
@@ -235,7 +233,6 @@ def compile_plan(
         "repeats": repeats,
         "source_kind": source.kind,
         "environment_adapter": environment_adapter,
-        "environment_config": environment_config,
         "operations": op_versions,
         "allowed_connections": allowed_connections,
         "owner_user_id": owner_user_id,
@@ -252,7 +249,6 @@ def compile_plan(
     environment_fingerprint = canonical_sha(
         {
             "environment_adapter": environment_adapter,
-            "environment_config": environment_config,
             "allowed_connections": allowed_connections,
             "target_policy_version": target_policy_version,
             "browser_version": browser_version,

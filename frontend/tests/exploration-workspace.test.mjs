@@ -97,7 +97,6 @@ function requestBody(goal, url = 'https://site.example/app/', targetId = 'site')
   return {
     url,
     goal,
-    authorized_origins: [new URL(url).origin],
     budget: { max_steps: 8, max_model_calls: 8, max_duration_ms: 120_000 },
     ...(targetId ? { target_id: targetId } : {}),
   }

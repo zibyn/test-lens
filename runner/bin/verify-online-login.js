@@ -159,7 +159,6 @@ async def main():
                 id="browser-login",
                 name="服务器浏览器（登录接管）",
                 adapter="browser",
-                config={"target_id": "login-site"},
                 created_ms=10,
             ))
     await engine.dispose()
@@ -319,6 +318,7 @@ async function startRun(api, key) {
       system_id: SYSTEM_ID,
       build_id: BUILD_ID,
       environment_id: "browser-login",
+      target_id: "login-site",
       suite: { id: SUITE_ID, version: 1 },
       repeats: 1,
       selection: { kind: "selected", pairs: [{ case_id: "login", row_id: "flow" }] },
@@ -656,7 +656,6 @@ async function main() {
       body: {
         url: `${site.origin}/login?tag=${exploreTag}`,
         goal: exploreGoal,
-        authorized_origins: [site.origin],
         target_id: "login-site",
         budget: {
           max_steps: 5,
@@ -733,7 +732,6 @@ async function main() {
       body: {
         url: `${site.origin}/login?tag=${exploreTag}`,
         goal: timeoutGoal,
-        authorized_origins: [site.origin],
         target_id: "login-site",
         budget: {
           max_steps: 5,
@@ -779,7 +777,6 @@ async function main() {
       body: {
         url: `${site.origin}/`,
         goal: manualGoal,
-        authorized_origins: [site.origin],
         target_id: "open-site",
         budget: {
           max_steps: 8,

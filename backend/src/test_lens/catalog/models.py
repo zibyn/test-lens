@@ -1,8 +1,6 @@
-"""Systems under test, immutable builds and shared environment configs."""
+"""Systems under test, immutable builds and shared execution environments."""
 
 from __future__ import annotations
-
-from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -51,7 +49,6 @@ class EnvironmentModel(Base):
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     adapter: Mapped[str] = mapped_column(Text, nullable=False)
-    config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 

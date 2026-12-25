@@ -23,7 +23,6 @@ async def authorize_execution_target(
     owner_user_id: str | None,
     *,
     url: str,
-    authorized_origins: list[str],
     target_id: str | None,
 ) -> TargetConfig:
     """Resolve and authorize the site for an exploration owner.
@@ -39,20 +38,19 @@ async def authorize_execution_target(
         raise ExplorationAccessError("USER_DISABLED", "探索发起账号不存在或已禁用", 403)
     targets = await target_service.list_target_configs()
     if not targets:
-        raise ExplorationAccessError("TARGET_NOT_CONFIGURED", "未配置授权站点", 422)
+        raise ExplorationAccessError("TARGET_NOT_CONFIGURED", "未配置访问入口", 422)
     try:
         target = select_target(
             targets,
             url=canonical_http_url(url),
-            authorized_origins=authorized_origins,
             target_id=target_id,
         )
     except TargetSelectionError as exc:
         raise ExplorationAccessError(exc.code, exc.message, 422) from exc
     if target is None:
-        raise ExplorationAccessError("TARGET_NOT_CONFIGURED", "探索请求关联的站点未配置", 422)
+        raise ExplorationAccessError("TARGET_NOT_CONFIGURED", "探索请求关联的访问入口未配置", 422)
     if http_url_origin(url) != http_url_origin(target.entry_url):
         raise ExplorationAccessError(
-            "TARGET_URL_INVALID", "探索网址必须位于所选站点的入口来源内", 422
+            "TARGET_URL_INVALID", "探索网址必须位于所选访问入口的允许范围内", 422
         )
     return target

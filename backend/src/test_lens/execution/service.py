@@ -219,6 +219,8 @@ async def _run_response(session: AsyncSession, run: RunModel) -> Run:
 def _run_fields(run: RunModel, settled: int) -> dict[str, Any]:
     plan = run.manifest["plan"]
     environment = plan.get("environment")
+    target = run.manifest.get("target")
+    target_wire = target if isinstance(target, dict) else None
     return {
         "id": run.id,
         "state": run.state,
@@ -235,6 +237,21 @@ def _run_fields(run: RunModel, settled: int) -> dict[str, Any]:
                 "adapter": environment["adapter"],
             }
             if environment is not None
+            else None
+        ),
+        "target": (
+            {
+                "id": target_wire.get("id"),
+                "name": target_wire.get("name"),
+                "entry_url": target_wire.get("entry_url")
+                or (
+                    target_wire.get("policy", {}).get("entry_url")
+                    if isinstance(target_wire.get("policy"), dict)
+                    else None
+                ),
+                "policy_version": target_wire.get("policy_version"),
+            }
+            if target_wire is not None
             else None
         ),
         "suite": {
@@ -572,16 +589,16 @@ async def _insert_run_and_trials(
     await session.flush()
 
 
-async def _resolve_browser_target(build: BuildSnapshot, config: dict[str, Any]) -> dict[str, Any]:
-    target_id = config.get("target_id") if isinstance(config, dict) else None
-    target = (
-        await target_service.get_target_config(target_id) if isinstance(target_id, str) else None
-    )
+async def _resolve_browser_target(system_id: str, target_id: str) -> dict[str, Any]:
+    target = await target_service.get_target_config(target_id)
     if target is None:
-        raise ApiError(422, "TARGET_NOT_CONFIGURED", "浏览器环境关联的站点未配置", "environment_id")
-    if build.system_id != target.system_id:
+        raise ApiError(422, "TARGET_NOT_CONFIGURED", "所选访问入口不存在或未配置", "target_id")
+    if system_id != target.system_id:
         raise ApiError(
-            422, "BUILD_TARGET_MISMATCH", "已登记构建与访问入口所属被测对象不符", "build_id"
+            422,
+            "TARGET_SYSTEM_MISMATCH",
+            "所选访问入口不属于本次被测对象",
+            "target_id",
         )
     try:
         versions = await asyncio.to_thread(check_executor_ready)
@@ -591,6 +608,10 @@ async def _resolve_browser_target(build: BuildSnapshot, config: dict[str, Any]) 
         ) from exc
     return {
         "id": target.id,
+        "name": target.name,
+        "system_id": target.system_id,
+        "entry_url": target.entry_url,
+        "login_mode": target.login_mode,
         "policy_version": target.policy_version(),
         "policy": target.hosted_policy(),
         "executor_version": versions["executor_version"],
@@ -628,7 +649,11 @@ async def create_live_run(
         )
     target_snapshot: dict[str, Any] | None = None
     if environment is not None and environment.adapter == "browser":
-        target_snapshot = await _resolve_browser_target(build, environment.config)
+        if request.target_id is None:
+            raise ApiError(422, "VALIDATION_ERROR", "浏览器运行必须选择访问入口", "target_id")
+        target_snapshot = await _resolve_browser_target(system.id, request.target_id)
+    elif request.target_id is not None:
+        raise ApiError(422, "VALIDATION_ERROR", "只有浏览器运行可以选择访问入口", "target_id")
     try:
         compiled = compile_plan(
             system=system,

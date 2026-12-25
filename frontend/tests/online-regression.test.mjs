@@ -279,7 +279,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   assert.ok(catalogEnv, 'Catalog 只读环境应已保存')
   assert.match(catalogEnv.id, /^env_[0-9a-f]{16}$/)
   assert.equal(catalogEnv.adapter, 'catalog')
-  assert.deepEqual(catalogEnv.config, {})
+  assert.equal('config' in catalogEnv, false)
 
   await page.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=1`)
   await page.getByLabel('被测对象').selectOption(DEPLOY_SYSTEM)

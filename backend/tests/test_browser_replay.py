@@ -1567,7 +1567,7 @@ async def _seed_replay(
     builds = {
         label: await create_build(client, "replay-sys", label) for label in ("v1", "v2", "v3")
     }
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "replay-health", _replay_suite(rows=rows))
     await _configure_replay_target(monkeypatch, site_origin)
     return {label: item["id"] for label, item in builds.items()}
@@ -1587,6 +1587,7 @@ async def _start_replay_run(
             "system_id": "replay-sys",
             "build_id": build_id,
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "replay-health", "version": suite_version},
             "repeats": 1,
             "selection": selection or {"kind": "all"},
@@ -1719,7 +1720,7 @@ async def test_replay_comparison_conditions(
     )
     assert policy_mismatch.status_code == 422, policy_mismatch.text
     assert policy_mismatch.json()["code"] == "BASIS_MISMATCH"
-    assert "授权站点策略" in policy_mismatch.json()["message"]
+    assert "访问入口策略" in policy_mismatch.json()["message"]
     assert "target_policy_version" in policy_mismatch.json()["message"]
 
 
@@ -1731,7 +1732,7 @@ async def test_replay_fill_press_runtime(
 ) -> None:
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/form")
     suite = {
         "name": "填写与按键回放",
@@ -1798,6 +1799,7 @@ async def test_replay_fill_press_runtime(
             "system_id": "replay-sys",
             "build_id": build["id"],
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "replay-form", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
@@ -1848,7 +1850,7 @@ async def test_replay_select_check_hover_wait_runtime(
 ) -> None:
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
     suite = {
         "name": "选择、勾选、悬停与等待回放",
@@ -2002,6 +2004,7 @@ async def test_replay_select_check_hover_wait_runtime(
             "system_id": "replay-sys",
             "build_id": build["id"],
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "replay-controls", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
@@ -2054,7 +2057,7 @@ async def test_replay_skips_write_steps_after_previous_error(
 ) -> None:
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/form")
     suite = {
         "name": "错误后跳过写步骤",
@@ -2121,6 +2124,7 @@ async def test_replay_skips_write_steps_after_previous_error(
             "system_id": "replay-sys",
             "build_id": build["id"],
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "replay-skip", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
@@ -2164,7 +2168,7 @@ async def test_replay_skips_new_write_actions_after_error(
 ) -> None:
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
     suite = {
         "name": "控件步骤副作用保护",
@@ -2247,6 +2251,7 @@ async def test_replay_skips_new_write_actions_after_error(
             "system_id": "replay-sys",
             "build_id": build["id"],
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "replay-controls-skip", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
@@ -2296,7 +2301,7 @@ async def test_replay_wait_timeout_records_operation(
 ) -> None:
     await create_system(client, "replay-sys")
     build = await create_build(client, "replay-sys", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await _configure_replay_target(monkeypatch, replay_site.origin, entry_path="/controls")
     suite = {
         "name": "等待超时",
@@ -2344,6 +2349,7 @@ async def test_replay_wait_timeout_records_operation(
             "system_id": "replay-sys",
             "build_id": build["id"],
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "replay-wait-timeout", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},

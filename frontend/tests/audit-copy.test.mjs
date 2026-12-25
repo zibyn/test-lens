@@ -143,7 +143,6 @@ test('探索目标凭据提醒与测试集草稿标识', async (t) => {
       body: {
         url: 'https://site.example/app/',
         goal: '原探索目标',
-        authorized_origins: ['https://site.example'],
         budget: { max_steps: 8, max_model_calls: 8, max_duration_ms: 120_000 },
         target_id: 'site',
       },

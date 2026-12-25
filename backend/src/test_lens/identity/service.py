@@ -296,20 +296,10 @@ async def browser_targets_for() -> BrowserTargetList:
     return BrowserTargetList(items=items, total=len(items))
 
 
-async def resolve_target(
-    *,
-    url: str,
-    authorized_origins: list[str],
-    target_id: str | None,
-) -> str | None:
+async def resolve_target(*, url: str, target_id: str | None) -> str | None:
     targets = await target_service.list_target_configs()
     try:
-        target = select_target(
-            targets,
-            url=url,
-            authorized_origins=authorized_origins,
-            target_id=target_id,
-        )
+        target = select_target(targets, url=url, target_id=target_id)
     except TargetSelectionError as exc:
         raise ApiError(422, exc.code, exc.message, "target_id") from exc
     return target.id if target is not None else None

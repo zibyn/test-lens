@@ -36,7 +36,7 @@ def _build(build: str = "v2") -> BuildSnapshot:
 
 
 def _environment() -> EnvironmentSnapshot:
-    return EnvironmentSnapshot(id="sandbox", name="Sandbox", adapter="sandbox", config={})
+    return EnvironmentSnapshot(id="sandbox", name="Sandbox", adapter="sandbox")
 
 
 def _capabilities() -> AdapterCapabilities:
@@ -376,25 +376,10 @@ def test_suite_and_run_compile_validation() -> None:
     assert compiled_subset.comparison_sha != compiled.comparison_sha
 
     # Execution conditions are part of the comparison fingerprint; the build is not.
-    config_env = EnvironmentSnapshot(
-        id="sandbox", name="Sandbox", adapter="sandbox", config={"device": "desktop"}
-    )
-    compiled_config = compile_plan(
-        system=_system(),
-        build=_build("v2"),
-        environment=config_env,
-        suite=suite,
-        selection=SelectionInput("all"),
-        source=SourceInput("live"),
-        repeats=1,
-        capabilities=_capabilities(),
-        policy=CompilePolicy(),
-    )
-    assert compiled_config.comparison_sha != compiled.comparison_sha
     compiled_device = compile_plan(
         system=_system(),
         build=_build("v2"),
-        environment=config_env,
+        environment=_environment(),
         suite=suite,
         selection=SelectionInput("all"),
         source=SourceInput("live"),
@@ -405,7 +390,7 @@ def test_suite_and_run_compile_validation() -> None:
     compiled_other_device = compile_plan(
         system=_system(),
         build=_build("v2"),
-        environment=config_env,
+        environment=_environment(),
         suite=suite,
         selection=SelectionInput("all"),
         source=SourceInput("live"),

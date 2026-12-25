@@ -218,7 +218,7 @@ async def _seed_browser(
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1", "abcdef1")
     await _configure_target(monkeypatch)
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", suite or ONLINE_SUITE)
     return build
 
@@ -236,6 +236,7 @@ async def _create_browser_run(
             "system_id": "test-lens",
             "build_id": build_id,
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "health-check", "version": 1},
             "repeats": 1,
             "selection": selection or {"kind": "all"},
@@ -428,7 +429,6 @@ async def _start_exploration(client: AsyncClient, key: str) -> str:
         json={
             "url": f"{TARGET_ORIGIN}/selftest",
             "goal": "展开健康检查",
-            "authorized_origins": [TARGET_ORIGIN],
             "target_id": "health",
             "budget": {"max_steps": 3, "max_model_calls": 2, "max_duration_ms": 20_000},
         },
@@ -553,7 +553,7 @@ async def test_non_browser_trials_run_in_parallel_and_ignore_browser_limits(
     monkeypatch.setattr(settings, "browser_max_sessions", 1)
     monkeypatch.setattr(settings, "worker_slots", 4)
     build = await _seed_browser(client, monkeypatch)
-    await create_environment(client, "sandbox", "Sandbox", "sandbox", {})
+    await create_environment(client, "sandbox", "Sandbox", "sandbox")
     await save_suite(client, "metadata", fixture("build-suite"))
     browser_run = await _create_browser_run(
         client, build["id"], "mixed-browser", selection=_single_row()

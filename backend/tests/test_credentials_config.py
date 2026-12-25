@@ -433,9 +433,7 @@ async def test_credential_write_without_encryption_key_returns_503(
 async def _prepare_auto_login_run(client: AsyncClient, key: str) -> str:
     await create_system(client, "test-lens")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(
-        client, "browser-auto", "自动登录浏览器", "browser", {"target_id": "auto-login"}
-    )
+    await create_environment(client, "browser-auto", "自动登录浏览器", "browser")
     await save_suite(client, "auto-login-check", AUTO_LOGIN_SUITE)
     await seed_browser_targets([_auto_login_target()])
     created = await client.post(
@@ -444,6 +442,7 @@ async def _prepare_auto_login_run(client: AsyncClient, key: str) -> str:
             "system_id": "test-lens",
             "build_id": build["id"],
             "environment_id": "browser-auto",
+            "target_id": "auto-login",
             "suite": {"id": "auto-login-check", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},

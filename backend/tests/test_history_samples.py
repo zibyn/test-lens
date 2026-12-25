@@ -403,7 +403,6 @@ async def test_deployment_config_is_isolated_and_site_validation_stays(
     body = {
         "url": "https://example.org/systems",
         "goal": "找到系统列表入口",
-        "authorized_origins": ["https://example.org"],
         "budget": {"max_steps": 6, "max_model_calls": 4, "max_duration_ms": 60_000},
     }
     allowed = await client.post(
@@ -419,7 +418,6 @@ async def test_deployment_config_is_isolated_and_site_validation_stays(
         json={
             **body,
             "url": "https://other.example.org/systems",
-            "authorized_origins": ["https://other.example.org"],
         },
         headers={"Idempotency-Key": "isolated-config-rejected-01"},
     )

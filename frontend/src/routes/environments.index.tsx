@@ -23,9 +23,8 @@ import { formatMs } from '@/lib/format'
 import { newClientId } from '@/lib/ids'
 
 type EnvironmentCreate = components['schemas']['EnvironmentCreate']
-type Environment = components['schemas']['Environment']
 
-type FieldName = 'name' | 'config'
+type FieldName = 'name'
 type FieldErrors = Partial<Record<FieldName, string>>
 
 export const Route = createFileRoute('/environments/')({ component: EnvironmentsPage })
@@ -35,7 +34,6 @@ function EnvironmentsPage() {
   const [id, setId] = useState(() => newClientId('env'))
   const [name, setName] = useState('')
   const [adapter, setAdapter] = useState('sandbox')
-  const [targetId, setTargetId] = useState('')
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
 
@@ -45,21 +43,12 @@ function EnvironmentsPage() {
       unwrap(await api.GET('/api/v1/environments', { params: { query: { limit: 100 } } })),
   })
 
-  const targetsQuery = useQuery({
-    queryKey: ['browser-targets'],
-    queryFn: async () => unwrap(await api.GET('/api/v1/browser-targets')),
-  })
-  const targets = targetsQuery.data?.items ?? []
-  const targetsById = new Map(targets.map((target) => [target.id, target]))
-  const selectedTarget = targetsById.get(targetId) ?? null
-
   const createEnvironment = useMutation({
     mutationFn: async (body: EnvironmentCreate) =>
       unwrap(await api.POST('/api/v1/environments', { body })),
     onSuccess: async () => {
       setId(newClientId('env'))
       setName('')
-      setTargetId('')
       setFieldErrors({})
       setFormError(null)
       await queryClient.invalidateQueries({ queryKey: ['environments'] })
@@ -72,21 +61,6 @@ function EnvironmentsPage() {
     setFormError(null)
   }
 
-  function configSummary(env: Environment): string {
-    if (env.adapter === 'browser') {
-      const envTargetId =
-        typeof env.config.target_id === 'string' ? env.config.target_id : ''
-      if (!envTargetId) return '未关联访问入口'
-      if (targetsQuery.isPending) return '正在读取访问入口…'
-      const target = targetsById.get(envTargetId)
-      return target
-        ? `访问入口：${target.name}（${target.id}）`
-        : `访问入口已失效：${envTargetId}`
-    }
-    if (Object.keys(env.config).length === 0) return '—'
-    return JSON.stringify(env.config)
-  }
-
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
@@ -94,13 +68,6 @@ function EnvironmentsPage() {
     const errors: FieldErrors = {}
     if (!trimmedName) {
       errors.name = '请填写名称'
-    }
-    if (adapter === 'browser') {
-      if (!targetId) {
-        errors.config = '请选择访问入口'
-      } else if (targetsQuery.isSuccess && selectedTarget === null) {
-        errors.config = '所选访问入口已不存在，请重新选择'
-      }
     }
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors)
@@ -111,7 +78,6 @@ function EnvironmentsPage() {
       id,
       name: trimmedName,
       adapter,
-      config: adapter === 'browser' ? { target_id: targetId } : {},
     })
   }
 
@@ -119,7 +85,7 @@ function EnvironmentsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="运行环境"
-        description="工作区共享的运行配置，供开始测试时选择。当前可选 sandbox、catalog 与 browser 适配器。"
+        description="工作区共享的执行方式，供开始测试时选择。访问入口在被测对象页维护，运行页按被测对象选择。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/systems">返回被测对象</Link>
@@ -131,7 +97,7 @@ function EnvironmentsPage() {
         <CardHeader>
           <CardTitle>新增运行环境</CardTitle>
           <CardDescription>
-            编号由平台自动生成；环境只保存适配器名称与配置，不保存适配器实现。
+            编号由平台自动生成；环境只声明执行方式，不保存适配器实现，也不绑定访问入口。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -160,8 +126,6 @@ function EnvironmentsPage() {
                   value={adapter}
                   onChange={(event) => {
                     setAdapter(event.target.value)
-                    setTargetId('')
-                    clearFieldError('config')
                     setFormError(null)
                   }}
                 >
@@ -171,71 +135,12 @@ function EnvironmentsPage() {
                 </NativeSelect>
                 <FieldDescription>
                   {adapter === 'catalog'
-                    ? '只读构建历史查询。目标地址与允许查询的被测对象由部署配置提供，此环境无需关联访问入口。'
+                    ? '只读构建历史查询。目标地址与允许查询的被测对象由部署配置提供。'
                     : adapter === 'browser'
-                      ? '服务器浏览器步骤。选择一个被测对象的访问入口作为执行入口；入口在被测对象页维护。'
+                      ? '服务器浏览器步骤。访问入口在开始测试时按被测对象选择。'
                       : '沙箱执行。无额外配置，由执行上下文注册。'}
                 </FieldDescription>
               </Field>
-              {adapter === 'browser' && (
-                <Field
-                  className="sm:col-span-2"
-                  data-invalid={fieldErrors.config ? true : undefined}
-                >
-                  <FieldLabel htmlFor="environment-target">访问入口</FieldLabel>
-                  <NativeSelect
-                    id="environment-target"
-                    className="w-full"
-                    value={targetId}
-                    aria-invalid={fieldErrors.config ? true : undefined}
-                    onChange={(event) => {
-                      setTargetId(event.target.value)
-                      clearFieldError('config')
-                    }}
-                  >
-                    <NativeSelectOption value="">
-                      {targetsQuery.isPending
-                        ? '加载中…'
-                        : targetsQuery.isError
-                          ? '加载失败'
-                          : targets.length === 0
-                            ? '暂无可选访问入口'
-                            : '请选择访问入口'}
-                    </NativeSelectOption>
-                    {targetId && !targets.some((item) => item.id === targetId) && (
-                      <NativeSelectOption value={targetId}>
-                        {targetsQuery.isPending
-                          ? `${targetId}（加载中…）`
-                          : targetsQuery.isError
-                            ? `${targetId}（加载失败，保留原选择）`
-                            : `已失效：${targetId}`}
-                      </NativeSelectOption>
-                    )}
-                    {targets.map((target) => (
-                      <NativeSelectOption key={target.id} value={target.id}>
-                        {target.name}（{target.entry_url}）
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                  <FieldDescription>
-                    {targetsQuery.isSuccess && targets.length === 0 ? (
-                      <>
-                        还没有访问入口，先到 <Link to="/systems">被测对象页</Link>{' '}
-                        为被测对象新增访问入口后再创建浏览器环境。
-                      </>
-                    ) : (
-                      '选择该环境使用的访问入口；入口地址与登录策略沿用被测对象的访问入口配置。'
-                    )}
-                  </FieldDescription>
-                  {targetsQuery.isError && (
-                    <FieldDescription>加载访问入口失败，请稍后重试。</FieldDescription>
-                  )}
-                  {selectedTarget && (
-                    <FieldDescription>入口地址：{selectedTarget.entry_url}</FieldDescription>
-                  )}
-                  <FieldError>{fieldErrors.config}</FieldError>
-                </Field>
-              )}
             </FieldGroup>
             <div>
               <Button type="submit" disabled={createEnvironment.isPending}>
@@ -288,7 +193,6 @@ function EnvironmentsPage() {
                   <TableHead>编号</TableHead>
                   <TableHead>名称</TableHead>
                   <TableHead>适配器</TableHead>
-                  <TableHead>配置</TableHead>
                   <TableHead>创建时间</TableHead>
                 </TableRow>
               </TableHeader>
@@ -298,9 +202,6 @@ function EnvironmentsPage() {
                     <TableCell className="font-mono text-xs font-medium">{env.id}</TableCell>
                     <TableCell>{env.name}</TableCell>
                     <TableCell className="font-mono text-xs">{env.adapter}</TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {configSummary(env)}
-                    </TableCell>
                     <TableCell className="text-muted-foreground">
                       {env.created_ms <= 0 ? '内置' : formatMs(env.created_ms)}
                     </TableCell>

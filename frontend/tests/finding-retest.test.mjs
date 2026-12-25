@@ -378,12 +378,12 @@ test('平台复测预填保留原运行环境，不默认切到首项', async (t
     ],
   })
   await api.request('POST', '/api/v1/environments', {
-    body: { id: 'env-origin', name: '原环境', adapter: 'sandbox', config: {} },
+    body: { id: 'env-origin', name: '原环境', adapter: 'sandbox' },
     expect: [201],
   })
   await new Promise((resolve) => setTimeout(resolve, 30))
   await api.request('POST', '/api/v1/environments', {
-    body: { id: 'env-newer', name: '新环境', adapter: 'sandbox', config: {} },
+    body: { id: 'env-newer', name: '新环境', adapter: 'sandbox' },
     expect: [201],
   })
   const origin = (

@@ -62,19 +62,19 @@ async def test_catalog_and_suite_validation(client: AsyncClient) -> None:
     assert env["adapter"] == "sandbox"
     bad_adapter = await client.post(
         "/api/v1/environments",
-        json={"id": "real", "name": "Real", "adapter": "http", "config": {}},
+        json={"id": "real", "name": "Real", "adapter": "http"},
     )
     assert bad_adapter.status_code == 422
     assert bad_adapter.json()["field"] == "adapter"
-    bad_config = await client.post(
+    legacy_config = await client.post(
         "/api/v1/environments",
         json={"id": "other", "name": "Other", "adapter": "sandbox", "config": {"x": 1}},
     )
-    assert bad_config.status_code == 422
-    assert bad_config.json()["field"] == "config"
+    assert legacy_config.status_code == 422
+    assert "config" not in env
     duplicate_env = await client.post(
         "/api/v1/environments",
-        json={"id": "sandbox", "name": "Sandbox", "adapter": "sandbox", "config": {}},
+        json={"id": "sandbox", "name": "Sandbox", "adapter": "sandbox"},
     )
     assert duplicate_env.status_code == 409
     envs = (await client.get("/api/v1/environments")).json()
@@ -207,6 +207,15 @@ async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -
     assert missing_header.json()["code"] == "VALIDATION_ERROR"
     assert missing_header.json()["field"] == "Idempotency-Key"
 
+    sandbox_target = await client.post(
+        "/api/v1/runs",
+        json={**payload, "target_id": "site"},
+        headers={"Idempotency-Key": "metadata-v2-ci-target"},
+    )
+    assert sandbox_target.status_code == 422
+    assert sandbox_target.json()["code"] == "VALIDATION_ERROR"
+    assert sandbox_target.json()["field"] == "target_id"
+
     res = await client.post("/api/v1/runs", json=payload, headers={"Idempotency-Key": key})
     assert res.status_code == 202
     run = res.json()
@@ -217,6 +226,7 @@ async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -
     assert run["system"] == {"id": "test-lens", "name": "test-lens"}
     assert run["build"] == {"id": build_v2["id"], "build": "v2", "commit": None}
     assert run["environment"] == {"id": "sandbox", "name": "Sandbox", "adapter": "sandbox"}
+    assert run["target"] is None
     assert run["suite"] == {"id": "metadata", "version": 1, "name": "构建登记信息"}
     assert run["selection"] == {"kind": "all"}
     assert run["source"] == {"kind": "live"}

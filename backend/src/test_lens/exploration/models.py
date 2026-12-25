@@ -65,10 +65,6 @@ class ExplorationRequestModel(Base):
         CheckConstraint("length(url) > 0", name="exploration_requests_url_check"),
         CheckConstraint("length(goal) > 0", name="exploration_requests_goal_check"),
         CheckConstraint(
-            "jsonb_typeof(authorized_origins) = 'array'",
-            name="exploration_requests_origins_check",
-        ),
-        CheckConstraint(
             "jsonb_typeof(budget) = 'object'",
             name="exploration_requests_budget_check",
         ),
@@ -86,7 +82,6 @@ class ExplorationRequestModel(Base):
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     url: Mapped[str] = mapped_column(Text, nullable=False)
     goal: Mapped[str] = mapped_column(Text, nullable=False)
-    authorized_origins: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     budget: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     target_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     owner_user_id: Mapped[str | None] = mapped_column(

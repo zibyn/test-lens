@@ -90,6 +90,7 @@ class LiveRunRequest(StrictModel):
     suite: SuiteRef
     repeats: int = Field(ge=1, le=10)
     selection: RunSelection
+    target_id: IdStr | None = None
     device: str | None = Field(default=None, min_length=1, max_length=64)
     data_seed: int | str | None = None
 
@@ -117,12 +118,20 @@ class SuiteSnapshot(StrictModel):
     name: str = Field(min_length=1)
 
 
+class TargetRef(StrictModel):
+    id: IdStr
+    name: str | None = None
+    entry_url: str | None = None
+    policy_version: str | None = None
+
+
 class Run(StrictModel):
     id: IdStr
     state: RunState
     system: SystemRef
     build: BuildRef
     environment: EnvironmentRef | None
+    target: TargetRef | None = None
     suite: SuiteSnapshot
     selection: RunSelection
     source: RunSource

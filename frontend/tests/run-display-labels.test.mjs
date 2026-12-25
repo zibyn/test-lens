@@ -67,7 +67,7 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
 
   // 内置 sandbox 环境（created_ms = 0）不显示 1970 年；新建环境显示真实时间。
   await api.request('POST', '/api/v1/environments', {
-    body: { id: 'label-env', name: '正常环境', adapter: 'sandbox', config: {} },
+    body: { id: 'label-env', name: '正常环境', adapter: 'sandbox' },
     expect: [201],
   })
   await page.goto(`${root}environments`)

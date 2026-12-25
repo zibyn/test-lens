@@ -265,7 +265,6 @@ async def _seed_browser(
         "browser",
         "服务器浏览器",
         "browser",
-        {"target_id": "health"},
     )
     await save_suite(client, "health-check", ONLINE_SUITE)
     await _configure_target(
@@ -280,6 +279,7 @@ def _run_payload(build_id: str, environment_id: str = "browser") -> dict[str, An
         "system_id": "test-lens",
         "build_id": build_id,
         "environment_id": environment_id,
+        "target_id": "health",
         "suite": {"id": "health-check", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
@@ -486,15 +486,23 @@ async def test_browser_target_guards(
 ) -> None:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", ONLINE_SUITE)
 
-    bad_config = await client.post(
+    legacy_config = await client.post(
         "/api/v1/environments",
         json={"id": "bad", "name": "坏配置", "adapter": "browser", "config": {}},
     )
-    assert bad_config.status_code == 422
-    assert bad_config.json()["field"] == "config"
+    assert legacy_config.status_code == 422
+
+    missing_target = await client.post(
+        "/api/v1/runs",
+        json={**_run_payload(build["id"]), "system_id": "test-lens", "target_id": None},
+        headers={"Idempotency-Key": "browser-guard-missing-target"},
+    )
+    assert missing_target.status_code == 422, missing_target.text
+    assert missing_target.json()["code"] == "VALIDATION_ERROR"
+    assert missing_target.json()["field"] == "target_id"
 
     def payload(environment_id: str = "browser"):
         body = _run_payload(build["id"], environment_id)
@@ -512,8 +520,8 @@ async def test_browser_target_guards(
         headers={"Idempotency-Key": "browser-guard-mismatch"},
     )
     assert mismatch.status_code == 422, mismatch.text
-    assert mismatch.json()["code"] == "BUILD_TARGET_MISMATCH"
-    assert mismatch.json()["field"] == "build_id"
+    assert mismatch.json()["code"] == "TARGET_SYSTEM_MISMATCH"
+    assert mismatch.json()["field"] == "target_id"
 
     await _configure_target(
         monkeypatch,
@@ -537,7 +545,7 @@ async def test_browser_ready_check_does_not_block_event_loop(
 ) -> None:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", ONLINE_SUITE)
     await _configure_target(
         monkeypatch,
@@ -637,7 +645,7 @@ async def test_live_browser_policy_freeze_blocks_comparison(
     )
     assert compared.status_code == 422, compared.text
     assert compared.json()["code"] == "BASIS_MISMATCH"
-    assert "授权站点策略" in compared.json()["message"]
+    assert "访问入口策略" in compared.json()["message"]
     assert "target_policy_version" in compared.json()["message"]
 
 

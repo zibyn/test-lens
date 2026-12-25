@@ -69,14 +69,12 @@ class EnvironmentCreate(StrictModel):
     id: IdStr
     name: str = Field(min_length=1)
     adapter: IdStr
-    config: dict[str, Any] = Field(default_factory=dict)
 
 
 class Environment(StrictModel):
     id: IdStr
     name: str = Field(min_length=1)
     adapter: IdStr
-    config: dict[str, Any]
     created_ms: int = Field(ge=0)
 
 

@@ -164,7 +164,6 @@ async def create_environment(
     environment_id: str = "sandbox",
     name: str = "Sandbox",
     adapter: str = "sandbox",
-    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     res = await client.post(
         "/api/v1/environments",
@@ -172,7 +171,6 @@ async def create_environment(
             "id": environment_id,
             "name": name,
             "adapter": adapter,
-            "config": config or {},
         },
     )
     assert res.status_code == 201, res.text

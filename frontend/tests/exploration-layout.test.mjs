@@ -49,7 +49,6 @@ async def main():
                         id=request["id"],
                         url=request["url"],
                         goal=request["goal"],
-                        authorized_origins=[request["origin"]],
                         budget={"max_steps": 20, "max_model_calls": 24, "max_duration_ms": 270000},
                         target_id=None,
                         owner_user_id=None,

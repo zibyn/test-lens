@@ -137,34 +137,6 @@ export interface EnvironmentLike {
   id: string
   name: string
   adapter: string
-  config: Record<string, unknown>
-}
-
-function stableValue(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableValue).join(',')}]`
-  if (value !== null && typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    return `{${Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableValue(record[key])}`)
-      .join(',')}}`
-  }
-  return JSON.stringify(value)
-}
-
-function environmentPolicyConfig(config: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(config).filter(
-      ([key]) => key !== 'device' && key !== 'data_seed' && key !== 'seed',
-    ),
-  )
-}
-
-export function environmentConfigMatchesPolicy(
-  config: Record<string, unknown>,
-  expectedPolicy: Record<string, unknown>,
-): boolean {
-  return stableValue(environmentPolicyConfig(config)) === stableValue(expectedPolicy)
 }
 
 export function resolveEnvironmentSelection(input: {
@@ -175,7 +147,6 @@ export function resolveEnvironmentSelection(input: {
   error?: boolean
   requiredAdapter: string | null
   expectedAdapter?: string | null
-  expectedPolicy?: Record<string, unknown> | null
   allowDefault?: boolean
 }): OptionResolution<EnvironmentLike> & { incompatible: boolean } {
   const {
@@ -185,7 +156,6 @@ export function resolveEnvironmentSelection(input: {
     error = false,
     requiredAdapter,
     expectedAdapter = null,
-    expectedPolicy = null,
     allowDefault = true,
   } = input
   const total = input.total ?? environments.length
@@ -193,9 +163,7 @@ export function resolveEnvironmentSelection(input: {
   const base = { selectedId, total, optionsIncomplete }
   const adapterMatches = (environment: EnvironmentLike) =>
     (!requiredAdapter || environment.adapter === requiredAdapter) &&
-    (!expectedAdapter || environment.adapter === expectedAdapter) &&
-    (expectedPolicy === null ||
-      environmentConfigMatchesPolicy(environment.config, expectedPolicy))
+    (!expectedAdapter || environment.adapter === expectedAdapter)
   if (error) {
     return { ...base, status: 'error', value: selectedId, item: null, incompatible: false }
   }
@@ -450,6 +418,7 @@ export interface RunTargetSummary {
   status: RunTargetStatus
   environment: EnvironmentLike | null
   adapter: string | null
+  systemId: string | null
   targetId: string | null
   browserTarget: BrowserTargetSummary | null
   catalogQuerySystems: string[]
@@ -470,6 +439,7 @@ export function summarizeRunTarget(input: {
   browserTargetsPending?: boolean
   browserTargetsUnavailable?: boolean
   systemId?: string | null
+  targetId?: string | null
   catalogQuerySystems?: string[]
 }): RunTargetSummary {
   const { mode } = input
@@ -479,6 +449,7 @@ export function summarizeRunTarget(input: {
     status: 'ready',
     environment: null,
     adapter: null,
+    systemId: input.systemId ?? null,
     targetId: null,
     browserTarget: null,
     catalogQuerySystems: [],
@@ -490,15 +461,15 @@ export function summarizeRunTarget(input: {
   if (!environment) return { ...base, status: 'environment-missing' }
   const withEnv = { ...base, environment, adapter: environment.adapter }
   if (environment.adapter === 'browser') {
-    const raw = environment.config.target_id
-    const targetId = typeof raw === 'string' && raw !== '' ? raw : null
-    if (!targetId) return { ...withEnv, status: 'target-unconfigured' }
+    const targetId =
+      typeof input.targetId === 'string' && input.targetId !== '' ? input.targetId : null
     if (input.browserTargetsPending) {
       return { ...withEnv, status: 'target-pending', targetId }
     }
     if (input.browserTargetsUnavailable || !input.browserTargets) {
       return { ...withEnv, status: 'target-unavailable', targetId }
     }
+    if (!targetId) return { ...withEnv, status: 'target-unconfigured' }
     const browserTarget =
       input.browserTargets.find((target) => target.id === targetId) ?? null
     if (!browserTarget) return { ...withEnv, status: 'target-invalid', targetId }
@@ -707,34 +678,39 @@ export function runReadinessIssues(input: {
       input.environment.status === 'defaulted' ||
       input.environment.status === 'incomplete'
     if (envUsable) {
+      const targetHref = input.target.systemId
+        ? `/systems/${input.target.systemId}`
+        : '/systems'
       if (input.target.status === 'target-invalid') {
         issues.push({
           field: 'target',
           kind: 'invalid',
           message:
-            '访问入口已失效或未授权：运行环境关联的访问入口不存在，请重新选择运行环境；不会自动改用其他访问入口。',
+            '访问入口已失效或未授权：所选访问入口不存在，请重新选择访问入口；不会自动改用其他访问入口。',
           blocking: true,
-          href: '/systems',
-          linkLabel: '查看被测对象',
+          href: targetHref,
+          linkLabel: '前往被测对象',
         })
       } else if (input.target.status === 'target-mismatch') {
         issues.push({
           field: 'target',
           kind: 'invalid',
-          message:
-            '访问入口不属于当前被测对象：请更换运行环境，或从该被测对象下选择对应的访问入口。',
+          message: '访问入口不属于当前被测对象，请重新选择当前被测对象下的访问入口。',
           blocking: true,
-          href: '/environments',
-          linkLabel: '前往运行环境',
+          href: targetHref,
+          linkLabel: '前往被测对象',
         })
-      } else if (input.target.status === 'target-unconfigured') {
+      } else if (
+        input.target.status === 'target-unconfigured' &&
+        input.target.environment?.adapter === 'browser'
+      ) {
         issues.push({
           field: 'target',
           kind: 'missing',
-          message: '运行环境未关联访问入口，请选择配置了 target_id 的浏览器环境。',
+          message: '缺少访问入口：请选择当前被测对象的访问入口。',
           blocking: true,
-          href: '/environments',
-          linkLabel: '前往运行环境',
+          href: targetHref,
+          linkLabel: '前往被测对象',
         })
       } else if (input.target.status === 'target-pending') {
         issues.push({

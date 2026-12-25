@@ -298,7 +298,7 @@ async def _seed(
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": target_id})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "evidence-check", suite or EVIDENCE_SUITE)
     target: dict[str, Any] = {
         "id": target_id,
@@ -317,11 +317,12 @@ async def _seed(
     return build
 
 
-def _run_payload(build_id: str) -> dict[str, Any]:
+def _run_payload(build_id: str, target_id: str = "evidence") -> dict[str, Any]:
     return {
         "system_id": "test-lens",
         "build_id": build_id,
         "environment_id": "browser",
+        "target_id": target_id,
         "suite": {"id": "evidence-check", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
@@ -500,17 +501,14 @@ async def test_missing_or_corrupt_screenshot(
                 "dependency_origins": [],
                 "login_mode": "manual",
                 "system_id": "test-lens",
-                "build_id": build["id"],
                 "capture": {"region": "#allowed"},
             }
         ],
     )
-    await create_environment(
-        client, "browser-login", "登录浏览器", "browser", {"target_id": "evidence-login"}
-    )
+    await create_environment(client, "browser-login", "登录浏览器", "browser")
     await save_suite(client, "login-check", LOGIN_SUITE)
     login_payload = {
-        **_run_payload(build["id"]),
+        **_run_payload(build["id"], "evidence-login"),
         "environment_id": "browser-login",
         "suite": {"id": "login-check", "version": 1},
     }
@@ -540,9 +538,7 @@ async def test_missing_or_corrupt_screenshot(
     assert (login_check["status"], login_check["actual"]) == ("UNKNOWN", None)
 
     # Corrupt and expired objects return distinct Chinese errors.
-    await create_environment(
-        client, "browser-capture", "截图浏览器", "browser", {"target_id": "evidence-capture"}
-    )
+    await create_environment(client, "browser-capture", "截图浏览器", "browser")
     await _configure_targets(
         monkeypatch,
         [
@@ -554,13 +550,12 @@ async def test_missing_or_corrupt_screenshot(
                 "dependency_origins": [],
                 "login_mode": "none",
                 "system_id": "test-lens",
-                "build_id": build["id"],
                 "capture": {"region": "#allowed"},
             }
         ],
     )
     capture_payload = {
-        **_run_payload(build["id"]),
+        **_run_payload(build["id"], "evidence-capture"),
         "environment_id": "browser-capture",
     }
     created = await client.post(
@@ -616,7 +611,6 @@ async def test_browser_auto_login_runs_regression_steps(
                 "dependency_origins": [],
                 "login_mode": "auto",
                 "system_id": "test-lens",
-                "build_id": build["id"],
                 "login": {
                     "page_paths": ["/login"],
                     "page_selectors": ["[data-testid=login-form]"],
@@ -642,14 +636,12 @@ async def test_browser_auto_login_runs_regression_steps(
         ],
     )
     await seed_login_credentials({"alice": {"username": "alice", "password": "alice-password-1"}})
-    await create_environment(
-        client, "browser-auto", "自动登录浏览器", "browser", {"target_id": "auto-login"}
-    )
+    await create_environment(client, "browser-auto", "自动登录浏览器", "browser")
     await save_suite(client, "auto-login-check", AUTO_LOGIN_SUITE)
     created = await client.post(
         "/api/v1/runs",
         json={
-            **_run_payload(build["id"]),
+            **_run_payload(build["id"], "auto-login"),
             "environment_id": "browser-auto",
             "suite": {"id": "auto-login-check", "version": 1},
         },

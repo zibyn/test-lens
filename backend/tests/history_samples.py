@@ -27,7 +27,6 @@ from test_lens.exploration.schemas import (
     SaveExplorationRequest,
     SaveExplorationReview,
     canonical_http_url,
-    http_url_origin,
 )
 from test_lens.identity.models import UserModel  # noqa: F401 - register users FK metadata
 from test_lens.shared.clock import now_ms
@@ -90,23 +89,17 @@ def _validated_request(
     *,
     url: str,
     goal: str,
-    authorized_origins: list[str] | None,
     budget: dict[str, Any] | None,
     target_id: str | None,
 ) -> SaveExplorationRequest:
-    origins = authorized_origins or [http_url_origin(url)]
-    payload = SaveExplorationRequest.model_validate(
+    return SaveExplorationRequest.model_validate(
         {
             "url": url,
             "goal": goal,
-            "authorized_origins": origins,
             "budget": budget or DEFAULT_BUDGET,
             "target_id": target_id,
         }
     )
-    if http_url_origin(url) not in payload.authorized_origins:
-        raise ValueError("授权来源必须包含目标网址的来源")
-    return payload
 
 
 def _request_row(
@@ -114,7 +107,6 @@ def _request_row(
     request_id: str,
     url: str,
     goal: str,
-    authorized_origins: list[str] | None,
     budget: dict[str, Any] | None,
     target_id: str | None,
     owner_user_id: str | None,
@@ -124,7 +116,6 @@ def _request_row(
     payload = _validated_request(
         url=url,
         goal=goal,
-        authorized_origins=authorized_origins,
         budget=budget,
         target_id=target_id,
     )
@@ -133,7 +124,6 @@ def _request_row(
         id=request_id,
         url=payload.url,
         goal=payload.goal,
-        authorized_origins=wire["authorized_origins"],
         budget=wire["budget"],
         target_id=payload.target_id,
         owner_user_id=owner_user_id,
@@ -149,7 +139,6 @@ async def seed_history_request(
     request_id: str | None = None,
     url: str | None = None,
     goal: str | None = None,
-    authorized_origins: list[str] | None = None,
     budget: dict[str, Any] | None = None,
     target_id: str | None = None,
     owner_user_id: str | None = None,
@@ -163,7 +152,6 @@ async def seed_history_request(
         request_id=_ensure_id(request_id, "req"),
         url=url or record["url"],
         goal=goal or record["goal"],
-        authorized_origins=authorized_origins,
         budget=budget,
         target_id=target_id,
         owner_user_id=owner_user_id,
@@ -186,7 +174,6 @@ async def seed_history_sample(
     stop_reason: str | None = None,
     steps: list[dict[str, Any]] | None = None,
     missing_evidence: list[str] | None = None,
-    authorized_origins: list[str] | None = None,
     budget: dict[str, Any] | None = None,
     target_id: str | None = None,
     owner_user_id: str | None = None,
@@ -234,7 +221,6 @@ async def seed_history_sample(
                     request_id=_ensure_id(request_id, "req"),
                     url=effective_url,
                     goal=effective_goal,
-                    authorized_origins=authorized_origins,
                     budget=budget,
                     target_id=target_id,
                     owner_user_id=owner_user_id,

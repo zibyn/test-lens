@@ -133,7 +133,7 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   await aliceApi.createBuild(runSystemId, { build: 'v1' })
   await aliceApi.saveSuiteVersion('access-browser', browserHealthTemplateSpec())
   await aliceApi.request('POST', '/api/v1/environments', {
-    body: { id: 'site-a-env', name: '站点甲环境', adapter: 'browser', config: { target_id: 'site-a' } },
+    body: { id: 'site-a-env', name: '站点甲环境', adapter: 'browser' },
     expect: [201],
   })
   const runRequests = []
@@ -148,6 +148,7 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   const runPreview = page.locator('section[aria-label="提交前核对"]')
   await runPreview.filter({ hasText: 'access-browser v1' }).waitFor()
   await page.getByLabel('被测对象', { exact: true }).selectOption(runSystemId)
+  await page.getByLabel('访问入口', { exact: true }).selectOption('site-a')
   await runPreview.filter({ hasText: '站点甲（site-a）' }).waitFor()
   const runPreviewText = await runPreview.innerText()
   assert.match(runPreviewText, /平台执行/)

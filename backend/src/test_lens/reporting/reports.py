@@ -207,6 +207,13 @@ def _plan_lines(run: dict[str, Any]) -> list[str]:
         )
     else:
         lines.append("- 运行环境：无（导入评测）")
+    target = run.get("target")
+    if isinstance(target, dict):
+        policy = target.get("policy") if isinstance(target.get("policy"), dict) else {}
+        entry_url = target.get("entry_url") or policy.get("entry_url")
+        target_name = target.get("name") or target.get("id")
+        entry_suffix = f" 入口 {code(entry_url)}" if entry_url else ""
+        lines.append(f"- 访问入口：{code(target.get('id'))} 名称 {code(target_name)}{entry_suffix}")
     lines.append(
         f"- 测试集：{code(suite['id'])} 名称 {code(suite.get('name', ''))}；"
         f"测试集版本：{code(suite['version'])}"

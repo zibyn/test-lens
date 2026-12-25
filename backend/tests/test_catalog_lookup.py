@@ -284,7 +284,7 @@ async def _configure_target(
 async def _setup_catalog_environment(client: AsyncClient) -> dict[str, Any]:
     await create_system(client, DEPLOY_SYSTEM, "被测部署")
     deployment_build = await create_build(client, DEPLOY_SYSTEM, "deploy-v1")
-    await create_environment(client, "catalog", "Catalog", "catalog", {})
+    await create_environment(client, "catalog", "Catalog", "catalog")
     return deployment_build
 
 
@@ -686,8 +686,8 @@ async def test_lookup_capability_and_replay(client: AsyncClient, monkeypatch: An
         await create_system(client, DEPLOY_SYSTEM, "被测部署")
         deployment_build = await create_build(client, DEPLOY_SYSTEM, "deploy-v1")
         unconfigured_build = await create_build(client, DEPLOY_SYSTEM, "deploy-v2")
-        await create_environment(client, "sandbox", "Sandbox", "sandbox", {})
-        await create_environment(client, "catalog", "Catalog", "catalog", {})
+        await create_environment(client, "sandbox", "Sandbox", "sandbox")
+        await create_environment(client, "catalog", "Catalog", "catalog")
         spec = fixture("catalog-lookup")
         spec["cases"][0]["rows"] = [
             {

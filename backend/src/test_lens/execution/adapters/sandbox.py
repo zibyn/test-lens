@@ -18,9 +18,7 @@ from test_lens.suites.registry import (
 
 
 class SandboxEnvironment(TrialEnvironment):
-    def __init__(self, build: dict[str, Any], config: dict[str, Any]) -> None:
-        if config:
-            raise StepFailure("INVALID_CONFIG")
+    def __init__(self, build: dict[str, Any]) -> None:
         self.build = build
 
     def execute(self, uses: str, role: str, args: dict[str, Any]) -> StepOutcome:
@@ -49,10 +47,6 @@ class SandboxEnvironment(TrialEnvironment):
 class SandboxAdapter(EnvironmentAdapter):
     name = "sandbox"
 
-    def validate_config(self, config: dict[str, Any]) -> None:
-        if config:
-            raise ValueError("sandbox 环境不接受配置项")
-
     def capabilities(self) -> AdapterCapabilities:
         return AdapterCapabilities(
             operations=frozenset({"build.field@1", "text.inspect@1"}),
@@ -62,9 +56,8 @@ class SandboxAdapter(EnvironmentAdapter):
     def create_environment(
         self,
         build: dict[str, Any],
-        config: dict[str, Any],
         target: dict[str, Any] | None = None,
     ) -> SandboxEnvironment:
         if target is not None:
-            raise ValueError("sandbox 环境不接受目标配置")
-        return SandboxEnvironment(build, config)
+            raise ValueError("sandbox 环境不接受访问入口")
+        return SandboxEnvironment(build)

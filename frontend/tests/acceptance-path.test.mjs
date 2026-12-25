@@ -157,7 +157,7 @@ test('普通用户从登录到复验的网页路径，保留旧报告并共享�
   const v1 = (await api.createBuild(SYSTEM_ID, { build: 'v1' })).data
   const v2 = (await api.createBuild(SYSTEM_ID, { build: 'v2', commit: 'b123456' })).data
   await api.request('POST', '/api/v1/environments', {
-    body: { id: 'sandbox', name: '默认沙盒', adapter: 'sandbox', config: {} },
+    body: { id: 'sandbox', name: '默认沙盒', adapter: 'sandbox' },
     expect: [201, 409],
   })
   await api.saveSuiteVersion(SUITE_ID, {
@@ -517,7 +517,7 @@ test('系统路径从登记版本到全量核对，显示版本不符与无权�
   await api.createSystem({ id: deploySystem, name: '被测部署' })
   const deployBuild = (await api.createBuild(deploySystem, { build: 'deploy-v1' })).data
   await api.request('POST', '/api/v1/environments', {
-    body: { id: 'catalog', name: 'Catalog 只读环境', adapter: 'catalog', config: {} },
+    body: { id: 'catalog', name: 'Catalog 只读环境', adapter: 'catalog' },
     expect: [201, 409],
   })
   await adminApi.request('POST', '/api/v1/catalog-targets', {

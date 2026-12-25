@@ -1502,10 +1502,6 @@ export interface components {
             name: string;
             /** Adapter */
             adapter: string;
-            /** Config */
-            config: {
-                [key: string]: unknown;
-            };
             /** Created Ms */
             created_ms: number;
         };
@@ -1517,10 +1513,6 @@ export interface components {
             name: string;
             /** Adapter */
             adapter: string;
-            /** Config */
-            config?: {
-                [key: string]: unknown;
-            };
         };
         /** EnvironmentList */
         EnvironmentList: {
@@ -1888,8 +1880,6 @@ export interface components {
             url: string;
             /** Goal */
             goal: string;
-            /** Authorized Origins */
-            authorized_origins: string[];
             budget: components["schemas"]["ExplorationBudget"];
             /** Target Id */
             target_id?: string | null;
@@ -2232,6 +2222,8 @@ export interface components {
             repeats: number;
             /** Selection */
             selection: components["schemas"]["SelectionAll"] | components["schemas"]["SelectionSelected"] | components["schemas"]["SelectionFailed"];
+            /** Target Id */
+            target_id?: string | null;
             /** Device */
             device?: string | null;
             /** Data Seed */
@@ -2501,6 +2493,7 @@ export interface components {
             system: components["schemas"]["SystemRef"];
             build: components["schemas"]["BuildRef"];
             environment: components["schemas"]["EnvironmentRef"] | null;
+            target?: components["schemas"]["TargetRef"] | null;
             suite: components["schemas"]["SuiteSnapshot"];
             /** Selection */
             selection: components["schemas"]["SelectionAll"] | components["schemas"]["SelectionSelected"] | components["schemas"]["SelectionFailed"];
@@ -2532,6 +2525,7 @@ export interface components {
             system: components["schemas"]["SystemRef"];
             build: components["schemas"]["BuildRef"];
             environment: components["schemas"]["EnvironmentRef"] | null;
+            target?: components["schemas"]["TargetRef"] | null;
             suite: components["schemas"]["SuiteSnapshot"];
             /** Selection */
             selection: components["schemas"]["SelectionAll"] | components["schemas"]["SelectionSelected"] | components["schemas"]["SelectionFailed"];
@@ -2610,8 +2604,6 @@ export interface components {
             url: string;
             /** Goal */
             goal: string;
-            /** Authorized Origins */
-            authorized_origins: string[];
             budget?: components["schemas"]["ExplorationBudget"] | null;
             /** Target Id */
             target_id?: string | null;
@@ -2932,6 +2924,17 @@ export interface components {
             reset_url?: string | null;
             /** Cleanup Url */
             cleanup_url?: string | null;
+        };
+        /** TargetRef */
+        TargetRef: {
+            /** Id */
+            id: string;
+            /** Name */
+            name?: string | null;
+            /** Entry Url */
+            entry_url?: string | null;
+            /** Policy Version */
+            policy_version?: string | null;
         };
         /** Trial */
         Trial: {

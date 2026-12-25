@@ -69,7 +69,6 @@ function createHarness({ login = false, revokeOnReply = true } = {}) {
     id: REQUEST_ID,
     url: 'https://demo.example/app',
     goal: '核对控制交接',
-    authorized_origins: ['https://demo.example'],
     budget: { max_steps: 20, max_model_calls: 20, max_duration_ms: 180_000 },
     target_id: null,
     retry_of_request_id: null,

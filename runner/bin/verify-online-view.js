@@ -184,7 +184,6 @@ async def main():
                 id="browser",
                 name="服务器浏览器（实时观看）",
                 adapter="browser",
-                config={"target_id": "health"},
                 created_ms=10,
             ))
     await engine.dispose()
@@ -362,6 +361,7 @@ async function main() {
         system_id: SYSTEM_ID,
         build_id: BUILD_ID,
         environment_id: "browser",
+        target_id: "health",
         suite: { id: SUITE_ID, version: 1 },
         repeats: 1,
         selection: {

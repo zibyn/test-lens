@@ -382,7 +382,7 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
   page.setDefaultNavigationTimeout(15_000)
 
   await api.request('POST', '/api/v1/environments', {
-    body: { id: 'catalog', name: 'Catalog 只读环境', adapter: 'catalog', config: {} },
+    body: { id: 'catalog', name: 'Catalog 只读环境', adapter: 'catalog' },
     expect: [201],
   })
   const fixture = JSON.parse(

@@ -90,7 +90,6 @@ def _request_body(url: str, origin: str, target_id: str | None = "site-db") -> d
     body: dict[str, Any] = {
         "url": url,
         "goal": "读取页面",
-        "authorized_origins": [origin],
         "budget": BUDGET,
     }
     if target_id is not None:
@@ -204,7 +203,7 @@ async def test_target_changes_and_deletion_apply_to_start_reauthorization(
 async def test_browser_run_creation_reads_database_target(client: AsyncClient, monkeypatch) -> None:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": "health"})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", ONLINE_SUITE)
     origin = "http://127.0.0.1:9"
     target = {
@@ -249,6 +248,7 @@ async def test_browser_run_creation_reads_database_target(client: AsyncClient, m
             "system_id": "test-lens",
             "build_id": build["id"],
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "health-check", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
@@ -282,7 +282,7 @@ async def test_browser_run_creation_reads_database_target(client: AsyncClient, m
         )
         assert missing.status_code == 422, missing.text
         assert missing.json()["code"] == "TARGET_NOT_CONFIGURED"
-        assert missing.json()["field"] == "environment_id"
+        assert missing.json()["field"] == "target_id"
     finally:
         server.shutdown()
         server.server_close()
@@ -424,7 +424,7 @@ class _RecordingBrowserExecutor:
 async def _seed_online_run(client: AsyncClient, *, target_id: str = "health") -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser", {"target_id": target_id})
+    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", ONLINE_SUITE)
     await seed_browser_targets(
         [
@@ -449,6 +449,7 @@ async def _create_single_browser_run(client: AsyncClient, build_id: str, key: st
             "system_id": "test-lens",
             "build_id": build_id,
             "environment_id": "browser",
+            "target_id": "health",
             "suite": {"id": "health-check", "version": 1},
             "repeats": 1,
             "selection": {

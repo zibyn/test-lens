@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import re
 import threading
 import time
 import urllib.error
@@ -24,7 +23,6 @@ from test_lens.execution.adapters.base import (
 )
 from test_lens.suites.registry import AdapterCapabilities, args_match, registry
 
-ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,63}$"
 BROWSER_OPERATIONS = frozenset(
     {
         "browser.open@1",
@@ -593,7 +591,7 @@ def _verify_session_reply(
 
 
 class BrowserEnvironment(TrialEnvironment):
-    def __init__(self, config: dict[str, Any], target: dict[str, Any]) -> None:
+    def __init__(self, target: dict[str, Any]) -> None:
         if not isinstance(target, dict):
             raise StepFailure("TARGET_NOT_CONFIGURED")
         policy = target.get("policy")
@@ -900,13 +898,6 @@ class BrowserEnvironment(TrialEnvironment):
 class BrowserAdapter(EnvironmentAdapter):
     name = "browser"
 
-    def validate_config(self, config: dict[str, Any]) -> None:
-        if set(config) != {"target_id"}:
-            raise ValueError("browser 环境配置必须且只能包含 target_id")
-        target_id = config.get("target_id")
-        if not isinstance(target_id, str) or re.fullmatch(ID_PATTERN, target_id) is None:
-            raise ValueError("target_id 必须是有效的站点 ID")
-
     def capabilities(self) -> AdapterCapabilities:
         return AdapterCapabilities(
             operations=BROWSER_OPERATIONS,
@@ -916,10 +907,8 @@ class BrowserAdapter(EnvironmentAdapter):
     def create_environment(
         self,
         build: dict[str, Any],
-        config: dict[str, Any],
         target: dict[str, Any] | None = None,
     ) -> BrowserEnvironment:
-        self.validate_config(config)
         if not isinstance(target, dict):
             raise StepFailure("TARGET_NOT_CONFIGURED")
-        return BrowserEnvironment(config, target)
+        return BrowserEnvironment(target)
