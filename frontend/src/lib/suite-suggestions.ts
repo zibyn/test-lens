@@ -222,7 +222,6 @@ export function adoptSelectedCandidates(
   const existingNotes = candidateNotesFromState(state)
   const existingKeys = new Set(existingNotes.map((item) => item.note.key).filter(Boolean))
   const existingIds = new Set(state.cases.map((caseItem) => caseItem.id))
-  const existingCaseNames = new Set(state.cases.map((caseItem) => normalizeText(caseItem.name)))
   const notes: CandidateNotes = {}
   for (const item of existingNotes) notes[item.caseId] = item.note
   const addedCases: EditorCase[] = []
@@ -232,12 +231,10 @@ export function adoptSelectedCandidates(
   for (const candidate of candidates) {
     if (candidate.rejected || !candidate.selected) continue
     const key = candidateDedupeKey(candidate)
-    const name = normalizeText(candidate.scenario)
     if (
       candidate.duplicateOf !== null ||
       seenInBatch.has(key) ||
-      existingKeys.has(key) ||
-      (name !== '' && existingCaseNames.has(name))
+      existingKeys.has(key)
     ) {
       skippedDuplicate += 1
       continue
@@ -245,7 +242,6 @@ export function adoptSelectedCandidates(
     seenInBatch.add(key)
     existingKeys.add(key)
     const caseItem = candidateToEditorCase(candidate, existingIds)
-    existingCaseNames.add(normalizeText(caseItem.name))
     addedCases.push(caseItem)
     adopted.push(candidate)
     notes[caseItem.id] = candidateNoteFrom(candidate)
@@ -289,6 +285,37 @@ export function suggestionStatusLabel(status: SuggestionStatus): string {
   if (status === 'RUNNING') return '生成中'
   if (status === 'COMPLETED') return '已完成'
   return '生成失败'
+}
+
+export interface SuggestionRequestKey {
+  goal: string
+  draftId: string
+  revision: number
+  key: string
+}
+
+export function reuseSuggestionRequestKey(
+  previous: SuggestionRequestKey | null,
+  request: { goal: string; draftId: string; revision: number },
+  createKey: () => string,
+): { key: string; next: SuggestionRequestKey } {
+  if (
+    previous !== null &&
+    previous.goal === request.goal &&
+    previous.draftId === request.draftId &&
+    previous.revision === request.revision
+  ) {
+    return { key: previous.key, next: previous }
+  }
+  const key = createKey()
+  return { key, next: { ...request, key } }
+}
+
+/** 幂等键对应的请求已被服务端以 4xx 拒绝时，下次需要重新签发。 */
+export function shouldResetSuggestionKey(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false
+  const status = (error as { status?: unknown }).status
+  return typeof status === 'number' && status >= 400 && status < 500
 }
 
 
@@ -484,6 +511,15 @@ function expectedValueReason(
   return null
 }
 
+function sameWindowValue(current: EditorCheck, oldValue: SuggestedCheckValue): boolean {
+  const currentWindow = current.dependsOnWindow ?? null
+  const oldWindow = oldValue.depends_on_window ?? null
+  if (currentWindow === oldWindow) return true
+  // 旧助手规则在编辑状态中以隐式窗口保护表达，保存时显式写入 true，
+  // 后端因此会把 old_value.depends_on_window 报为 true。
+  return currentWindow === null && current.implicitWindow === true && oldWindow === true
+}
+
 function sameCheckValue(current: EditorCheck, oldValue: SuggestedCheckValue): boolean {
   return (
     current.id === oldValue.id &&
@@ -494,7 +530,7 @@ function sameCheckValue(current: EditorCheck, oldValue: SuggestedCheckValue): bo
     current.expectedType === oldValue.expected_type &&
     current.expectedRowKey === oldValue.expected_row_key &&
     current.block === oldValue.block &&
-    (current.dependsOnWindow ?? null) === (oldValue.depends_on_window ?? null)
+    sameWindowValue(current, oldValue)
   )
 }
 

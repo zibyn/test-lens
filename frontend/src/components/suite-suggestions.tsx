@@ -26,6 +26,8 @@ import {
   describeSuggestedCheck,
   isSuggestionStale,
   parseCandidateGaps,
+  reuseSuggestionRequestKey,
+  shouldResetSuggestionKey,
   suggestionStatusLabel,
   toEditableCandidates,
   toEditableCheckSuggestions,
@@ -34,6 +36,7 @@ import {
   updateCheckSuggestionExpected,
   type EditableCandidate,
   type EditableCheckSuggestion,
+  type SuggestionRequestKey,
 } from '@/lib/suite-suggestions.ts'
 import {
   validateSuiteEditor,
@@ -75,7 +78,7 @@ export function SuiteSuggestionPanel({
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [staleReviewed, setStaleReviewed] = useState(false)
   const [adoptNotice, setAdoptNotice] = useState<string | null>(null)
-  const keyRef = useRef<{ goal: string; draftId: string; key: string } | null>(null)
+  const keyRef = useRef<SuggestionRequestKey | null>(null)
 
   const suggestionQuery = useQuery({
     queryKey: ['suite-suggestion', suggestionId],
@@ -143,12 +146,12 @@ export function SuiteSuggestionPanel({
     setStaleReviewed(false)
     try {
       const saved = await flushDraft()
-      const reused =
-        keyRef.current !== null &&
-        keyRef.current.goal === goal &&
-        keyRef.current.draftId === saved.draftId
-      const key = reused ? keyRef.current!.key : newClientId('sugreq')
-      keyRef.current = { goal, draftId: saved.draftId, key }
+      const { key, next } = reuseSuggestionRequestKey(
+        keyRef.current,
+        { goal, draftId: saved.draftId, revision: saved.revision },
+        () => newClientId('sugreq'),
+      )
+      keyRef.current = next
       const created = await unwrap(
         await api.POST('/api/v1/suite-suggestions', {
           body: {
@@ -168,6 +171,7 @@ export function SuiteSuggestionPanel({
       setCandidates([])
       queryClient.setQueryData(['suite-suggestion', created.id], created)
     } catch (error) {
+      if (shouldResetSuggestionKey(error)) keyRef.current = null
       setSubmitError(formatApiError(error))
     } finally {
       setSubmitting(false)
@@ -574,7 +578,7 @@ function CheckSuggestionSection({
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [staleReviewed, setStaleReviewed] = useState(false)
   const [adoptNotice, setAdoptNotice] = useState<string | null>(null)
-  const keyRef = useRef<{ goal: string; draftId: string; key: string } | null>(null)
+  const keyRef = useRef<SuggestionRequestKey | null>(null)
 
   const suggestionQuery = useQuery({
     queryKey: ['suite-check-suggestion', suggestionId],
@@ -636,12 +640,12 @@ function CheckSuggestionSection({
     setStaleReviewed(false)
     try {
       const saved = await flushDraft()
-      const reused =
-        keyRef.current !== null &&
-        keyRef.current.goal === goal &&
-        keyRef.current.draftId === saved.draftId
-      const key = reused ? keyRef.current!.key : newClientId('chkreq')
-      keyRef.current = { goal, draftId: saved.draftId, key }
+      const { key, next } = reuseSuggestionRequestKey(
+        keyRef.current,
+        { goal, draftId: saved.draftId, revision: saved.revision },
+        () => newClientId('chkreq'),
+      )
+      keyRef.current = next
       const created = await unwrap(
         await api.POST('/api/v1/suite-suggestions', {
           body: {
@@ -662,6 +666,7 @@ function CheckSuggestionSection({
       setGuidance([])
       queryClient.setQueryData(['suite-check-suggestion', created.id], created)
     } catch (error) {
+      if (shouldResetSuggestionKey(error)) keyRef.current = null
       setSubmitError(formatApiError(error))
     } finally {
       setSubmitting(false)

@@ -7,10 +7,12 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
+import windowDefinitions from '../../backend/tests/fixtures/assistant-window-definitions.json' with { type: 'json' }
 import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
 import { PlatformClient } from '../../runner/lib/platform.js'
 import { serveFrontend } from './serve.mjs'
+import { ApiError } from '../src/api/client.ts'
 import {
   adoptSelectedCandidates,
   applySelectedCheckSuggestions,
@@ -21,6 +23,8 @@ import {
   isSuggestionStale,
   markCandidateDuplicates,
   parseCandidateGaps,
+  reuseSuggestionRequestKey,
+  shouldResetSuggestionKey,
   suggestionStatusLabel,
   toEditableCandidates,
   toEditableCheckSuggestions,
@@ -182,6 +186,76 @@ test('逐条编辑后重新判定重复覆盖，拒绝项不参与去重', () =>
   )
 })
 
+test('同名但输入不同的候选分别可采纳，已有同名手工用例不阻止采纳', () => {
+  const editable = toEditableCandidates([
+    {
+      id: 'cand_a',
+      scenario: '重试创建',
+      inputs: [{ name: '研究任务', value: '研究任务甲' }],
+      expected: '恰好创建 1 条',
+      evidence: '独立业务记录',
+      gaps: [],
+    },
+    {
+      id: 'cand_b',
+      scenario: '重试创建',
+      inputs: [{ name: '研究任务', value: '研究任务乙' }],
+      expected: '恰好创建 1 条',
+      evidence: '独立业务记录',
+      gaps: [],
+    },
+  ])
+  assert.deepEqual(
+    editable.map((candidate) => [candidate.selected, candidate.duplicateOf]),
+    [
+      [true, null],
+      [true, null],
+    ],
+  )
+  const adopted = adoptSelectedCandidates(
+    goalSuiteState('用户重试后只创建一条研究任务'),
+    editable,
+  )
+  assert.equal(adopted.adopted.length, 2)
+  assert.equal(adopted.skippedDuplicate, 0)
+  assert.deepEqual(
+    adopted.state.cases.map((item) => item.name),
+    ['重试创建', '重试创建'],
+  )
+  assert.deepEqual(
+    adopted.state.cases.map((item) => item.rows[0].values),
+    [{ input_1: '研究任务甲' }, { input_1: '研究任务乙' }],
+  )
+
+  // 已有同名手工用例不按场景名判重；同一输入重复采纳仍按去重键跳过。
+  const manualState = editorStateFromSpec({
+    name: '已有测试集',
+    goal: '用户重试后只创建一条研究任务',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        id: 'manual-retry',
+        name: '重试创建',
+        rows: [{ id: 'row-1', values: { input_1: '研究任务丙' } }],
+        sources: { evidence: { count: 'int' } },
+        checks: [],
+      },
+    ],
+  })
+  const adoptedIntoManual = adoptSelectedCandidates(manualState, [
+    { ...editable[0] },
+  ])
+  assert.equal(adoptedIntoManual.adopted.length, 1)
+  assert.equal(adoptedIntoManual.skippedDuplicate, 0)
+  assert.equal(adoptedIntoManual.state.cases.length, 2)
+  assert.equal(adoptedIntoManual.state.cases[1].name, '重试创建')
+  const repeated = adoptSelectedCandidates(adoptedIntoManual.state, [
+    { ...editable[0] },
+  ])
+  assert.equal(repeated.adopted.length, 0)
+  assert.equal(repeated.skippedDuplicate, 1)
+})
+
 test('草稿已变更时判定候选过期，迟到结果需要重新核对', () => {
   assert.equal(
     isSuggestionStale({
@@ -214,6 +288,92 @@ test('草稿已变更时判定候选过期，迟到结果需要重新核对', ()
   assert.equal(suggestionStatusLabel('RUNNING'), '生成中')
   assert.equal(suggestionStatusLabel('COMPLETED'), '已完成')
   assert.equal(suggestionStatusLabel('FAILED'), '生成失败')
+})
+
+test('幂等键仅在目标、草稿与修订都未变时复用，4xx 失败后丢弃以便重新签发', () => {
+  const previous = { goal: '目标', draftId: 'draft-1', revision: 3, key: 'key-1' }
+  const createKey = () => 'new-key'
+  const same = reuseSuggestionRequestKey(
+    previous,
+    { goal: '目标', draftId: 'draft-1', revision: 3 },
+    createKey,
+  )
+  assert.equal(same.key, 'key-1')
+  assert.equal(same.next, previous)
+
+  const changedRevision = reuseSuggestionRequestKey(
+    previous,
+    { goal: '目标', draftId: 'draft-1', revision: 4 },
+    createKey,
+  )
+  assert.equal(changedRevision.key, 'new-key')
+  assert.deepEqual(changedRevision.next, {
+    goal: '目标',
+    draftId: 'draft-1',
+    revision: 4,
+    key: 'new-key',
+  })
+
+  assert.equal(
+    reuseSuggestionRequestKey(
+      previous,
+      { goal: '其他目标', draftId: 'draft-1', revision: 3 },
+      createKey,
+    ).key,
+    'new-key',
+  )
+  assert.equal(
+    reuseSuggestionRequestKey(
+      previous,
+      { goal: '目标', draftId: 'draft-2', revision: 3 },
+      createKey,
+    ).key,
+    'new-key',
+  )
+  assert.equal(
+    reuseSuggestionRequestKey(
+      null,
+      { goal: '目标', draftId: 'draft-1', revision: 3 },
+      () => 'first-key',
+    ).key,
+    'first-key',
+  )
+
+  assert.equal(
+    shouldResetSuggestionKey(
+      new ApiError(409, {
+        code: 'IDEMPOTENCY_CONFLICT',
+        message: '幂等键已被不同请求使用',
+        field: 'Idempotency-Key',
+        retryable: false,
+      }),
+    ),
+    true,
+  )
+  assert.equal(
+    shouldResetSuggestionKey(
+      new ApiError(422, {
+        code: 'VALIDATION_ERROR',
+        message: '草稿无效',
+        field: 'draft_id',
+        retryable: false,
+      }),
+    ),
+    true,
+  )
+  assert.equal(
+    shouldResetSuggestionKey(
+      new ApiError(500, {
+        code: 'INTERNAL_ERROR',
+        message: '服务失败',
+        field: null,
+        retryable: true,
+      }),
+    ),
+    false,
+  )
+  assert.equal(shouldResetSuggestionKey(new TypeError('fetch failed')), false)
+  assert.equal(shouldResetSuggestionKey(null), false)
 })
 
 
@@ -903,6 +1063,105 @@ test('新增检查建议需填写并确认预期，引用样例字段与浏览�
     checkSuggestionApplicability(discovery, { ...nonReadConfirmed[0], selected: true, rejected: false }, true),
     /浏览器回放只能检查/,
   )
+})
+
+test('旧助手隐式窗口规则的建议可应用，不误判为检查项已被修改', () => {
+  const legacy = windowDefinitions.definitions['legacy-missing-marker']
+  const state = editorStateFromSpec(legacy)
+  const baseSuggestion = {
+    id: 'sugc_legacy',
+    case_id: 'assistant-outcomes',
+    action: 'update',
+    check_id: 'created_once',
+    evidence: {
+      case_id: 'assistant-outcomes',
+      kind: 'source',
+      path: 'facts.business.issued_count',
+      label: '来源 business 的字段 issued_count',
+      type: 'int',
+    },
+    business_meaning: '同一笔提交在完整观察窗口内至多创建 1 条业务记录',
+    limits: '至多一次允许零条；观察窗口未核实时无法判定。',
+    zero_count: '零条（0 条）时：旧值「恰好一次（零条判失败）」，建议值「至多一次（零条判通过）」。',
+    gaps: [],
+  }
+
+  // 未改动规则：后端返回原始空窗口标记，建议值保持显式窗口依赖。
+  const unchanged = toEditableCheckSuggestions([
+    {
+      ...baseSuggestion,
+      old_value: {
+        id: 'created_once',
+        actual: 'facts.business.issued_count',
+        op: 'eq',
+        expected_source: 'literal',
+        expected_literal: '1',
+        expected_type: 'int',
+        expected_row_key: '',
+        block: true,
+        depends_on_window: null,
+      },
+      suggested_value: {
+        id: 'created_once',
+        actual: 'facts.business.issued_count',
+        op: 'lte',
+        expected_source: 'literal',
+        expected_literal: '1',
+        expected_type: 'int',
+        expected_row_key: '',
+        block: true,
+        depends_on_window: true,
+      },
+    },
+  ])
+  unchanged[0].confirmed = true
+  assert.equal(checkSuggestionApplicability(state, unchanged[0]), null)
+  const appliedUnchanged = applySelectedCheckSuggestions(state, unchanged)
+  assert.equal(appliedUnchanged.applied.length, 1)
+  assert.equal(appliedUnchanged.state.cases[0].checks[0].dependsOnWindow, true)
+
+  // 旧助手规则改动后保存会显式写入窗口依赖：后端 old_value 返回 true，
+  // 当前编辑状态仍以隐式窗口保护表达，同样应可应用。
+  const editedLegacy = {
+    ...state,
+    cases: state.cases.map((caseItem) => ({
+      ...caseItem,
+      checks: caseItem.checks.map((check) => ({ ...check, op: 'lte' })),
+    })),
+  }
+  const edited = toEditableCheckSuggestions([
+    {
+      ...baseSuggestion,
+      old_value: {
+        id: 'created_once',
+        actual: 'facts.business.issued_count',
+        op: 'lte',
+        expected_source: 'literal',
+        expected_literal: '1',
+        expected_type: 'int',
+        expected_row_key: '',
+        block: true,
+        depends_on_window: true,
+      },
+      suggested_value: {
+        id: 'created_once',
+        actual: 'facts.business.issued_count',
+        op: 'lte',
+        expected_source: 'literal',
+        expected_literal: '2',
+        expected_type: 'int',
+        expected_row_key: '',
+        block: true,
+        depends_on_window: true,
+      },
+    },
+  ])
+  edited[0].confirmed = true
+  assert.equal(checkSuggestionApplicability(editedLegacy, edited[0]), null)
+  const appliedEdited = applySelectedCheckSuggestions(editedLegacy, edited)
+  assert.equal(appliedEdited.applied.length, 1)
+  assert.equal(appliedEdited.state.cases[0].checks[0].expectedLiteral, '2')
+  assert.equal(appliedEdited.state.cases[0].checks[0].dependsOnWindow, true)
 })
 
 
