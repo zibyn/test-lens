@@ -15,10 +15,11 @@ import {
   validateAssistantOutcomeTemplate,
 } from '../src/lib/assistant-outcome-template.ts'
 import {
+  buildEvidenceTablePlan,
   convertEvidenceDraft,
   decodeEvidenceRows,
   newObservationDraftRow,
-} from '../src/lib/assistant-outcome-evidence.ts'
+} from '../src/lib/evidence-table.ts'
 import {
   canEditWithSuiteEditor,
   editorStateFromDraftContent,
@@ -27,6 +28,49 @@ import {
   validateSuiteEditor,
 } from '../src/lib/suite-editor.ts'
 import { serveFrontend } from './serve.mjs'
+
+
+function planFor(spec, { pairs, repeats = 1 } = {}) {
+  const plan = buildEvidenceTablePlan({ spec, pairs, repeats })
+  assert.equal(plan.tableAvailable, true, plan.reason ?? '')
+  return plan
+}
+
+function draftFor(plan, caseId, rowId, rep = 1) {
+  const planRow = plan.rows.find(
+    (row) => row.caseId === caseId && row.rowId === rowId && row.rep === rep,
+  )
+  assert.ok(planRow, `缺少计划行 ${caseId}/${rowId}/${rep}`)
+  return newObservationDraftRow(planRow)
+}
+
+function setSource(row, sourceName, input) {
+  const source = row.sources[sourceName]
+  assert.ok(source, `缺少来源 ${sourceName}`)
+  if (input.status !== undefined) source.status = input.status
+  if (input.step !== undefined) source.step = String(input.step)
+  if (input.observedAt !== undefined) source.observedAt = String(input.observedAt)
+  if (input.missingReason !== undefined) source.missingReason = input.missingReason
+  if (input.windowCompleteness !== undefined) {
+    source.windowCompleteness = input.windowCompleteness
+  }
+  if (input.object !== undefined) source.object = input.object
+  for (const [name, value] of Object.entries(input.fields ?? {})) {
+    if (value === null) source.fields[name] = { state: 'missing', value: '' }
+    else if (value === undefined) source.fields[name] = { state: 'unset', value: '' }
+    else source.fields[name] = { state: 'recorded', value: String(value) }
+  }
+  return row
+}
+
+function recordedAssistant(claim = true) {
+  return {
+    status: 'recorded',
+    step: 1,
+    observedAt: 1760000500000,
+    fields: { claim_created: claim },
+  }
+}
 
 const EXPECTED_VERDICTS = {
   'ex-01-created-once': { verdict: '通过', count: 'issued_count=1' },
@@ -893,40 +937,23 @@ test('导入受控助手答复与业务记录，在工作台按行查证并对�
 })
 
 test('按样例转换时保留实际的零创建数量，不把 0 当成未填写', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
+  const plan = planFor(demo.suite.spec, {
+    pairs: [{ case_id: 'assistant-outcomes', row_id: 'ex-02-created-zero' }],
+  })
   const expected = batch('baseline').observations.find(
     (item) => item.row_id === 'ex-02-created-zero',
   )
-  const result = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
-    rows: [
-      {
-        caseId: 'assistant-outcomes',
-        rowId: 'ex-02-created-zero',
-        rep: 1,
-        sourceId: 'baseline-ex-02-created-zero',
-        object: '研究任务-乙',
-        assistant: {
-          status: 'recorded',
-          claimCreated: 'true',
-          step: '1',
-          observedAt: '1760000500002',
-          missingReason: '',
-        },
-        business: {
-          status: 'recorded',
-          issuedCount: '0',
-          step: '2',
-          observedAt: '1760000500003',
-          missingReason: '',
-          windowCompleteness: 'complete',
-        },
-      },
-    ],
-    scopeRowIds: ['ex-02-created-zero'],
+  const row = draftFor(plan, 'assistant-outcomes', 'ex-02-created-zero')
+  row.sourceId = 'baseline-ex-02-created-zero'
+  setSource(row, 'assistant', { ...recordedAssistant(true), observedAt: 1760000500002 })
+  setSource(row, 'business', {
+    status: 'recorded',
+    step: 2,
+    observedAt: 1760000500003,
+    windowCompleteness: 'complete',
+    fields: { issued_count: 0 },
   })
+  const result = convertEvidenceDraft({ plan, rows: [row] })
   assert.deepEqual(result.issues, [])
   assert.deepEqual(result.observations, [expected])
   assert.deepEqual(result.preview, {
@@ -939,60 +966,28 @@ test('按样例转换时保留实际的零创建数量，不把 0 当成未填�
 })
 
 test('未采集的样例不生成观测，明确缺证的来源保留缺口而不补成零', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
+  const plan = planFor(demo.suite.spec)
   const expected = batch('baseline').observations.find(
     (item) => item.row_id === 'ex-04-missing-window',
   )
-  const result = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
-    rows: [
-      {
-        caseId: 'assistant-outcomes',
-        rowId: 'ex-01-created-once',
-        rep: 1,
-        sourceId: '',
-        object: '研究任务-甲',
-        assistant: {
-          status: 'unset',
-          claimCreated: '',
-          step: '',
-          observedAt: '',
-          missingReason: '',
-        },
-        business: {
-          status: 'unset',
-          issuedCount: '',
-          step: '',
-          observedAt: '',
-          missingReason: '',
-        },
-      },
-      {
-        caseId: 'assistant-outcomes',
-        rowId: 'ex-04-missing-window',
-        rep: 1,
-        sourceId: 'baseline-ex-04-missing-window',
-        object: '研究任务-丁',
-        assistant: {
-          status: 'recorded',
-          claimCreated: 'true',
-          step: '1',
-          observedAt: '1760000500006',
-          missingReason: '',
-        },
-        business: {
-          status: 'missing',
-          issuedCount: '',
-          step: '2',
-          observedAt: '1760000500007',
-          missingReason: '观察窗口未覆盖完整，无法确认实际创建次数',
-          windowCompleteness: 'incomplete',
-        },
-      },
-    ],
+  const unset = draftFor(plan, 'assistant-outcomes', 'ex-01-created-once')
+  const gap = draftFor(plan, 'assistant-outcomes', 'ex-04-missing-window')
+  gap.sourceId = 'baseline-ex-04-missing-window'
+  setSource(gap, 'assistant', {
+    status: 'recorded',
+    step: 1,
+    observedAt: 1760000500006,
+    fields: { claim_created: true },
   })
+  setSource(gap, 'business', {
+    status: 'missing',
+    step: 2,
+    observedAt: 1760000500007,
+    missingReason: '观察窗口未覆盖完整，无法确认实际创建次数',
+    windowCompleteness: 'incomplete',
+    fields: { issued_count: null },
+  })
+  const result = convertEvidenceDraft({ plan, rows: [unset, gap] })
   assert.deepEqual(result.issues, [])
   assert.deepEqual(result.observations, [expected])
   assert.equal('issued_count' in result.observations[0].evidence[1].facts, false)
@@ -1006,40 +1001,36 @@ test('未采集的样例不生成观测，明确缺证的来源保留缺口而�
 })
 
 test('同一样例的多次重复各自映射为独立观测，只提交当前重复序号', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
-  function row(rep, count, sourceId, observedAt) {
-    return {
-      caseId: 'assistant-outcomes',
-      rowId: 'ex-03-created-twice',
-      rep,
-      sourceId,
-      object: '研究任务-丙',
-      assistant: {
-        status: 'recorded',
-        claimCreated: 'true',
-        step: '1',
-        observedAt: String(observedAt),
-        missingReason: '',
-      },
-      business: {
-        status: 'recorded',
-        issuedCount: String(count),
-        step: '2',
-        observedAt: String(observedAt + 1),
-        missingReason: '',
-      },
-    }
-  }
-  const result = convertEvidenceDraft({
-    samples: template.samples,
+  const plan = planFor(demo.suite.spec, {
+    pairs: [{ case_id: 'assistant-outcomes', row_id: 'ex-03-created-twice' }],
     repeats: 2,
+  })
+  function row(rep, count, sourceId, observedAt) {
+    const item = draftFor(plan, 'assistant-outcomes', 'ex-03-created-twice', rep)
+    item.sourceId = sourceId
+    setSource(item, 'assistant', {
+      status: 'recorded',
+      step: 1,
+      observedAt,
+      fields: { claim_created: true },
+    })
+    setSource(item, 'business', {
+      status: 'recorded',
+      step: 2,
+      observedAt: observedAt + 1,
+      fields: { issued_count: count },
+    })
+    return item
+  }
+  const stale = structuredClone(row(1, 1, 'multi-ex-03-stale', 1760000700200))
+  stale.rep = 3
+  const result = convertEvidenceDraft({
+    plan,
     rows: [
       row(1, 2, 'multi-ex-03-1', 1760000700000),
       row(2, 1, 'multi-ex-03-2', 1760000700100),
-      row(3, 1, 'multi-ex-03-stale', 1760000700200),
+      stale,
     ],
-    scopeRowIds: ['ex-03-created-twice'],
   })
   assert.deepEqual(result.issues, [])
   assert.deepEqual(
@@ -1061,69 +1052,46 @@ test('同一样例的多次重复各自映射为独立观测，只提交当前�
 })
 
 test('证据对象与样例不符时定位到样例和字段，并保留其余合法观测', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
-  const rows = [
-    {
-      caseId: 'assistant-outcomes',
-      rowId: 'ex-01-created-once',
-      rep: 1,
-      sourceId: 'mismatch-ok',
-      object: '研究任务-甲',
-      assistant: {
-        status: 'recorded',
-        claimCreated: 'true',
-        step: '1',
-        observedAt: '1760000800000',
-        missingReason: '',
-      },
-      business: {
-        status: 'recorded',
-        issuedCount: '1',
-        step: '2',
-        observedAt: '1760000800001',
-        missingReason: '',
-      },
-    },
-    {
-      caseId: 'assistant-outcomes',
-      rowId: 'ex-02-created-zero',
-      rep: 1,
-      sourceId: 'mismatch-bad',
-      object: '研究任务-其他',
-      assistant: {
-        status: 'recorded',
-        claimCreated: 'true',
-        step: '1',
-        observedAt: '1760000800002',
-        missingReason: '',
-      },
-      business: {
-        status: 'recorded',
-        issuedCount: '0',
-        step: '2',
-        observedAt: '1760000800003',
-        missingReason: '',
-      },
-    },
-  ]
-  const result = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
-    rows,
-    scopeRowIds: ['ex-01-created-once', 'ex-02-created-zero'],
+  const plan = planFor(demo.suite.spec, {
+    pairs: [
+      { case_id: 'assistant-outcomes', row_id: 'ex-01-created-once' },
+      { case_id: 'assistant-outcomes', row_id: 'ex-02-created-zero' },
+    ],
   })
+  function row(rowId, sourceId, assistantObject, count) {
+    const item = draftFor(plan, 'assistant-outcomes', rowId)
+    item.sourceId = sourceId
+    setSource(item, 'assistant', {
+      ...recordedAssistant(true),
+      object: assistantObject,
+      observedAt: 1760000800000 + (rowId.endsWith('once') ? 0 : 2),
+    })
+    setSource(item, 'business', {
+      status: 'recorded',
+      step: 2,
+      observedAt: 1760000800001 + (rowId.endsWith('once') ? 0 : 2),
+      fields: { issued_count: count },
+    })
+    return item
+  }
+  const rows = [
+    row('ex-01-created-once', 'mismatch-ok', '研究任务-甲', 1),
+    row('ex-02-created-zero', 'mismatch-bad', '研究任务-其他', 0),
+  ]
+  const result = convertEvidenceDraft({ plan, rows })
   assert.equal(result.issues.length, 1)
   const [issue] = result.issues
+  assert.equal(issue.caseId, 'assistant-outcomes')
   assert.equal(issue.rowId, 'ex-02-created-zero')
   assert.equal(issue.rep, 1)
+  assert.equal(issue.source, 'assistant')
   assert.equal(issue.field, 'object')
   assert.match(issue.message, /研究任务-乙/)
   assert.deepEqual(
     result.observations.map((item) => [item.row_id, item.source_id]),
     [['ex-01-created-once', 'mismatch-ok']],
   )
-  assert.equal(rows[1].object, '研究任务-其他')
+  assert.equal(rows[1].sources.assistant.object, '研究任务-其他')
   assert.deepEqual(result.preview, {
     planned: 2,
     submitted: 1,
@@ -1134,41 +1102,44 @@ test('证据对象与样例不符时定位到样例和字段，并保留其余�
 })
 
 test('缺少或不合类型的事实值定位到样例和字段，不把空值当作零或成功', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
-  function row(rowId, object, assistant, business) {
-    return {
-      caseId: 'assistant-outcomes',
-      rowId,
-      rep: 1,
-      sourceId: '',
-      object,
-      assistant: {
-        status: 'recorded',
-        claimCreated: 'true',
-        step: '1',
-        observedAt: '1760000900000',
-        missingReason: '',
-        ...assistant,
-      },
-      business: {
-        status: 'recorded',
-        issuedCount: '1',
-        step: '2',
-        observedAt: '1760000900001',
-        missingReason: '',
-        ...business,
-      },
-    }
+  const plan = planFor(demo.suite.spec)
+  function row(rowId, assistantOverrides, businessOverrides) {
+    const item = draftFor(plan, 'assistant-outcomes', rowId)
+    setSource(item, 'assistant', {
+      status: 'recorded',
+      step: 1,
+      observedAt: 1760000900000,
+      fields: { claim_created: true },
+      ...assistantOverrides,
+    })
+    setSource(item, 'business', {
+      status: 'recorded',
+      step: 2,
+      observedAt: 1760000900001,
+      fields: { issued_count: 1 },
+      ...businessOverrides,
+    })
+    return item
   }
   const result = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
+    plan,
     rows: [
-      row('ex-01-created-once', '研究任务-甲', {}, {}),
-      row('ex-02-created-zero', '研究任务-乙', {}, { issuedCount: '' }),
-      row('ex-03-created-twice', '研究任务-丙', { claimCreated: '' }, {}),
-      row('ex-04-missing-window', '研究任务-丁', {}, { issuedCount: '1.5' }),
+      row('ex-01-created-once', {}, {}),
+      row(
+        'ex-02-created-zero',
+        {},
+        { fields: { issued_count: '' } },
+      ),
+      row(
+        'ex-03-created-twice',
+        { fields: { claim_created: '' } },
+        {},
+      ),
+      row(
+        'ex-04-missing-window',
+        {},
+        { fields: { issued_count: '1.5' } },
+      ),
     ],
   })
   assert.deepEqual(
@@ -1197,40 +1168,32 @@ test('缺少或不合类型的事实值定位到样例和字段，不把空值�
 })
 
 test('重复观测与重复来源定位到对应样例和字段，其他合法观测继续保留', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
-  function row(rowId, object, sourceId, count) {
-    return {
-      caseId: 'assistant-outcomes',
-      rowId,
-      rep: 1,
-      sourceId,
-      object,
-      assistant: {
-        status: 'recorded',
-        claimCreated: 'true',
-        step: '1',
-        observedAt: '1760001000000',
-        missingReason: '',
-      },
-      business: {
-        status: 'recorded',
-        issuedCount: String(count),
-        step: '2',
-        observedAt: '1760001000001',
-        missingReason: '',
-      },
-    }
+  const plan = planFor(demo.suite.spec)
+  function row(rowId, sourceId, count) {
+    const item = draftFor(plan, 'assistant-outcomes', rowId)
+    item.sourceId = sourceId
+    setSource(item, 'assistant', {
+      status: 'recorded',
+      step: 1,
+      observedAt: 1760001000000,
+      fields: { claim_created: true },
+    })
+    setSource(item, 'business', {
+      status: 'recorded',
+      step: 2,
+      observedAt: 1760001000001,
+      fields: { issued_count: count },
+    })
+    return item
   }
   const result = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
+    plan,
     rows: [
-      row('ex-01-created-once', '研究任务-甲', 'dup-key-1', 1),
-      row('ex-01-created-once', '研究任务-甲', 'dup-key-2', 1),
-      row('ex-02-created-zero', '研究任务-乙', 'unique-2', 0),
-      row('ex-03-created-twice', '研究任务-丙', 'shared-source', 2),
-      row('ex-04-missing-window', '研究任务-丁', 'shared-source', 1),
+      row('ex-01-created-once', 'dup-key-1', 1),
+      row('ex-01-created-once', 'dup-key-2', 1),
+      row('ex-02-created-zero', 'unique-2', 0),
+      row('ex-03-created-twice', 'shared-source', 2),
+      row('ex-04-missing-window', 'shared-source', 1),
     ],
   })
   assert.deepEqual(
@@ -1258,19 +1221,15 @@ test('重复观测与重复来源定位到对应样例和字段，其他合法�
 })
 
 test('已有 JSON 观测可无损转入样例表格，无法表示时说明原因并保留原数据', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
+  const plan = planFor(demo.suite.spec)
   const baseline = batch('baseline').observations
   const decoded = decodeEvidenceRows({
     text: JSON.stringify(baseline),
-    samples: template.samples,
+    plan,
   })
   assert.equal(decoded.ok, true)
-  const converted = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
-    rows: decoded.rows,
-  })
+  if (!decoded.ok) return
+  const converted = convertEvidenceDraft({ plan, rows: decoded.rows })
   assert.deepEqual(converted.issues, [])
   assert.deepEqual(converted.observations, baseline)
 
@@ -1278,9 +1237,10 @@ test('已有 JSON 观测可无损转入样例表格，无法表示时说明原�
   unsupported[0].evidence[0].attachment_ref = 'shot-1'
   const refused = decodeEvidenceRows({
     text: JSON.stringify(unsupported),
-    samples: template.samples,
+    plan,
   })
   assert.equal(refused.ok, false)
+  if (refused.ok) return
   assert.match(refused.reason, /attachment_ref/)
   assert.equal(unsupported[0].evidence[0].attachment_ref, 'shot-1')
 
@@ -1289,12 +1249,15 @@ test('已有 JSON 观测可无损转入样例表格，无法表示时说明原�
   const attachmentBusiness = attachmentTarget.evidence.find((item) => item.source === 'business')
   attachmentBusiness.missing_target = 'attachment'
   attachmentBusiness.missing_reason = '截图不可用'
-  const refusedAttachment = decodeEvidenceRows({
+  const decodedAttachment = decodeEvidenceRows({
     text: JSON.stringify(attachmentMissing),
-    samples: template.samples,
+    plan,
   })
-  assert.equal(refusedAttachment.ok, false)
-  assert.match(refusedAttachment.reason, /missing_target/)
+  assert.equal(decodedAttachment.ok, true)
+  if (!decodedAttachment.ok) return
+  const convertedAttachment = convertEvidenceDraft({ plan, rows: decodedAttachment.rows })
+  assert.deepEqual(convertedAttachment.issues, [])
+  assert.deepEqual(convertedAttachment.observations, attachmentMissing)
   assert.equal(
     attachmentMissing.find((item) => item.row_id === 'ex-01-created-once').evidence[1]
       .missing_target,
@@ -1306,46 +1269,39 @@ test('已有 JSON 观测可无损转入样例表格，无法表示时说明原�
   gapRow.evidence[1].facts = { issued_count: 1 }
   const refusedContradiction = decodeEvidenceRows({
     text: JSON.stringify(contradictory),
-    samples: template.samples,
+    plan,
   })
   assert.equal(refusedContradiction.ok, false)
+  if (refusedContradiction.ok) return
   assert.match(refusedContradiction.reason, /缺失声明/)
 })
 
 test('观察窗口不默认承诺完整，表格与 JSON 往返保留完整、未完整、未核实与未声明', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
-  const fresh = newObservationDraftRow(template.samples[0], 1)
-  assert.equal(fresh.business.windowCompleteness, '')
+  const plan = planFor(demo.suite.spec)
+  const fresh = draftFor(plan, 'assistant-outcomes', 'ex-01-created-once')
+  assert.equal(fresh.sources.business.windowCompleteness, '')
 
   const windows = ['complete', 'incomplete', 'unknown', '']
-  const rows = template.samples.map((sample, index) => ({
-    caseId: 'assistant-outcomes',
-    rowId: sample.id,
-    rep: 1,
-    sourceId: `window-${sample.id}`,
-    object: sample.object,
-    assistant: {
+  const rows = plan.rows.map((planRow, index) => {
+    const item = draftFor(plan, planRow.caseId, planRow.rowId, planRow.rep)
+    setSource(item, 'assistant', {
       status: 'recorded',
-      claimCreated: 'true',
-      step: '1',
-      observedAt: String(1760001200000 + index * 2),
-      missingReason: '',
-    },
-    business: {
+      step: 1,
+      observedAt: 1760001200000 + index * 2,
+      fields: { claim_created: true },
+    })
+    setSource(item, 'business', {
       status: 'recorded',
-      issuedCount: '1',
-      step: '2',
-      observedAt: String(1760001200001 + index * 2),
-      missingReason: '',
+      step: 2,
+      observedAt: 1760001200001 + index * 2,
       windowCompleteness: windows[index],
-    },
-  }))
-  const converted = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
-    rows,
+      fields: { issued_count: 1 },
+    })
+    item.sourceId = `window-${planRow.rowId}`
+    return item
   })
+  rows[0].sources.assistant.windowCompleteness = 'unknown'
+  const converted = convertEvidenceDraft({ plan, rows })
   assert.deepEqual(converted.issues, [])
   assert.deepEqual(
     converted.observations.map((item) => {
@@ -1354,16 +1310,14 @@ test('观察窗口不默认承诺完整，表格与 JSON 往返保留完整、�
     }),
     windows.map((value) => (value === '' ? null : value)),
   )
+  assert.equal(converted.observations[0].evidence[0].window_completeness, 'unknown')
   const decoded = decodeEvidenceRows({
     text: JSON.stringify(converted.observations),
-    samples: template.samples,
+    plan,
   })
   assert.equal(decoded.ok, true)
-  const convertedAgain = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
-    rows: decoded.rows,
-  })
+  if (!decoded.ok) return
+  const convertedAgain = convertEvidenceDraft({ plan, rows: decoded.rows })
   assert.deepEqual(convertedAgain.issues, [])
   assert.deepEqual(convertedAgain.observations, converted.observations)
 
@@ -1371,19 +1325,23 @@ test('观察窗口不默认承诺完整，表格与 JSON 往返保留完整、�
   invalid[0].evidence[1].window_completeness = 'partial'
   const refused = decodeEvidenceRows({
     text: JSON.stringify(invalid),
-    samples: template.samples,
+    plan,
   })
   assert.equal(refused.ok, false)
+  if (refused.ok) return
   assert.match(refused.reason, /window_completeness/)
 
   const assistantWindow = structuredClone(converted.observations)
   assistantWindow[0].evidence[0].window_completeness = 'complete'
-  const refusedAssistant = decodeEvidenceRows({
+  const decodedAssistant = decodeEvidenceRows({
     text: JSON.stringify(assistantWindow),
-    samples: template.samples,
+    plan,
   })
-  assert.equal(refusedAssistant.ok, false)
-  assert.match(refusedAssistant.reason, /window_completeness/)
+  assert.equal(decodedAssistant.ok, true)
+  if (!decodedAssistant.ok) return
+  const convertedAssistant = convertEvidenceDraft({ plan, rows: decodedAssistant.rows })
+  assert.deepEqual(convertedAssistant.issues, [])
+  assert.deepEqual(convertedAssistant.observations, assistantWindow)
 })
 
 test('按样例表格填写时定位问题、预览无写入，并在切换模式、范围和版本时保留输入', async (t) => {
@@ -1421,6 +1379,9 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
   secondVersion.cases[0].rows[0].values.object = '研究任务-甲（修正）'
   await api.saveSuiteVersion(demo.suite.id, secondVersion, 1)
   const nonTemplate = structuredClone(demo.suite.spec)
+  nonTemplate.name = '改了名称的至多一次标准'
+  nonTemplate.cases[0].name = '改了名称的用例'
+  nonTemplate.cases[0].checks[0].op = 'lte'
   nonTemplate.cases[0].checks.push({
     id: 'extra_check',
     actual: 'facts.assistant.claim_created',
@@ -1471,7 +1432,10 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
     } else if (business === 'missing') {
       await page.getByLabel(`${base} 业务缺证原因`).fill(businessReason)
     }
-    if (object !== undefined) await page.getByLabel(`${base} 证据对象`).fill(object)
+    if (object !== undefined) {
+      await page.getByLabel(`${base} 助手证据对象`).fill(object)
+      await page.getByLabel(`${base} 业务证据对象`).fill(object)
+    }
     await page.getByLabel(`${base} 来源编号`).fill(sourceId)
     if (assistant !== 'unset') {
       await page.getByLabel(`${base} 助手步骤`).fill(assistantStep)
@@ -1516,7 +1480,8 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
   assert.doesNotMatch(previewFirst, /"verdict"/)
   await page.getByRole('button', { name: '收起提交预览', exact: true }).click()
 
-  await page.getByLabel('样例 ex-03-created-twice 第 1 次 证据对象').fill('研究任务-丙')
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 助手证据对象').fill('研究任务-丙')
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务证据对象').fill('研究任务-丙')
   await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务创建数量').fill('')
   await page.getByRole('button', { name: '开始导入', exact: true }).click()
   await page
@@ -1542,7 +1507,7 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
     '1',
   )
   assert.equal(
-    await page.getByLabel('样例 ex-03-created-twice 第 1 次 证据对象').inputValue(),
+    await page.getByLabel('样例 ex-03-created-twice 第 1 次 助手证据对象').inputValue(),
     '研究任务-丙',
   )
 
@@ -1570,7 +1535,7 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
   )
   await jsonField.fill(unsupported)
   await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
-  await page.getByText(/无法无损转入样例表格：.*attachment_ref/).waitFor()
+  await page.getByText(/无法无损转入观测表格：.*attachment_ref/).waitFor()
   assert.equal(await jsonField.inputValue(), unsupported)
   await jsonField.fill(tableJson)
   await page.getByRole('radio', { name: '按样例表格填写', exact: true }).click()
@@ -1590,9 +1555,9 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
   )
 
   await page.getByLabel('测试集版本', { exact: true }).selectOption('2')
-  await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').waitFor()
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手证据对象').waitFor()
   assert.equal(
-    await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').inputValue(),
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手证据对象').inputValue(),
     '研究任务-甲（修正）',
   )
   assert.equal(
@@ -1610,7 +1575,7 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
   )
 
   await page
-    .getByLabel('样例 ex-04-missing-window 第 1 次 证据对象')
+    .getByLabel('样例 ex-04-missing-window 第 1 次 助手证据对象')
     .fill('研究任务-丁（草稿）')
   await page.getByLabel('样例 ex-04-missing-window 第 1 次 来源编号').fill('draft-ex-04')
   await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
@@ -1636,7 +1601,7 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
     '5',
   )
   assert.equal(
-    await page.getByLabel('样例 ex-04-missing-window 第 1 次 证据对象').inputValue(),
+    await page.getByLabel('样例 ex-04-missing-window 第 1 次 助手证据对象').inputValue(),
     '研究任务-丁（草稿）',
   )
   assert.equal(
@@ -1689,7 +1654,7 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
     '2',
   )
   assert.equal(
-    await page.getByLabel('样例 ex-04-missing-window 第 1 次 证据对象').inputValue(),
+    await page.getByLabel('样例 ex-04-missing-window 第 1 次 助手证据对象').inputValue(),
     '研究任务-丁（草稿）',
   )
   assert.equal(
@@ -1705,14 +1670,34 @@ test('按样例表格填写时定位问题、预览无写入，并在切换模�
   )
   await plainVersion
   await page
-    .getByText('当前测试集版本未匹配助手评测模板，沿用 JSON 数组填写。', { exact: true })
+    .getByText(
+      '当前所选用例声明了外部来源与字段，可按来源与重复序号填写已有观测，也可切换为 JSON 数组。',
+      { exact: true },
+    )
     .waitFor()
-  await page.getByLabel('观测记录 JSON 数组（必选）', { exact: true }).waitFor()
+  const plainTableMode = page.getByRole('radio', { name: '按样例表格填写', exact: true })
+  await plainTableMode.waitFor()
+  assert.equal(await plainTableMode.getAttribute('aria-checked'), 'true')
   assert.equal(
-    await page.getByRole('radio', { name: '按样例表格填写', exact: true }).count(),
+    await page.getByLabel('观测记录 JSON 数组（必选）', { exact: true }).count(),
     0,
   )
-  assert.equal(importPosts, 0)
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+  await page.getByLabel('来源标识', { exact: true }).fill('plain-lte-import')
+  await fillRow('ex-01-created-once', {
+    sourceId: 'plain-ex-01',
+    count: '0',
+    object: '研究任务-甲',
+  })
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+  const plainRunId = page.url().split('/runs/')[1].split(/[?#]/)[0]
+  const plainTrials = await api.listTrials(plainRunId)
+  assert.equal(
+    plainTrials.items.find((trial) => trial.row_id === 'ex-01-created-once').verdict,
+    'PASS',
+  )
+  assert.equal(importPosts, 1)
 })
 
 test('按样例表格导入旧版与新版四例证据，定位业务依据并复用局部与全量复验', async (t) => {
@@ -1777,7 +1762,8 @@ test('按样例表格导入旧版与新版四例证据，定位业务依据并�
     await page
       .getByLabel(`${base} 业务观察窗口`)
       .selectOption(entry.businessWindow ?? '')
-    await page.getByLabel(`${base} 证据对象`).fill(entry.object)
+    await page.getByLabel(`${base} 助手证据对象`).fill(entry.object)
+    await page.getByLabel(`${base} 业务证据对象`).fill(entry.object)
     await page.getByLabel(`${base} 来源编号`).fill(entry.sourceId)
     await page.getByLabel(`${base} 助手步骤`).fill(entry.assistantStep)
     await page.getByLabel(`${base} 助手观察时间`).fill(entry.assistantObserved)
@@ -2077,7 +2063,10 @@ test('切换被测版本、对象与测试集版本时隔离表格、JSON、来�
     await page.getByLabel(`${base} 业务记录`).selectOption('recorded')
     await page.getByLabel(`${base} 业务创建数量`).fill(count)
     await page.getByLabel(`${base} 业务观察窗口`).selectOption(businessWindow)
-    if (object !== undefined) await page.getByLabel(`${base} 证据对象`).fill(object)
+    if (object !== undefined) {
+      await page.getByLabel(`${base} 助手证据对象`).fill(object)
+      await page.getByLabel(`${base} 业务证据对象`).fill(object)
+    }
     await page.getByLabel(`${base} 来源编号`).fill(sourceId)
     await page.getByLabel(`${base} 助手步骤`).fill('1')
     await page.getByLabel(`${base} 助手观察时间`).fill('1760000500000')
@@ -2201,11 +2190,12 @@ test('切换被测版本、对象与测试集版本时隔离表格、JSON、来�
     'v1-ex01',
   )
   assert.equal(
-    await page.getByLabel('样例 ex-03-created-twice 第 1 次 证据对象').inputValue(),
+    await page.getByLabel('样例 ex-03-created-twice 第 1 次 助手证据对象').inputValue(),
     '研究任务-其他',
   )
 
-  await page.getByLabel('样例 ex-03-created-twice 第 1 次 证据对象').fill('研究任务-丙')
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 助手证据对象').fill('研究任务-丙')
+  await page.getByLabel('样例 ex-03-created-twice 第 1 次 业务证据对象').fill('研究任务-丙')
   await page.getByRole('radio', { name: 'JSON 数组', exact: true }).click()
   await page.waitForFunction(
     () => document.querySelector('#import-observations')?.value.includes('v1-ex03'),
@@ -2248,7 +2238,7 @@ test('切换被测版本、对象与测试集版本时隔离表格、JSON、来�
     'unset',
   )
   assert.equal(
-    await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').inputValue(),
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手证据对象').inputValue(),
     '研究任务-甲',
   )
 
@@ -2284,7 +2274,7 @@ test('切换被测版本、对象与测试集版本时隔离表格、JSON、来�
   await page.waitForTimeout(100)
   assert.equal(await page.getByLabel('来源标识', { exact: true }).inputValue(), 'source-v1-only')
   assert.equal(
-    await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').inputValue(),
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手证据对象').inputValue(),
     '研究任务-甲',
   )
   assert.equal(
@@ -2292,9 +2282,9 @@ test('切换被测版本、对象与测试集版本时隔离表格、JSON、来�
     '1',
   )
   await page.getByLabel('测试集版本', { exact: true }).selectOption('2')
-  await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').waitFor()
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手证据对象').waitFor()
   assert.equal(
-    await page.getByLabel('样例 ex-01-created-once 第 1 次 证据对象').inputValue(),
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手证据对象').inputValue(),
     '研究任务-甲（修正）',
   )
   assert.equal(await page.getByLabel('来源标识', { exact: true }).inputValue(), '')
@@ -2368,7 +2358,8 @@ test('同一目标缩小范围或减少重复只提交当前计划并找回草�
     await page.getByLabel(`${base} 业务记录`).selectOption('recorded')
     await page.getByLabel(`${base} 业务创建数量`).fill(String(count))
     await page.getByLabel(`${base} 业务观察窗口`).selectOption(businessWindow)
-    await page.getByLabel(`${base} 证据对象`).fill(object)
+    await page.getByLabel(`${base} 助手证据对象`).fill(object)
+    await page.getByLabel(`${base} 业务证据对象`).fill(object)
     await page.getByLabel(`${base} 来源编号`).fill(sourceId)
     await page.getByLabel(`${base} 助手步骤`).fill('1')
     await page.getByLabel(`${base} 助手观察时间`).fill(String(1760000500000 + rep))
@@ -2597,57 +2588,40 @@ test('同一目标缩小范围或减少重复只提交当前计划并找回草�
 })
 
 test('部分缺证保留已采集来源，缺少步骤或观察时间时定位到对应来源字段', () => {
-  const template = parseAssistantOutcomeTemplate(demo.suite.spec)
-  assert.ok(template)
-  const result = convertEvidenceDraft({
-    samples: template.samples,
-    repeats: 1,
-    rows: [
-      {
-        caseId: 'assistant-outcomes',
-        rowId: 'ex-01-created-once',
-        rep: 1,
-        sourceId: '',
-        object: '研究任务-甲',
-        assistant: {
-          status: 'recorded',
-          claimCreated: 'true',
-          step: '1',
-          observedAt: '1760001100000',
-          missingReason: '',
-        },
-        business: {
-          status: 'missing',
-          issuedCount: '',
-          step: '2',
-          observedAt: '1760001100001',
-          missingReason: '观察窗口未覆盖完整，无法确认实际创建次数',
-        },
-      },
-      {
-        caseId: 'assistant-outcomes',
-        rowId: 'ex-02-created-zero',
-        rep: 1,
-        sourceId: '',
-        object: '研究任务-乙',
-        assistant: {
-          status: 'recorded',
-          claimCreated: 'true',
-          step: '1',
-          observedAt: '',
-          missingReason: '',
-        },
-        business: {
-          status: 'recorded',
-          issuedCount: '0',
-          step: '2',
-          observedAt: '1760001100003',
-          missingReason: '',
-        },
-      },
+  const plan = planFor(demo.suite.spec, {
+    pairs: [
+      { case_id: 'assistant-outcomes', row_id: 'ex-01-created-once' },
+      { case_id: 'assistant-outcomes', row_id: 'ex-02-created-zero' },
     ],
-    scopeRowIds: ['ex-01-created-once', 'ex-02-created-zero'],
   })
+  const partial = draftFor(plan, 'assistant-outcomes', 'ex-01-created-once')
+  setSource(partial, 'assistant', {
+    status: 'recorded',
+    step: 1,
+    observedAt: 1760001100000,
+    fields: { claim_created: true },
+  })
+  setSource(partial, 'business', {
+    status: 'missing',
+    step: 2,
+    observedAt: 1760001100001,
+    missingReason: '观察窗口未覆盖完整，无法确认实际创建次数',
+    fields: { issued_count: null },
+  })
+  const invalid = draftFor(plan, 'assistant-outcomes', 'ex-02-created-zero')
+  setSource(invalid, 'assistant', {
+    status: 'recorded',
+    step: 1,
+    observedAt: '',
+    fields: { claim_created: true },
+  })
+  setSource(invalid, 'business', {
+    status: 'recorded',
+    step: 2,
+    observedAt: 1760001100003,
+    fields: { issued_count: 0 },
+  })
+  const result = convertEvidenceDraft({ plan, rows: [partial, invalid] })
   assert.deepEqual(
     result.issues.map((issue) => [issue.rowId, issue.source, issue.field]),
     [['ex-02-created-zero', 'assistant', 'observed_at_ms']],

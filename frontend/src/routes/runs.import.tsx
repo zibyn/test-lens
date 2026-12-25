@@ -3,7 +3,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { AssistantOutcomeEvidenceTable } from '@/components/assistant-outcome-evidence-table'
+import { EvidenceTable } from '@/components/evidence-table'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import {
   buildOptionText,
@@ -27,18 +27,18 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
-  ASSISTANT_OUTCOME_CASE_ID,
-  parseAssistantOutcomeTemplate,
-} from '@/lib/assistant-outcome-template'
-import {
+  buildEvidenceTablePlan,
   convertEvidenceDraft,
   decodeEvidenceRows,
+  draftHasUnsetEdits,
+  evidenceFieldLabel,
   filterObservationsToPlan,
   newObservationDraftRow,
   observationDraftKey,
+  sourceNameLabel,
   type ObservationDraftRow,
   type ObservationPayload,
-} from '@/lib/assistant-outcome-evidence'
+} from '@/lib/evidence-table'
 import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs, shortId } from '@/lib/format'
 import {
@@ -176,8 +176,7 @@ function locateServerObservationError(
     const evidenceMatch = /^evidence\[(\d+)\](?:\.(.+))?$/.exec(rest)
     if (evidenceMatch) {
       const evidence = observation.evidence[Number(evidenceMatch[1])]
-      const source =
-        evidence?.source === 'assistant' ? '助手' : evidence?.source === 'business' ? '业务' : ''
+      const source = sourceNameLabel(evidence?.source)
       const detail = evidenceMatch[2] ?? ''
       if (detail === 'object') label = '证据对象'
       else if (detail === 'source' || detail === '') {
@@ -188,21 +187,17 @@ function locateServerObservationError(
       else if (detail === 'missing_target') label = `${source}缺失对象`
       else if (detail === 'missing_fact_fields' || detail.startsWith('missing_fact_fields.'))
         label = `${source}缺失事实字段`
+      else if (detail === 'window_completeness') label = `${source}观察窗口`
       else if (detail.startsWith('facts.')) {
         const fact = detail.slice('facts.'.length)
-        label =
-          fact === 'claim_created'
-            ? '助手答复'
-            : fact === 'issued_count'
-              ? '业务创建数量'
-              : `${source}事实 ${fact}`
+        label = evidenceFieldLabel(evidence?.source ?? null, fact)
       } else label = `${source}证据${detail}`
     } else {
       label = '证据列表'
     }
   } else if (rest === 'source_id') label = '来源编号'
   else if (rest === 'rep') label = '重复序号'
-  return `样例 ${observation.row_id} · 第 ${observation.rep} 次 · ${label}：${message}（服务端拒绝，已保留当前输入）`
+  return `用例 ${observation.case_id} · 样例 ${observation.row_id} · 第 ${observation.rep} 次 · ${label}：${message}（服务端拒绝，已保留当前输入）`
 }
 
 function rowSummaryOf(values: Record<string, boolean | number | string | null>): string {
@@ -575,42 +570,35 @@ function ImportWorkspace({
     currentTargetKeyRef.current = targetKey
   }, [targetKey])
   const sourceLabel = sourceLabelByTarget[targetKey] ?? ''
-  const template =
+  const validRepeats = scope.repeatsNumber
+  const evidencePlan =
     specVersionConfirmed && versionSpecQuery.data
-      ? parseAssistantOutcomeTemplate(versionSpecQuery.data.spec)
+      ? buildEvidenceTablePlan({
+          spec: versionSpecQuery.data.spec,
+          pairs: scope.pairs,
+          repeats: validRepeats,
+        })
       : null
+  const tableAvailable = evidencePlan?.tableAvailable ?? false
+  const explicitlyExternal =
+    versionSpecQuery.data?.spec.execution_binding === 'external_sources'
   const draftRows = draftRowsByTarget[targetKey] ?? {}
   const jsonText = jsonTextByTarget[targetKey] ?? ''
   const jsonDirty = jsonDirtyByTarget[targetKey] ?? false
-  const mode: ImportMode = template
+  const mode: ImportMode = tableAvailable
     ? (modeByTarget[targetKey] ??
-      (jsonText.trim() === '' && !jsonDirty ? 'table' : 'json'))
+      (explicitlyExternal && jsonText.trim() === '' && !jsonDirty ? 'table' : 'json'))
     : 'json'
-  const templateSamples = template
-    ? template.samples.filter((sample) =>
-        scope.pairs.some(
-          (pair) =>
-            pair.case_id === ASSISTANT_OUTCOME_CASE_ID && pair.row_id === sample.id,
-        ),
-      )
-    : []
-  const validRepeats = scope.repeatsNumber
-  const tableRows: ObservationDraftRow[] = []
-  if (template && validRepeats > 0) {
-    for (const sample of templateSamples) {
-      for (let rep = 1; rep <= validRepeats; rep += 1) {
-        const key = `${ASSISTANT_OUTCOME_CASE_ID}/${sample.id}/${rep}`
-        tableRows.push(draftRows[key] ?? newObservationDraftRow(sample, rep))
-      }
-    }
-  }
-  const tableConversion = template
-    ? convertEvidenceDraft({
-        samples: template.samples,
-        repeats: validRepeats,
-        rows: tableRows,
-        scopeRowIds: templateSamples.map((sample) => sample.id),
-      })
+  const tableRows: ObservationDraftRow[] =
+    evidencePlan && validRepeats > 0
+      ? evidencePlan.rows.map(
+          (planRow) =>
+            draftRows[`${planRow.caseId}/${planRow.rowId}/${planRow.rep}`] ??
+            newObservationDraftRow(planRow),
+        )
+      : []
+  const tableConversion = evidencePlan
+    ? convertEvidenceDraft({ plan: evidencePlan, rows: tableRows })
     : null
 
   const rawReadinessIssues = runReadinessIssues({
@@ -688,8 +676,12 @@ function ImportWorkspace({
   function switchMode(next: ImportMode) {
     if (next === mode) return
     clearTableState()
-    if (!template || next === 'json') {
-      if (template && tableConversion) {
+    if (!evidencePlan || !tableAvailable) {
+      setModeByTarget((prev) => ({ ...prev, [targetKey]: 'json' }))
+      return
+    }
+    if (next === 'json') {
+      if (tableConversion) {
         if (tableConversion.issues.length > 0) {
           setShowTableIssues(true)
           setModeNotice(
@@ -697,16 +689,8 @@ function ImportWorkspace({
           )
           return
         }
-        const sampleObjectById = new Map(
-          template.samples.map((sample) => [sample.id, sample.object]),
-        )
         const hasUnsetEdits = Object.values(draftRowsByTarget[targetKey] ?? {}).some(
-          (row) =>
-            row.assistant.status === 'unset' &&
-            row.business.status === 'unset' &&
-            (row.sourceId !== '' ||
-              (sampleObjectById.has(row.rowId) &&
-                row.object !== sampleObjectById.get(row.rowId))),
+          (row) => draftHasUnsetEdits(row, evidencePlan),
         )
         setJsonTextByTarget((prev) => ({
           ...prev,
@@ -727,10 +711,10 @@ function ImportWorkspace({
       setModeByTarget((prev) => ({ ...prev, [targetKey]: 'table' }))
       return
     }
-    const decoded = decodeEvidenceRows({ text, samples: template.samples })
+    const decoded = decodeEvidenceRows({ text, plan: evidencePlan })
     if (!decoded.ok) {
       setModeNotice(
-        `当前 JSON 无法无损转入样例表格：${decoded.reason}。已保留原 JSON，请继续在 JSON 中编辑。`,
+        `当前 JSON 无法无损转入观测表格：${decoded.reason}。已保留原 JSON，请继续在 JSON 中编辑。`,
       )
       return
     }
@@ -741,7 +725,7 @@ function ImportWorkspace({
       if (decodedKeys.has(key)) continue
       if (
         !inScopeKeys.has(key) ||
-        (row.assistant.status === 'unset' && row.business.status === 'unset')
+        Object.values(row.sources).every((source) => source.status === 'unset')
       ) {
         nextRows[key] = row
       }
@@ -797,7 +781,7 @@ function ImportWorkspace({
     onError: (error, variables) => {
       if (currentTargetKeyRef.current !== variables.targetKey) return
       if (isApiError(error) && error.field) {
-        if (mode === 'table' && template && error.field.startsWith('observations')) {
+        if (mode === 'table' && tableAvailable && error.field.startsWith('observations')) {
           const located = locateServerObservationError(
             error.field,
             error.message,
@@ -896,7 +880,7 @@ function ImportWorkspace({
     }
     let parsedObservations: Observation[] | undefined
     let tableHasIssues = false
-    if (mode === 'table' && template) {
+    if (mode === 'table' && tableAvailable) {
       if (!tableConversion || tableConversion.issues.length > 0) {
         tableHasIssues = true
       } else if (tableConversion.observations.length === 0) {
@@ -1508,12 +1492,14 @@ function ImportWorkspace({
                 <div>
                   <h3 className="text-sm font-medium">观测记录（必选）</h3>
                   <p className="text-xs text-muted-foreground">
-                    {template
-                      ? '当前测试集版本匹配助手评测模板，可按样例与重复序号填写已有观测，也可切换为 JSON 数组。'
-                      : '当前测试集版本未匹配助手评测模板，沿用 JSON 数组填写。'}
+                    {tableAvailable
+                      ? '当前所选用例声明了外部来源与字段，可按来源与重复序号填写已有观测，也可切换为 JSON 数组。'
+                      : evidencePlan
+                        ? `当前所选用例包含步骤事实或复杂字段，无法用表格无损表示，沿用 JSON 数组填写。${evidencePlan.reason ? ` ${evidencePlan.reason}` : ''}`
+                        : '尚未读取测试集定义，暂不能生成观测表格；可沿用 JSON 数组填写。'}
                   </p>
                 </div>
-                {template && (
+                {tableAvailable && (
                   <ToggleGroup
                     type="single"
                     variant="outline"
@@ -1535,12 +1521,11 @@ function ImportWorkspace({
                   <AlertDescription>{modeNotice}</AlertDescription>
                 </Alert>
               )}
-              {mode === 'table' && template && tableConversion ? (
+              {mode === 'table' && evidencePlan && tableAvailable && tableConversion ? (
                 <div id={FIELD_IDS.observations} tabIndex={-1} className="flex flex-col gap-3">
-                  <AssistantOutcomeEvidenceTable
-                    samples={templateSamples}
+                  <EvidenceTable
+                    plan={evidencePlan}
                     rows={tableRows}
-                    repeats={validRepeats}
                     onChangeRow={updateDraftRow}
                     issues={tableConversion.issues}
                     showIssues={showTableIssues}

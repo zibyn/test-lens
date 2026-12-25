@@ -4117,3 +4117,213 @@ async def test_完整窗口下只缺可选附件的历史计数比较仍放行(c
     assert body["comparison_decision"]["decision"] == "CLEAR"
     assert body["comparison"]["rule_evidence"] == []
     assert body["comparison"]["changes"] == []
+
+
+async def test_generic_external_table_contract_with_same_row_ids_and_missing_evidence(
+    client: AsyncClient,
+) -> None:
+    await create_system(client, "generic-table")
+    build = await create_build(client, "generic-table", "v1")
+    spec = {
+        "name": "通用观测表契约",
+        "execution_binding": "external_sources",
+        "cases": [
+            {
+                "id": "orders",
+                "name": "订单与审批核对",
+                "rows": [
+                    {"id": "same", "values": {"object": "订单-甲"}},
+                    {"id": "other", "values": {"object": "订单-乙"}},
+                ],
+                "sources": {
+                    "ledger": {
+                        "issued_count": "int",
+                        "approved": "bool",
+                        "note": "str",
+                        "ratio": "number",
+                    }
+                },
+                "checks": [
+                    {
+                        "id": "at_most_once",
+                        "actual": "facts.ledger.issued_count",
+                        "op": "lte",
+                        "expected": 1,
+                        "block": True,
+                    },
+                    {
+                        "id": "approved",
+                        "actual": "facts.ledger.approved",
+                        "op": "eq",
+                        "expected": True,
+                        "block": False,
+                    },
+                ],
+            },
+            {
+                "id": "stock",
+                "name": "库存核对",
+                "rows": [{"id": "same", "values": {"object": "库存-甲"}}],
+                "sources": {"audit": {"ok": "bool"}},
+                "checks": [
+                    {
+                        "id": "ok",
+                        "actual": "facts.audit.ok",
+                        "op": "eq",
+                        "expected": True,
+                        "block": True,
+                    }
+                ],
+            },
+        ],
+    }
+    await save_suite(client, "generic-table", spec)
+
+    def ledger(
+        row_id: str,
+        rep: int,
+        object_id: str,
+        facts: dict[str, Any],
+        **extra: Any,
+    ) -> dict[str, Any]:
+        return {
+            "case_id": "orders",
+            "row_id": row_id,
+            "rep": rep,
+            "source_id": f"orders-{row_id}-{rep}",
+            "evidence": [
+                {
+                    "source": "ledger",
+                    "step": 1,
+                    "object": object_id,
+                    "observed_at_ms": 1760005000000 + rep,
+                    "facts": facts,
+                    **extra,
+                }
+            ],
+        }
+
+    observations = [
+        ledger(
+            "same",
+            1,
+            "订单-甲",
+            {"issued_count": 0, "approved": False, "note": "", "ratio": 0.5},
+            window_completeness="complete",
+        ),
+        ledger(
+            "same",
+            2,
+            "订单-甲",
+            {"approved": True},
+            missing_target="fact",
+            missing_fact_fields=["issued_count"],
+            missing_reason="缺少数量",
+        ),
+        ledger(
+            "other",
+            1,
+            "订单-乙",
+            {"issued_count": 1, "approved": True, "note": "已核验", "ratio": 1},
+            missing_target="attachment",
+            missing_reason="截图不可用",
+            window_completeness="complete",
+        ),
+        ledger(
+            "other",
+            2,
+            "订单-乙",
+            {"issued_count": 2, "approved": True, "note": "已核验", "ratio": 1.25},
+            window_completeness="complete",
+        ),
+        {
+            "case_id": "stock",
+            "row_id": "same",
+            "rep": 1,
+            "source_id": "stock-same-1",
+            "evidence": [
+                {
+                    "source": "audit",
+                    "step": 1,
+                    "object": "库存-甲",
+                    "observed_at_ms": 1760005000101,
+                    "facts": {"ok": False},
+                }
+            ],
+        },
+        {
+            "case_id": "stock",
+            "row_id": "same",
+            "rep": 2,
+            "source_id": "stock-same-2",
+            "evidence": [
+                {
+                    "source": "audit",
+                    "step": 1,
+                    "object": "库存-甲",
+                    "observed_at_ms": 1760005000102,
+                    "facts": {"ok": True},
+                }
+            ],
+        },
+    ]
+    response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": "generic-table",
+            "build_id": build["id"],
+            "suite": {"id": "generic-table", "version": 1},
+            "repeats": 2,
+            "selection": {"kind": "all"},
+            "source_label": "generic-table-batch",
+            "observations": observations,
+        },
+        headers={"Idempotency-Key": "generic-table-batch-01"},
+    )
+    assert response.status_code == 202, response.text
+    run = response.json()
+    assert (run["state"], run["expected"], run["settled"]) == ("FINISHED", 6, 6)
+    trials = (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"]
+    verdicts = {
+        (trial["case_id"], trial["row_id"], trial["rep"]): trial["verdict"] for trial in trials
+    }
+    assert verdicts == {
+        ("orders", "same", 1): "FAIL",
+        ("orders", "same", 2): "UNKNOWN",
+        ("orders", "other", 1): "PASS",
+        ("orders", "other", 2): "FAIL",
+        ("stock", "same", 1): "FAIL",
+        ("stock", "same", 2): "PASS",
+    }
+    missing_trial = next(
+        trial
+        for trial in trials
+        if (trial["case_id"], trial["row_id"], trial["rep"]) == ("orders", "same", 2)
+    )
+    missing_detail = (await client.get(f"/api/v1/trials/{missing_trial['id']}")).json()
+    missing_ledger = missing_detail["evidence"][0]
+    assert missing_ledger["facts"] == {"approved": True}
+    assert missing_ledger["missing_target"] == "fact"
+    assert missing_ledger["missing_fact_fields"] == ["issued_count"]
+    assert missing_ledger["missing_reason"] == "缺少数量"
+    attachment_trial = next(
+        trial
+        for trial in trials
+        if (trial["case_id"], trial["row_id"], trial["rep"]) == ("orders", "other", 1)
+    )
+    attachment_detail = (await client.get(f"/api/v1/trials/{attachment_trial['id']}")).json()
+    attachment_ledger = attachment_detail["evidence"][0]
+    assert attachment_ledger["facts"]["ratio"] == 1
+    assert attachment_ledger["missing_target"] == "attachment"
+    assert attachment_ledger["missing_reason"] == "截图不可用"
+    assert "missing_fact_fields" not in attachment_ledger
+    summary = (await client.get(f"/api/v1/runs/{run['id']}/summary")).json()
+    assert summary["totals"] == {
+        "planned": 6,
+        "passed": 2,
+        "failed": 3,
+        "unknown": 1,
+        "blocked": 2,
+        "stable": 0,
+        "rows": 3,
+    }
