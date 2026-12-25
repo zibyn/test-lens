@@ -3,7 +3,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
-import { EvidenceTable } from '@/components/evidence-table'
+import { EvidenceTable, ObservationImportPanel } from '@/components/evidence-table'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import {
   buildOptionText,
@@ -364,6 +364,7 @@ function ImportWorkspace({
   const [uiTargetKey, setUiTargetKey] = useState<string | null>(null)
   const [modeNotice, setModeNotice] = useState<string | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [observationImportOpen, setObservationImportOpen] = useState(false)
   const [showTableIssues, setShowTableIssues] = useState(false)
   const [tableServerError, setTableServerError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ImportField, string>>>({})
@@ -658,6 +659,19 @@ function ImportWorkspace({
   function clearTableState() {
     setModeNotice(null)
     setTableServerError(null)
+    setShowTableIssues(false)
+    setPreviewOpen(false)
+    setObservationImportOpen(false)
+  }
+
+  function applyDraftRows(rows: Record<string, ObservationDraftRow>) {
+    setDraftRowsByTarget((prev) => ({
+      ...prev,
+      [targetKey]: { ...(prev[targetKey] ?? {}), ...rows },
+    }))
+    clearFieldError('observations')
+    setTableServerError(null)
+    setFormError(null)
     setShowTableIssues(false)
     setPreviewOpen(false)
   }
@@ -975,6 +989,7 @@ function ImportWorkspace({
     setUiTargetKey(targetKey)
     setModeNotice(null)
     setPreviewOpen(false)
+    setObservationImportOpen(false)
     setShowTableIssues(false)
     setTableServerError(null)
     setFieldErrors({})
@@ -1523,6 +1538,36 @@ function ImportWorkspace({
               )}
               {mode === 'table' && evidencePlan && tableAvailable && tableConversion ? (
                 <div id={FIELD_IDS.observations} tabIndex={-1} className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">
+                      可从观测表批量导入已采集的外部记录：确认后只填入下表，不会创建运行；核对后再点击“开始导入”提交，不静默覆盖已手填的行。
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setObservationImportOpen((prev) => !prev)}
+                    >
+                      {observationImportOpen ? '收起批量导入' : '批量导入观测'}
+                    </Button>
+                  </div>
+                  {observationImportOpen && (
+                    <ObservationImportPanel
+                      key={targetKey}
+                      plan={evidencePlan}
+                      rows={tableRows}
+                      onApplyRows={applyDraftRows}
+                      onDone={(notice) => {
+                        setObservationImportOpen(false)
+                        setModeNotice(
+                          notice
+                            ? `${notice}。已填入观测表，请核对后点击“开始导入”提交；确认填表不会创建运行。`
+                            : '已填入观测表，请核对后点击“开始导入”提交；确认填表不会创建运行。',
+                        )
+                      }}
+                      onCancel={() => setObservationImportOpen(false)}
+                    />
+                  )}
                   <EvidenceTable
                     plan={evidencePlan}
                     rows={tableRows}

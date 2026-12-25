@@ -1,9 +1,16 @@
-import { Fragment } from 'react'
+import { UploadIcon } from 'lucide-react'
+import { Fragment, useMemo, useState, type ChangeEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { EmptyState } from '@/components/feedback'
+import { EmptyState, ErrorAlert } from '@/components/feedback'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  NativeSelect,
+  NativeSelectOptGroup,
+  NativeSelectOption,
+} from '@/components/ui/native-select'
+import { Textarea } from '@/components/ui/textarea'
 import {
   Table,
   TableBody,
@@ -25,6 +32,28 @@ import {
   type EvidenceTableSource,
   type ObservationDraftRow,
 } from '@/lib/evidence-table'
+import {
+  OBSERVATION_CASE_TARGET,
+  OBSERVATION_IGNORE_TARGET,
+  OBSERVATION_MISSING_FIELDS_TARGET,
+  OBSERVATION_MISSING_REASON_TARGET,
+  OBSERVATION_OBJECT_TARGET,
+  OBSERVATION_OBSERVED_AT_TARGET,
+  OBSERVATION_REPEAT_TARGET,
+  OBSERVATION_SAMPLE_TARGET,
+  OBSERVATION_SOURCE_ID_TARGET,
+  OBSERVATION_SOURCE_TARGET,
+  OBSERVATION_STATUS_TARGET,
+  OBSERVATION_STEP_TARGET,
+  OBSERVATION_WINDOW_TARGET,
+  applyObservationImport,
+  observationImportIssueText,
+  previewObservationImport,
+  type ObservationColumnTarget,
+  type ObservationImportEntry,
+  type ObservationImportIssue,
+} from '@/lib/observation-import'
+import { parseSampleTable } from '@/lib/suite-samples'
 
 function describeEvidenceIssue(issue: EvidenceIssue): string {
   return `用例 ${issue.caseId} · 样例 ${issue.rowId} · 第 ${issue.rep} 次 · ${evidenceFieldLabel(
@@ -715,5 +744,418 @@ export function EvidenceTable({
         )}
       </div>
     </div>
+  )
+}
+
+const ENTRY_STATUS_LABELS: Record<ObservationImportEntry['status'], string> = {
+  recorded: '已采集',
+  partial_missing: '部分缺失事实',
+  missing: '缺证',
+  attachment_missing: '附件缺失',
+}
+
+const WINDOW_LABELS: Record<ObservationImportEntry['windowCompleteness'], string> = {
+  '': '未声明',
+  complete: '完整',
+  incomplete: '未完整',
+  unknown: '未核实',
+}
+
+function entryFactsText(entry: ObservationImportEntry): string {
+  return Object.entries(entry.facts)
+    .map(([name, value]) => `${name}=${value}`)
+    .join(' · ')
+}
+
+export function ObservationImportPanel({
+  plan,
+  rows,
+  onApplyRows,
+  onDone,
+  onCancel,
+}: {
+  plan: EvidenceTablePlan
+  rows: ObservationDraftRow[]
+  onApplyRows: (rows: Record<string, ObservationDraftRow>) => void
+  onDone: (notice: string | null) => void
+  onCancel: () => void
+}) {
+  const [text, setText] = useState('')
+  const [mapping, setMapping] = useState<ObservationColumnTarget[] | undefined>(undefined)
+  const [fileName, setFileName] = useState<string | null>(null)
+  const [confirmIssues, setConfirmIssues] = useState<ObservationImportIssue[]>([])
+  const [conflicts, setConflicts] = useState<string[]>([])
+
+  const parsed = useMemo(() => parseSampleTable(text), [text])
+  const preview = useMemo(
+    () => previewObservationImport(plan, parsed, mapping),
+    [plan, parsed, mapping],
+  )
+  const sourceOptions = useMemo(() => {
+    const sources = new Map<string, Set<string>>()
+    for (const testCase of plan.cases) {
+      for (const source of testCase.sources) {
+        const fields = sources.get(source.name) ?? new Set<string>()
+        for (const field of source.fields) fields.add(field.name)
+        sources.set(source.name, fields)
+      }
+    }
+    return [...sources.entries()].map(([name, fields]) => ({
+      name,
+      fields: [...fields],
+    }))
+  }, [plan])
+  const issues = confirmIssues.length > 0 ? confirmIssues : preview.issues
+  const constantParts = [
+    preview.constants.caseId ? `用例=${preview.constants.caseId}` : null,
+    preview.constants.rowId ? `样例=${preview.constants.rowId}` : null,
+    preview.constants.rep !== null ? `重复=${preview.constants.rep}` : null,
+    preview.constants.source ? `来源=${preview.constants.source}` : null,
+  ].filter((part): part is string => part !== null)
+  const textId = 'observation-import-text'
+  const fileId = 'observation-import-file'
+
+  function changeText(next: string) {
+    setText(next)
+    setMapping(undefined)
+    setConfirmIssues([])
+    setConflicts([])
+  }
+
+  async function readFile(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    if (!file) return
+    const content = await file.text()
+    setFileName(file.name)
+    changeText(content)
+    input.value = ''
+  }
+
+  function changeTarget(columnIndex: number, value: string) {
+    setMapping(
+      preview.targets.map((target, index) =>
+        index === columnIndex ? value : target,
+      ),
+    )
+    setConfirmIssues([])
+    setConflicts([])
+  }
+
+  function confirm(overwrite = false) {
+    const result = applyObservationImport({
+      plan,
+      rows,
+      table: parsed,
+      mapping: preview.targets,
+      overwrite,
+    })
+    if (!result.applied) {
+      setConfirmIssues(result.preview.issues)
+      return
+    }
+    setConfirmIssues([])
+    if (result.conflicts.length > 0 && !overwrite) {
+      onApplyRows(result.rows)
+      setConflicts(result.conflicts)
+      return
+    }
+    setConflicts([])
+    onApplyRows(result.rows)
+    onDone(result.notice)
+  }
+
+  return (
+    <section
+      className="flex flex-col gap-3 rounded-md border bg-muted/20 p-3"
+      aria-label="批量导入观测表"
+    >
+      <div>
+        <h4 className="text-sm font-medium">批量导入观测表</h4>
+        <p className="text-xs text-muted-foreground">
+          每行填写一个观测来源，按用例、样例、重复序号和来源映射列。粘贴带表头的表格（制表符或逗号分隔）或选择 UTF-8 CSV 文件；内容只在浏览器内解析，确认前不会改动观测表，也不会创建运行。
+        </p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor={textId}>粘贴观测表格文本</FieldLabel>
+          <Textarea
+            id={textId}
+            aria-label="粘贴观测表格文本"
+            value={text}
+            onChange={(event) => changeText(event.target.value)}
+            placeholder={
+              '粘贴带表头的多行文本，每行一个来源，例如：\n样例\t来源\t步骤\t证据对象\t观察时间\t窗口\t状态\t缺失字段\t缺证原因\t字段名'
+            }
+            className="min-h-24 font-mono text-xs"
+            autoComplete="off"
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={fileId}>选择观测 CSV 文件</FieldLabel>
+          <Input
+            id={fileId}
+            type="file"
+            accept=".csv,text/csv,text/plain"
+            aria-label="选择观测 CSV 文件"
+            onChange={(event) => void readFile(event)}
+          />
+          <FieldDescription>
+            {fileName
+              ? `已读取 ${fileName}，内容已填入粘贴文本，可继续核对列映射。`
+              : '选择文件后会在本地按 UTF-8 读取并填入粘贴文本。'}
+          </FieldDescription>
+        </Field>
+      </div>
+
+      {text.trim() !== '' && (
+        <>
+          {constantParts.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              当前范围唯一确定，已预选常量：{constantParts.join('、')}（映射了对应列时以列为准）。
+            </p>
+          )}
+          <div className="flex flex-col gap-2">
+            <div>
+              <h5 className="text-sm font-medium">列映射</h5>
+              <p className="text-xs text-muted-foreground">
+                每列映射到用例、样例、重复、来源、来源字段或证据元数据。未匹配的列需要重新映射或选择忽略；不会按行号猜配，也不会自动补齐事实、观察时间或完整窗口。
+              </p>
+            </div>
+            <div className="overflow-x-auto rounded-md border">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/40">
+                  <tr className="text-left text-xs font-medium">
+                    <th className="px-2 py-2">表格列</th>
+                    <th className="px-2 py-2">表头</th>
+                    <th className="px-2 py-2">映射到</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.columns.map((column, columnIndex) => (
+                    <tr key={`${column.column}-${column.header}`} className="border-t">
+                      <td className="px-2 py-2 text-xs">第 {column.column} 列</td>
+                      <td className="px-2 py-2 font-mono text-xs">
+                        {column.header || '（空表头）'}
+                      </td>
+                      <td className="px-2 py-2">
+                        <NativeSelect
+                          size="sm"
+                          aria-label={`观测列映射 第 ${column.column} 列`}
+                          value={preview.targets[columnIndex] ?? ''}
+                          onChange={(event) =>
+                            changeTarget(columnIndex, event.target.value)
+                          }
+                          className="min-w-64"
+                        >
+                          <NativeSelectOption value="">
+                            未处理（需映射或忽略）
+                          </NativeSelectOption>
+                          <NativeSelectOption value={OBSERVATION_IGNORE_TARGET}>
+                            忽略
+                          </NativeSelectOption>
+                          <NativeSelectOptGroup label="定位与归属">
+                            <NativeSelectOption value={OBSERVATION_CASE_TARGET}>
+                              用例（{OBSERVATION_CASE_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_SAMPLE_TARGET}>
+                              样例（{OBSERVATION_SAMPLE_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_REPEAT_TARGET}>
+                              重复序号（{OBSERVATION_REPEAT_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_SOURCE_TARGET}>
+                              来源（{OBSERVATION_SOURCE_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_SOURCE_ID_TARGET}>
+                              来源编号（{OBSERVATION_SOURCE_ID_TARGET}）
+                            </NativeSelectOption>
+                          </NativeSelectOptGroup>
+                          <NativeSelectOptGroup label="证据元数据">
+                            <NativeSelectOption value={OBSERVATION_STEP_TARGET}>
+                              步骤（{OBSERVATION_STEP_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_OBJECT_TARGET}>
+                              证据对象（{OBSERVATION_OBJECT_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_OBSERVED_AT_TARGET}>
+                              观察时间（{OBSERVATION_OBSERVED_AT_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_WINDOW_TARGET}>
+                              观察窗口（{OBSERVATION_WINDOW_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_STATUS_TARGET}>
+                              状态（{OBSERVATION_STATUS_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_MISSING_FIELDS_TARGET}>
+                              缺失字段（{OBSERVATION_MISSING_FIELDS_TARGET}）
+                            </NativeSelectOption>
+                            <NativeSelectOption value={OBSERVATION_MISSING_REASON_TARGET}>
+                              缺证原因（{OBSERVATION_MISSING_REASON_TARGET}）
+                            </NativeSelectOption>
+                          </NativeSelectOptGroup>
+                          {sourceOptions.map((source) => (
+                            <NativeSelectOptGroup
+                              key={source.name}
+                              label={`来源字段：${source.name}`}
+                            >
+                              {source.fields.map((fieldName) => (
+                                <NativeSelectOption
+                                  key={`${source.name}.${fieldName}`}
+                                  value={`${source.name}.${fieldName}`}
+                                >
+                                  {controlFieldLabel(source.name, fieldName)}（
+                                  {source.name}.{fieldName}）
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelectOptGroup>
+                          ))}
+                        </NativeSelect>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {issues.length > 0 && (
+            <ErrorAlert>
+              <div>
+                <p>有 {issues.length} 项问题，修正前不会填入任何观测：</p>
+                <ul className="mt-1 list-disc pl-5 text-xs">
+                  {issues.map((issue, index) => (
+                    <li key={`${issue.row ?? ''}-${issue.column ?? ''}-${index}`}>
+                      {observationImportIssueText(issue)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </ErrorAlert>
+          )}
+
+          <div className="flex flex-col gap-1 rounded-md border p-2 text-xs">
+            <p className="text-muted-foreground">
+              计划 {preview.preview.planned} 项 · 有效观测 {preview.preview.submitted} 条 ·
+              未交 {preview.preview.omitted} 项 · 缺证 {preview.preview.missingEntries} 条（缺失字段{' '}
+              {preview.preview.missingFields} 个） · 非法行 {preview.preview.invalidRows} 行
+            </p>
+            <p className="text-muted-foreground">
+              缺证包括部分字段缺失与附件缺失；未交计划项由服务端按缺少记录处理，不补零或补成完整窗口。具体通过、失败或无法判定由服务端判定。
+            </p>
+          </div>
+
+          {preview.entries.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <h5 className="text-sm font-medium">
+                {preview.canCommit
+                  ? `将填入 ${preview.entries.length} 个来源观测（合并为 ${preview.preview.submitted} 条观测）`
+                  : `候选观测 ${preview.entries.length} 个来源（修正问题后才能填入）`}
+              </h5>
+              <div className="overflow-x-auto rounded-md border">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted/40">
+                    <tr className="text-left text-xs font-medium">
+                      <th className="px-2 py-2">原表行</th>
+                      <th className="px-2 py-2">用例 / 样例 / 重复</th>
+                      <th className="px-2 py-2">来源</th>
+                      <th className="px-2 py-2">状态</th>
+                      <th className="px-2 py-2">证据对象</th>
+                      <th className="px-2 py-2">步骤</th>
+                      <th className="px-2 py-2">观察时间</th>
+                      <th className="px-2 py-2">观察窗口</th>
+                      <th className="px-2 py-2">事实字段</th>
+                      <th className="px-2 py-2">缺证</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.entries.map((entry) => (
+                      <tr
+                        key={`${entry.row}-${entry.source}`}
+                        className="border-t align-top"
+                      >
+                        <td className="px-2 py-2 text-xs">第 {entry.row} 行</td>
+                        <td className="px-2 py-2 font-mono text-xs">
+                          {entry.caseId} / {entry.rowId} / {entry.rep}
+                        </td>
+                        <td className="px-2 py-2 text-xs">
+                          {sourceNameLabel(entry.source) === entry.source
+                            ? entry.source
+                            : `${sourceNameLabel(entry.source)}（${entry.source}）`}
+                        </td>
+                        <td className="px-2 py-2 text-xs">
+                          {ENTRY_STATUS_LABELS[entry.status]}
+                        </td>
+                        <td className="px-2 py-2 text-xs">{entry.object}</td>
+                        <td className="px-2 py-2 text-xs tabular-nums">{entry.step}</td>
+                        <td className="px-2 py-2 text-xs tabular-nums">
+                          {entry.observedAt}
+                        </td>
+                        <td className="px-2 py-2 text-xs">
+                          {WINDOW_LABELS[entry.windowCompleteness]}
+                        </td>
+                        <td className="whitespace-pre-wrap px-2 py-2 text-xs">
+                          {entryFactsText(entry) || '（无）'}
+                        </td>
+                        <td className="whitespace-pre-wrap px-2 py-2 text-xs">
+                          {[
+                            entry.missingFields.length > 0
+                              ? `缺失字段：${entry.missingFields.join('、')}`
+                              : null,
+                            entry.missingReason ? `原因：${entry.missingReason}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join('；') || '（无）'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {conflicts.length > 0 && (
+            <ErrorAlert>
+              <div className="flex flex-col gap-2">
+                <p>
+                  已填入未填写的计划项；以下已手动填写的计划项已保留未覆盖：
+                  {conflicts.join('、')}。
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => confirm(true)}
+                  >
+                    覆盖这些计划项
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={onCancel}>
+                    关闭
+                  </Button>
+                </div>
+              </div>
+            </ErrorAlert>
+          )}
+        </>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="sm"
+          disabled={!preview.canCommit}
+          aria-label="确认填入观测表"
+          onClick={() => confirm(false)}
+        >
+          <UploadIcon />
+          确认填入观测表
+        </Button>
+        <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+          取消
+        </Button>
+      </div>
+    </section>
   )
 }

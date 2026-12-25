@@ -4327,3 +4327,222 @@ async def test_generic_external_table_contract_with_same_row_ids_and_missing_evi
         "stable": 0,
         "rows": 3,
     }
+
+
+async def test_batch_observations_merge_multiple_sources_and_reject_whole_invalid_batch(
+    client: AsyncClient,
+) -> None:
+    await create_system(client, "multi-source-batch")
+    build = await create_build(client, "multi-source-batch", "v1")
+    spec = {
+        "name": "多来源批量观测契约",
+        "execution_binding": "external_sources",
+        "cases": [
+            {
+                "id": "multi",
+                "name": "多来源观测",
+                "rows": [
+                    {"id": "same", "values": {"object": "对象-甲"}},
+                    {"id": "partial", "values": {"object": "对象-乙"}},
+                ],
+                "sources": {
+                    "ledger": {"issued": "int", "approved": "bool"},
+                    "audit": {"ok": "bool"},
+                },
+                "checks": [
+                    {
+                        "id": "issued_at_most",
+                        "actual": "facts.ledger.issued",
+                        "op": "lte",
+                        "expected": 1,
+                        "block": True,
+                    },
+                    {
+                        "id": "audit_ok",
+                        "actual": "facts.audit.ok",
+                        "op": "eq",
+                        "expected": True,
+                        "block": True,
+                    },
+                ],
+            }
+        ],
+    }
+    await save_suite(client, "multi-source-batch", spec)
+
+    same_observation = {
+        "case_id": "multi",
+        "row_id": "same",
+        "rep": 1,
+        "source_id": "batch-same",
+        "evidence": [
+            {
+                "source": "ledger",
+                "step": 1,
+                "object": "对象-甲",
+                "observed_at_ms": 1760080000001,
+                "facts": {"issued": 0, "approved": False},
+                "window_completeness": "complete",
+            },
+            {
+                "source": "audit",
+                "step": 2,
+                "object": "对象-甲",
+                "observed_at_ms": 1760080000002,
+                "facts": {"ok": False},
+            },
+        ],
+    }
+    partial_observation = {
+        "case_id": "multi",
+        "row_id": "partial",
+        "rep": 1,
+        "source_id": "batch-partial",
+        "evidence": [
+            {
+                "source": "ledger",
+                "step": 1,
+                "object": "对象-乙",
+                "observed_at_ms": 1760080000003,
+                "facts": {"approved": True},
+                "missing_reason": "业务记录未返回数量",
+                "missing_target": "fact",
+                "missing_fact_fields": ["issued"],
+                "window_completeness": "incomplete",
+            },
+            {
+                "source": "audit",
+                "step": 2,
+                "object": "对象-乙",
+                "observed_at_ms": 1760080000004,
+                "facts": {"ok": True},
+            },
+        ],
+    }
+    payload = {
+        "system_id": "multi-source-batch",
+        "build_id": build["id"],
+        "suite": {"id": "multi-source-batch", "version": 1},
+        "repeats": 1,
+        "selection": {"kind": "all"},
+        "source_label": "multi-source-table",
+    }
+    first = await client.post(
+        "/api/v1/runs/import",
+        json={**payload, "observations": [same_observation, partial_observation]},
+        headers={"Idempotency-Key": "multi-source-batch-01"},
+    )
+    assert first.status_code == 202, first.text
+    second = await client.post(
+        "/api/v1/runs/import",
+        json={
+            **payload,
+            "source_label": "multi-source-json",
+            "observations": [
+                {
+                    **partial_observation,
+                    "evidence": list(reversed(partial_observation["evidence"])),
+                },
+                {**same_observation, "evidence": list(reversed(same_observation["evidence"]))},
+            ],
+        },
+        headers={"Idempotency-Key": "multi-source-batch-02"},
+    )
+    assert second.status_code == 202, second.text
+    assert first.json()["id"] != second.json()["id"]
+
+    async def outcomes(run_id: str) -> dict[str, Any]:
+        trials = (await client.get(f"/api/v1/runs/{run_id}/trials")).json()["items"]
+        rows: dict[str, Any] = {}
+        for trial in trials:
+            detail = (await client.get(f"/api/v1/trials/{trial['id']}")).json()
+            rows[trial["row_id"]] = {
+                "verdict": trial["verdict"],
+                "blocked": detail["result"]["blocked"],
+                "checks": [
+                    (check["id"], check["status"], check["reason"], check["actual"], check["block"])
+                    for check in detail["result"]["checks"]
+                ],
+                "evidence": sorted(
+                    [
+                        (
+                            entry["source"],
+                            entry["step"],
+                            entry["object"],
+                            entry["observed_at_ms"],
+                            entry["facts"],
+                            entry.get("missing_reason"),
+                            entry.get("missing_target"),
+                            entry.get("missing_fact_fields"),
+                            entry.get("window_completeness"),
+                        )
+                        for entry in detail["evidence"]
+                    ],
+                    key=lambda item: item[0],
+                ),
+            }
+        summary = (await client.get(f"/api/v1/runs/{run_id}/summary")).json()
+        gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
+        return {"rows": rows, "totals": summary["totals"], "decision": gate["decision"]}
+
+    first_outcomes = await outcomes(first.json()["id"])
+    second_outcomes = await outcomes(second.json()["id"])
+    assert first_outcomes == second_outcomes
+    assert first_outcomes["rows"]["same"]["verdict"] == "FAIL"
+    assert first_outcomes["rows"]["same"]["blocked"] is True
+    assert first_outcomes["rows"]["same"]["evidence"] == [
+        ("audit", 2, "对象-甲", 1760080000002, {"ok": False}, None, None, None, None),
+        (
+            "ledger",
+            1,
+            "对象-甲",
+            1760080000001,
+            {"issued": 0, "approved": False},
+            None,
+            None,
+            None,
+            "complete",
+        ),
+    ]
+    partial = first_outcomes["rows"]["partial"]
+    assert partial["verdict"] == "UNKNOWN"
+    assert partial["evidence"] == [
+        ("audit", 2, "对象-乙", 1760080000004, {"ok": True}, None, None, None, None),
+        (
+            "ledger",
+            1,
+            "对象-乙",
+            1760080000003,
+            {"approved": True},
+            "业务记录未返回数量",
+            "fact",
+            ["issued"],
+            "incomplete",
+        ),
+    ]
+    assert first_outcomes["totals"] == {
+        "planned": 2,
+        "passed": 0,
+        "failed": 1,
+        "unknown": 1,
+        "blocked": 1,
+        "stable": 0,
+        "rows": 2,
+    }
+    assert first_outcomes["decision"] == "BLOCKED"
+
+    runs_before = (await client.get("/api/v1/runs")).json()["total"]
+    bad_partial: dict[str, Any] = copy.deepcopy(partial_observation)
+    bad_evidence: dict[str, Any] = bad_partial["evidence"][0]
+    bad_evidence["facts"] = {"issued": 1, "approved": True}
+    rejected = await client.post(
+        "/api/v1/runs/import",
+        json={**payload, "observations": [same_observation, bad_partial]},
+        headers={"Idempotency-Key": "multi-source-batch-bad"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    error = rejected.json()
+    assert error["code"] == "VALIDATION_ERROR"
+    assert error["field"] == "observations[1].evidence[0].facts.issued"
+    assert "缺失" in error["message"]
+    assert (await client.get("/api/v1/runs")).json()["total"] == runs_before

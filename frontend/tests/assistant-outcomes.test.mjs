@@ -2661,3 +2661,228 @@ test('部分缺证保留已采集来源，缺少步骤或观察时间时定位�
     invalidRows: 1,
   })
 })
+
+test('导入页批量观测表预览错误定位、保留手填行、确认填表后单独提交', async (t) => {
+  const platform = await startIsolatedPlatform({
+    label: 'observation_import_ui',
+    env: {
+      ...process.env,
+      TEST_LENS_ISOLATED_REDIS_URL: 'redis://localhost:6379/15',
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+  let importPosts = 0
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v1/runs/import'
+    ) {
+      importPosts += 1
+    }
+  })
+
+  await api.createSystem(demo.system)
+  const build = (await api.createBuild(demo.system.id, demo.build)).data
+  await api.saveSuiteVersion(demo.suite.id, demo.suite.spec)
+  await page.goto(
+    `${root}runs/import?systemId=${demo.system.id}&buildId=${build.id}&suiteId=${demo.suite.id}&suiteVersion=1`,
+  )
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').waitFor()
+
+  await page
+    .getByLabel('样例 ex-01-created-once 第 1 次 业务记录')
+    .selectOption('recorded')
+  await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').fill('9')
+
+  const headers = [
+    '用例',
+    '样例',
+    '重复',
+    '来源',
+    '来源编号',
+    '步骤',
+    '证据对象',
+    '观察时间',
+    '观察窗口',
+    '状态',
+    '缺失字段',
+    '缺证原因',
+    'claim_created',
+    'issued_count',
+  ]
+  function row(values) {
+    return values.join(',')
+  }
+  const badTable =
+    headers.join(',') +
+    '\n' +
+    row([
+      'assistant-outcomes',
+      'ex-01-created-once',
+      '1',
+      'business',
+      'bad-src',
+      '2',
+      '研究任务-甲',
+      '1760000500001',
+      'complete',
+      'recorded',
+      'issued_count',
+      '',
+      '',
+      '1',
+    ]) +
+    '\n'
+
+  await page.getByRole('button', { name: '批量导入观测', exact: true }).click()
+  const textArea = page.getByLabel('粘贴观测表格文本', { exact: true })
+  await textArea.waitFor()
+  await textArea.fill(badTable)
+  await page
+    .getByText(/第 2 行第 14 列「issued_count」.*同时给出值/)
+    .first()
+    .waitFor()
+  assert.equal(await textArea.inputValue(), badTable)
+  assert.equal(
+    await page.getByRole('button', { name: '确认填入观测表', exact: true }).isDisabled(),
+    true,
+  )
+  assert.equal(importPosts, 0)
+
+  const validTable =
+    headers.join(',') +
+    '\n' +
+    [
+      row([
+        'assistant-outcomes',
+        'ex-01-created-once',
+        '1',
+        'assistant',
+        'ui-ex-01',
+        '1',
+        '研究任务-甲',
+        '1760000500000',
+        '',
+        'recorded',
+        '',
+        '',
+        'true',
+        '',
+      ]),
+      row([
+        'assistant-outcomes',
+        'ex-01-created-once',
+        '1',
+        'business',
+        'ui-ex-01',
+        '2',
+        '研究任务-甲',
+        '1760000500001',
+        'complete',
+        'recorded',
+        '',
+        '',
+        '',
+        '1',
+      ]),
+      row([
+        'assistant-outcomes',
+        'ex-02-created-zero',
+        '1',
+        'assistant',
+        'ui-ex-02',
+        '1',
+        '研究任务-乙',
+        '1760000500002',
+        '',
+        'recorded',
+        '',
+        '',
+        'true',
+        '',
+      ]),
+      row([
+        'assistant-outcomes',
+        'ex-02-created-zero',
+        '1',
+        'business',
+        'ui-ex-02',
+        '2',
+        '研究任务-乙',
+        '1760000500003',
+        'complete',
+        'recorded',
+        '',
+        '',
+        '',
+        '0',
+      ]),
+    ].join('\n') +
+    '\n'
+  await textArea.fill(validTable)
+  await page
+    .getByText(/计划 4 项 · 有效观测 2 条 · 未交 2 项/)
+    .waitFor()
+  await page.getByRole('button', { name: '确认填入观测表', exact: true }).click()
+  await page.getByText(/已手动填写的计划项已保留未覆盖/).waitFor()
+  await page.getByText(/assistant-outcomes\/ex-01-created-once\/1/).first().waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '9',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-02-created-zero 第 1 次 业务创建数量').inputValue(),
+    '0',
+  )
+  assert.equal(importPosts, 0, '确认填表不应创建运行')
+
+  await page.getByRole('button', { name: '覆盖这些计划项', exact: true }).click()
+  await page
+    .getByText(/已填入观测表，请核对后点击“开始导入”提交/)
+    .waitFor()
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 业务创建数量').inputValue(),
+    '1',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-01-created-once 第 1 次 助手答复').inputValue(),
+    'recorded:true',
+  )
+  assert.equal(
+    await page.getByLabel('样例 ex-02-created-zero 第 1 次 业务创建数量').inputValue(),
+    '0',
+  )
+  assert.equal(importPosts, 0)
+
+  await page.getByLabel('来源标识', { exact: true }).fill('observation-import-ui')
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+  assert.equal(importPosts, 1)
+  const runId = page.url().split('/runs/')[1].split(/[?#]/)[0]
+  const trials = await api.listTrials(runId)
+  assert.deepEqual(
+    Object.fromEntries(trials.items.map((trial) => [trial.row_id, trial.verdict])),
+    {
+      'ex-01-created-once': 'PASS',
+      'ex-02-created-zero': 'FAIL',
+      'ex-03-created-twice': 'UNKNOWN',
+      'ex-04-missing-window': 'UNKNOWN',
+    },
+  )
+  const exOneTrial = trials.items.find(
+    (trial) => trial.row_id === 'ex-01-created-once',
+  )
+  const exOneDetail = await api.getTrial(exOneTrial.id)
+  const exOneBusiness = exOneDetail.evidence.find((entry) => entry.source === 'business')
+  assert.deepEqual(exOneBusiness.facts, { issued_count: 1 })
+  assert.equal((await api.getGateDecision(runId)).decision, 'BLOCKED')
+})
