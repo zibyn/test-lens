@@ -579,10 +579,10 @@ async def _resolve_browser_target(build: BuildSnapshot, config: dict[str, Any]) 
     )
     if target is None:
         raise ApiError(422, "TARGET_NOT_CONFIGURED", "浏览器环境关联的站点未配置", "environment_id")
-    if (target.system_id is not None and build.system_id != target.system_id) or (
-        target.build_id is not None and build.id != target.build_id
-    ):
-        raise ApiError(422, "BUILD_TARGET_MISMATCH", "已登记构建与站点不符", "build_id")
+    if build.system_id != target.system_id:
+        raise ApiError(
+            422, "BUILD_TARGET_MISMATCH", "已登记构建与访问入口所属被测对象不符", "build_id"
+        )
     try:
         versions = await asyncio.to_thread(check_executor_ready)
     except ExecutorClientError as exc:

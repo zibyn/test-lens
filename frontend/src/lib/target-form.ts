@@ -1,5 +1,6 @@
 import type { components } from '@/api/schema'
 import { ID_PATTERN, parseHttpUrl } from '@/lib/exploration'
+import { newClientId } from '@/lib/ids'
 
 export type TargetConfig = components['schemas']['TargetConfig']
 export type LoginMode = TargetConfig['login_mode']
@@ -37,7 +38,6 @@ export interface TargetFormState {
   reset_url: string
   cleanup_url: string
   system_id: string
-  build_id: string
 }
 
 export interface TargetFormIssue {
@@ -45,13 +45,23 @@ export interface TargetFormIssue {
   message: string
 }
 
+// 已登记的关联对象编号。为 null 表示列表尚未加载成功（或无需校验），不做存在性检查。
+export interface TargetReferenceOptions {
+  system_ids?: ReadonlySet<string> | null
+  credential_ids?: ReadonlySet<string> | null
+}
+
 const DEFAULT_TIMEOUT_MS = 15_000
 const CREDENTIAL_REF_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const REQUEST_METHOD_PATTERN = /^[A-Za-z]{1,10}$/
 
-export function emptyTargetFormState(): TargetFormState {
+export function newTargetId(): string {
+  return newClientId('site')
+}
+
+export function emptyTargetFormState(systemId = ''): TargetFormState {
   return {
-    id: '',
+    id: newTargetId(),
     name: '',
     entry_url: '',
     allowed_origins: [],
@@ -77,8 +87,7 @@ export function emptyTargetFormState(): TargetFormState {
     sensitive_page_selectors: [],
     reset_url: '',
     cleanup_url: '',
-    system_id: '',
-    build_id: '',
+    system_id: systemId,
   }
 }
 
@@ -116,8 +125,7 @@ export function targetFormStateFromConfig(config: TargetConfig): TargetFormState
     sensitive_page_selectors: [...(capture?.sensitive_page_selectors ?? [])],
     reset_url: config.reset_url ?? '',
     cleanup_url: config.cleanup_url ?? '',
-    system_id: config.system_id ?? '',
-    build_id: config.build_id ?? '',
+    system_id: config.system_id,
   }
 }
 
@@ -175,8 +183,7 @@ export function toTargetConfig(state: TargetFormState): TargetConfig {
       : null,
     reset_url: state.reset_url.trim() || null,
     cleanup_url: state.cleanup_url.trim() || null,
-    system_id: state.system_id.trim() || null,
-    build_id: state.build_id.trim() || null,
+    system_id: state.system_id.trim(),
   }
 }
 
@@ -208,22 +215,25 @@ function validateOriginList(
   })
 }
 
-export function validateTargetForm(state: TargetFormState): TargetFormIssue[] {
+export function validateTargetForm(
+  state: TargetFormState,
+  references?: TargetReferenceOptions,
+): TargetFormIssue[] {
   const issues: TargetFormIssue[] = []
 
   const id = state.id.trim()
   if (!id) {
-    issues.push({ field: 'id', message: '请填写站点 ID' })
+    issues.push({ field: 'id', message: '请填写访问入口 ID' })
   } else if (!ID_PATTERN.test(id)) {
     issues.push({
       field: 'id',
-      message: '站点 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
+      message: '访问入口 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
     })
   }
 
   const name = state.name.trim()
   if (!name) {
-    issues.push({ field: 'name', message: '请填写站点名称' })
+    issues.push({ field: 'name', message: '请填写访问入口名称' })
   }
 
   if (!state.entry_url.trim()) {
@@ -236,21 +246,24 @@ export function validateTargetForm(state: TargetFormState): TargetFormIssue[] {
   validateOriginList(state.dependency_origins, 'dependency_origins', '依赖来源', issues)
 
   const systemId = state.system_id.trim()
-  if (systemId && !ID_PATTERN.test(systemId)) {
+  if (!systemId) {
     issues.push({
       field: 'system_id',
-      message: '被测对象 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
+      message: '请选择被测对象',
     })
-  }
-  const buildId = state.build_id.trim()
-  if (buildId && !ID_PATTERN.test(buildId)) {
+  } else if (!ID_PATTERN.test(systemId)) {
     issues.push({
-      field: 'build_id',
-      message: '被测版本 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
+      field: 'system_id',
+      message: '被测对象编号无效，请重新选择',
+    })
+  } else if (references?.system_ids && !references.system_ids.has(systemId)) {
+    issues.push({
+      field: 'system_id',
+      message: '所选被测对象已不存在，请重新选择',
     })
   }
 
-  if (state.login_mode !== 'none') validateLogin(state, issues)
+  if (state.login_mode !== 'none') validateLogin(state, issues, references)
 
   if (state.capture_enabled) {
     if (!state.capture_region.trim()) {
@@ -264,25 +277,25 @@ export function validateTargetForm(state: TargetFormState): TargetFormIssue[] {
     if (!resetUrl) {
       issues.push({
         field: 'reset_url',
-        message: '站点重置与清理地址必须同时配置或同时省略',
+        message: '访问入口重置与清理地址必须同时配置或同时省略',
       })
     } else {
       issues.push({
         field: 'cleanup_url',
-        message: '站点重置与清理地址必须同时配置或同时省略',
+        message: '访问入口重置与清理地址必须同时配置或同时省略',
       })
     }
   } else {
     if (resetUrl && !parseHttpUrl(resetUrl)) {
       issues.push({
         field: 'reset_url',
-        message: '站点重置地址必须是有效的 http 或 https 地址',
+        message: '访问入口重置地址必须是有效的 http 或 https 地址',
       })
     }
     if (cleanupUrl && !parseHttpUrl(cleanupUrl)) {
       issues.push({
         field: 'cleanup_url',
-        message: '站点清理地址必须是有效的 http 或 https 地址',
+        message: '访问入口清理地址必须是有效的 http 或 https 地址',
       })
     }
   }
@@ -290,7 +303,11 @@ export function validateTargetForm(state: TargetFormState): TargetFormIssue[] {
   return issues
 }
 
-function validateLogin(state: TargetFormState, issues: TargetFormIssue[]) {
+function validateLogin(
+  state: TargetFormState,
+  issues: TargetFormIssue[],
+  references?: TargetReferenceOptions,
+) {
   const pagePaths = cleanStrings(state.page_paths)
   state.page_paths.forEach((value, index) => {
     const trimmed = value.trim()
@@ -374,12 +391,20 @@ function validateLogin(state: TargetFormState, issues: TargetFormIssue[]) {
   if (!credentialRef) {
     issues.push({
       field: 'login.auto.credential_ref',
-      message: '请填写自动登录凭据引用',
+      message: '请选择自动登录凭据',
     })
   } else if (!CREDENTIAL_REF_PATTERN.test(credentialRef)) {
     issues.push({
       field: 'login.auto.credential_ref',
-      message: '自动登录凭据引用需以字母开头，仅包含字母、数字、下划线或短横线',
+      message: '自动登录凭据编号无效，请重新选择',
+    })
+  } else if (
+    references?.credential_ids &&
+    !references.credential_ids.has(credentialRef)
+  ) {
+    issues.push({
+      field: 'login.auto.credential_ref',
+      message: '所选自动登录凭据已不存在，请重新选择',
     })
   }
   if (!state.username_selector.trim()) {
@@ -424,7 +449,7 @@ function validateLogin(state: TargetFormState, issues: TargetFormIssue[]) {
   if (!state.allowed_requests.some((rule) => rule.method.trim() || rule.path.trim())) {
     issues.push({
       field: 'login.allowed_requests',
-      message: '自动登录站点必须在允许请求中声明至少一条登录请求',
+      message: '自动登录访问入口必须在允许请求中声明至少一条登录请求',
     })
   }
 }

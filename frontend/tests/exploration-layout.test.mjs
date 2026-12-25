@@ -20,7 +20,7 @@ const LONG_ORIGIN = 'https://zhutai-dev.example.internal'
 const LONG_URL =
   'https://zhutai-dev.example.internal/workspace/projects/order-management/orders/new?from=dashboard&campaign=autumn-release-validation-2026&preset=long-target-layout-check&step=review'
 const LONG_GOAL =
-  '在授权站点中创建一条包含长目标文本的测试订单，核对提交后的订单状态、库存扣减记录、优惠券叠加规则、审批流节点与消息通知结果，并确认长文本在探索任务列表中不会撑宽表格也不会把整行拉成高墙，同时保留标题提示可查看全文。'
+  '在访问入口中创建一条包含长目标文本的测试订单，核对提交后的订单状态、库存扣减记录、优惠券叠加规则、审批流节点与消息通知结果，并确认长文本在探索任务列表中不会撑宽表格也不会把整行拉成高墙，同时保留标题提示可查看全文。'
 const LONG_LAST_ACTION = 'click(testid=order-submit-button-with-extra-long-identifier-and-context)'
 const LONG_MODEL = 'compat-model-2026-12-23-release-candidate-very-long-version-name'
 const LONG_EXECUTOR = 'seed-executor-2026-12-23-long-build-identifier'

@@ -36,11 +36,11 @@ export function validateCatalogTargetForm(
 
   const buildId = state.build_id.trim()
   if (!buildId) {
-    issues.push({ field: 'build_id', message: '请填写构建 ID' })
+    issues.push({ field: 'build_id', message: '请选择被测版本' })
   } else if (!ID_PATTERN.test(buildId)) {
     issues.push({
       field: 'build_id',
-      message: '构建 ID 需以字母开头，仅包含字母、数字、下划线或短横线',
+      message: '被测版本编号无效，请重新选择',
     })
   }
 

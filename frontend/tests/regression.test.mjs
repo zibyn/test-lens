@@ -93,13 +93,20 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
   await page.locator('#review-reason').fill('系统详情页显示登记的系统名称')
   await page.getByRole('button', { name: '确认并生成草稿' }).click()
   await page.locator('#draft-binding').click()
-  await page.locator('#draft-suiteId').fill('system-name')
+  assert.equal(await page.locator('#draft-suiteId').count(), 0)
   await page.getByLabel('检查项 1 事实字段').selectOption('facts.system.name')
   await page.getByLabel('检查项 1 预期值').fill('Test Lens')
   await page.getByRole('button', { name: '发布测试集版本' }).click()
   await page.getByText('测试集版本已发布', { exact: true }).waitFor()
-  const { data: version } = await api.getSuiteVersion('system-name', 1)
-  await api.saveSuiteVersion('system-name', version.spec, 1)
+  const suitesResponse = await api.request('GET', '/api/v1/suites')
+  const suite = suitesResponse.data.items.find(
+    (item) => item.name === '确认被测系统名称为 Test Lens',
+  )
+  assert.ok(suite, '发布后应生成测试集')
+  assert.match(suite.id, /^suite_[0-9a-f]{16}$/)
+  const suiteId = suite.id
+  const { data: version } = await api.getSuiteVersion(suiteId, 1)
+  await api.saveSuiteVersion(suiteId, version.spec, 1)
   await page.getByRole('link', { name: '开始测试' }).last().click()
 
   async function download(label) {
@@ -110,7 +117,7 @@ test('探索发布的版本可执行只读回归，系统更名后能导出失�
     const file = await pending
     const request = JSON.parse(await readFile(await file.path(), 'utf8'))
     assert.equal(request.approved_task.build_id, build.id)
-    assert.equal(request.approved_task.suite_id, 'system-name')
+    assert.equal(request.approved_task.suite_id, suiteId)
     assert.equal(request.approved_task.suite_version, 1)
     assert.equal('reset_url' in request.target, false)
     assert.equal('cleanup_url' in request.target, false)

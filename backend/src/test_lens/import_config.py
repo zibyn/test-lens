@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import sys
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from test_lens.catalog.models import CatalogTargetModel
+from test_lens.catalog.models import CatalogTargetModel, SystemModel
 from test_lens.catalog.targets import ID_PATTERN, CatalogTargetConfig, parse_catalog_targets
 from test_lens.config import settings
 from test_lens.identity.credentials import LoginCredential, parse_login_credentials
@@ -29,13 +31,38 @@ def _target_row(config: TargetConfig, now: int) -> dict[str, Any]:
     return {**target_row_values(config), "created_ms": now, "updated_ms": now}
 
 
+def _legacy_system_id(target_id: str) -> str:
+    digest = hashlib.md5(target_id.encode("utf-8")).hexdigest()[:16]
+    return f"legacy_{digest}"
+
+
+def _normalize_legacy_targets(raw: str | None) -> str | None:
+    if raw is None or not raw.strip():
+        return raw
+    data = json.loads(raw)
+    if isinstance(data, dict) and set(data) == {"targets"}:
+        data = data["targets"]
+    if not isinstance(data, list):
+        return raw
+    normalized: list[Any] = []
+    for item in data:
+        if not isinstance(item, dict):
+            normalized.append(item)
+            continue
+        payload = dict(item)
+        if not payload.get("system_id") and isinstance(payload.get("id"), str):
+            payload["system_id"] = _legacy_system_id(payload["id"])
+        normalized.append(payload)
+    return json.dumps(normalized)
+
+
 def _load_configs() -> tuple[
     list[TargetConfig],
     dict[str, LoginCredential],
     dict[str, CatalogTargetConfig],
 ]:
     try:
-        targets = parse_targets(settings.browser_targets)
+        targets = parse_targets(_normalize_legacy_targets(settings.browser_targets))
     except ValueError as exc:
         raise ImportConfigError(f"BROWSER_TARGETS 校验失败：{exc}") from None
     try:
@@ -86,6 +113,26 @@ async def _write(
                     occupied.append("catalog_targets")
                 if occupied:
                     raise ImportConfigError(f"目标配置表已有数据，拒绝导入：{'、'.join(occupied)}")
+                created_systems: set[str] = set()
+                for target in targets:
+                    if target.system_id in created_systems:
+                        continue
+                    if await session.get(SystemModel, target.system_id) is not None:
+                        continue
+                    created_systems.add(target.system_id)
+                    legacy_name = (
+                        target.name if target.system_id.startswith("legacy_") else target.system_id
+                    )
+                    session.add(
+                        SystemModel(
+                            id=target.system_id,
+                            name=legacy_name,
+                            description=(
+                                f"迁移自动创建：来自 BROWSER_TARGETS 的访问入口 {target.id}"
+                            ),
+                            created_ms=now,
+                        )
+                    )
                 for target in targets:
                     session.add(BrowserTargetModel(**_target_row(target, now)))
                 for ref, username, ciphertext in encrypted_credentials:

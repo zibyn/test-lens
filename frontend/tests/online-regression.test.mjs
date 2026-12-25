@@ -14,7 +14,6 @@ import { serveFrontend } from './serve.mjs'
 const execFileAsync = promisify(execFile)
 const DEPLOY_SYSTEM = 'deploy-app'
 const DEPLOY_BUILD_ID = 'bld_deploy_v1'
-const SUITE_ID = 'build-history'
 
 async function startCatalogServer() {
   const state = {
@@ -193,39 +192,30 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await page.getByRole('radio', { name: '按编号找回已登记被测版本', exact: true }).waitFor()
   await page.getByLabel('用例 1 第 1 个样例 被测对象 ID').waitFor()
 
-  const rowIds = page.getByLabel(/^用例 1 第 \d+ 个样例 ID$/)
+  const sampleDeleteButtons = page.getByRole('button', { name: /^删除用例 1 第 \d+ 个样例$/ })
   const systemInputs = page.getByLabel(/^用例 1 第 \d+ 个样例 被测对象 ID$/)
   const buildInputs = page.getByLabel(/^用例 1 第 \d+ 个样例 被测版本 ID$/)
   const expectedInputs = page.getByLabel(/^用例 1 第 \d+ 个样例 期望版本号$/)
-  const firstId = await rowIds.first().inputValue()
-  assert.match(firstId, /^sample-\d+$/)
+  assert.equal(await sampleDeleteButtons.count(), 1)
+  assert.equal(await page.getByText('sample-1', { exact: true }).count() > 0, true)
 
   await page.getByRole('button', { name: '为用例 1 添加样例' }).click()
-  assert.equal(await rowIds.count(), 2)
-  assert.match(await rowIds.nth(1).inputValue(), /^sample-\d+$/)
-  assert.notEqual(await rowIds.nth(1).inputValue(), firstId)
+  assert.equal(await sampleDeleteButtons.count(), 2)
+  assert.equal(await page.getByText('sample-2', { exact: true }).count() > 0, true)
   await page.getByRole('button', { name: '删除用例 1 第 2 个样例' }).click()
-  assert.equal(await rowIds.count(), 1)
-  assert.equal(await rowIds.first().inputValue(), firstId)
+  assert.equal(await sampleDeleteButtons.count(), 1)
 
   await page.getByRole('button', { name: '发布测试集 v1' }).click()
-  await page.getByText('请填写测试集 ID', { exact: true }).waitFor()
   await page.getByText('请填写样例字段值', { exact: true }).first().waitFor()
+  assert.equal(await page.getByLabel('测试集 ID').count(), 0)
 
-  await page.getByRole('button', { name: '为用例 1 添加样例' }).click()
-  await rowIds.nth(1).fill(firstId)
-  await page.getByRole('button', { name: '发布测试集 v1' }).click()
-  await page.getByText(`重复的样例 ID：${firstId}`, { exact: true }).first().waitFor()
-  await page.getByRole('button', { name: '删除用例 1 第 2 个样例' }).click()
   await page.getByRole('button', { name: '删除用例 1 第 1 个样例' }).click()
   await page.getByRole('button', { name: '发布测试集 v1' }).click()
   await page.getByText('至少需要一个样例输入', { exact: true }).first().waitFor()
 
-  await page.getByLabel('测试集 ID').fill(SUITE_ID)
   await page.getByRole('button', { name: '为用例 1 添加样例' }).click()
   await page.getByRole('button', { name: '为用例 1 添加样例' }).click()
-  await rowIds.nth(0).fill('sample-1')
-  await rowIds.nth(1).fill('sample-2')
+  assert.equal(await page.getByText('sample-2', { exact: true }).count() > 0, true)
   await page.getByText('发布预览', { exact: true }).waitFor()
   const preview = page.locator('section').filter({ hasText: '发布预览' })
   await systemInputs.nth(0).fill('sample-system')
@@ -260,34 +250,43 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
       values: { system_id: 'sample-system', build_id: wrong.id, expected_build: 'v-expected' },
     },
   ]
-  const published = await api.getSuiteVersion(SUITE_ID, 1)
+  const suitesAfterPublish = await api.request('GET', '/api/v1/suites')
+  const createdSuite = suitesAfterPublish.data.items.find(
+    (item) => item.name === '按编号找回已登记被测版本',
+  )
+  assert.ok(createdSuite, '发布后应生成测试集')
+  const suiteId = createdSuite.id
+  assert.match(suiteId, /^suite_[0-9a-f]{16}$/)
+  const published = await api.getSuiteVersion(suiteId, 1)
   assert.equal(published.status, 200)
   assert.deepEqual(published.data.spec, fixture)
 
   await page.getByRole('link', { name: '运行此版本' }).click()
   await page.waitForURL(/\/runs\?/)
-  assert.equal(await page.getByLabel('测试集', { exact: true }).inputValue(), SUITE_ID)
+  assert.equal(await page.getByLabel('测试集', { exact: true }).inputValue(), suiteId)
   assert.equal(await page.getByLabel('测试集版本', { exact: true }).inputValue(), '1')
   await page.getByText(/缺少可用的 catalog 运行环境/).waitFor()
 
   await page.getByRole('link', { name: '运行环境页' }).click()
-  await page.getByLabel('环境 ID').fill('catalog')
   await page.getByLabel('名称').fill('Catalog 只读环境')
   await page.getByLabel('适配器').selectOption('catalog')
   assert.equal(await page.getByLabel('配置 JSON').count(), 0)
   await page.getByRole('button', { name: '保存环境' }).click()
   await page.getByRole('row').filter({ hasText: 'Catalog 只读环境' }).waitFor()
   const catalogEnv = (await api.request('GET', '/api/v1/environments')).data.items.find(
-    (env) => env.id === 'catalog',
+    (env) => env.name === 'Catalog 只读环境',
   )
+  assert.ok(catalogEnv, 'Catalog 只读环境应已保存')
+  assert.match(catalogEnv.id, /^env_[0-9a-f]{16}$/)
   assert.equal(catalogEnv.adapter, 'catalog')
   assert.deepEqual(catalogEnv.config, {})
 
-  await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`)
+  await page.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=1`)
   await page.getByLabel('被测对象').selectOption(DEPLOY_SYSTEM)
   await page.getByLabel('被测版本').selectOption(DEPLOY_BUILD_ID)
   await page.waitForFunction(
-    () => document.querySelector('#run-environment')?.value === 'catalog',
+    (id) => document.querySelector('#run-environment')?.value === id,
+    catalogEnv.id,
   )
   const templatePanel = page.getByRole('alert').filter({ hasText: '模板：按编号找回已登记被测版本' })
   await templatePanel.getByText('样例记录（清单内核对，不取自本次被测对象）').waitFor()
@@ -337,7 +336,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await page.getByText('"complete": true').waitFor()
   await page.getByRole('cell', { name: 'trace', exact: true }).waitFor()
 
-  await page.goto(`${root}suites/${SUITE_ID}`)
+  await page.goto(`${root}suites/${suiteId}`)
   const v1Row = page.getByRole('row').filter({ hasText: 'v1' }).first()
   await v1Row.click()
   const versionDetail = page.getByRole('row').filter({ hasText: '版本详情' })
@@ -351,7 +350,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   const reloadV1 = page.waitForResponse(
     (response) =>
       response.request().method() === 'GET' &&
-      response.url().endsWith(`/api/v1/suites/${SUITE_ID}/versions/1`) &&
+      response.url().endsWith(`/api/v1/suites/${suiteId}/versions/1`) &&
       response.status() === 200,
   )
   await v1Row.getByRole('button', { name: '用于新版本' }).click()
@@ -361,10 +360,10 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await page.getByLabel('用例 1 第 2 个样例 期望版本号').fill('v-expected-2')
   await page.getByRole('button', { name: '发布测试集版本 v2' }).click()
   await page.getByRole('row').filter({ hasText: 'v2' }).waitFor()
-  const v2 = await api.getSuiteVersion(SUITE_ID, 2)
+  const v2 = await api.getSuiteVersion(suiteId, 2)
   assert.equal(v2.status, 200)
   assert.equal(v2.data.spec.cases[0].rows[1].values.expected_build, 'v-expected-2')
-  const v1After = await api.getSuiteVersion(SUITE_ID, 1)
+  const v1After = await api.getSuiteVersion(suiteId, 1)
   assert.equal(v1After.data.spec.cases[0].rows[1].values.expected_build, 'v-expected')
 
   const v2Row = page.getByRole('row').filter({ hasText: 'v2' }).first()
@@ -379,12 +378,12 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await v2Row.getByRole('button', { name: '用于新版本' }).click()
   await page.getByRole('button', { name: '发布测试集版本 v3' }).waitFor()
   await page.getByLabel('用例 1 第 2 个样例 期望版本号').fill('v-expected-stale')
-  const staleBase = await api.getSuiteVersion(SUITE_ID, 2)
-  await api.saveSuiteVersion(SUITE_ID, staleBase.data.spec, 2)
+  const staleBase = await api.getSuiteVersion(suiteId, 2)
+  await api.saveSuiteVersion(suiteId, staleBase.data.spec, 2)
   await page.getByRole('button', { name: '发布测试集版本 v3' }).click()
   await page.getByText(/测试集版本已被更新，本次未创建版本/).waitFor()
   assert.equal(await page.getByLabel('用例 1 第 2 个样例 期望版本号').inputValue(), 'v-expected-stale')
-  assert.equal((await api.getSuiteVersion(SUITE_ID, 4)).status, 404)
+  assert.equal((await api.getSuiteVersion(suiteId, 4)).status, 404)
 
   const v3Row = page.getByRole('row').filter({ hasText: 'v3' }).first()
   await v3Row.waitFor()
@@ -405,7 +404,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   }, { times: 1 })
   await page.getByRole('button', { name: '发布测试集版本 v4' }).click()
   await waitUntil(
-    async () => (await api.getSuiteVersion(SUITE_ID, 4)).status === 200,
+    async () => (await api.getSuiteVersion(suiteId, 4)).status === 200,
     '首次提交未创建 v4',
   )
   await page.getByRole('alert').filter({ hasText: /fetch|failed|失败|网络/i }).waitFor()
@@ -416,7 +415,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   const replayPosts = versionPostKeys.filter(Boolean)
   assert.equal(replayPosts.length, 2)
   assert.equal(replayPosts[0], replayPosts[1])
-  const suiteDetail = await api.getSuite(SUITE_ID)
+  const suiteDetail = await api.getSuite(suiteId)
   assert.deepEqual(
     suiteDetail.data.versions.map((version) => version.version),
     [4, 3, 2, 1],
@@ -463,7 +462,7 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
 
   const pageA = await openPage()
   await pageA.goto(`${root}suites`)
-  await pageA.getByLabel('测试集 ID').fill('draft-recover')
+  assert.equal(await pageA.getByLabel('测试集 ID').count(), 0)
   await pageA.getByLabel('测试集名称', { exact: true }).fill('未完成清单草稿')
   await pageA.getByLabel('用例 1 第 1 个样例 被测对象 ID').fill('sample-system')
   await pageA.getByLabel('用例 1 第 1 个样例 被测版本 ID').fill('bld_sample')
@@ -475,14 +474,16 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
   }, '清单草稿未保存到服务端')
   const listed = (await api.request('GET', '/api/v1/suite-drafts')).data
   assert.equal(listed.items[0].kind, 'manual')
-  assert.equal(listed.items[0].target_suite_id, 'draft-recover')
+  const draftSuiteId = listed.items[0].target_suite_id
+  assert.match(draftSuiteId, /^suite_[0-9a-f]{16}$/)
   await pageA.close()
 
   const pageB = await openPage()
   await pageB.goto(`${root}suites`)
-  const draftRow = pageB.getByRole('row').filter({ hasText: 'draft-recover' })
+  const draftRow = pageB.getByRole('row').filter({ hasText: draftSuiteId })
   await draftRow.getByRole('button', { name: '继续编辑' }).click()
-  assert.equal(await pageB.getByLabel('测试集 ID').inputValue(), 'draft-recover')
+  await pageB.getByLabel('测试集名称', { exact: true }).waitFor()
+  assert.equal(await pageB.getByLabel('测试集 ID').count(), 0)
   assert.equal(await pageB.getByLabel('测试集名称', { exact: true }).inputValue(), '未完成清单草稿')
   assert.equal(
     await pageB.getByLabel('用例 1 第 1 个样例 被测对象 ID').inputValue(),
@@ -498,8 +499,7 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     const res = await api.request('GET', '/api/v1/suite-drafts')
     return res.data.total === 0
   }, '放弃草稿未删除服务端草稿')
-  await pageB.waitForFunction(() => document.querySelector('#suite-id')?.value === '')
-  assert.equal((await api.getSuite('draft-recover')).status, 404)
+  assert.equal((await api.request('GET', '/api/v1/suites')).data.total, 0)
   await pageB.close()
 
   const conflictDraft = await api.request('POST', '/api/v1/suite-drafts', {
@@ -599,17 +599,19 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     const gate = Promise.withResolvers()
     let postStarted = false
     const postKeys = []
+    let generatedSuiteId = null
     await racePage.route(/\/api\/v1\/suite-drafts$/, async (route) => {
       if (route.request().method() !== 'POST') return route.continue()
       postStarted = true
       postKeys.push(route.request().headers()['idempotency-key'])
+      generatedSuiteId = route.request().postDataJSON()?.target_suite_id ?? null
       await gate.promise
       await route.continue()
     })
     await racePage.goto(`${root}suites`)
-    await racePage.getByLabel('测试集 ID').fill('abandon-race')
     await racePage.getByLabel('测试集名称', { exact: true }).fill('放弃中的草稿')
     await waitUntil(() => postStarted, '首次草稿保存请求未发出')
+    assert.match(generatedSuiteId, /^suite_[0-9a-f]{16}$/)
     await racePage.getByRole('button', { name: '放弃草稿' }).click()
     await racePage.getByRole('button', { name: '确认放弃' }).click()
     const postDone = racePage.waitForResponse(
@@ -619,11 +621,10 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     )
     gate.resolve()
     assert.equal((await postDone).status(), 201)
-    await racePage.waitForFunction(() => document.querySelector('#suite-id')?.value === '')
     await new Promise((resolve) => setTimeout(resolve, 500))
     assert.equal(postKeys.length, 1)
     const leftover = (await api.request('GET', '/api/v1/suite-drafts')).data.items.filter(
-      (item) => item.target_suite_id === 'abandon-race',
+      (item) => item.target_suite_id === generatedSuiteId,
     )
     assert.deepEqual(leftover, [])
     await racePage.close()

@@ -292,17 +292,6 @@ function StepEditor({
     <div className="flex flex-col gap-3 rounded-lg border p-3">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap items-end gap-3">
-          <Field data-invalid={issueAt(issues, `${basePath}.id`, showErrors) ? true : undefined}>
-            <FieldLabel htmlFor={`${basePath}-id`}>步骤 ID</FieldLabel>
-            <Input
-              id={`${basePath}-id`}
-              aria-label={labelFor('ID')}
-              value={step.id}
-              onChange={(event) => onChange({ ...step, id: event.target.value })}
-              autoComplete="off"
-              className="w-40"
-            />
-          </Field>
           <Field data-invalid={issueAt(issues, `${basePath}.uses`, showErrors) ? true : undefined}>
             <FieldLabel htmlFor={`${basePath}-uses`}>动作</FieldLabel>
             <NativeSelect
@@ -539,16 +528,6 @@ function CheckEditor({
     <div className="flex flex-col gap-3 rounded-lg border p-3">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="grid flex-1 gap-3 sm:grid-cols-2">
-          <Field data-invalid={issueAt(issues, `${idPrefix}.id`, showErrors) ? true : undefined}>
-            <FieldLabel htmlFor={`${idPrefix}-id`}>检查 ID</FieldLabel>
-            <Input
-              id={`${idPrefix}-id`}
-              aria-label={label('ID')}
-              value={check.id}
-              onChange={(event) => onChange({ ...check, id: event.target.value })}
-              autoComplete="off"
-            />
-          </Field>
           <Field>
             <FieldLabel htmlFor={`${idPrefix}-actual`}>读取步骤输出</FieldLabel>
             <NativeSelect
@@ -747,11 +726,11 @@ function CaseEditor({
     onChange(updated)
   }
 
-  function updateRow(index: number, patch: { id?: string; values?: Record<string, string> }) {
+  function updateRow(index: number, patch: { values?: Record<string, string> }) {
     onChange({
       ...caseItem,
       rows: caseItem.rows.map((row, i) =>
-        i === index ? { ...row, ...patch, values: patch.values ?? row.values } : row,
+        i === index ? { ...row, values: patch.values ?? row.values } : row,
       ),
     })
   }
@@ -803,22 +782,7 @@ function CaseEditor({
 
       <FieldGroup className="grid gap-4 sm:grid-cols-2">
         <Field
-          data-invalid={
-            issueAt(issues, `${casePath}.id`, showErrors) ? true : undefined
-          }
-        >
-          <FieldLabel htmlFor={`${idPrefix}-case-${caseIndex}-id`}>用例 ID</FieldLabel>
-          <Input
-            id={`${idPrefix}-case-${caseIndex}-id`}
-            aria-label={`用例 ${caseIndex + 1} ID`}
-            value={caseItem.id}
-            aria-invalid={issueAt(issues, `${casePath}.id`, showErrors) ? true : undefined}
-            onChange={(event) => onChange({ ...caseItem, id: event.target.value })}
-            autoComplete="off"
-          />
-          <FieldError>{issueAt(issues, `${casePath}.id`, showErrors)}</FieldError>
-        </Field>
-        <Field
+          className="sm:col-span-2"
           data-invalid={issueAt(issues, `${casePath}.name`, showErrors) ? true : undefined}
         >
           <FieldLabel htmlFor={`${idPrefix}-case-${caseIndex}-name`}>用例名称</FieldLabel>
@@ -870,8 +834,8 @@ function CaseEditor({
           <table className="w-full text-sm">
             <thead className="bg-muted/40">
               <tr>
-                <th className="min-w-36 px-2 py-2 text-left align-bottom text-xs font-medium">
-                  样例 ID
+                <th className="min-w-24 px-2 py-2 text-left align-bottom text-xs font-medium">
+                  样例编号
                 </th>
                 {caseItem.columns.map((column, columnIndex) => (
                   <th
@@ -932,19 +896,8 @@ function CaseEditor({
             <tbody>
               {caseItem.rows.map((row, rowIndex) => (
                 <tr key={rowIndex} className="border-t">
-                  <td className="px-2 py-2">
-                    <Input
-                      aria-label={`用例 ${caseIndex + 1} 第 ${rowIndex + 1} 个样例 ID`}
-                      value={row.id}
-                      onChange={(event) => updateRow(rowIndex, { id: event.target.value })}
-                      autoComplete="off"
-                      className="h-8 font-mono text-xs"
-                      aria-invalid={
-                        issueAt(issues, `${casePath}.rows.${rowIndex}.id`, showErrors)
-                          ? true
-                          : undefined
-                      }
-                    />
+                  <td className="px-2 py-2 align-middle">
+                    <span className="font-mono text-xs text-muted-foreground">{row.id}</span>
                     {issueAt(issues, `${casePath}.rows.${rowIndex}.id`, showErrors) && (
                       <p className="mt-1 text-xs text-destructive">
                         {issueAt(issues, `${casePath}.rows.${rowIndex}.id`, showErrors)}

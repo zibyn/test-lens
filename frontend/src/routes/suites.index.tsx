@@ -4,6 +4,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { DraftSaveStatus } from '@/components/checklist-template'
+import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { AssistantOutcomeTemplateEditor } from '@/components/assistant-outcome-template'
 import { SuiteEditor } from '@/components/suite-editor'
@@ -22,8 +23,6 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
@@ -50,8 +49,8 @@ import {
   useServerDraft,
   type ServerSuiteDraft,
 } from '@/lib/discovery-draft'
-import { ID_PATTERN } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
+import { newClientId } from '@/lib/ids'
 import {
   usePendingPublish,
   type DraftPublishSubmission,
@@ -70,12 +69,8 @@ type ManualSuiteDraft = components['schemas']['ManualSuiteDraft']
 type SuiteDefinition = components['schemas']['SuiteDefinition']
 type SuiteTemplateKind = TemplateKind | 'assistant-outcome'
 
-interface FieldErrors {
-  id?: string
-}
-
 const CONFLICT_MESSAGE =
-  '这个测试集 ID 已有版本，本次未发布。请到该测试集的详情页追加版本，或换一个 ID。'
+  '这个测试集已有版本，本次未发布。请到该测试集的详情页追加版本后重试。'
 
 export const Route = createFileRoute('/suites/')({ component: SuitesRoute })
 
@@ -139,7 +134,7 @@ function SuitesPage({
   onDraftRemoved: () => void
 }) {
   const queryClient = useQueryClient()
-  const [id, setId] = useState(() => initialDraft?.target_suite_id ?? '')
+  const [id] = useState(() => initialDraft?.target_suite_id || newClientId('suite'))
   const [templateKind, setTemplateKind] = useState<SuiteTemplateKind>(() =>
     initialTemplateKind(initialDraft),
   )
@@ -157,7 +152,6 @@ function SuitesPage({
     initialProtectedDraft(initialDraft),
   )
   const [showEditorErrors, setShowEditorErrors] = useState(false)
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [published, setPublished] = useState<{
     suiteId: string
@@ -236,7 +230,6 @@ function SuitesPage({
     onSuccess: async ({ ref, templateKind }) => {
       pendingDraftPublish.clear()
       setFormError(null)
-      setFieldErrors({})
       setShowEditorErrors(false)
       setPublished({ suiteId: ref.id, version: ref.version, templateKind })
       await queryClient.invalidateQueries({ queryKey: ['suites'] })
@@ -258,11 +251,6 @@ function SuitesPage({
       setFormError(formatApiError(error))
     },
   })
-
-  function clearFieldError(field: keyof FieldErrors) {
-    setFieldErrors((prev) => ({ ...prev, [field]: undefined }))
-    setFormError(null)
-  }
 
   function applyTemplate(kind: SuiteTemplateKind) {
     setTemplateKind(kind)
@@ -317,8 +305,6 @@ function SuitesPage({
     }
   }
 
-  const existingSuite = suites.data?.items.find((item) => item.id === id.trim())
-
   async function discardTemplateDraft() {
     try {
       await serverDraft.discard()
@@ -334,21 +320,7 @@ function SuitesPage({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
-    const trimmedId = id.trim()
-    const errors: FieldErrors = {}
-    if (!trimmedId) {
-      errors.id = '请填写测试集 ID'
-    } else if (!ID_PATTERN.test(trimmedId)) {
-      errors.id = '测试集 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
-    } else if (existingSuite) {
-      errors.id = '该测试集 ID 已存在，请到它的详情页追加版本，或换一个 ID'
-    }
     setShowEditorErrors(true)
-    setFieldErrors(errors)
-    if (errors.id) {
-      document.getElementById('suite-id')?.focus()
-      return
-    }
     if (protectedDraft) {
       setFormError('此草稿包含无法无损编辑的结构，请先放弃草稿或改选参考模板。')
       return
@@ -360,7 +332,7 @@ function SuitesPage({
       firstInvalid?.focus()
       return
     }
-    void submitSuite(trimmedId, editorValidation.spec, templateKind)
+    void submitSuite(id, editorValidation.spec, templateKind)
   }
 
   if (published) {
@@ -384,6 +356,7 @@ function SuitesPage({
             <Alert>
               <AlertTitle className="flex flex-wrap items-center gap-2">
                 已发布 <span className="font-mono">{published.suiteId}</span>
+                <CopyButton value={published.suiteId} label="复制测试集编号" />
                 <Badge variant="success">v{published.version}</Badge>
               </AlertTitle>
               <AlertDescription>
@@ -490,53 +463,12 @@ function SuitesPage({
                 </p>
               </div>
               <p className="text-xs text-muted-foreground">
-                要检查某个站点上的具体操作，可以先到{' '}
+                要检查某个访问入口上的具体操作，可以先到{' '}
                 <Link to="/explorations" className="underline underline-offset-4">
                   探索
                 </Link>{' '}
                 记录一次并确认发现，再从探索页发布为测试集。
               </p>
-            </section>
-
-            <section className="flex flex-col gap-3">
-              <div className="flex flex-col gap-1">
-                <h2 className="text-sm font-medium">测试集 ID</h2>
-                <p className="text-xs text-muted-foreground">
-                  用于在运行和链接中引用，发布后不能修改。
-                </p>
-              </div>
-              <FieldGroup>
-                <Field data-invalid={fieldErrors.id ? true : undefined}>
-                  <FieldLabel htmlFor="suite-id">测试集 ID</FieldLabel>
-                  <Input
-                    id="suite-id"
-                    value={id}
-                    aria-invalid={fieldErrors.id ? true : undefined}
-                    onChange={(event) => {
-                      setId(event.target.value)
-                      clearFieldError('id')
-                    }}
-                    placeholder="例如：catalog-lookup"
-                    autoComplete="off"
-                  />
-                  <FieldDescription>
-                    以字母开头，只包含字母、数字、下划线或短横线。
-                  </FieldDescription>
-                  {existingSuite && (
-                    <FieldDescription>
-                      这个 ID 已有测试集（最新 v{existingSuite.latest_version}）。
-                      <Link
-                        to="/suites/$suiteId"
-                        params={{ suiteId: existingSuite.id }}
-                        className="underline underline-offset-4"
-                      >
-                        前往详情页追加版本
-                      </Link>
-                    </FieldDescription>
-                  )}
-                  <FieldError>{fieldErrors.id}</FieldError>
-                </Field>
-              </FieldGroup>
             </section>
 
             {protectedDraft ? (

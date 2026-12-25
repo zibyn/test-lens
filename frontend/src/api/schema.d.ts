@@ -948,6 +948,8 @@ export interface components {
              * @enum {string}
              */
             login_mode: "none" | "manual" | "auto";
+            /** System Id */
+            system_id: string;
         };
         /** BrowserTargetList */
         BrowserTargetList: {
@@ -2924,9 +2926,7 @@ export interface components {
             login_mode: "none" | "manual" | "auto";
             login?: components["schemas"]["LoginConfig"] | null;
             /** System Id */
-            system_id?: string | null;
-            /** Build Id */
-            build_id?: string | null;
+            system_id: string;
             capture?: components["schemas"]["CaptureConfig"] | null;
             /** Reset Url */
             reset_url?: string | null;

@@ -38,7 +38,7 @@ async function createUser(databaseUrl, redisUrl, username, userId, passwordFile,
   })
 }
 
-test('管理员通过结构化表单管理站点，普通用户只读且不能进入管理表单', async (t) => {
+test('管理员在被测对象下管理多个访问入口，普通用户只读且不能进入管理表单', async (t) => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'test-lens-targets-'))
   t.after(() => rm(tempDir, { recursive: true, force: true }))
   const adminPassword = await writePassword(tempDir, 'admin', 'admin-password-1')
@@ -89,20 +89,56 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
     await page.getByLabel('用户名').waitFor()
   }
 
-  await page.goto(`${root}targets`)
+  await page.goto(`${root}systems`)
   await page.waitForURL((url) => url.pathname === '/login')
   await login('admin', 'admin-password-1')
 
-  // 空库时管理员看到配置引导，文案不再提示 BROWSER_TARGETS。
-  await page.goto(`${root}targets`)
-  await page.getByText('还没有配置测试站点', { exact: true }).waitFor()
-  assert.equal((await page.locator('body').innerText()).includes('BROWSER_TARGETS'), false)
-  await page.getByRole('link', { name: '新增站点', exact: true }).click()
-  await page.waitForURL((url) => url.pathname === '/targets/new')
+  // 预置被测对象与自动登录凭据；访问入口在被测对象详情页维护。
+  const seeded = await page.evaluate(async () => {
+    const session = await (await fetch('/api/v1/session')).json()
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': session.csrf_token,
+    }
+    const post = async (url, body) => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      })
+      return { status: response.status, body: await response.json() }
+    }
+    const system = await post('/api/v1/systems', {
+      id: 'sys_demo',
+      name: '演示被测对象',
+      description: '',
+    })
+    const credential = await post('/api/v1/browser-login-credentials', {
+      id: 'demo-cred',
+      username: 'demo-user',
+      password: 'demo-password-1',
+    })
+    return { system, credential }
+  })
+  assert.equal(seeded.system.status, 201)
+  assert.equal(seeded.credential.status, 201)
 
-  // 结构化表单：全部字段通过输入框与列表编辑器完成，没有整段 JSON 文本框。
-  await page.getByLabel('站点 ID', { exact: true }).fill('demo-site')
-  await page.getByLabel('站点名称', { exact: true }).fill('演示站点')
+  await page.goto(`${root}systems/sys_demo`)
+  await page.getByText('还没有访问入口', { exact: true }).waitFor()
+  assert.equal((await page.locator('body').innerText()).includes('BROWSER_TARGETS'), false)
+
+  await page.getByRole('link', { name: '新增访问入口', exact: true }).click()
+  await page.waitForURL(
+    (url) => url.pathname === '/targets/new' && url.searchParams.get('systemId') === 'sys_demo',
+  )
+
+  // 结构化表单：全部字段通过输入框与列表编辑器完成，没有整段 JSON 文本框，所属对象不可改。
+  assert.equal(await page.getByLabel('站点 ID', { exact: true }).count(), 0)
+  assert.equal(await page.getByLabel('站点编号', { exact: true }).count(), 0)
+  assert.equal(await page.getByLabel('被测版本', { exact: true }).count(), 0)
+  assert.equal(await page.getByLabel('所属被测对象', { exact: true }).inputValue(), 'sys_demo')
+  assert.equal(await page.getByLabel('所属被测对象', { exact: true }).isDisabled(), true)
+  await page.getByLabel('访问入口名称', { exact: true }).fill('演示站点')
   await page.getByLabel('入口地址', { exact: true }).fill('https://app.example.com/login')
 
   await page.getByRole('button', { name: '添加授权来源', exact: true }).click()
@@ -111,9 +147,6 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
   await page.getByLabel('授权来源 2', { exact: true }).fill('https://auth.example.com')
   await page.getByRole('button', { name: '添加依赖来源', exact: true }).click()
   await page.getByLabel('依赖来源 1', { exact: true }).fill('https://cdn.example.com')
-
-  await page.getByLabel('被测对象 ID', { exact: true }).fill('sys_demo')
-  await page.getByLabel('被测版本 ID', { exact: true }).fill('bld_demo')
 
   await page.getByRole('radio', { name: '自动登录', exact: true }).click()
   await page.getByRole('button', { name: '添加登录页路径', exact: true }).click()
@@ -131,7 +164,7 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
   await page.getByLabel('项目空间核验选择器', { exact: true }).fill('.workspace')
   await page.getByLabel('项目空间核验文本', { exact: true }).fill('默认空间')
 
-  await page.getByLabel('凭据引用', { exact: true }).fill('demo-cred')
+  await page.getByLabel('自动登录凭据', { exact: true }).selectOption('demo-cred')
   await page.getByLabel('用户名选择器', { exact: true }).fill('#username')
   await page.getByLabel('密码选择器', { exact: true }).fill('#password')
   await page.getByLabel('提交按钮选择器', { exact: true }).fill('button[type=submit]')
@@ -150,14 +183,24 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
 
   assert.equal(await page.locator('textarea').count(), 0, '表单不应提供整段 JSON 文本框')
 
-  await page.getByRole('button', { name: '创建站点', exact: true }).click()
-  await page.waitForURL((url) => url.pathname === '/targets')
+  await page.getByRole('button', { name: '创建访问入口', exact: true }).click()
+  await page.waitForURL((url) => url.pathname === '/systems/sys_demo')
   await page.locator('[data-slot="card-title"]', { hasText: '演示站点' }).waitFor()
 
-  const saved = await page.evaluate(async () => {
-    const response = await fetch('/api/v1/browser-targets/demo-site')
+  const created = await page.evaluate(async () => {
+    const response = await fetch('/api/v1/browser-targets')
     return response.json()
   })
+  const demoSite = created.items.find((item) => item.name === '演示站点')
+  assert.ok(demoSite, '创建后的访问入口应出现在被测对象的入口列表中')
+  assert.match(demoSite.id, /^site_[0-9a-f]{16}$/)
+  const demoSiteId = demoSite.id
+
+  const saved = await page.evaluate(async (id) => {
+    const response = await fetch(`/api/v1/browser-targets/${id}`)
+    return response.json()
+  }, demoSiteId)
+  assert.equal(saved.id, demoSiteId)
   assert.equal(saved.name, '演示站点')
   assert.equal(saved.entry_url, 'https://app.example.com/login')
   assert.deepEqual(
@@ -188,22 +231,25 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
   assert.equal(saved.reset_url, 'https://app.example.com/reset')
   assert.equal(saved.cleanup_url, 'https://app.example.com/cleanup')
   assert.equal(saved.system_id, 'sys_demo')
-  assert.equal(saved.build_id, 'bld_demo')
+  assert.equal('build_id' in saved, false)
 
-  // 打开编辑页，确认表单读回全部嵌套值。
+  // 打开编辑页，确认表单读回全部嵌套值且所属被测对象不可改。
   await page
     .locator('[data-slot="card"]', { hasText: '演示站点' })
+    .last()
     .getByRole('link', { name: '编辑', exact: true })
     .click()
-  await page.waitForURL((url) => url.pathname === '/targets/demo-site')
-  await page.getByLabel('站点名称', { exact: true }).waitFor()
-  assert.equal(await page.getByLabel('站点 ID', { exact: true }).inputValue(), 'demo-site')
-  assert.equal(await page.getByLabel('站点 ID', { exact: true }).isEditable(), false)
-  assert.equal(await page.getByLabel('站点名称', { exact: true }).inputValue(), '演示站点')
+  await page.waitForURL((url) => url.pathname === `/targets/${demoSiteId}`)
+  await page.getByLabel('访问入口名称', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('入口编号', { exact: true }).inputValue(), demoSiteId)
+  assert.equal(await page.getByLabel('入口编号', { exact: true }).isEditable(), false)
+  assert.equal(await page.getByLabel('访问入口名称', { exact: true }).inputValue(), '演示站点')
   assert.equal(
     await page.getByLabel('入口地址', { exact: true }).inputValue(),
     'https://app.example.com/login',
   )
+  assert.equal(await page.getByLabel('所属被测对象', { exact: true }).inputValue(), 'sys_demo')
+  assert.equal(await page.getByLabel('所属被测对象', { exact: true }).isDisabled(), true)
   assert.equal(
     await page.getByRole('radio', { name: '自动登录', exact: true }).getAttribute('aria-checked'),
     'true',
@@ -226,7 +272,7 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
     '.workspace',
   )
   assert.equal(await page.getByLabel('项目空间核验文本', { exact: true }).inputValue(), '默认空间')
-  assert.equal(await page.getByLabel('凭据引用', { exact: true }).inputValue(), 'demo-cred')
+  assert.equal(await page.getByLabel('自动登录凭据', { exact: true }).inputValue(), 'demo-cred')
   assert.equal(await page.getByLabel('用户名选择器', { exact: true }).inputValue(), '#username')
   assert.equal(await page.getByLabel('密码选择器', { exact: true }).inputValue(), '#password')
   assert.equal(
@@ -250,8 +296,6 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
     await page.getByLabel('清理地址', { exact: true }).inputValue(),
     'https://app.example.com/cleanup',
   )
-  assert.equal(await page.getByLabel('被测对象 ID', { exact: true }).inputValue(), 'sys_demo')
-  assert.equal(await page.getByLabel('被测版本 ID', { exact: true }).inputValue(), 'bld_demo')
   const originValues = await page
     .locator('input[aria-label^="授权来源 "]')
     .evaluateAll((inputs) => inputs.map((input) => input.value))
@@ -262,13 +306,13 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
   assert.equal(await page.locator('textarea').count(), 0)
 
   // 客户端校验：清空名称后保存提示错误且不发请求。
-  await page.getByLabel('站点名称', { exact: true }).fill('')
+  await page.getByLabel('访问入口名称', { exact: true }).fill('')
   await page.getByRole('button', { name: '保存修改', exact: true }).click()
-  await page.getByText('请填写站点名称', { exact: true }).first().waitFor()
-  assert.equal(new URL(page.url()).pathname, '/targets/demo-site')
+  await page.getByText('请填写访问入口名称', { exact: true }).first().waitFor()
+  assert.equal(new URL(page.url()).pathname, `/targets/${demoSiteId}`)
 
   // 修改普通字段与嵌套列表后保存。
-  await page.getByLabel('站点名称', { exact: true }).fill('演示站点（已更新）')
+  await page.getByLabel('访问入口名称', { exact: true }).fill('演示站点（已更新）')
   await page.getByLabel('采集遮罩选择器 1', { exact: true }).fill('.secret-updated')
   await page.getByRole('button', { name: '添加遮罩选择器', exact: true }).click()
   await page.getByLabel('采集遮罩选择器 2', { exact: true }).fill('.secret-extra')
@@ -277,13 +321,14 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
   await page.getByLabel('允许请求 2 路径', { exact: true }).fill('/api/prefs')
   await page.getByLabel('超时（毫秒）', { exact: true }).fill('25000')
   await page.getByRole('button', { name: '保存修改', exact: true }).click()
-  await page.waitForURL((url) => url.pathname === '/targets')
+  await page.waitForURL((url) => url.pathname === '/systems/sys_demo')
   await page.locator('[data-slot="card-title"]', { hasText: '演示站点（已更新）' }).waitFor()
 
-  const updated = await page.evaluate(async () => {
-    const response = await fetch('/api/v1/browser-targets/demo-site')
+  const updated = await page.evaluate(async (id) => {
+    const response = await fetch(`/api/v1/browser-targets/${id}`)
     return response.json()
-  })
+  }, demoSiteId)
+  assert.equal(updated.id, demoSiteId)
   assert.equal(updated.name, '演示站点（已更新）')
   assert.equal(updated.login.auto.timeout_ms, 25000)
   assert.deepEqual(updated.capture.mask_selectors, ['.secret-updated', '.secret-extra'])
@@ -294,35 +339,33 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
   assert.deepEqual(updated.login.page_paths, ['/login'])
   assert.deepEqual(updated.capture.sensitive_page_selectors, ['.token'])
 
-  // 服务端校验错误：重复 ID 返回 409 字段错误并显示提示。
-  await page.getByRole('link', { name: '新增站点', exact: true }).click()
+  // 再创建一个访问入口，确认同一被测对象下可有多个入口且编号互不重复。
+  await page.getByRole('link', { name: '新增访问入口', exact: true }).click()
   await page.waitForURL((url) => url.pathname === '/targets/new')
-  await page.getByLabel('站点 ID', { exact: true }).fill('demo-site')
-  await page.getByLabel('站点名称', { exact: true }).fill('重复站点')
-  await page.getByLabel('入口地址', { exact: true }).fill('https://dup.example.com/')
-  await page.getByRole('button', { name: '创建站点', exact: true }).click()
-  await page.getByText('站点 ID 已存在', { exact: false }).first().waitFor()
-  await page.getByText('字段：id', { exact: false }).first().waitFor()
-  assert.equal(new URL(page.url()).pathname, '/targets/new')
-  assert.equal(
-    await page.getByLabel('站点 ID', { exact: true }).getAttribute('aria-invalid'),
-    'true',
-  )
-
-  // 再创建一个只读账号可见的站点。
-  await page.getByLabel('站点 ID', { exact: true }).fill('readonly-site')
-  await page.getByLabel('站点名称', { exact: true }).fill('只读站点')
+  assert.equal(await page.getByLabel('所属被测对象', { exact: true }).inputValue(), 'sys_demo')
+  await page.getByLabel('访问入口名称', { exact: true }).fill('只读站点')
   await page.getByLabel('入口地址', { exact: true }).fill('https://readonly.example.com/')
-  await page.getByRole('button', { name: '创建站点', exact: true }).click()
-  await page.waitForURL((url) => url.pathname === '/targets')
+  await page.getByRole('button', { name: '创建访问入口', exact: true }).click()
+  await page.waitForURL((url) => url.pathname === '/systems/sys_demo')
   await page.locator('[data-slot="card-title"]', { hasText: '只读站点' }).waitFor()
+  const afterSecond = await page.evaluate(async () => {
+    const response = await fetch('/api/v1/browser-targets')
+    return response.json()
+  })
+  const readonlySite = afterSecond.items.find((item) => item.name === '只读站点')
+  assert.ok(readonlySite, '第二个访问入口应出现在同一被测对象下')
+  assert.match(readonlySite.id, /^site_[0-9a-f]{16}$/)
+  assert.notEqual(readonlySite.id, demoSiteId)
+  assert.equal(readonlySite.system_id, 'sys_demo')
+  const readonlySiteId = readonlySite.id
 
   // 删除：先确认再删除。
   await page
     .locator('[data-slot="card"]', { hasText: '演示站点（已更新）' })
+    .last()
     .getByRole('button', { name: '删除', exact: true })
     .click()
-  await page.getByRole('alertdialog').getByText('删除站点？', { exact: true }).waitFor()
+  await page.getByRole('alertdialog').getByText('删除访问入口？', { exact: true }).waitFor()
   await page.getByRole('button', { name: '确认删除', exact: true }).click()
   await page
     .locator('[data-slot="card-title"]', { hasText: '演示站点（已更新）' })
@@ -333,45 +376,46 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
   })
   assert.deepEqual(
     remaining.items.map((item) => item.id),
-    ['readonly-site'],
+    [readonlySiteId],
   )
 
   // 普通账号：只读浏览，没有管理入口，也不能进入管理表单。
   await logout()
   await login('viewer', 'viewer-password-1')
-  await page.goto(`${root}targets`)
+  await page.goto(`${root}systems/sys_demo`)
   await page.locator('[data-slot="card-title"]', { hasText: '只读站点' }).waitFor()
-  assert.equal(await page.getByRole('link', { name: '新增站点', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('link', { name: '新增访问入口', exact: true }).count(), 0)
   assert.equal(await page.getByRole('link', { name: '编辑', exact: true }).count(), 0)
   assert.equal(await page.getByRole('button', { name: '删除', exact: true }).count(), 0)
-  assert.equal(await page.getByRole('link', { name: '探索该站点', exact: true }).count(), 1)
+  assert.equal(await page.getByRole('link', { name: '探索此入口', exact: true }).count(), 1)
 
-  await page.goto(`${root}targets/new`)
+  await page.goto(`${root}targets/new?systemId=sys_demo`)
   await page.getByText('需要管理员权限', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('button', { name: '创建站点', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: '创建访问入口', exact: true }).count(), 0)
   assert.equal(await page.locator('form').count(), 0)
 
-  await page.goto(`${root}targets/readonly-site`)
+  await page.goto(`${root}targets/${readonlySiteId}`)
   await page.getByText('需要管理员权限', { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: '保存修改', exact: true }).count(), 0)
 
-  const attempt = await page.evaluate(async () => {
+  const attempt = await page.evaluate(async (id) => {
     const session = await (await fetch('/api/v1/session')).json()
-    const response = await fetch('/api/v1/browser-targets/readonly-site', {
+    const response = await fetch(`/api/v1/browser-targets/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRF-Token': session.csrf_token,
       },
       body: JSON.stringify({
-        id: 'readonly-site',
+        id,
         name: '越权修改',
         entry_url: 'https://readonly.example.com/',
         login_mode: 'none',
+        system_id: 'sys_demo',
       }),
     })
     return { status: response.status, body: await response.json() }
-  })
+  }, readonlySiteId)
   assert.equal(attempt.status, 403)
   assert.equal(attempt.body.code, 'FORBIDDEN')
 
@@ -379,5 +423,8 @@ test('管理员通过结构化表单管理站点，普通用户只读且不能�
     const response = await fetch('/api/v1/browser-targets')
     return response.json()
   })
-  assert.equal(stillReadonly.items.find((item) => item.id === 'readonly-site').name, '只读站点')
+  assert.equal(
+    stillReadonly.items.find((item) => item.id === readonlySiteId).name,
+    '只读站点',
+  )
 })

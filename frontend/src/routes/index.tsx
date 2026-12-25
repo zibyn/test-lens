@@ -79,7 +79,7 @@ function OverviewPage() {
         actions={
           isAdmin ? (
             <Button variant="outline" size="sm" asChild>
-              <Link to="/targets">站点配置</Link>
+              <Link to="/systems">被测对象与接入</Link>
             </Button>
           ) : undefined
         }
@@ -159,19 +159,19 @@ function OverviewPage() {
               探索网页
             </CardTitle>
             <CardDescription>
-              选择授权站点、填写目标，网址会按站点入口自动填入；由服务器浏览器与模型执行，完成后回到这里复核发现。探索是可选的准备步骤，不是正式判定。
+              选择被测对象的访问入口、填写目标，网址会按入口地址自动填入；由服务器浏览器与模型执行，完成后回到这里复核发现。探索是可选的准备步骤，不是正式判定。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 text-sm">
             <p>
               <span className="font-medium">前提：</span>
-              管理员已配置授权站点，部署侧已配置兼容模型；探索会在站点内写入测试数据。
+              被测对象已配置访问入口（由管理员维护），部署侧已配置兼容模型；探索会在入口对应的页面内写入测试数据。
             </p>
             <p>
               <span className="font-medium">产物：</span>
               探索任务与探索记录、实际操作步骤与截图、可人工复核的发现，确认后可补充预期并发布为测试集版本。
             </p>
-            {targets.isPending && <LoadingState label="加载授权站点…" />}
+            {targets.isPending && <LoadingState label="加载访问入口…" />}
             {targets.isError && (
               <ErrorAlert
                 action={
@@ -185,24 +185,24 @@ function OverviewPage() {
                   </Button>
                 }
               >
-                加载授权站点失败：{formatApiError(targets.error)}
+                加载访问入口失败：{formatApiError(targets.error)}
               </ErrorAlert>
             )}
             {targets.isSuccess && targetItems.length === 0 && (
               <div className="flex flex-col gap-2 rounded-lg border p-3">
                 <EmptyState
                   compact
-                  title="尚未配置授权站点"
+                  title="尚未配置访问入口"
                   description={
                     isAdmin
-                      ? '请先在「站点」添加授权站点，配置后才能启动网页探索。'
-                      : '请联系管理员在「站点」页面配置授权站点后再启动网页探索。'
+                      ? '请先在「被测对象」中配置访问入口，配置后才能启动网页探索。'
+                      : '请联系管理员配置访问入口后再启动网页探索。'
                   }
                 />
                 {isAdmin && (
                   <div>
                     <Button variant="outline" size="sm" asChild>
-                      <Link to="/targets/new">配置授权站点</Link>
+                      <Link to="/systems">配置访问入口</Link>
                     </Button>
                   </div>
                 )}
@@ -226,7 +226,7 @@ function OverviewPage() {
             {isAdmin && (
               <div>
                 <Button variant="outline" asChild>
-                  <Link to="/targets">管理站点与凭据</Link>
+                  <Link to="/systems">管理访问入口与凭据</Link>
                 </Button>
               </div>
             )}
@@ -302,7 +302,7 @@ function OverviewPage() {
           {explorations.data && taskItems.length === 0 && (
             <EmptyState
               title="还没有探索任务"
-              description="点击上方“探索网页”下的“开始探索”，选择站点并填写目标；没有站点时请联系管理员配置授权站点。"
+              description="点击上方“探索网页”下的“开始探索”，选择访问入口并填写目标；没有访问入口时请联系管理员配置。"
             />
           )}
           {explorations.data && taskItems.length > 0 && (

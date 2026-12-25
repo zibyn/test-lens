@@ -93,8 +93,8 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
   await page.waitForURL((url) => url.pathname === '/login')
   await login('admin', 'admin-password-1')
 
-  // 管理员在站点页看到两个管理入口。
-  await page.goto(`${root}targets`)
+  // 管理员在被测对象页看到接入配置管理入口。
+  await page.goto(`${root}systems`)
   await page.getByRole('link', { name: '自动登录凭据', exact: true }).waitFor()
   await page
     .getByRole('link', { name: '构建历史核验目标', exact: true })
@@ -106,47 +106,45 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
   await page.getByText('还没有配置自动登录凭据', { exact: true }).waitFor()
 
   await page.getByRole('button', { name: '新增凭据', exact: true }).click()
-  await page.getByLabel('凭据引用', { exact: true }).waitFor()
+  await page.getByLabel('账号', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('凭据引用', { exact: true }).count(), 0)
 
   // 客户端必填校验。
   await page.getByRole('button', { name: '创建凭据', exact: true }).click()
-  await page.getByText('请填写凭据引用', { exact: true }).waitFor()
   await page.getByText('请填写账号', { exact: true }).waitFor()
   await page.getByText('请填写密码', { exact: true }).waitFor()
 
   const secretPassword = 's3cr3t-pass-1'
-  await page.getByLabel('凭据引用', { exact: true }).fill('portal-cred')
   await page.getByLabel('账号', { exact: true }).fill('portal-user')
   await page.getByLabel('密码', { exact: true }).fill(secretPassword)
   await page.getByRole('button', { name: '创建凭据', exact: true }).click()
 
-  const credentialCard = page.locator('[data-slot="card"]', { hasText: 'portal-cred' })
+  const credentialCard = page.locator('[data-slot="card"]', { hasText: 'portal-user' })
   await credentialCard.waitFor()
   await credentialCard.getByRole('button', { name: '编辑', exact: true }).waitFor()
-  const credentialCardText = await credentialCard.innerText()
-  assert.equal(credentialCardText.includes('portal-cred'), true)
-  assert.equal(credentialCardText.includes('portal-user'), true)
-  assert.equal(credentialCardText.includes('更新时间：'), true)
-  assert.equal((await page.locator('body').innerText()).includes(secretPassword), false)
-  assert.equal(await page.locator('input[type="password"]').count(), 0)
-
   const listedCredentials = await page.evaluate(async () => {
     const response = await fetch('/api/v1/browser-login-credentials')
     return response.json()
   })
   assert.equal(listedCredentials.total, 1)
-  assert.equal(listedCredentials.items[0].id, 'portal-cred')
+  const credentialId = listedCredentials.items[0].id
+  assert.match(credentialId, /^cred_[0-9a-f]{16}$/)
   assert.equal(listedCredentials.items[0].username, 'portal-user')
   assert.equal(typeof listedCredentials.items[0].updated_ms, 'number')
   assert.equal('password' in listedCredentials.items[0], false)
   assert.equal('password_ciphertext' in listedCredentials.items[0], false)
   assert.equal(JSON.stringify(listedCredentials).includes(secretPassword), false)
+  const credentialCardText = await credentialCard.innerText()
+  assert.equal(credentialCardText.includes(credentialId), true)
+  assert.equal(credentialCardText.includes('portal-user'), true)
+  assert.equal(credentialCardText.includes('更新时间：'), true)
+  assert.equal((await page.locator('body').innerText()).includes(secretPassword), false)
+  assert.equal(await page.locator('input[type="password"]').count(), 0)
 
   // 编辑：密码输入框为空且不回显；留空保存后账号更新、密码不变。
   await credentialCard.getByRole('button', { name: '编辑', exact: true }).click()
-  await page.getByLabel('凭据引用', { exact: true }).waitFor()
-  assert.equal(await page.getByLabel('凭据引用', { exact: true }).inputValue(), 'portal-cred')
-  assert.equal(await page.getByLabel('凭据引用', { exact: true }).isEditable(), false)
+  await page.getByLabel('账号', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('凭据引用', { exact: true }).count(), 0)
   assert.equal(await page.getByLabel('账号', { exact: true }).inputValue(), 'portal-user')
   assert.equal(await page.getByLabel('密码', { exact: true }).inputValue(), '')
   assert.equal(
@@ -157,7 +155,8 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
 
   await page.getByLabel('账号', { exact: true }).fill('portal-user-renamed')
   await page.getByRole('button', { name: '保存修改', exact: true }).click()
-  await credentialCard.getByText('账号：portal-user-renamed', { exact: true }).waitFor()
+  const renamedCard = page.locator('[data-slot="card"]', { hasText: 'portal-user-renamed' })
+  await renamedCard.waitFor()
   assert.equal((await page.locator('body').innerText()).includes(secretPassword), false)
 
   const updatedCredentials = await page.evaluate(async () => {
@@ -165,30 +164,15 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
     return response.json()
   })
   assert.equal(updatedCredentials.items.length, 1)
-  assert.equal(updatedCredentials.items[0].id, 'portal-cred')
+  assert.equal(updatedCredentials.items[0].id, credentialId)
   assert.equal(updatedCredentials.items[0].username, 'portal-user-renamed')
   assert.equal('password' in updatedCredentials.items[0], false)
 
-  // 重复创建：服务端 409 字段错误可读展示。
-  await page.getByRole('button', { name: '新增凭据', exact: true }).click()
-  await page.getByLabel('凭据引用', { exact: true }).fill('portal-cred')
-  await page.getByLabel('账号', { exact: true }).fill('duplicate-user')
-  await page.getByLabel('密码', { exact: true }).fill('another-password')
-  await page.getByRole('button', { name: '创建凭据', exact: true }).click()
-  await page.getByText('自动登录凭据 ID 已存在', { exact: false }).first().waitFor()
-  await page.getByText('字段：id', { exact: false }).first().waitFor()
-  assert.equal(
-    await page.getByLabel('凭据引用', { exact: true }).getAttribute('aria-invalid'),
-    'true',
-  )
-  await page.getByRole('button', { name: '取消', exact: true }).click()
-  await page.getByRole('button', { name: '新增凭据', exact: true }).waitFor()
-
   // 删除凭据：确认后从列表消失。
-  await credentialCard.getByRole('button', { name: '删除', exact: true }).click()
+  await renamedCard.getByRole('button', { name: '删除', exact: true }).click()
   await page.getByRole('alertdialog').getByText('删除凭据？', { exact: true }).waitFor()
   await page.getByRole('button', { name: '确认删除', exact: true }).click()
-  await credentialCard.waitFor({ state: 'detached' })
+  await renamedCard.waitFor({ state: 'detached' })
   await page.getByText('还没有配置自动登录凭据', { exact: true }).waitFor()
   const noCredentials = await page.evaluate(async () => {
     const response = await fetch('/api/v1/browser-login-credentials')
@@ -197,19 +181,50 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
   assert.equal(noCredentials.items.length, 0)
 
   // ===== 构建历史核验目标 =====
-  await page.getByRole('link', { name: '返回站点列表', exact: true }).click()
-  await page.waitForURL((url) => url.pathname === '/targets')
+  await page.getByRole('link', { name: '返回被测对象', exact: true }).click()
+  await page.waitForURL((url) => url.pathname === '/systems')
   await page
     .getByRole('link', { name: '构建历史核验目标', exact: true })
     .click()
   await page.waitForURL((url) => url.pathname === '/targets/catalog')
   await page.getByText('还没有配置构建历史核验目标', { exact: true }).waitFor()
 
+  // 预置被测对象与被测版本，供核验目标通过下拉选择。
+  const seededCatalog = await page.evaluate(async () => {
+    const session = await (await fetch('/api/v1/session')).json()
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': session.csrf_token,
+    }
+    const post = async (url, body) => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      })
+      return { status: response.status, body: await response.json() }
+    }
+    const system = await post('/api/v1/systems', {
+      id: 'sys_demo',
+      name: '演示被测对象',
+      description: '',
+    })
+    const build = await post('/api/v1/systems/sys_demo/builds', {
+      build: 'v2',
+      commit: 'abc123',
+    })
+    return { system, build }
+  })
+  assert.equal(seededCatalog.system.status, 201)
+  assert.equal(seededCatalog.build.status, 201)
+  const catalogBuildId = seededCatalog.build.body.id
+
   await page.getByRole('button', { name: '新增目标', exact: true }).click()
-  await page.getByLabel('构建 ID', { exact: true }).waitFor()
-  await page.getByLabel('构建 ID', { exact: true }).fill('build-001')
+  await page.getByLabel('被测对象', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('构建 ID', { exact: true }).count(), 0)
   await page.getByLabel('服务根地址', { exact: true }).fill('https://build.example.com/path')
   await page.getByRole('button', { name: '创建目标', exact: true }).click()
+  await page.getByText('请选择被测版本', { exact: true }).waitFor()
   await page
     .getByText('服务根地址必须是仅包含协议与主机的 http 或 https 地址', { exact: true })
     .waitFor()
@@ -219,6 +234,12 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
     'true',
   )
 
+  await page.getByLabel('被测对象', { exact: true }).selectOption('sys_demo')
+  await page
+    .getByLabel('被测版本', { exact: true })
+    .locator(`option[value="${catalogBuildId}"]`)
+    .waitFor({ state: 'attached' })
+  await page.getByLabel('被测版本', { exact: true }).selectOption(catalogBuildId)
   await page.getByLabel('服务根地址', { exact: true }).fill('https://build.example.com/')
   await page.getByRole('button', { name: '添加允许系统', exact: true }).click()
   await page.getByLabel('允许系统 1', { exact: true }).fill('sys_a')
@@ -226,11 +247,11 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
   await page.getByLabel('允许系统 2', { exact: true }).fill('sys_b')
   await page.getByRole('button', { name: '创建目标', exact: true }).click()
 
-  const catalogCard = page.locator('[data-slot="card"]', { hasText: 'build-001' })
+  const catalogCard = page.locator('[data-slot="card"]', { hasText: catalogBuildId })
   await catalogCard.waitFor()
   await catalogCard.getByRole('button', { name: '编辑', exact: true }).waitFor()
   const catalogCardText = await catalogCard.innerText()
-  assert.equal(catalogCardText.includes('build-001'), true)
+  assert.equal(catalogCardText.includes(catalogBuildId), true)
   assert.equal(catalogCardText.includes('https://build.example.com'), true)
   assert.equal(catalogCardText.includes('sys_a'), true)
   assert.equal(catalogCardText.includes('sys_b'), true)
@@ -240,15 +261,15 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
     return response.json()
   })
   assert.equal(createdCatalog.total, 1)
-  assert.equal(createdCatalog.items[0].build_id, 'build-001')
+  assert.equal(createdCatalog.items[0].build_id, catalogBuildId)
   assert.equal(createdCatalog.items[0].base_url, 'https://build.example.com')
   assert.deepEqual(createdCatalog.items[0].systems, ['sys_a', 'sys_b'])
 
-  // 编辑：构建 ID 只读，修改根地址与系统列表后保存。
+  // 编辑：被测版本编号只读，修改根地址与系统列表后保存。
   await catalogCard.getByRole('button', { name: '编辑', exact: true }).click()
-  await page.getByLabel('构建 ID', { exact: true }).waitFor()
-  assert.equal(await page.getByLabel('构建 ID', { exact: true }).inputValue(), 'build-001')
-  assert.equal(await page.getByLabel('构建 ID', { exact: true }).isEditable(), false)
+  await page.getByLabel('被测版本编号', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('被测版本编号', { exact: true }).inputValue(), catalogBuildId)
+  assert.equal(await page.getByLabel('被测版本编号', { exact: true }).isEditable(), false)
   assert.equal(
     await page.getByLabel('服务根地址', { exact: true }).inputValue(),
     'https://build.example.com',
@@ -275,9 +296,14 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
   assert.equal(updatedCatalog.items[0].base_url, 'https://build-v2.example.com')
   assert.deepEqual(updatedCatalog.items[0].systems, ['sys_a2', 'sys_b', 'sys_c'])
 
-  // 重复创建：服务端 409 字段错误可读展示。
+  // 重复创建：同一被测版本再次创建返回 409 字段错误并显示提示。
   await page.getByRole('button', { name: '新增目标', exact: true }).click()
-  await page.getByLabel('构建 ID', { exact: true }).fill('build-001')
+  await page.getByLabel('被测对象', { exact: true }).selectOption('sys_demo')
+  await page
+    .getByLabel('被测版本', { exact: true })
+    .locator(`option[value="${catalogBuildId}"]`)
+    .waitFor({ state: 'attached' })
+  await page.getByLabel('被测版本', { exact: true }).selectOption(catalogBuildId)
   await page.getByLabel('服务根地址', { exact: true }).fill('https://dup.example.com')
   await page.getByRole('button', { name: '添加允许系统', exact: true }).click()
   await page.getByLabel('允许系统 1', { exact: true }).fill('sys_dup')
@@ -285,7 +311,7 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
   await page.getByText('构建历史核验目标已存在', { exact: false }).first().waitFor()
   await page.getByText('字段：build_id', { exact: false }).first().waitFor()
   assert.equal(
-    await page.getByLabel('构建 ID', { exact: true }).getAttribute('aria-invalid'),
+    await page.getByLabel('被测版本', { exact: true }).getAttribute('aria-invalid'),
     'true',
   )
   await page.getByRole('button', { name: '取消', exact: true }).click()
@@ -309,14 +335,14 @@ test('管理员管理自动登录凭据与构建历史核验目标，普通用�
   // ===== 普通用户：无管理入口，直接访问得到 API 403 错误提示 =====
   await logout()
   await login('viewer', 'viewer-password-1')
-  await page.goto(`${root}targets`)
-  await page.getByText('暂无可用站点', { exact: true }).waitFor()
+  await page.goto(`${root}systems`)
+  await page.getByRole('heading', { level: 1, name: '被测对象', exact: true }).waitFor()
+  await page.getByText('演示被测对象', { exact: true }).waitFor()
   assert.equal(await page.getByRole('link', { name: '自动登录凭据', exact: true }).count(), 0)
   assert.equal(
     await page.getByRole('link', { name: '构建历史核验目标', exact: true }).count(),
     0,
   )
-  assert.equal(await page.getByRole('link', { name: '新增站点', exact: true }).count(), 0)
 
   await page.goto(`${root}targets/credentials`)
   await page.getByText('需要管理员权限', { exact: false }).first().waitFor()

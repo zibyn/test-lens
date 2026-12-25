@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from test_lens.catalog.models import SystemModel
 from test_lens.identity.credentials import (
     LoginCredential,
     LoginCredentialError,
@@ -69,7 +70,6 @@ def target_row_values(config: TargetConfig) -> dict[str, Any]:
         "login_mode": config.login_mode,
         "login": config.login.model_dump(mode="json") if config.login is not None else None,
         "system_id": config.system_id,
-        "build_id": config.build_id,
         "capture": (config.capture.model_dump(mode="json") if config.capture is not None else None),
         "reset_url": config.reset_url,
         "cleanup_url": config.cleanup_url,
@@ -87,7 +87,6 @@ def _target_from_row(row: BrowserTargetModel) -> TargetConfig:
             "login_mode": row.login_mode,
             "login": row.login,
             "system_id": row.system_id,
-            "build_id": row.build_id,
             "capture": row.capture,
             "reset_url": row.reset_url,
             "cleanup_url": row.cleanup_url,
@@ -122,12 +121,18 @@ async def get_target_config(target_id: str) -> TargetConfig | None:
     return _target_from_row(row)
 
 
+async def _require_system(session, system_id: str) -> None:
+    if await session.get(SystemModel, system_id) is None:
+        raise ApiError(422, "INVALID_REFERENCE", f"被测对象不存在: {system_id}", "system_id")
+
+
 async def create_target_config(config: TargetConfig) -> TargetConfig:
     created = now_ms()
     try:
         async with async_session_factory() as session:
             async with session.begin():
                 await set_lock_timeout(session)
+                await _require_system(session, config.system_id)
                 session.add(
                     BrowserTargetModel(
                         **target_row_values(config),
@@ -161,6 +166,7 @@ async def update_target_config(target_id: str, config: TargetConfig) -> TargetCo
                 ).scalar_one_or_none()
                 if row is None:
                     raise ApiError(404, "NOT_FOUND", "站点不存在")
+                await _require_system(session, config.system_id)
                 for key, value in target_row_values(config).items():
                     setattr(row, key, value)
                 row.updated_ms = now_ms()

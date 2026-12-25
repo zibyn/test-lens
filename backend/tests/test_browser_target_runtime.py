@@ -22,8 +22,11 @@ from conftest import (
 )
 from httpx import AsyncClient
 
+from test_lens.catalog import service as catalog_service
+from test_lens.catalog.schemas import SystemCreate
 from test_lens.config import settings
 from test_lens.identity import service as identity_service
+from test_lens.shared.errors import ApiError
 
 ROOT = Path(__file__).resolve().parents[2]
 ONLINE_SUITE = json.loads((ROOT / "selftest" / "online-suite.json").read_text(encoding="utf-8"))
@@ -41,7 +44,7 @@ async def test_startup_with_empty_target_table_warns_and_keeps_isolation_guard(
     with caplog.at_level(logging.WARNING):
         async with LifespanManager(app):
             pass
-    assert any("授权站点" in message for message in caplog.messages)
+    assert any("访问入口" in message for message in caplog.messages)
 
     monkeypatch.setattr(settings, "test_lens_isolated_test_mode", True)
     with pytest.raises(RuntimeError):
@@ -59,6 +62,11 @@ async def _login(factory: Any, username: str, password: str) -> AsyncClient:
 
 async def _admin(factory: Any) -> AsyncClient:
     await identity_service.create_user("root", "root-password-1", "usr_root", is_admin=True)
+    try:
+        await catalog_service.create_system(SystemCreate(id="test-lens", name="见微测试部署"))
+    except ApiError as exc:
+        if exc.code != "SYSTEM_EXISTS":
+            raise
     return await _login(factory, "root", "root-password-1")
 
 
@@ -74,6 +82,7 @@ def _target(
         "entry_url": f"{origin}{entry_path}",
         "allowed_origins": [origin],
         "login_mode": "none",
+        "system_id": "test-lens",
     }
 
 
@@ -106,6 +115,7 @@ async def test_public_list_and_exploration_creation_read_database(
                 "name": "数据库站点",
                 "entry_url": "https://site.example/app",
                 "login_mode": "none",
+                "system_id": "test-lens",
             }
         ],
         "total": 1,
@@ -205,7 +215,6 @@ async def test_browser_run_creation_reads_database_target(client: AsyncClient, m
         "dependency_origins": [],
         "login_mode": "none",
         "system_id": "test-lens",
-        "build_id": build["id"],
     }
     await seed_browser_targets([target])
 
@@ -427,7 +436,6 @@ async def _seed_online_run(client: AsyncClient, *, target_id: str = "health") ->
                 "dependency_origins": [],
                 "login_mode": "none",
                 "system_id": "test-lens",
-                "build_id": build["id"],
             }
         ]
     )

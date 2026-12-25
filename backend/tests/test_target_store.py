@@ -3,11 +3,18 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
+from test_lens.catalog import service as catalog_service
+from test_lens.catalog.schemas import SystemCreate
 from test_lens.identity import target_service
 from test_lens.identity.credentials import LoginCredential, LoginCredentialError
 from test_lens.identity.targets import TargetConfig
 from test_lens.shared.db import engine
 from test_lens.shared.errors import ApiError
+
+
+@pytest.fixture(autouse=True)
+async def _sample_system(_clean_state) -> None:
+    await catalog_service.create_system(SystemCreate(id="sample-system", name="示例系统"))
 
 
 def target_payload(target_id: str = "site-auto") -> dict[str, Any]:
@@ -39,7 +46,6 @@ def target_payload(target_id: str = "site-auto") -> dict[str, Any]:
             },
         },
         "system_id": "sample-system",
-        "build_id": "bld_001",
         "capture": {
             "region": "main",
             "mask_selectors": ["[data-mask]"],
@@ -78,6 +84,7 @@ async def test_update_target_config_replaces_entire_config() -> None:
             "name": "新站点",
             "entry_url": "https://new.example.org/",
             "login_mode": "none",
+            "system_id": "sample-system",
         }
     )
 
@@ -99,6 +106,7 @@ async def test_update_target_config_rejects_id_mismatch() -> None:
             "name": "站点",
             "entry_url": "https://example.org/",
             "login_mode": "none",
+            "system_id": "sample-system",
         }
     )
     with pytest.raises(ApiError) as exc:
@@ -155,6 +163,7 @@ async def test_update_missing_target_returns_not_found() -> None:
             "name": "站点",
             "entry_url": "https://example.org/",
             "login_mode": "none",
+            "system_id": "sample-system",
         }
     )
     with pytest.raises(ApiError) as exc:

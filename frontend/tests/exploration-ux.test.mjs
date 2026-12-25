@@ -238,23 +238,22 @@ test('探索复核与草稿', async (t) => {
   await page.goto(detail)
   await page.locator('#review-reason').fill('已核对标题')
   await button('确认并生成草稿').click()
-  const suiteId = page.getByLabel('测试集 ID')
+  assert.equal(await page.getByLabel('测试集名称').count(), 0)
   const name = page.getByLabel('测试集名称')
   const expected = page.getByLabel('检查项 1 预期值')
   const input = page.getByLabel('输入值', { exact: true })
-  const initialId = await suiteId.inputValue()
+  const initialName = await name.inputValue()
 
   await t.test('返回、刷新均恢复编辑，查看草稿定位到编辑区，放弃不会发布', async () => {
-    await suiteId.fill('saved-draft')
     await name.fill('标题检查')
     await input.fill('标题')
     await expected.fill('见微')
     await page.getByRole('link', { name: '返回探索记录' }).click()
     await page.getByText('探索记录', { exact: true }).click()
     await page.getByRole('link', { name: '查看草稿' }).click()
-    assert.equal(await suiteId.inputValue(), 'saved-draft')
+    assert.equal(await name.inputValue(), '标题检查')
     await page.waitForFunction(() => {
-      const y = document.querySelector('#draft-suiteId').getBoundingClientRect().top
+      const y = document.querySelector('#draft-name').getBoundingClientRect().top
       return y >= 0 && y < innerHeight
     })
     await page.reload()
@@ -263,32 +262,33 @@ test('探索复核与草稿', async (t) => {
     assert.equal(await expected.inputValue(), '见微')
     const freshContextPage = await browser.newPage()
     await freshContextPage.goto(detail)
-    await freshContextPage.getByLabel('测试集 ID').waitFor()
-    assert.equal(await freshContextPage.getByLabel('测试集 ID').inputValue(), 'saved-draft')
+    await freshContextPage.getByLabel('测试集名称').waitFor()
     assert.equal(await freshContextPage.getByLabel('测试集名称').inputValue(), '标题检查')
     await freshContextPage.close()
     await button('放弃修改').click()
     await button('确认放弃').click()
     await page.reload()
-    assert.equal(await suiteId.inputValue(), initialId)
-    assert.equal((await api.getSuite('saved-draft')).status, 404)
+    assert.equal(await name.inputValue(), initialName)
+    assert.equal((await api.request('GET', '/api/v1/suites')).data.total, 0)
   })
 
   await t.test('复核轮次之间隔离，发布成功清除已发布草稿', async () => {
-    await suiteId.fill('old-draft')
     await page.locator('#review-reason').fill('本轮重新确认')
     await button('确认并生成草稿').click()
     await page.getByRole('listitem').filter({ hasText: '本轮重新确认' }).waitFor()
-    assert.equal(await suiteId.inputValue(), initialId)
-    await suiteId.fill('title-check')
+    assert.equal(await name.inputValue(), initialName)
     await page.locator('#draft-binding').click()
     await page.getByLabel('检查项 1 事实字段').selectOption('facts.ui.title')
     await expected.fill('见微')
     await button('发布测试集版本').click()
     await page.getByText('测试集版本已发布', { exact: true }).waitFor()
     await page.reload()
-    assert.equal(await suiteId.inputValue(), initialId)
-    assert.equal((await api.getSuite('title-check')).data.latest_version, 1)
+    assert.equal(await name.inputValue(), initialName)
+    const publishedSuites = await api.request('GET', '/api/v1/suites')
+    assert.equal(publishedSuites.data.total, 1)
+    const publishedSuite = publishedSuites.data.items[0]
+    assert.match(publishedSuite.id, /^suite_[0-9a-f]{16}$/)
+    assert.equal(publishedSuite.latest_version, 1)
   })
 
   await t.test('记录与步骤分别列出缺证，列表计数与详情去重结果一致', async () => {
@@ -303,7 +303,7 @@ test('探索复核与草稿', async (t) => {
 
   await t.test('保存失败时保留输入、离开前提醒并可在重试后恢复', async () => {
     await page.goto(detail)
-    await suiteId.waitFor()
+    await name.waitFor()
     const failDraftWrites = async (route) => {
       const method = route.request().method()
       if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
@@ -313,20 +313,20 @@ test('探索复核与草稿', async (t) => {
       await route.continue()
     }
     await page.route('**/api/v1/suite-drafts**', failDraftWrites)
-    await suiteId.fill('retry-test')
+    await name.fill('重试核对')
     await page.getByText(/草稿保存失败/).waitFor()
     for (const action of ['驳回', '要求补证', '确认并生成草稿']) {
       assert.ok(await button(action).isDisabled(), action)
     }
     await page.getByRole('link', { name: '返回探索记录' }).click()
     await button('继续编辑').click()
-    assert.equal(await suiteId.inputValue(), 'retry-test')
+    assert.equal(await name.inputValue(), '重试核对')
     await page.unroute('**/api/v1/suite-drafts**', failDraftWrites)
     await button('重试保存').click()
     await page.getByText(/草稿已保存/).waitFor()
     assert.ok(await button('确认并生成草稿').isEnabled())
     await page.reload()
-    assert.equal(await suiteId.inputValue(), 'retry-test')
+    assert.equal(await name.inputValue(), '重试核对')
   })
 
   await t.test('版本冲突保留输入，显式重新核对基准后发布', async () => {
@@ -367,8 +367,7 @@ test('探索复核与草稿', async (t) => {
     await page.goto(root + 'explorations/' + conflictRecord)
     await page.locator('#review-reason').fill('核对冲突恢复')
     await button('确认并生成草稿').click()
-    await suiteId.waitFor()
-    await suiteId.fill('conflict-suite')
+    await name.waitFor()
     await name.fill('冲突恢复检查')
     await input.fill('保留输入')
     await expected.fill('见微')
@@ -376,16 +375,17 @@ test('探索复核与草稿', async (t) => {
     await page.getByLabel('检查项 1 事实字段').selectOption('facts.ui.title')
     const draftBefore = await waitForDraft(
       (draft) =>
-        draft.target_suite_id === 'conflict-suite' &&
         draft.content.name === '冲突恢复检查' &&
         draft.content.binding === 'external_sources' &&
         draft.content.rows[0]?.fields[0]?.value === '保留输入' &&
         draft.content.checks[0]?.expectedLiteral === '见微',
     )
     assert.equal(draftBefore.base_version, 0)
+    const conflictSuiteId = draftBefore.target_suite_id
+    assert.match(conflictSuiteId, /^suite_[0-9a-f]{16}$/)
 
     await api.saveSuiteVersion(
-      'conflict-suite',
+      conflictSuiteId,
       {
         name: '其他会话发布的任务',
         goal: '占用测试集 v1',
@@ -423,7 +423,7 @@ test('探索复核与草稿', async (t) => {
     await recheck.click()
     await page.getByText('当前基准测试集版本：v1', { exact: true }).waitFor()
     const adoptedDraft = await waitForDraft((draft) => draft.base_version === 1)
-    assert.equal(adoptedDraft.target_suite_id, 'conflict-suite')
+    assert.equal(adoptedDraft.target_suite_id, conflictSuiteId)
     assert.equal(adoptedDraft.content.name, '冲突恢复检查')
     assert.equal(adoptedDraft.content.rows[0].fields[0].key, 'title')
     assert.equal(adoptedDraft.content.rows[0].fields[0].value, '保留输入')
@@ -431,8 +431,8 @@ test('探索复核与草稿', async (t) => {
 
     await button('发布测试集版本').click()
     await page.getByText('测试集版本已发布', { exact: true }).waitFor()
-    assert.equal((await api.getSuite('conflict-suite')).data.latest_version, 2)
-    const published = await api.getSuiteVersion('conflict-suite', 2)
+    assert.equal((await api.getSuite(conflictSuiteId)).data.latest_version, 2)
+    const published = await api.getSuiteVersion(conflictSuiteId, 2)
     assert.equal(published.data.spec.name, '冲突恢复检查')
     assert.equal(published.data.spec.cases[0].rows[0].values.title, '保留输入')
     assert.equal(published.data.spec.cases[0].checks[0].expected, '见微')
@@ -494,15 +494,14 @@ test('探索复核与草稿', async (t) => {
     await page.goto(root + 'explorations/' + fillRecord)
     await page.locator('#review-reason').fill('已核对填写与提交')
     await button('确认并生成草稿').click()
-    await suiteId.waitFor()
-    await page.getByText('站点与浏览器步骤', { exact: true }).waitFor()
+    await name.waitFor()
+    await page.getByText('访问入口与浏览器步骤', { exact: true }).waitFor()
     assert.equal(await page.getByLabel('第 2 步动作', { exact: true }).inputValue(), 'fill')
     assert.equal(await page.getByLabel('第 2 步测试标识', { exact: true }).inputValue(), 'form-title')
     assert.equal(await page.getByLabel('第 2 步填写值', { exact: true }).inputValue(), '订单 123')
     assert.equal(await page.getByLabel('第 3 步动作', { exact: true }).inputValue(), 'press')
     assert.equal(await page.getByLabel('第 3 步按键', { exact: true }).inputValue(), 'Enter')
 
-    await suiteId.fill('fill-publish')
     await name.fill('填写并提交')
     await page.getByRole('button', { name: '为样例 1 添加输入字段' }).click()
     await page.locator('#draft-row-0-key-0').fill('title')
@@ -512,7 +511,10 @@ test('探索复核与草稿', async (t) => {
     await page.getByLabel('检查项 1 预期值').fill('订单 123')
     await button('发布测试集版本').click()
     await page.getByText('测试集版本已发布', { exact: true }).waitFor()
-    const version = await api.getSuiteVersion('fill-publish', 1)
+    const fillSuites = await api.request('GET', '/api/v1/suites')
+    const fillSuite = fillSuites.data.items.find((item) => item.name === '填写并提交')
+    assert.ok(fillSuite)
+    const version = await api.getSuiteVersion(fillSuite.id, 1)
     const caseSpec = version.data.spec.cases[0]
     assert.equal(caseSpec.rows[0].values.title, '列订单')
     const fillStep = caseSpec.steps.find((step) => step.id === 'fill')
@@ -638,8 +640,8 @@ test('探索复核与草稿', async (t) => {
     await page.goto(root + 'explorations/' + controlsRecord)
     await page.locator('#review-reason').fill('已核对选择、勾选、悬停与等待')
     await button('确认并生成草稿').click()
-    await suiteId.waitFor()
-    await page.getByText('站点与浏览器步骤', { exact: true }).waitFor()
+    await name.waitFor()
+    await page.getByText('访问入口与浏览器步骤', { exact: true }).waitFor()
     assert.equal(await page.getByLabel('第 2 步动作', { exact: true }).inputValue(), 'select')
     assert.equal(
       await page.getByLabel('第 2 步测试标识', { exact: true }).inputValue(),
@@ -672,7 +674,6 @@ test('探索复核与草稿', async (t) => {
       'async-region',
     )
 
-    await suiteId.fill('controls-publish')
     await name.fill('控件与等待回放')
     await page.getByRole('button', { name: '为样例 1 添加输入字段' }).click()
     await page.locator('#draft-row-0-key-0').fill('city')
@@ -688,7 +689,10 @@ test('探索复核与草稿', async (t) => {
     await page.getByLabel('检查项 1 预期值').fill('状态文本')
     await button('发布测试集版本').click()
     await page.getByText('测试集版本已发布', { exact: true }).waitFor()
-    const version = await api.getSuiteVersion('controls-publish', 1)
+    const controlSuites = await api.request('GET', '/api/v1/suites')
+    const controlSuite = controlSuites.data.items.find((item) => item.name === '控件与等待回放')
+    assert.ok(controlSuite)
+    const version = await api.getSuiteVersion(controlSuite.id, 1)
     const caseSpec = version.data.spec.cases[0]
     assert.equal(caseSpec.rows[0].values.city, '北京')
     assert.equal(caseSpec.rows[0].values.agree, true)
@@ -880,7 +884,7 @@ test('探索复核与草稿', async (t) => {
     await page.getByText('要操作哪个项目？', { exact: true }).waitFor()
     await page.getByText(/答复会发送给模型/).waitFor()
     assert.equal(
-      (await page.locator('body').innerText()).includes('正在探索目标站点'),
+      (await page.locator('body').innerText()).includes('正在探索目标页面'),
       false,
       '等待答复时不得提示仍在自动操作',
     )
@@ -953,7 +957,7 @@ test('探索复核与草稿', async (t) => {
     assert.equal(manualBody.includes('正在暂停'), false, '已暂停时不得同时提示正在暂停')
     assert.ok(await button('取消探索').isEnabled(), '已暂停时服务端允许取消')
     await page.getByLabel('补充方向').fill('重点核对订单状态')
-    await page.getByText(/保留原始目标、站点和已发生事实/).waitFor()
+    await page.getByText(/保留原始目标、访问入口和已发生事实/).waitFor()
     await button('提交补充说明').click()
     await page.getByText('探索已暂停', { exact: true }).first().waitFor({ state: 'detached' })
     const replied = await api.request('GET', '/api/v1/exploration-requests/' + manualId)
@@ -1170,7 +1174,7 @@ test('探索复核与草稿', async (t) => {
 
     await page.locator('#review-reason').fill('确认历史结论')
     await button('确认并生成草稿').click()
-    await page.getByLabel('测试集 ID').waitFor()
+    await page.getByLabel('测试集名称').waitFor()
     await page.locator('dd[data-review-status="CONFIRMED"]').waitFor()
     await page
       .locator('span[data-review-status="CONFIRMED"]')
@@ -1185,7 +1189,7 @@ test('探索复核与草稿', async (t) => {
       .locator('span[data-review-status="NEEDS_EVIDENCE"]')
       .filter({ hasText: '当前：需补证' })
       .waitFor()
-    assert.equal(await page.getByLabel('测试集 ID').count(), 0)
+    assert.equal(await page.getByLabel('测试集名称').count(), 0)
     assert.equal(await page.getByText('测试集草稿已折叠', { exact: true }).count(), 0)
     assert.equal(
       await page.getByRole('link', { name: '查看理由并重做', exact: true }).count(),

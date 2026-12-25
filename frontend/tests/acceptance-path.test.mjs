@@ -228,10 +228,18 @@ test('普通用户从登录到复验的网页路径，保留旧报告并共享�
   await page.goto(`${root}runs`, { waitUntil: 'domcontentloaded' })
   await page.waitForURL((url) => url.pathname === '/login')
   await loginPage(page, 'alice', 'alice-password-1')
-  await page.goto(`${root}targets`, { waitUntil: 'domcontentloaded' })
+  const publicTargets = await page.evaluate(async () => {
+    const response = await fetch('/api/v1/browser-targets')
+    return (await response.json()).items
+  })
+  const siteA = publicTargets.find((item) => item.id === 'site-a')
+  const siteB = publicTargets.find((item) => item.id === 'site-b')
+  assert.ok(siteA && siteB)
+  await page.goto(`${root}systems/${siteA.system_id}`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
+  await page.goto(`${root}systems/${siteB.system_id}`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
-  console.log('[通过] 普通浏览器登录后显示共享站点')
+  console.log('[通过] 普通浏览器登录后显示共享访问入口')
 
   // 模型未配置时仍可从网页发布并运行已发布的无模型回归。
   await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`, {
@@ -317,8 +325,9 @@ test('普通用户从登录到复验的网页路径，保留旧报告并共享�
   const bobPage = await bobContext.newPage()
   bobPage.setDefaultTimeout(20_000)
   await loginPage(bobPage, 'bob', 'bob-password-1')
-  await bobPage.goto(`${root}targets`, { waitUntil: 'domcontentloaded' })
+  await bobPage.goto(`${root}systems/${siteA.system_id}`, { waitUntil: 'domcontentloaded' })
   await bobPage.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
+  await bobPage.goto(`${root}systems/${siteB.system_id}`, { waitUntil: 'domcontentloaded' })
   await bobPage.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
   await bobPage.goto(`${root}runs/${originRunId}`, { waitUntil: 'domcontentloaded' })
   await bobPage.getByText('提交号过短导致失败').first().waitFor()
@@ -422,13 +431,13 @@ test('工作台按用户任务组织入口，普通用户不见管理入口，�
   const bodyText = await page.locator('body').innerText()
   assert.match(bodyText, /前提：/)
   assert.match(bodyText, /产物：/)
-  assert.match(bodyText, /选择授权站点、填写目标/)
-  assert.match(bodyText, /尚未配置授权站点/)
-  assert.match(bodyText, /联系管理员在「站点」页面配置授权站点/)
+  assert.match(bodyText, /选择被测对象的访问入口、填写目标/)
+  assert.match(bodyText, /尚未配置访问入口/)
+  assert.match(bodyText, /联系管理员配置访问入口/)
   assert.match(bodyText, /模型未配置时/)
   assert.match(bodyText, /已发布的步骤测试和导入评测仍可正常使用/)
   assert.ok(await page.getByRole('button', { name: '开始探索', exact: true }).isDisabled())
-  for (const name of ['站点配置', '配置授权站点', '管理站点与凭据', '新增站点', '自动登录凭据', '构建历史核验目标']) {
+  for (const name of ['被测对象与接入', '配置访问入口', '管理访问入口与凭据', '新增访问入口', '自动登录凭据', '构建历史核验目标']) {
     assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0, `普通用户不应看到 ${name}`)
   }
 
@@ -439,9 +448,9 @@ test('工作台按用户任务组织入口，普通用户不见管理入口，�
   await page.getByRole('heading', { level: 1, name: '工作台', exact: true }).waitFor()
   assert.deepEqual(writes, [], '打开、刷新或从历史返回工作台不应创建运行或探索')
 
-  await page.goto(`${root}targets`, { waitUntil: 'domcontentloaded' })
-  await page.getByText('暂无可用站点', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('link', { name: '新增站点', exact: true }).count(), 0)
+  await page.goto(`${root}systems`, { waitUntil: 'domcontentloaded' })
+  await page.getByText('还没有被测对象', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('link', { name: '自动登录凭据', exact: true }).count(), 0)
   const deniedStatus = await page.evaluate(async () => {
     const session = await (await fetch('/api/v1/session')).json()
     const response = await fetch('/api/v1/browser-targets', {
@@ -449,25 +458,26 @@ test('工作台按用户任务组织入口，普通用户不见管理入口，�
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf_token },
       body: JSON.stringify({
         id: 'denied-site',
-        name: '越权站点',
+        name: '越权入口',
         entry_url: 'https://denied.example/',
-        allowed_origins: ['https://denied.example/'],
+        allowed_origins: ['https://denied.example'],
         login_mode: 'none',
+        system_id: 'missing-system',
       }),
     })
     return response.status
   })
-  assert.equal(deniedStatus, 403, '普通用户写入站点仍由后端拒绝')
+  assert.equal(deniedStatus, 403, '普通用户写入访问入口仍由后端拒绝')
 
   await logout()
   await login('admin', 'admin-password-1')
   await page.getByRole('heading', { level: 1, name: '工作台', exact: true }).waitFor()
-  assert.equal(await page.getByRole('link', { name: '站点配置', exact: true }).getAttribute('href'), '/targets')
-  assert.equal(await page.getByRole('link', { name: '配置授权站点', exact: true }).getAttribute('href'), '/targets/new')
-  assert.equal(await page.getByRole('link', { name: '管理站点与凭据', exact: true }).getAttribute('href'), '/targets')
-  await page.goto(`${root}targets`, { waitUntil: 'domcontentloaded' })
-  await page.getByText('还没有配置测试站点', { exact: true }).waitFor()
-  await page.getByRole('link', { name: '新增站点', exact: true }).waitFor()
+  assert.equal(await page.getByRole('link', { name: '被测对象与接入', exact: true }).getAttribute('href'), '/systems')
+  assert.equal(await page.getByRole('link', { name: '配置访问入口', exact: true }).getAttribute('href'), '/systems')
+  assert.equal(await page.getByRole('link', { name: '管理访问入口与凭据', exact: true }).getAttribute('href'), '/systems')
+  await page.goto(`${root}systems`, { waitUntil: 'domcontentloaded' })
+  await page.getByText('还没有被测对象', { exact: true }).waitFor()
+  await page.getByRole('link', { name: '自动登录凭据', exact: true }).waitFor()
   assert.deepEqual(writes, [])
 })
 

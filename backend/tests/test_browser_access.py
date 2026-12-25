@@ -193,12 +193,14 @@ async def test_target_selection(
             "allowed_origins": ["http://127.0.0.1:4999"],
             "dependency_origins": ["http://127.0.0.1:4998"],
             "login_mode": "none",
+            "system_id": "sample-system",
         },
         {
             "id": "site-b",
             "name": "站点乙",
             "entry_url": "https://bob.example/",
             "login_mode": "manual",
+            "system_id": "sample-system",
         },
     ]
     await seed_browser_targets(targets)
@@ -216,12 +218,14 @@ async def test_target_selection(
             "name": "站点甲",
             "entry_url": "http://127.0.0.1:4999/app/",
             "login_mode": "none",
+            "system_id": "sample-system",
         },
         {
             "id": "site-b",
             "name": "站点乙",
             "entry_url": "https://bob.example/",
             "login_mode": "manual",
+            "system_id": "sample-system",
         },
     ]
     assert "4998" not in listed.text
@@ -634,6 +638,7 @@ def test_hosted_login_policy_omits_optional_workspace() -> None:
                     "name": "站点甲",
                     "entry_url": "https://example.org/",
                     "login_mode": "manual",
+                    "system_id": "sample-system",
                     "login": {
                         "page_paths": ["/login"],
                         "allowed_requests": [{"method": "POST", "path": "/login"}],
@@ -660,6 +665,7 @@ def test_hosted_auto_login_config_and_credentials() -> None:
         "entry_url": "https://example.org/",
         "allowed_origins": ["https://example.org"],
         "login_mode": "auto",
+        "system_id": "sample-system",
         "login": {
             "page_paths": ["/login"],
             "allowed_requests": [{"method": "POST", "path": "/login"}],
@@ -725,6 +731,7 @@ def test_hosted_site_reset_cleanup_config() -> None:
         "entry_url": "https://example.org/",
         "allowed_origins": ["https://example.org"],
         "login_mode": "none",
+        "system_id": "sample-system",
     }
 
     def parse(**overrides: object):

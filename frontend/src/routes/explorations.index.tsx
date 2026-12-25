@@ -175,7 +175,7 @@ function ExplorationsPage() {
             {requests.data && requestItems.length === 0 && (
               <EmptyState
                 title="还没有探索任务"
-                description="从首页或站点页填写目标开始一次探索，探索任务会以请求编号出现在这里。"
+                description="从首页或被测对象的访问入口填写目标开始一次探索，探索任务会以请求编号出现在这里。"
               />
             )}
             {requests.data && requestItems.length > 0 && (

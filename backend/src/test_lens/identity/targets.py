@@ -253,8 +253,7 @@ class TargetConfig(StrictModel):
     dependency_origins: list[str] = Field(default_factory=list, max_length=100)
     login_mode: Literal["none", "manual", "auto"] = "none"
     login: LoginConfig | None = None
-    system_id: IdStr | None = None
-    build_id: IdStr | None = None
+    system_id: IdStr
     capture: CaptureConfig | None = None
     reset_url: str | None = Field(default=None, max_length=2048)
     cleanup_url: str | None = Field(default=None, max_length=2048)
@@ -342,7 +341,6 @@ class TargetConfig(StrictModel):
                     else None
                 ),
                 "system_id": self.system_id,
-                "build_id": self.build_id,
                 "denied_paths": ["/__admin", "/api/"],
                 "capture": self.capture.hosted_policy() if self.capture is not None else None,
                 "reset_url": self.reset_url,

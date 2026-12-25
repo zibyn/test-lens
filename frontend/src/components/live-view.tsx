@@ -870,8 +870,8 @@ function LiveBrowserStream({
                   {manualRef.state === 'frozen'
                     ? '原页面控制连接断线，输入已冻结；请在限时内由本人重连并换代。'
                     : manualRef.state === 'verifying'
-                      ? '正在收回输入并复核站点、必要身份与页面，完成后恢复自动探索。'
-                      : '自动探索已暂停。可在下方接管普通页面；交还后先收回输入并复核站点、必要身份和页面，再从新页面继续。'}
+                      ? '正在收回输入并复核访问入口、必要身份与页面，完成后恢复自动探索。'
+                      : '自动探索已暂停。可在下方接管普通页面；交还后先收回输入并复核访问入口、必要身份和页面，再从新页面继续。'}
                 </span>
                 {manualRemaining !== null && (
                   <span className="tabular-nums">
@@ -908,8 +908,8 @@ function LiveBrowserStream({
               <div className="flex flex-col gap-2">
                 <span>
                   {loginSupported
-                    ? '当前为站点配置的登录页，自动化、模型调用、取证和普通直播已暂停；登录画面只会临时发送给本人当前控制连接。'
-                    : '当前为登录或敏感页面，站点未配置授权登录策略，自动化保持阻止状态。'}
+                    ? '当前为访问入口配置的登录页，自动化、模型调用、取证和普通直播已暂停；登录画面只会临时发送给本人当前控制连接。'
+                    : '当前为登录或敏感页面，访问入口未配置授权登录策略，自动化保持阻止状态。'}
                 </span>
                 {(waitingRemaining !== null || totalRemaining !== null) && (
                   <span className="tabular-nums">
@@ -975,8 +975,8 @@ function LiveBrowserStream({
               <div className="flex flex-col gap-2">
                 <span>
                   {manualControlling
-                    ? '请在当前页面操作；完成后点击“交还并继续”，系统会先收回输入并复核站点、必要身份和页面，再恢复自动探索。'
-                    : '请在当前画面扫码、填表或输入验证码；完成后点击“交还并继续”，系统撤销输入并核验站点、账号与空间后再恢复自动化。'}
+                    ? '请在当前页面操作；完成后点击“交还并继续”，系统会先收回输入并复核访问入口、必要身份和页面，再恢复自动探索。'
+                    : '请在当前画面扫码、填表或输入验证码；完成后点击“交还并继续”，系统撤销输入并核验访问入口、账号与空间后再恢复自动化。'}
                 </span>
                 {controlRemaining !== null && (
                   <span className="tabular-nums">

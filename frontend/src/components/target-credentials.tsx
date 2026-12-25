@@ -79,30 +79,12 @@ export function CredentialForm(props: CredentialFormProps) {
         <CardHeader>
           <CardTitle>{mode === 'create' ? '新增自动登录凭据' : '编辑自动登录凭据'}</CardTitle>
           <CardDescription>
-            密码只写入不回显；编辑时密码留空表示保持原密码不变。
+            编号由平台自动生成；密码只写入不回显；编辑时密码留空表示保持原密码不变。
           </CardDescription>
         </CardHeader>
         <CardContent>
           <FieldGroup>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field data-invalid={errorAt('id') ? true : undefined}>
-                <FieldLabel htmlFor="credential-id">凭据引用</FieldLabel>
-                <Input
-                  id="credential-id"
-                  value={state.id}
-                  readOnly={mode === 'edit'}
-                  aria-invalid={errorAt('id') ? true : undefined}
-                  onChange={(event) => setValue('id', event.target.value)}
-                  placeholder="例如：portal-default"
-                  autoComplete="off"
-                />
-                <FieldDescription>
-                  {mode === 'edit'
-                    ? '凭据引用创建后不可修改。'
-                    : '以字母开头，只包含字母、数字、下划线或短横线。'}
-                </FieldDescription>
-                <FieldError>{errorAt('id')}</FieldError>
-              </Field>
               <Field data-invalid={errorAt('username') ? true : undefined}>
                 <FieldLabel htmlFor="credential-username">账号</FieldLabel>
                 <Input

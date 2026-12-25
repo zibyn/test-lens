@@ -5,6 +5,7 @@ import { ApiError, api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
+import { CopyButton } from '@/components/copy-button'
 import { CredentialForm } from '@/components/target-credentials'
 import {
   AlertDialog,
@@ -129,7 +130,7 @@ function CredentialsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="自动登录凭据"
-        description="维护自动登录所需凭据的引用、账号与密码。密码只写入不回显，任何列表都不会显示密码。"
+        description="维护自动登录所需凭据的账号与密码，编号由平台自动生成。密码只写入不回显，任何列表都不会显示密码。"
         actions={
           <>
             {credentialsQuery.isSuccess && formMode === null && (
@@ -138,7 +139,7 @@ function CredentialsPage() {
               </Button>
             )}
             <Button variant="outline" size="sm" asChild>
-              <Link to="/targets">返回站点列表</Link>
+              <Link to="/systems">返回被测对象</Link>
             </Button>
           </>
         }
@@ -202,7 +203,7 @@ function CredentialsPage() {
       {credentialsQuery.isSuccess && items.length === 0 && (
         <EmptyState
           title="还没有配置自动登录凭据"
-          description="点击「新增凭据」添加自动登录凭据，然后在站点配置中引用凭据 ID。"
+          description="点击「新增凭据」添加自动登录凭据，然后在被测对象的访问入口配置中选择使用。"
         />
       )}
       {credentialsQuery.isSuccess && items.length > 0 && (
@@ -210,10 +211,13 @@ function CredentialsPage() {
           {items.map((credential) => (
             <Card key={credential.id}>
               <CardHeader>
-                <CardTitle className="break-all font-mono text-base">
-                  {credential.id}
-                </CardTitle>
-                <CardDescription>账号：{credential.username}</CardDescription>
+                <CardTitle className="break-all text-base">{credential.username}</CardTitle>
+                <CardDescription className="flex flex-wrap items-center gap-1">
+                  <span>
+                    编号：<span className="font-mono text-xs">{credential.id}</span>
+                  </span>
+                  <CopyButton value={credential.id} label="复制凭据编号" />
+                </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">
@@ -252,8 +256,8 @@ function CredentialsPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>删除凭据？</AlertDialogTitle>
             <AlertDialogDescription>
-              将删除自动登录凭据「{deleteCredential?.id}」（账号：{deleteCredential?.username}
-              ）。引用该凭据的站点将在下次自动登录时失败，已保存的凭据无法恢复。
+              将删除自动登录凭据（账号：{deleteCredential?.username}，编号：
+              {deleteCredential?.id}）。引用该凭据的访问入口将在下次自动登录时失败，已保存的凭据无法恢复。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

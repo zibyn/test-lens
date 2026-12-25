@@ -3762,6 +3762,11 @@
               "auto"
             ],
             "title": "Login Mode"
+          },
+          "system_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "System Id"
           }
         },
         "additionalProperties": false,
@@ -3770,7 +3775,8 @@
           "id",
           "name",
           "entry_url",
-          "login_mode"
+          "login_mode",
+          "system_id"
         ],
         "title": "BrowserTarget"
       },
@@ -9966,28 +9972,9 @@
             ]
           },
           "system_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
             "title": "System Id"
-          },
-          "build_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Build Id"
           },
           "capture": {
             "anyOf": [
@@ -10029,7 +10016,8 @@
         "required": [
           "id",
           "name",
-          "entry_url"
+          "entry_url",
+          "system_id"
         ],
         "title": "TargetConfig"
       },

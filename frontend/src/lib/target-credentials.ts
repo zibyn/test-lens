@@ -1,4 +1,5 @@
 import type { components } from '@/api/schema'
+import { newClientId } from '@/lib/ids'
 
 export type BrowserLoginCredential = components['schemas']['BrowserLoginCredential']
 export type BrowserLoginCredentialCreate =
@@ -22,7 +23,7 @@ const MAX_USERNAME_LENGTH = 200
 const MAX_PASSWORD_LENGTH = 1024
 
 export function emptyCredentialFormState(): CredentialFormState {
-  return { id: '', username: '', password: '' }
+  return { id: newClientId('cred'), username: '', password: '' }
 }
 
 export function credentialFormStateFromCredential(
@@ -39,11 +40,11 @@ export function validateCredentialForm(
 
   const id = state.id.trim()
   if (!id) {
-    issues.push({ field: 'id', message: '请填写凭据引用' })
+    issues.push({ field: 'id', message: '凭据编号无效' })
   } else if (!CREDENTIAL_REF_PATTERN.test(id)) {
     issues.push({
       field: 'id',
-      message: '凭据引用需以字母开头，仅包含字母、数字、下划线或短横线',
+      message: '凭据编号需以字母开头，仅包含字母、数字、下划线或短横线',
     })
   }
 

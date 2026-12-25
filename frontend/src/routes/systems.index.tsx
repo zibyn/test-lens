@@ -14,7 +14,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import {
@@ -27,27 +27,29 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { formatMs } from '@/lib/format'
+import { newClientId } from '@/lib/ids'
+import { useSession } from '@/lib/session'
 
 type SystemCreate = components['schemas']['SystemCreate']
 type SystemItem = components['schemas']['System']
 
-type FieldName = 'id' | 'name' | 'description'
+type FieldName = 'name' | 'description'
 type FieldErrors = Partial<Record<FieldName, string>>
 
-const FIELD_ORDER: FieldName[] = ['id', 'name', 'description']
+const FIELD_ORDER: FieldName[] = ['name', 'description']
 const FIELD_INPUT_IDS: Record<FieldName, string> = {
-  id: 'system-id',
   name: 'system-name',
   description: 'system-description',
 }
-const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 
 export const Route = createFileRoute('/systems/')({ component: SystemsPage })
 
 function SystemsPage() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const [id, setId] = useState('')
+  const sessionQuery = useSession()
+  const isAdmin = sessionQuery.data?.user.is_admin === true
+  const [id] = useState(() => newClientId('sys'))
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
@@ -78,14 +80,8 @@ function SystemsPage() {
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
-    const trimmedId = id.trim()
     const trimmedName = name.trim()
     const errors: FieldErrors = {}
-    if (!trimmedId) {
-      errors.id = '请填写被测对象 ID'
-    } else if (!ID_PATTERN.test(trimmedId)) {
-      errors.id = '被测对象 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
-    }
     if (!trimmedName) {
       errors.name = '请填写名称'
     }
@@ -99,7 +95,7 @@ function SystemsPage() {
     }
     setFieldErrors({})
     createSystem.mutate({
-      id: trimmedId,
+      id,
       name: trimmedName,
       description: description.trim(),
     })
@@ -109,39 +105,37 @@ function SystemsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="被测对象"
-        description="管理被测对象及其不可变被测版本。运行环境在独立配置页维护。"
+        description="管理被测对象、不可变被测版本及访问入口。运行环境、测试账号与构建历史查询配置在独立页面维护。"
         actions={
-          <Button variant="outline" size="sm" asChild>
-            <Link to="/environments">运行环境</Link>
-          </Button>
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/environments">运行环境</Link>
+            </Button>
+            {isAdmin && (
+              <>
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/targets/credentials">自动登录凭据</Link>
+                </Button>
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/targets/catalog">构建历史核验目标</Link>
+                </Button>
+              </>
+            )}
+          </>
         }
       />
 
       <Card>
         <CardHeader>
           <CardTitle>新建被测对象</CardTitle>
-          <CardDescription>创建后被测对象 ID 不可修改，名称与描述可随时更新。</CardDescription>
+          <CardDescription>
+            编号由平台自动生成且创建后不可修改，名称与描述可随时更新。
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
-              <Field data-invalid={fieldErrors.id ? true : undefined}>
-                <FieldLabel htmlFor="system-id">被测对象 ID</FieldLabel>
-                <Input
-                  id="system-id"
-                  value={id}
-                  aria-invalid={fieldErrors.id ? true : undefined}
-                  onChange={(event) => {
-                    setId(event.target.value)
-                    clearFieldError('id')
-                  }}
-                  placeholder="例如：test-lens"
-                  autoComplete="off"
-                />
-                <FieldDescription>创建后作为被测对象的稳定身份用于运行与对比。</FieldDescription>
-                <FieldError>{fieldErrors.id}</FieldError>
-              </Field>
-              <Field data-invalid={fieldErrors.name ? true : undefined}>
+              <Field className="sm:col-span-2" data-invalid={fieldErrors.name ? true : undefined}>
                 <FieldLabel htmlFor="system-name">名称</FieldLabel>
                 <Input
                   id="system-name"
@@ -215,7 +209,7 @@ function SystemsPage() {
           {systems.data && systems.data.items.length === 0 && (
             <EmptyState
               title="还没有被测对象"
-              description="填写上方表单创建第一个被测对象，再登记被测版本。"
+              description="填写上方表单创建第一个被测对象，再登记被测版本和访问入口。"
             />
           )}
           {systems.data && systems.data.items.length > 0 && (
@@ -243,7 +237,7 @@ function SystemsPage() {
                     <TableCell className="text-right">
                       <Button variant="outline" size="xs" asChild>
                         <Link to="/systems/$systemId" params={{ systemId: system.id }}>
-                          查看被测版本
+                          查看详情
                         </Link>
                       </Button>
                     </TableCell>

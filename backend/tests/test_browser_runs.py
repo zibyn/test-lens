@@ -233,7 +233,6 @@ async def _configure_target(
     target_id: str = "health",
     name: str = "见微健康检查",
     system_id: str = "test-lens",
-    build_id: str | None = None,
     reset_url: str | None = None,
     cleanup_url: str | None = None,
 ) -> None:
@@ -246,8 +245,6 @@ async def _configure_target(
         "login_mode": "none",
         "system_id": system_id,
     }
-    if build_id is not None:
-        target["build_id"] = build_id
     if reset_url is not None:
         target["reset_url"] = reset_url
     if cleanup_url is not None:
@@ -274,7 +271,6 @@ async def _seed_browser(
     await _configure_target(
         monkeypatch,
         site_origin=site_origin,
-        build_id=build["id"],
     )
     return build
 
@@ -508,7 +504,7 @@ async def test_browser_target_guards(
     await _configure_target(
         monkeypatch,
         site_origin="http://127.0.0.1:9",
-        build_id="bld_other",
+        system_id="other-system",
     )
     mismatch = await client.post(
         "/api/v1/runs",
@@ -522,7 +518,6 @@ async def test_browser_target_guards(
     await _configure_target(
         monkeypatch,
         site_origin="http://127.0.0.1:9",
-        build_id=build["id"],
     )
     monkeypatch.setattr(settings, "browser_executor_url", "http://127.0.0.1:9")
     monkeypatch.setattr(settings, "browser_executor_token", "token")
@@ -547,7 +542,6 @@ async def test_browser_ready_check_does_not_block_event_loop(
     await _configure_target(
         monkeypatch,
         site_origin="http://127.0.0.1:9",
-        build_id=build["id"],
     )
 
     received = threading.Event()
@@ -626,7 +620,6 @@ async def test_live_browser_policy_freeze_blocks_comparison(
     await _configure_target(
         monkeypatch,
         site_origin=site.origin,
-        build_id=build["id"],
         name="见微健康检查（更名）",
     )
     second = await client.post(
@@ -659,7 +652,6 @@ async def test_live_browser_hook_policy_freeze_blocks_comparison(
     await _configure_target(
         monkeypatch,
         site_origin=site.origin,
-        build_id=build["id"],
         reset_url=f"{site.origin}/reset",
         cleanup_url=f"{site.origin}/cleanup",
     )
@@ -675,7 +667,6 @@ async def test_live_browser_hook_policy_freeze_blocks_comparison(
     await _configure_target(
         monkeypatch,
         site_origin=site.origin,
-        build_id=build["id"],
         reset_url=f"{site.origin}/reset",
         cleanup_url=f"{site.origin}/cleanup-v2",
     )

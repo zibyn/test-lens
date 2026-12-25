@@ -432,7 +432,7 @@ test('接管后的静止心跳、交还与释放', async (t) => {
     await page.getByText('探索已暂停', { exact: true }).first().waitFor()
     assert.equal(await page.getByRole('button', { name: '继续探索', exact: true }).count(), 1)
     assert.equal(
-      (await page.locator('body').innerText()).includes('正在探索目标站点'),
+      (await page.locator('body').innerText()).includes('正在探索目标页面'),
       false,
       '释放输入不得偷偷恢复自动探索',
     )

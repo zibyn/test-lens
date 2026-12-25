@@ -103,7 +103,7 @@ test('探索复核确认资格与保留操作', async (t) => {
 
     await page.locator('#review-reason').fill('已核对页面标题')
     await button('确认并生成草稿').click()
-    await page.getByLabel('测试集 ID').waitFor()
+    await page.getByLabel('测试集名称').waitFor()
     assert.ok(await page.getByText('已确认发现').first().isVisible())
     assert.equal((await api.request('GET', '/api/v1/suites')).data.total, 0)
 
@@ -119,7 +119,7 @@ test('探索复核确认资格与保留操作', async (t) => {
       ['CONFIRMED'],
     )
     await page.getByRole('listitem').filter({ hasText: '已核对页面标题' }).waitFor()
-    await page.getByLabel('测试集 ID').waitFor()
+    await page.getByLabel('测试集名称').waitFor()
     assert.equal((await api.request('GET', '/api/v1/suites')).data.total, 0)
   })
 
@@ -144,7 +144,7 @@ test('探索复核确认资格与保留操作', async (t) => {
     })
     const seededId = seeded.exploration_id
     await page.goto(root + 'explorations/' + seededId)
-    await page.getByLabel('测试集 ID').waitFor()
+    await page.getByLabel('测试集名称').waitFor()
 
     let notifyDetailRequested
     const detailRequested = new Promise((resolve) => {
@@ -269,12 +269,12 @@ test('探索复核确认资格与保留操作', async (t) => {
       await button('确认并生成草稿').click()
       await page.getByText(/保存复核失败：本次记录没有可核对的页面观测/).waitFor()
       assert.equal(await page.locator('#review-reason').inputValue(), '核对后确认')
-      assert.equal(await page.getByLabel('测试集 ID').count(), 0)
+      assert.equal(await page.getByLabel('测试集名称').count(), 0)
       assert.equal((await listDrafts(raceId)).total, 0)
 
       await page.unroute(reviewRoute, rejectOnce)
       await button('确认并生成草稿').click()
-      await page.getByLabel('测试集 ID').waitFor()
+      await page.getByLabel('测试集名称').waitFor()
       assert.deepEqual(
         (await api.getExploration(raceId)).reviews.map((item) => item.decision),
         ['CONFIRMED'],

@@ -67,6 +67,7 @@ import {
   type SuiteDefinition,
 } from '@/lib/exploration'
 import { formatMs } from '@/lib/format'
+import { newClientId } from '@/lib/ids'
 import {
   usePendingPublish,
   type DraftPublishSubmission,
@@ -127,12 +128,11 @@ function validKeySequence(key: string): boolean {
   return true
 }
 
-function optionalClientError(suiteId: string): string | null {
-  if (!suiteId.trim()) return '请填写测试集 ID'
-  if (!ID_PATTERN.test(suiteId.trim())) {
-    return '测试集 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
-  }
-  return null
+function nextUniqueId(prefix: string, existing: string[]): string {
+  const used = new Set(existing)
+  let index = 1
+  while (used.has(`${prefix}-${index}`)) index += 1
+  return `${prefix}-${index}`
 }
 
 export function DiscoveryDraftForm({
@@ -255,6 +255,13 @@ function DiscoveryDraftFormContent({
   const [baseVersion, setBaseVersion] = useState(initialDraft?.base_version ?? 0)
   const skipBaseResolveRef = useRef(initialDraft !== null)
   const { suiteId, name, goal, caseId, caseName, binding, rows, sources, steps, checks } = draft
+  const suitesQuery = useQuery({
+    queryKey: ['suites'],
+    queryFn: async () =>
+      unwrap(await api.GET('/api/v1/suites', { params: { query: { limit: 100 } } })),
+  })
+  const existingSuites = suitesQuery.data?.items ?? []
+  const selectedExistingSuite = existingSuites.find((item) => item.id === suiteId) ?? null
   const [discardOpen, setDiscardOpen] = useState(false)
   const [checkingVersion, setCheckingVersion] = useState(false)
   const [checkingBase, setCheckingBase] = useState(false)
@@ -476,10 +483,6 @@ function DiscoveryDraftFormContent({
     },
   })
 
-  function updateRow(index: number, patch: Partial<RowDraft>) {
-    setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)))
-  }
-
   function updateRowField(rowIndex: number, fieldIndex: number, patch: Partial<InputFieldDraft>) {
     setRows((prev) =>
       prev.map((row, i) =>
@@ -524,13 +527,8 @@ function DiscoveryDraftFormContent({
 
   function buildSpec(): { spec: SuiteDefinition | null; errors: Record<string, string> } {
     const errors: Record<string, string> = {}
-    const trimmedSuiteId = suiteId.trim()
-    const suiteError = optionalClientError(trimmedSuiteId)
-    if (suiteError) errors.suiteId = suiteError
     if (!name.trim()) errors.name = '请填写测试集名称'
     if (!goal.trim()) errors.goal = '请填写业务任务'
-    if (!caseId.trim()) errors.caseId = '请填写用例 ID'
-    else if (!ID_PATTERN.test(caseId.trim())) errors.caseId = '用例 ID 格式无效'
     if (!caseName.trim()) errors.caseName = '请填写用例名称'
     if (!binding) errors.binding = '请选择受信任执行绑定'
 
@@ -1008,7 +1006,7 @@ function DiscoveryDraftFormContent({
     const { spec, errors } = buildSpec()
     setFieldErrors(errors)
     if (!spec) {
-      const firstField = ['suiteId', 'name', 'goal', 'binding', 'caseId', 'caseName'].find(
+      const firstField = ['name', 'goal', 'binding', 'caseName'].find(
         (field) => errors[field],
       )
       if (firstField) {
@@ -1281,19 +1279,28 @@ function DiscoveryDraftFormContent({
             </Alert>
           )}
           <FieldGroup className="grid gap-4 sm:grid-cols-2">
-            <Field data-invalid={fieldErrors.suiteId ? true : undefined}>
-              <FieldLabel htmlFor="draft-suiteId">测试集 ID</FieldLabel>
-              <Input
-                id="draft-suiteId"
-                value={suiteId}
-                aria-invalid={fieldErrors.suiteId ? true : undefined}
+            <Field>
+              <FieldLabel htmlFor="draft-suite-target">目标测试集</FieldLabel>
+              <NativeSelect
+                id="draft-suite-target"
+                className="w-full"
+                value={selectedExistingSuite?.id ?? ''}
                 onChange={(event) => {
-                  edit({ suiteId: event.target.value })
-                  setFieldErrors((prev) => ({ ...prev, suiteId: '' }))
+                  const value = event.target.value
+                  setVersionConflict(false)
+                  edit({ suiteId: value || newClientId('suite') })
                 }}
-              />
-              <FieldDescription>已存在时追加新版本，不存在时创建测试集。</FieldDescription>
-              <FieldError>{fieldErrors.suiteId}</FieldError>
+              >
+                <NativeSelectOption value="">新建测试集（自动生成编号）</NativeSelectOption>
+                {existingSuites.map((item) => (
+                  <NativeSelectOption key={item.id} value={item.id}>
+                    {item.name}（{item.id}）
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <FieldDescription>
+                默认新建测试集；也可选择已有测试集追加新版本。
+              </FieldDescription>
             </Field>
             <Field data-invalid={fieldErrors.name ? true : undefined}>
               <FieldLabel htmlFor="draft-name">测试集名称</FieldLabel>
@@ -1320,19 +1327,6 @@ function DiscoveryDraftFormContent({
                 }}
               />
               <FieldError>{fieldErrors.goal}</FieldError>
-            </Field>
-            <Field data-invalid={fieldErrors.caseId ? true : undefined}>
-              <FieldLabel htmlFor="draft-caseId">用例 ID</FieldLabel>
-              <Input
-                id="draft-caseId"
-                value={caseId}
-                aria-invalid={fieldErrors.caseId ? true : undefined}
-                onChange={(event) => {
-                  edit({ caseId: event.target.value })
-                  setFieldErrors((prev) => ({ ...prev, caseId: '' }))
-                }}
-              />
-              <FieldError>{fieldErrors.caseId}</FieldError>
             </Field>
             <Field data-invalid={fieldErrors.caseName ? true : undefined}>
               <FieldLabel htmlFor="draft-caseName">用例名称</FieldLabel>
@@ -1387,9 +1381,9 @@ function DiscoveryDraftFormContent({
             <section id="draft-steps" className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-medium">站点与浏览器步骤</h3>
+                  <h3 className="text-sm font-medium">访问入口与浏览器步骤</h3>
                   <p className="text-xs text-muted-foreground">
-                    站点 <span className="font-mono">{exploration.url}</span> · 来源探索{' '}
+                    访问入口 <span className="font-mono">{exploration.url}</span> · 来源探索{' '}
                     <span className="font-mono">{exploration.id}</span> · 确认复核{' '}
                     <span className="font-mono">{review.id}</span>
                   </p>
@@ -1619,17 +1613,6 @@ function DiscoveryDraftFormContent({
                             {ACTION_LABELS.read}
                           </NativeSelectOption>
                         </NativeSelect>
-                      </Field>
-                      <Field className="min-w-32 flex-1">
-                        <FieldLabel htmlFor={`draft-step-${stepIndex}-id`}>步骤 ID</FieldLabel>
-                        <Input
-                          id={`draft-step-${stepIndex}-id`}
-                          aria-label={`${label} ID`}
-                          value={step.id}
-                          onChange={(event) =>
-                            updateStep(stepIndex, { id: event.target.value })
-                          }
-                        />
                       </Field>
                       <Button
                         type="button"
@@ -2087,7 +2070,7 @@ function DiscoveryDraftFormContent({
                   setRows((prev) => [
                     ...prev,
                     {
-                      id: `row-${prev.length + 1}`,
+                      id: nextUniqueId('row', prev.map((row) => row.id)),
                       fields:
                         binding === 'steps'
                           ? []
@@ -2104,14 +2087,9 @@ function DiscoveryDraftFormContent({
             {rows.map((row, rowIndex) => (
               <div key={rowIndex} className="flex flex-col gap-3 rounded-lg border p-3">
                 <div className="flex flex-wrap items-end gap-3">
-                  <Field className="min-w-40 flex-1">
-                    <FieldLabel htmlFor={`draft-row-${rowIndex}-id`}>样例 ID</FieldLabel>
-                    <Input
-                      id={`draft-row-${rowIndex}-id`}
-                      value={row.id}
-                      onChange={(event) => updateRow(rowIndex, { id: event.target.value })}
-                    />
-                  </Field>
+                  <span className="self-center font-mono text-xs text-muted-foreground">
+                    样例 {rowIndex + 1}
+                  </span>
                   <Button
                     type="button"
                     variant="ghost"
@@ -2397,7 +2375,13 @@ function DiscoveryDraftFormContent({
                 variant="outline"
                 size="sm"
                 onClick={() =>
-                  setChecks((prev) => [...prev, newCheck(prev.length)])
+                  setChecks((prev) => [
+                    ...prev,
+                    {
+                      ...newCheck(prev.length),
+                      id: nextUniqueId('check', prev.map((check) => check.id)),
+                    },
+                  ])
                 }
               >
                 <PlusIcon />
@@ -2408,7 +2392,7 @@ function DiscoveryDraftFormContent({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>ID</TableHead>
+                  <TableHead>编号</TableHead>
                   <TableHead>事实字段</TableHead>
                   <TableHead>算子</TableHead>
                   <TableHead>预期来源</TableHead>
@@ -2420,14 +2404,8 @@ function DiscoveryDraftFormContent({
               <TableBody>
                 {checks.map((check, index) => (
                   <TableRow key={index}>
-                    <TableCell>
-                      <Input
-                        aria-label={`检查项 ${index + 1} ID`}
-                        value={check.id}
-                        onChange={(event) =>
-                          updateCheck(index, { id: event.target.value })
-                        }
-                      />
+                    <TableCell className="font-mono text-xs text-muted-foreground">
+                      {check.id}
                     </TableCell>
                     <TableCell>
                       <NativeSelect
@@ -2569,7 +2547,7 @@ function DiscoveryDraftFormContent({
             <section className="flex flex-col gap-2 rounded-lg border p-3">
               <h3 className="text-sm font-medium">发布预览</h3>
               <p className="text-xs text-muted-foreground">
-                发布后生成不可变浏览器步骤版本；运行时不调用模型，登录按授权站点策略处理，不保存登录动作。
+                发布后生成不可变浏览器步骤版本；运行时不调用模型，登录按访问入口策略处理，不保存登录动作。
               </p>
               <ol className="list-decimal pl-5 text-xs">
                 {steps.map((step, index) => (

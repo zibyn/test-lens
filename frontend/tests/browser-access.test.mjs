@@ -112,17 +112,25 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   }
 
   await login('alice', 'alice-password-1')
-  await page.goto(`${root}targets`)
+  const publicTargets = await page.evaluate(async () => {
+    const response = await fetch('/api/v1/browser-targets')
+    return (await response.json()).items
+  })
+  const siteA = publicTargets.find((item) => item.id === 'site-a')
+  const siteB = publicTargets.find((item) => item.id === 'site-b')
+  assert.ok(siteA && siteB)
+  await page.goto(`${root}systems/${siteA.system_id}`)
   await page.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
-  await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
   assert.equal(await page.getByText('免登录', { exact: true }).count(), 1)
+  await page.goto(`${root}systems/${siteB.system_id}`)
+  await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
   assert.equal(await page.getByText('手动登录', { exact: true }).count(), 1)
 
-  // 普通用户提交前只读取公开站点摘要，不调用管理员配置详情。
+  // 普通用户提交前只读取公开访问入口摘要，不调用管理员配置详情。
   const aliceApi = new PlatformClient(platform.baseUrl)
   await aliceApi.signIn({ username: 'alice', password: 'alice-password-1' })
-  await aliceApi.createSystem({ id: 'access-run', name: '访问运行' })
-  await aliceApi.createBuild('access-run', { build: 'v1' })
+  const runSystemId = siteA.system_id
+  await aliceApi.createBuild(runSystemId, { build: 'v1' })
   await aliceApi.saveSuiteVersion('access-browser', browserHealthTemplateSpec())
   await aliceApi.request('POST', '/api/v1/environments', {
     body: { id: 'site-a-env', name: '站点甲环境', adapter: 'browser', config: { target_id: 'site-a' } },
@@ -139,7 +147,7 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   await page.goto(`${root}runs?suiteId=access-browser&suiteVersion=1`)
   const runPreview = page.locator('section[aria-label="提交前核对"]')
   await runPreview.filter({ hasText: 'access-browser v1' }).waitFor()
-  await page.getByLabel('被测对象', { exact: true }).selectOption('access-run')
+  await page.getByLabel('被测对象', { exact: true }).selectOption(runSystemId)
   await runPreview.filter({ hasText: '站点甲（site-a）' }).waitFor()
   const runPreviewText = await runPreview.innerText()
   assert.match(runPreviewText, /平台执行/)
@@ -157,8 +165,8 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
     false,
   )
 
-  await page.goto(`${root}targets`)
-  await page.getByRole('link', { name: '探索该站点' }).first().click()
+  await page.goto(`${root}systems/${siteA.system_id}`)
+  await page.getByRole('link', { name: '探索此入口' }).first().click()
   await page.waitForURL((url) => url.pathname === '/explorations/new' && url.searchParams.get('target') === 'site-a')
   assert.equal(await page.getByLabel('网址').inputValue(), 'https://site-a.example/app/')
   await page.getByLabel('网址').fill('https://site-a.example/app/visible')
@@ -338,7 +346,8 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
     1,
   )
   assert.equal(bobList.items.find((item) => item.id === saved.id).execution, null)
-  await page.goto(`${root}targets`)
+  await page.goto(`${root}systems/${siteA.system_id}`)
   await page.locator('[data-slot="card-title"]', { hasText: '站点甲' }).waitFor()
+  await page.goto(`${root}systems/${siteB.system_id}`)
   await page.locator('[data-slot="card-title"]', { hasText: '站点乙' }).waitFor()
 })

@@ -185,14 +185,14 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
   function buildBody(): SaveExplorationRequest | null {
     const parsed = parseHttpUrl(url)
     const trimmedGoal = goal.trim()
-    const nextTargetError = hasTargets && selectedTarget === null ? '请选择授权站点' : null
+    const nextTargetError = hasTargets && selectedTarget === null ? '请选择访问入口' : null
     const nextUrlError =
       !url.trim()
         ? '请填写探索网址'
         : parsed === null
           ? '网址必须是有效的 http 或 https 地址，且不能包含账号或密码'
           : selectedTarget !== null && !urlWithinEntry(parsed, selectedTarget.entry_url)
-            ? '网址必须位于所选站点的授权入口范围内'
+            ? '网址必须位于所选访问入口的授权范围内'
             : null
     const nextGoalError = trimmedGoal.length === 0 ? '请填写探索目标' : null
     setTargetError(nextTargetError)
@@ -293,7 +293,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="开始探索"
-        description="先选择授权站点、填写目标，网址会按所选站点入口自动填入。单击开始探索会立即进入本次探索任务编号，并由这次操作启动一次；刷新或重新打开不会重复创建或启动。"
+        description="先选择被测对象的访问入口、填写目标，网址会按入口地址自动填入。单击开始探索会立即进入本次探索任务编号，并由这次操作启动一次；刷新或重新打开不会重复创建或启动。"
         actions={
           <Button variant="outline" asChild>
             <Link to="/explorations">返回探索任务</Link>
@@ -304,14 +304,14 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
       <Alert>
         <AlertTitle>探索会写入测试数据</AlertTitle>
         <AlertDescription>
-          智能体会在所选站点内填写、提交或删除数据，仅用于已登记的隔离测试站点。无需先创建构建、测试集或用例。
+          智能体会在所选访问入口对应的页面内填写、提交或删除数据，仅用于已登记的隔离测试入口。无需先创建被测版本、测试集或用例。
         </AlertDescription>
       </Alert>
 
       {targetsQuery.isPending && (
         <Card>
           <CardContent>
-            <LoadingState label="加载测试站点…" />
+            <LoadingState label="加载访问入口…" />
           </CardContent>
         </Card>
       )}
@@ -328,21 +328,21 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
             </Button>
           }
         >
-          加载测试站点失败：{formatApiError(targetsQuery.error)}
+          加载访问入口失败：{formatApiError(targetsQuery.error)}
         </ErrorAlert>
       )}
       {targetsQuery.isSuccess && !hasTargets && (
         <Card>
           <CardHeader>
-            <CardTitle>暂无可用站点</CardTitle>
+            <CardTitle>暂无可用访问入口</CardTitle>
             <CardDescription>
-              当前部署没有配置可用的测试站点，无法开始探索。请先在部署侧配置隔离测试站点后再发起探索。
+              还没有为任何被测对象配置访问入口，无法开始探索。请先在被测对象页新增访问入口后再发起探索。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <EmptyState
               title="禁止启动探索"
-              description="未配置授权站点时不能填写或启动探索任务；配置授权站点后可从首页进入。"
+              description="未配置访问入口时不能填写或启动探索任务；配置访问入口后可从首页或被测对象页进入。"
             />
             <div>
               <Button type="button" disabled>
@@ -356,16 +356,16 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
       {targetsQuery.isSuccess && hasTargets && (
         <Card>
           <CardHeader>
-            <CardTitle>选择授权站点并填写目标</CardTitle>
+            <CardTitle>选择访问入口并填写目标</CardTitle>
             <CardDescription>
-              先选择授权站点、填写目标，入口网址会自动填入；可在入口范围内修改路径，不能扩大授权来源。
+              先选择被测对象的访问入口、填写目标，入口网址会自动填入；可在入口范围内修改路径，不能扩大授权来源。
             </CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
               <FieldGroup className="grid gap-4">
                 <Field data-invalid={targetError ? true : undefined}>
-                  <FieldLabel htmlFor="exploration-target">授权站点</FieldLabel>
+                  <FieldLabel htmlFor="exploration-target">访问入口</FieldLabel>
                   <NativeSelect
                     id="exploration-target"
                     className="w-full"
@@ -384,7 +384,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                       }
                     }}
                   >
-                    <NativeSelectOption value="">请选择授权站点</NativeSelectOption>
+                    <NativeSelectOption value="">请选择访问入口</NativeSelectOption>
                     {targets.map((target) => (
                       <NativeSelectOption key={target.id} value={target.id}>
                         {target.name}（
@@ -398,8 +398,8 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                     ))}
                   </NativeSelect>
                   <FieldDescription>
-                    只能填写所选站点入口范围内的网址。
-                    {selectedTarget ? ` 授权入口：${selectedTarget.entry_url}` : ''}
+                    只能填写所选访问入口范围内的网址。
+                    {selectedTarget ? ` 入口地址：${selectedTarget.entry_url}` : ''}
                   </FieldDescription>
                   <FieldError>{targetError}</FieldError>
                 </Field>
@@ -419,7 +419,7 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                     }}
                   />
                   <FieldDescription>
-                    只接受 http 或 https 地址，且必须位于所选站点入口范围内。请勿在链接中附带访问令牌、账号或密码。
+                    只接受 http 或 https 地址，且必须位于所选访问入口范围内。请勿在链接中附带访问令牌、账号或密码。
                   </FieldDescription>
                   <FieldError>{urlError}</FieldError>
                 </Field>
@@ -466,11 +466,11 @@ function NewExplorationPage({ search }: { search: ExplorationNewSearch }) {
                   </div>
                   {retryRequest && (
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-muted-foreground">原站点</span>
+                      <span className="text-muted-foreground">原访问入口</span>
                       <span>
                         {retryTarget?.name ??
                           retryRequest.target_id ??
-                          '未指定授权站点'}
+                          '未指定访问入口'}
                       </span>
                       <span className="text-muted-foreground">网址</span>
                       <span className="break-all font-mono">{retryRequest.url}</span>

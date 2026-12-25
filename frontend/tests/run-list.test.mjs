@@ -292,8 +292,20 @@ test('提交前失败列表翻页读取按用例与样例去重', async () => {
 
 test('提交前目标摘要关联公开站点与构建历史，导入不要求环境', () => {
   const browserTargets = [
-    { id: 'site-a', name: '站点甲', entry_url: 'https://site-a.example/app/', login_mode: 'none' },
-    { id: 'site-b', name: '站点乙', entry_url: 'https://site-b.example/', login_mode: 'manual' },
+    {
+      id: 'site-a',
+      name: '站点甲',
+      entry_url: 'https://site-a.example/app/',
+      login_mode: 'none',
+      system_id: 'sys-a',
+    },
+    {
+      id: 'site-b',
+      name: '站点乙',
+      entry_url: 'https://site-b.example/',
+      login_mode: 'manual',
+      system_id: 'sys-b',
+    },
   ]
   const envB = { id: 'env-b', name: '环境乙', adapter: 'browser', config: { target_id: 'site-b' } }
   const ready = runStatus.summarizeRunTarget({
@@ -306,6 +318,15 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
   assert.equal(ready.browserTarget?.id, 'site-b')
   assert.equal(ready.browserTarget?.name, '站点乙')
   assert.equal(ready.browserTarget?.entry_url, 'https://site-b.example/')
+
+  const mismatched = runStatus.summarizeRunTarget({
+    mode: 'live',
+    environment: envB,
+    browserTargets,
+    systemId: 'sys-a',
+  })
+  assert.equal(mismatched.status, 'target-mismatch')
+  assert.equal(mismatched.browserTarget?.id, 'site-b')
 
   const invalid = runStatus.summarizeRunTarget({
     mode: 'live',
@@ -389,7 +410,7 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
     ],
   )
   assert.match(stale[0].message, /失效/)
-  assert.match(stale[1].message, /授权站点/)
+  assert.match(stale[1].message, /访问入口/)
 })
 
 test('提交前核对导入失败样例与范围，跨页去重、失效引用、重查且无运行副作用', async (t) => {
@@ -656,7 +677,7 @@ test('提交前核对导入失败样例与范围，跨页去重、失效引用�
   assert.deepEqual(sensitive, [])
 })
 
-test('提交前核对跨系统跨站点选择、失效预选与删除授权不误选，提交与摘要一致', async (t) => {
+test('提交前核对跨系统跨访问入口选择、失效预选与删除授权不误选，提交与摘要一致', async (t) => {
   const platform = await startIsolatedPlatform({ label: 'run_check_browser' })
   t.after(() => platform.stop())
   const api = new PlatformClient(platform.baseUrl)
@@ -666,6 +687,8 @@ test('提交前核对跨系统跨站点选择、失效预选与删除授权不�
   const { browser } = await launchChromium()
   t.after(() => browser.close())
 
+  await api.createSystem({ id: 'sys-a', name: '系统甲' })
+  await api.createSystem({ id: 'sys-b', name: '系统乙' })
   await api.request('POST', '/api/v1/browser-targets', {
     body: {
       id: 'site-a',
@@ -673,6 +696,7 @@ test('提交前核对跨系统跨站点选择、失效预选与删除授权不�
       entry_url: 'https://site-a.example/app/',
       allowed_origins: ['https://site-a.example'],
       login_mode: 'none',
+      system_id: 'sys-a',
     },
     expect: [201],
   })
@@ -683,6 +707,7 @@ test('提交前核对跨系统跨站点选择、失效预选与删除授权不�
       entry_url: 'https://site-b.example/',
       allowed_origins: ['https://site-b.example'],
       login_mode: 'manual',
+      system_id: 'sys-b',
     },
     expect: [201],
   })
@@ -694,10 +719,8 @@ test('提交前核对跨系统跨站点选择、失效预选与删除授权不�
     body: { id: 'env-b', name: '环境乙', adapter: 'browser', config: { target_id: 'site-b' } },
     expect: [201],
   })
-  await api.createSystem({ id: 'sys-a', name: '系统甲' })
   const buildA1 = (await api.createBuild('sys-a', { build: 'v-a1' })).data
   const buildA2 = (await api.createBuild('sys-a', { build: 'v-a2' })).data
-  await api.createSystem({ id: 'sys-b', name: '系统乙' })
   const buildB1 = (await api.createBuild('sys-b', { build: 'v-b1' })).data
   await api.saveSuiteVersion('browser-check', browserHealthTemplateSpec())
 
@@ -863,11 +886,11 @@ test('提交前核对跨系统跨站点选择、失效预选与删除授权不�
   await preview.filter({ hasText: /已失效或未授权/ }).waitFor()
   assert.equal(await page.getByLabel('运行环境', { exact: true }).inputValue(), 'env-a')
   previewText = await preview.innerText()
-  assert.match(previewText, /关联站点 site-a 已失效或未授权/)
+  assert.match(previewText, /关联入口 site-a 已失效或未授权/)
   assert.doesNotMatch(previewText, /站点乙/)
   const postsBeforeRejectedClick = runPosts.length
   await page.getByRole('button', { name: '开始测试', exact: true }).click()
-  await page.getByText(/授权站点已失效或未授权/).first().waitFor()
+  await page.getByText(/访问入口已失效或未授权/).first().waitFor()
   await page.waitForTimeout(200)
   assert.equal(runPosts.length, postsBeforeRejectedClick)
   const runsBeforeReject = (await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] }))
@@ -1204,6 +1227,7 @@ test('环境按测试集实际能力匹配，sandbox 不因首项浏览器环境
       entry_url: 'https://site-a.example/',
       allowed_origins: ['https://site-a.example'],
       login_mode: 'none',
+      system_id: 'adapter-sys',
     },
     expect: [201],
   })
@@ -1227,9 +1251,9 @@ test('环境按测试集实际能力匹配，sandbox 不因首项浏览器环境
   )
   const sandboxPreview = await preview.innerText()
   assert.match(sandboxPreview, /适配器 sandbox/)
-  assert.doesNotMatch(sandboxPreview, /无法读取授权站点摘要/)
+  assert.doesNotMatch(sandboxPreview, /无法读取访问入口摘要/)
   assert.doesNotMatch(sandboxPreview, /已失效或未授权/)
-  assert.equal(await page.getByText(/无法读取授权站点摘要/).count(), 0)
+  assert.equal(await page.getByText(/无法读取访问入口摘要/).count(), 0)
 
   let submitted = null
   await page.route('**/api/v1/runs', async (route) => {
@@ -1271,8 +1295,8 @@ test('环境按测试集实际能力匹配，sandbox 不因首项浏览器环境
   })
   await page.goto(`${root}runs?suiteId=browser-suite&suiteVersion=1`)
   await preview.filter({ hasText: 'browser-suite v1' }).waitFor()
-  await page.getByText(/无法读取授权站点摘要/).first().waitFor()
-  const retryTargets = page.getByRole('button', { name: '重查站点摘要' }).first()
+  await page.getByText(/无法读取访问入口摘要/).first().waitFor()
+  const retryTargets = page.getByRole('button', { name: '重查访问入口摘要' }).first()
   await retryTargets.waitFor()
   targetsFail = false
   await retryTargets.click()

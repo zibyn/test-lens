@@ -25,7 +25,7 @@ async def validate_runtime_configuration() -> None:
     if settings.test_lens_isolated_test_mode:
         raise RuntimeError("启用服务端浏览器时必须启用身份校验")
     if not await target_service.list_target_configs():
-        logger.warning("启用服务端浏览器但授权站点表为空，使用前请在站点页面配置授权站点")
+        logger.warning("启用服务端浏览器但访问入口表为空，使用前请在被测对象页配置访问入口")
 
 
 @asynccontextmanager

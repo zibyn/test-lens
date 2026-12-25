@@ -434,12 +434,14 @@ export type RunTargetStatus =
   | 'target-pending'
   | 'target-unavailable'
   | 'target-invalid'
+  | 'target-mismatch'
 
 export interface BrowserTargetSummary {
   id: string
   name: string
   entry_url: string
   login_mode?: string
+  system_id?: string
 }
 
 export interface RunTargetSummary {
@@ -467,6 +469,7 @@ export function summarizeRunTarget(input: {
   browserTargets?: BrowserTargetSummary[] | null
   browserTargetsPending?: boolean
   browserTargetsUnavailable?: boolean
+  systemId?: string | null
   catalogQuerySystems?: string[]
 }): RunTargetSummary {
   const { mode } = input
@@ -499,6 +502,13 @@ export function summarizeRunTarget(input: {
     const browserTarget =
       input.browserTargets.find((target) => target.id === targetId) ?? null
     if (!browserTarget) return { ...withEnv, status: 'target-invalid', targetId }
+    if (
+      input.systemId &&
+      browserTarget.system_id &&
+      browserTarget.system_id !== input.systemId
+    ) {
+      return { ...withEnv, status: 'target-mismatch', targetId, browserTarget }
+    }
     return { ...withEnv, status: 'ready', targetId, browserTarget }
   }
   if (environment.adapter === 'catalog') {
@@ -702,16 +712,26 @@ export function runReadinessIssues(input: {
           field: 'target',
           kind: 'invalid',
           message:
-            '授权站点已失效或未授权：运行环境关联的站点不存在，请重新选择运行环境；不会自动改用其他站点。',
+            '访问入口已失效或未授权：运行环境关联的访问入口不存在，请重新选择运行环境；不会自动改用其他访问入口。',
           blocking: true,
-          href: '/targets',
-          linkLabel: '查看站点',
+          href: '/systems',
+          linkLabel: '查看被测对象',
+        })
+      } else if (input.target.status === 'target-mismatch') {
+        issues.push({
+          field: 'target',
+          kind: 'invalid',
+          message:
+            '访问入口不属于当前被测对象：请更换运行环境，或从该被测对象下选择对应的访问入口。',
+          blocking: true,
+          href: '/environments',
+          linkLabel: '前往运行环境',
         })
       } else if (input.target.status === 'target-unconfigured') {
         issues.push({
           field: 'target',
           kind: 'missing',
-          message: '运行环境未关联授权站点，请选择配置了 target_id 的浏览器环境。',
+          message: '运行环境未关联访问入口，请选择配置了 target_id 的浏览器环境。',
           blocking: true,
           href: '/environments',
           linkLabel: '前往运行环境',
@@ -720,7 +740,7 @@ export function runReadinessIssues(input: {
         issues.push({
           field: 'target',
           kind: 'pending',
-          message: '正在读取授权站点摘要…',
+          message: '正在读取访问入口摘要…',
           blocking: true,
           href: null,
           linkLabel: null,
@@ -729,7 +749,7 @@ export function runReadinessIssues(input: {
         issues.push({
           field: 'target',
           kind: 'error',
-          message: '无法读取授权站点摘要，请稍后重试。',
+          message: '无法读取访问入口摘要，请稍后重试。',
           blocking: true,
           href: null,
           linkLabel: null,

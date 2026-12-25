@@ -37,19 +37,30 @@ function EditTargetPage() {
           body,
         }),
       ),
-    onSuccess: async () => {
+    onSuccess: async (updated) => {
       await queryClient.invalidateQueries({ queryKey: ['browser-targets'] })
-      void navigate({ to: '/targets' })
+      void navigate({
+        to: '/systems/$systemId',
+        params: { systemId: updated.system_id },
+      })
     },
   })
 
+  const ownerSystemId = targetQuery.data?.system_id
+
   const header = (
     <PageHeader
-      title="编辑站点"
-      description={`修改站点 ${targetId} 的配置并整份保存；保存后新请求立即生效。`}
+      title="编辑访问入口"
+      description={`修改访问入口 ${targetId} 的配置并整份保存；保存后新请求立即生效。`}
       actions={
         <Button variant="outline" size="sm" asChild>
-          <Link to="/targets">返回站点列表</Link>
+          {ownerSystemId ? (
+            <Link to="/systems/$systemId" params={{ systemId: ownerSystemId }}>
+              返回被测对象
+            </Link>
+          ) : (
+            <Link to="/systems">返回被测对象</Link>
+          )}
         </Button>
       }
     />
@@ -77,7 +88,7 @@ function EditTargetPage() {
         {header}
         <EmptyState
           title="需要管理员权限"
-          description="只有管理员可以新增或编辑站点配置；普通账号可在「站点」页面查看并探索已配置站点。"
+          description="只有管理员可以新增或编辑访问入口；普通账号可在被测对象页查看并探索已配置的访问入口。"
         />
       </div>
     )
@@ -86,7 +97,7 @@ function EditTargetPage() {
   return (
     <div className="flex flex-col gap-6">
       {header}
-      {targetQuery.isPending && <LoadingState label="加载站点配置…" />}
+      {targetQuery.isPending && <LoadingState label="加载访问入口配置…" />}
       {targetQuery.isError && (
         <ErrorAlert
           action={
@@ -100,7 +111,7 @@ function EditTargetPage() {
             </Button>
           }
         >
-          加载站点配置失败：{formatApiError(targetQuery.error)}
+          加载访问入口配置失败：{formatApiError(targetQuery.error)}
         </ErrorAlert>
       )}
       {targetQuery.data && (

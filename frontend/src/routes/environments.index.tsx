@@ -19,24 +19,23 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
 import { formatMs } from '@/lib/format'
+import { newClientId } from '@/lib/ids'
 
 type EnvironmentCreate = components['schemas']['EnvironmentCreate']
+type Environment = components['schemas']['Environment']
 
-type FieldName = 'id' | 'name' | 'config'
+type FieldName = 'name' | 'config'
 type FieldErrors = Partial<Record<FieldName, string>>
-
-const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 
 export const Route = createFileRoute('/environments/')({ component: EnvironmentsPage })
 
 function EnvironmentsPage() {
   const queryClient = useQueryClient()
-  const [id, setId] = useState('')
+  const [id, setId] = useState(() => newClientId('env'))
   const [name, setName] = useState('')
   const [adapter, setAdapter] = useState('sandbox')
-  const [configJson, setConfigJson] = useState('{}')
+  const [targetId, setTargetId] = useState('')
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
 
@@ -46,13 +45,21 @@ function EnvironmentsPage() {
       unwrap(await api.GET('/api/v1/environments', { params: { query: { limit: 100 } } })),
   })
 
+  const targetsQuery = useQuery({
+    queryKey: ['browser-targets'],
+    queryFn: async () => unwrap(await api.GET('/api/v1/browser-targets')),
+  })
+  const targets = targetsQuery.data?.items ?? []
+  const targetsById = new Map(targets.map((target) => [target.id, target]))
+  const selectedTarget = targetsById.get(targetId) ?? null
+
   const createEnvironment = useMutation({
     mutationFn: async (body: EnvironmentCreate) =>
       unwrap(await api.POST('/api/v1/environments', { body })),
     onSuccess: async () => {
-      setId('')
+      setId(newClientId('env'))
       setName('')
-      setConfigJson('{}')
+      setTargetId('')
       setFieldErrors({})
       setFormError(null)
       await queryClient.invalidateQueries({ queryKey: ['environments'] })
@@ -65,38 +72,34 @@ function EnvironmentsPage() {
     setFormError(null)
   }
 
+  function configSummary(env: Environment): string {
+    if (env.adapter === 'browser') {
+      const envTargetId =
+        typeof env.config.target_id === 'string' ? env.config.target_id : ''
+      if (!envTargetId) return '未关联访问入口'
+      if (targetsQuery.isPending) return '正在读取访问入口…'
+      const target = targetsById.get(envTargetId)
+      return target
+        ? `访问入口：${target.name}（${target.id}）`
+        : `访问入口已失效：${envTargetId}`
+    }
+    if (Object.keys(env.config).length === 0) return '—'
+    return JSON.stringify(env.config)
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
-    const trimmedId = id.trim()
     const trimmedName = name.trim()
     const errors: FieldErrors = {}
-    let parsedConfig: Record<string, unknown> | undefined
-    if (!trimmedId) {
-      errors.id = '请填写环境 ID'
-    } else if (!ID_PATTERN.test(trimmedId)) {
-      errors.id = '环境 ID 需以字母开头，仅包含字母、数字、下划线或短横线'
-    }
     if (!trimmedName) {
       errors.name = '请填写名称'
     }
-    if (adapter !== 'catalog') {
-      const trimmedConfig = configJson.trim()
-      if (!trimmedConfig) {
-        errors.config = '请填写配置 JSON'
-      } else {
-        try {
-          const parsed: unknown = JSON.parse(trimmedConfig)
-          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            errors.config = '配置必须是 JSON 对象'
-          } else {
-            parsedConfig = parsed as Record<string, unknown>
-          }
-        } catch (error) {
-          errors.config = `配置不是合法 JSON：${
-            error instanceof Error ? error.message : String(error)
-          }`
-        }
+    if (adapter === 'browser') {
+      if (!targetId) {
+        errors.config = '请选择访问入口'
+      } else if (targetsQuery.isSuccess && selectedTarget === null) {
+        errors.config = '所选访问入口已不存在，请重新选择'
       }
     }
     if (Object.keys(errors).length > 0) {
@@ -105,10 +108,10 @@ function EnvironmentsPage() {
     }
     setFieldErrors({})
     createEnvironment.mutate({
-      id: trimmedId,
+      id,
       name: trimmedName,
       adapter,
-      config: parsedConfig ?? {},
+      config: adapter === 'browser' ? { target_id: targetId } : {},
     })
   }
 
@@ -127,26 +130,13 @@ function EnvironmentsPage() {
       <Card>
         <CardHeader>
           <CardTitle>新增运行环境</CardTitle>
-          <CardDescription>环境只保存适配器名称与配置，不保存适配器实现。</CardDescription>
+          <CardDescription>
+            编号由平台自动生成；环境只保存适配器名称与配置，不保存适配器实现。
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
-              <Field data-invalid={fieldErrors.id ? true : undefined}>
-                <FieldLabel htmlFor="environment-id">环境 ID</FieldLabel>
-                <Input
-                  id="environment-id"
-                  value={id}
-                  aria-invalid={fieldErrors.id ? true : undefined}
-                  onChange={(event) => {
-                    setId(event.target.value)
-                    clearFieldError('id')
-                  }}
-                  placeholder="例如：sandbox"
-                  autoComplete="off"
-                />
-                <FieldError>{fieldErrors.id}</FieldError>
-              </Field>
               <Field data-invalid={fieldErrors.name ? true : undefined}>
                 <FieldLabel htmlFor="environment-name">名称</FieldLabel>
                 <Input
@@ -170,10 +160,8 @@ function EnvironmentsPage() {
                   value={adapter}
                   onChange={(event) => {
                     setAdapter(event.target.value)
-                    if (event.target.value === 'catalog') {
-                      setConfigJson('{}')
-                      clearFieldError('config')
-                    }
+                    setTargetId('')
+                    clearFieldError('config')
                     setFormError(null)
                   }}
                 >
@@ -183,34 +171,68 @@ function EnvironmentsPage() {
                 </NativeSelect>
                 <FieldDescription>
                   {adapter === 'catalog'
-                    ? '只读构建历史查询。目标地址与允许查询的被测对象由维护者部署配置提供，此环境无需填写 JSON。'
+                    ? '只读构建历史查询。目标地址与允许查询的被测对象由部署配置提供，此环境无需关联访问入口。'
                     : adapter === 'browser'
-                      ? '服务器浏览器步骤。配置填写 {"target_id":"授权站点 ID"}，授权站点、被测对象、被测版本关联与执行器由部署管理员配置。'
-                      : '执行器驱动名称，由执行上下文注册。'}
+                      ? '服务器浏览器步骤。选择一个被测对象的访问入口作为执行入口；入口在被测对象页维护。'
+                      : '沙箱执行。无额外配置，由执行上下文注册。'}
                 </FieldDescription>
               </Field>
-              {adapter !== 'catalog' && (
+              {adapter === 'browser' && (
                 <Field
                   className="sm:col-span-2"
                   data-invalid={fieldErrors.config ? true : undefined}
                 >
-                  <FieldLabel htmlFor="environment-config">配置 JSON</FieldLabel>
-                  <Textarea
-                    id="environment-config"
-                    value={configJson}
-                    spellCheck={false}
+                  <FieldLabel htmlFor="environment-target">访问入口</FieldLabel>
+                  <NativeSelect
+                    id="environment-target"
+                    className="w-full"
+                    value={targetId}
                     aria-invalid={fieldErrors.config ? true : undefined}
                     onChange={(event) => {
-                      setConfigJson(event.target.value)
+                      setTargetId(event.target.value)
                       clearFieldError('config')
                     }}
-                    className="min-h-20 resize-y font-mono text-xs leading-relaxed"
-                  />
+                  >
+                    <NativeSelectOption value="">
+                      {targetsQuery.isPending
+                        ? '加载中…'
+                        : targetsQuery.isError
+                          ? '加载失败'
+                          : targets.length === 0
+                            ? '暂无可选访问入口'
+                            : '请选择访问入口'}
+                    </NativeSelectOption>
+                    {targetId && !targets.some((item) => item.id === targetId) && (
+                      <NativeSelectOption value={targetId}>
+                        {targetsQuery.isPending
+                          ? `${targetId}（加载中…）`
+                          : targetsQuery.isError
+                            ? `${targetId}（加载失败，保留原选择）`
+                            : `已失效：${targetId}`}
+                      </NativeSelectOption>
+                    )}
+                    {targets.map((target) => (
+                      <NativeSelectOption key={target.id} value={target.id}>
+                        {target.name}（{target.entry_url}）
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
                   <FieldDescription>
-                    {adapter === 'browser'
-                      ? 'browser 适配器只接受 target_id，例如 {"target_id":"health"}。'
-                      : 'sandbox 适配器不接受配置项，保持空对象。'}
+                    {targetsQuery.isSuccess && targets.length === 0 ? (
+                      <>
+                        还没有访问入口，先到 <Link to="/systems">被测对象页</Link>{' '}
+                        为被测对象新增访问入口后再创建浏览器环境。
+                      </>
+                    ) : (
+                      '选择该环境使用的访问入口；入口地址与登录策略沿用被测对象的访问入口配置。'
+                    )}
                   </FieldDescription>
+                  {targetsQuery.isError && (
+                    <FieldDescription>加载访问入口失败，请稍后重试。</FieldDescription>
+                  )}
+                  {selectedTarget && (
+                    <FieldDescription>入口地址：{selectedTarget.entry_url}</FieldDescription>
+                  )}
                   <FieldError>{fieldErrors.config}</FieldError>
                 </Field>
               )}
@@ -263,7 +285,7 @@ function EnvironmentsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>ID</TableHead>
+                  <TableHead>编号</TableHead>
                   <TableHead>名称</TableHead>
                   <TableHead>适配器</TableHead>
                   <TableHead>配置</TableHead>
@@ -276,8 +298,8 @@ function EnvironmentsPage() {
                     <TableCell className="font-mono text-xs font-medium">{env.id}</TableCell>
                     <TableCell>{env.name}</TableCell>
                     <TableCell className="font-mono text-xs">{env.adapter}</TableCell>
-                    <TableCell className="font-mono text-xs text-muted-foreground">
-                      {JSON.stringify(env.config)}
+                    <TableCell className="text-muted-foreground">
+                      {configSummary(env)}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {env.created_ms <= 0 ? '内置' : formatMs(env.created_ms)}

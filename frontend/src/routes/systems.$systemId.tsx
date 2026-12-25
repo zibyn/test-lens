@@ -3,8 +3,10 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { useState, type FormEvent } from 'react'
 import { api, formatApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import { CopyButton } from '@/components/copy-button'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
+import { SystemAccessEntries } from '@/components/system-access-entries'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -128,6 +130,8 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
         <>
           <SystemInfoCard key={system.id} system={system} />
 
+          <SystemAccessEntries systemId={system.id} />
+
           <Card>
             <CardHeader>
               <CardTitle>登记被测版本</CardTitle>
@@ -214,7 +218,7 @@ function SystemDetailPage({ systemId }: { systemId: string }) {
                     <TableRow>
                       <TableHead>被测版本号</TableHead>
                       <TableHead>Commit</TableHead>
-                      <TableHead>被测版本 ID</TableHead>
+                      <TableHead>被测版本编号</TableHead>
                       <TableHead>登记时间</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -276,14 +280,23 @@ function SystemInfoCard({ system }: { system: SystemItem }) {
     <Card>
       <CardHeader>
         <CardTitle>被测对象信息</CardTitle>
-        <CardDescription>被测对象 ID 不可修改，名称与描述可随时更新。</CardDescription>
+        <CardDescription>编号由平台自动生成且不可修改，名称与描述可随时更新。</CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={handleInfoSubmit} className="flex flex-col gap-4">
           <FieldGroup className="grid gap-4 sm:grid-cols-2">
             <Field>
-              <FieldLabel htmlFor="system-detail-id">被测对象 ID</FieldLabel>
-              <Input id="system-detail-id" value={system.id} readOnly disabled />
+              <FieldLabel htmlFor="system-detail-id">被测对象编号</FieldLabel>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="system-detail-id"
+                  value={system.id}
+                  readOnly
+                  disabled
+                  className="font-mono text-xs"
+                />
+                <CopyButton value={system.id} label="复制被测对象编号" />
+              </div>
             </Field>
             <Field>
               <FieldLabel htmlFor="system-detail-name">名称</FieldLabel>

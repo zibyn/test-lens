@@ -385,7 +385,7 @@ function ExplorationTaskPage({ requestId }: { requestId: string }) {
                   )}
                   {!request.attention && execution.state === 'RUNNING' && (
                     <p className="text-sm text-muted-foreground">
-                      正在探索目标站点；可在下方观看实时画面、暂停或取消探索。
+                      正在探索目标页面；可在下方观看实时画面、暂停或取消探索。
                     </p>
                   )}
                   {!request.attention && execution.state === 'PAUSING' && (

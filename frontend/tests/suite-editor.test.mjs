@@ -63,8 +63,7 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
 
   await page.getByLabel('测试集名称', { exact: true }).fill('自定义构建检查')
   await page.getByLabel('业务任务', { exact: true }).fill('核对构建记录并检查说明文本')
-  await page.getByLabel('测试集 ID').fill('custom-build')
-  await page.getByLabel('用例 1 ID').fill('checks')
+  assert.equal(await page.getByLabel('测试集 ID').count(), 0)
   await page.getByLabel('用例 1 名称').fill('核对与说明')
 
   await page.getByRole('button', { name: '为用例 1 添加列' }).click()
@@ -89,27 +88,32 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
 
   await page.getByLabel('用例 1 第 1 步被测对象 ID引用样例字段').selectOption('owner')
   await page.getByRole('button', { name: '为用例 1 添加步骤' }).click()
-  await page.getByLabel('用例 1 第 2 步ID').fill('note')
+  assert.equal(await page.getByLabel('用例 1 第 2 步ID').count(), 0)
   await page.getByLabel('用例 1 第 2 步动作').selectOption('text.inspect@1')
   await page.getByLabel('用例 1 第 2 步文本', { exact: true }).fill('ok')
 
   await page.getByRole('button', { name: '为用例 1 添加检查项' }).click()
-  await page.getByLabel('用例 1 检查项 3 ID').fill('note_present')
-  await page.getByLabel('用例 1 检查项 3 读取值').selectOption('facts.note.present')
+  assert.equal(await page.getByLabel('用例 1 检查项 3 ID').count(), 0)
+  await page.getByLabel('用例 1 检查项 3 读取值').selectOption('facts.step-1.present')
   await page.getByRole('button', { name: '为用例 1 添加检查项' }).click()
-  await page.getByLabel('用例 1 检查项 4 ID').waitFor()
+  await page.getByRole('button', { name: '删除用例 1 检查项 4' }).waitFor()
   await page.getByRole('button', { name: '删除用例 1 检查项 4' }).click()
-  assert.equal(await page.getByLabel('用例 1 检查项 4 ID').count(), 0)
+  assert.equal(await page.getByRole('button', { name: '删除用例 1 检查项 4' }).count(), 0)
 
   await page.getByRole('button', { name: '添加用例' }).click()
-  await page.getByLabel('用例 2 ID').fill('second')
   await page.getByLabel('用例 2 名称').fill('第二个用例')
   await page.getByLabel('用例 2 第 1 个样例 input').fill('hello')
   await page.getByLabel('用例 2 第 1 步站内路径', { exact: true }).fill('/selftest')
 
   await page.getByRole('button', { name: '发布测试集 v1' }).click()
   await page.getByText('测试集版本已发布', { exact: true }).waitFor()
-  const version = await api.getSuiteVersion('custom-build', 1)
+  const suitesAfterCustom = await api.request('GET', '/api/v1/suites')
+  const customSuite = suitesAfterCustom.data.items.find(
+    (item) => item.name === '自定义构建检查',
+  )
+  assert.ok(customSuite, '发布后应生成测试集')
+  assert.match(customSuite.id, /^suite_[0-9a-f]{16}$/)
+  const version = await api.getSuiteVersion(customSuite.id, 1)
   assert.equal(version.status, 200)
   const spec = version.data.spec
   assert.equal(spec.name, '自定义构建检查')
@@ -117,7 +121,7 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
   assert.equal(spec.cases.length, 2)
 
   const first = spec.cases[0]
-  assert.equal(first.id, 'checks')
+  assert.equal(first.id, 'history')
   assert.equal(first.name, '核对与说明')
   assert.deepEqual(first.rows[0].values, {
     system_id: 'sample-system',
@@ -135,15 +139,15 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
     system_id: { $: 'row.owner' },
     build_id: { $: 'row.build_id' },
   })
-  assert.equal(first.steps[1].id, 'note')
+  assert.equal(first.steps[1].id, 'step-1')
   assert.equal(first.steps[1].uses, 'text.inspect@1')
   assert.deepEqual(first.steps[1].args, { text: 'ok' })
-  assert.equal(first.checks[2].id, 'note_present')
-  assert.equal(first.checks[2].actual, 'facts.note.present')
+  assert.equal(first.checks[2].id, 'check-1')
+  assert.equal(first.checks[2].actual, 'facts.step-1.present')
   assert.equal(first.checks[2].expected, true)
 
   const second = spec.cases[1]
-  assert.equal(second.id, 'second')
+  assert.equal(second.id, 'case-1')
   assert.equal(second.name, '第二个用例')
   assert.deepEqual(second.rows[0].values, { input: 'hello' })
   assert.equal(second.steps[0].id, 'step-1')
@@ -152,10 +156,15 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
   // 不修改参考模板直接发布，生成的定义与原模板保持一致。
   await page.getByRole('button', { name: '继续新建' }).click()
   await page.getByRole('radio', { name: '展开健康检查', exact: true }).click()
-  await page.getByLabel('测试集 ID').fill('health-template')
   await page.getByRole('button', { name: '发布测试集 v1' }).click()
   await page.getByText('测试集版本已发布', { exact: true }).waitFor()
-  const healthVersion = await api.getSuiteVersion('health-template', 1)
+  const suitesAfterHealth = await api.request('GET', '/api/v1/suites')
+  const healthSuite = suitesAfterHealth.data.items.find(
+    (item) => item.name === '展开健康检查',
+  )
+  assert.ok(healthSuite, '发布后应生成第二个测试集')
+  assert.notEqual(healthSuite.id, customSuite.id)
+  const healthVersion = await api.getSuiteVersion(healthSuite.id, 1)
   assert.equal(healthVersion.status, 200)
   assert.deepEqual(healthVersion.data.spec, onlineSuite)
 })

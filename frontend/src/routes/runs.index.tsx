@@ -713,6 +713,7 @@ function RunsWorkspace({
     browserTargets: browserTargetsQuery.data?.items,
     browserTargetsPending: browserTargetsQuery.isPending && environmentIsBrowser,
     browserTargetsUnavailable: browserTargetsQuery.isError && environmentIsBrowser,
+    systemId: effectiveSystemId || null,
     catalogQuerySystems,
   })
 
@@ -754,15 +755,17 @@ function RunsWorkspace({
   } else if (targetSummary.adapter === 'browser') {
     const envLabel = `${targetSummary.environment.name}（${targetSummary.environment.id}）`
     if (targetSummary.status === 'ready' && targetSummary.browserTarget) {
-      targetSummaryText = `运行环境：${envLabel} · 授权站点：${targetSummary.browserTarget.name}（${targetSummary.browserTarget.id}） · 入口：${targetSummary.browserTarget.entry_url}`
+      targetSummaryText = `运行环境：${envLabel} · 访问入口：${targetSummary.browserTarget.name}（${targetSummary.browserTarget.id}） · 入口：${targetSummary.browserTarget.entry_url}`
+    } else if (targetSummary.status === 'target-mismatch' && targetSummary.browserTarget) {
+      targetSummaryText = `运行环境：${envLabel} · 访问入口 ${targetSummary.browserTarget.name}（${targetSummary.browserTarget.id}）属于其他被测对象（${targetSummary.browserTarget.system_id ?? '未知'}），与本次被测对象不符`
     } else if (targetSummary.status === 'target-pending') {
-      targetSummaryText = `运行环境：${envLabel} · 正在读取授权站点摘要…`
+      targetSummaryText = `运行环境：${envLabel} · 正在读取访问入口摘要…`
     } else if (targetSummary.status === 'target-unavailable') {
-      targetSummaryText = `运行环境：${envLabel} · 无法读取授权站点摘要，请稍后重试`
+      targetSummaryText = `运行环境：${envLabel} · 无法读取访问入口摘要，请稍后重试`
     } else if (targetSummary.status === 'target-unconfigured') {
-      targetSummaryText = `运行环境：${envLabel} · 未关联授权站点（缺少 target_id）`
+      targetSummaryText = `运行环境：${envLabel} · 未关联访问入口（缺少 target_id）`
     } else {
-      targetSummaryText = `运行环境：${envLabel} · 关联站点 ${targetSummary.targetId ?? ''} 已失效或未授权`
+      targetSummaryText = `运行环境：${envLabel} · 关联入口 ${targetSummary.targetId ?? ''} 已失效或未授权`
     }
   } else if (targetSummary.adapter === 'catalog') {
     const envLabel = `${targetSummary.environment.name}（${targetSummary.environment.id}）`
@@ -1422,7 +1425,7 @@ function RunsWorkspace({
                         <>
                           缺少可用的浏览器运行环境：请先到{' '}
                           <Link to="/environments">运行环境页</Link>{' '}
-                          新增适配器为 browser 的环境；授权站点、被测对象、被测版本关联与执行器由维护者部署配置提供。
+                          新增适配器为 browser 的环境；访问入口在被测对象页维护，执行器由维护者部署配置提供。
                         </>
                       ) : (
                         '此模板使用服务器浏览器步骤，只接受已配置的浏览器环境；模型未配置时也可执行。'
@@ -1857,7 +1860,7 @@ function RunsWorkspace({
             )}
             {browserTargetsQuery.isError && environmentIsBrowser && !external && (
               <ErrorAlert>
-                读取授权站点摘要失败：{formatApiError(browserTargetsQuery.error)}。输入已保留。
+                读取访问入口摘要失败：{formatApiError(browserTargetsQuery.error)}。输入已保留。
               </ErrorAlert>
             )}
             {versionSpecQuery.isLoading && <LoadingState label="加载测试集定义…" />}
@@ -1890,7 +1893,7 @@ function RunsWorkspace({
                             size="sm"
                             onClick={() => void browserTargetsQuery.refetch()}
                           >
-                            重查站点摘要
+                            重查访问入口摘要
                           </Button>
                         </>
                       )}

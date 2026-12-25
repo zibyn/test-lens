@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
+from test_lens.catalog import service as catalog_service
 from test_lens.catalog import target_service as catalog_target_service
+from test_lens.catalog.schemas import SystemCreate
 from test_lens.config import settings
 from test_lens.identity import target_service
 from test_lens.identity.credentials import LoginCredential
@@ -23,6 +25,7 @@ TARGET = {
     "entry_url": "https://site.example/app/",
     "allowed_origins": ["https://site.example"],
     "login_mode": "none",
+    "system_id": "sample-system",
 }
 CREDENTIALS = {"alice": {"username": "alice@example.com", "password": "alice-password-secret"}}
 CATALOG_TARGETS = {
@@ -59,7 +62,6 @@ AUTO_TARGET = {
         },
     },
     "system_id": "sample-system",
-    "build_id": "bld_001",
     "capture": {
         "region": "main",
         "mask_selectors": ["[data-mask]"],
@@ -68,6 +70,11 @@ AUTO_TARGET = {
     "reset_url": "https://example.org/reset",
     "cleanup_url": "https://example.org/cleanup",
 }
+
+
+@pytest.fixture(autouse=True)
+async def _import_systems(_clean_state) -> None:
+    await catalog_service.create_system(SystemCreate(id="sample-system", name="示例系统"))
 
 
 def _cli_env(overrides: dict[str, str] | None = None) -> dict[str, str]:
@@ -160,7 +167,6 @@ async def test_import_preserves_nested_target_fields() -> None:
     assert target.capture.mask_selectors == ["[data-mask]"]
     assert target.capture.sensitive_page_selectors == ["[data-secret]"]
     assert target.system_id == "sample-system"
-    assert target.build_id == "bld_001"
     assert target.reset_url == "https://example.org/reset"
     assert target.cleanup_url == "https://example.org/cleanup"
 

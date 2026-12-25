@@ -120,7 +120,7 @@ function CatalogTargetsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="构建历史核验目标"
-        description="按平台侧构建 ID 维护核验使用的服务根地址与允许查询的系统列表，保存后新请求立即生效。"
+        description="为已登记的被测版本选择核验使用的服务根地址与允许查询的系统编号列表，保存后新请求立即生效。"
         actions={
           <>
             {targetsQuery.isSuccess && formMode === null && (
@@ -129,7 +129,7 @@ function CatalogTargetsPage() {
               </Button>
             )}
             <Button variant="outline" size="sm" asChild>
-              <Link to="/targets">返回站点列表</Link>
+              <Link to="/systems">返回被测对象</Link>
             </Button>
           </>
         }
@@ -193,7 +193,7 @@ function CatalogTargetsPage() {
       {targetsQuery.isSuccess && items.length === 0 && (
         <EmptyState
           title="还没有配置构建历史核验目标"
-          description="点击「新增目标」为构建 ID 配置服务根地址与允许系统列表。"
+          description="点击「新增目标」选择被测版本，并配置服务根地址与允许系统列表。"
         />
       )}
       {targetsQuery.isSuccess && items.length > 0 && (

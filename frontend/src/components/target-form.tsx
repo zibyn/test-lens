@@ -1,13 +1,16 @@
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { PlusIcon, Trash2Icon } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
-import { formatApiError, isApiError } from '@/api/client'
+import { api, formatApiError, isApiError, unwrap } from '@/api/client'
+import { CopyButton } from '@/components/copy-button'
 import { ErrorAlert } from '@/components/feedback'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
@@ -24,6 +27,7 @@ import {
 export interface TargetFormProps {
   mode: 'create' | 'edit'
   initial?: TargetConfig
+  systemId?: string
   pending: boolean
   error: unknown
   onSubmit: (config: TargetConfig) => void
@@ -165,12 +169,56 @@ function RequestRuleList({
   )
 }
 
-export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFormProps) {
+export function TargetForm({
+  mode,
+  initial,
+  systemId,
+  pending,
+  error,
+  onSubmit,
+}: TargetFormProps) {
+  const lockedSystemId = mode === 'edit' ? (initial?.system_id ?? '') : (systemId ?? '')
   const [state, setState] = useState<TargetFormState>(() =>
-    initial ? targetFormStateFromConfig(initial) : emptyTargetFormState(),
+    initial
+      ? targetFormStateFromConfig(initial)
+      : emptyTargetFormState(systemId ?? ''),
   )
   const [showErrors, setShowErrors] = useState(false)
-  const issues = useMemo(() => validateTargetForm(state), [state])
+
+  const systemsQuery = useQuery({
+    queryKey: ['systems'],
+    queryFn: async () =>
+      unwrap(await api.GET('/api/v1/systems', { params: { query: { limit: 100 } } })),
+  })
+  const systems = systemsQuery.data?.items ?? []
+  const selectedSystem = systems.find((item) => item.id === state.system_id) ?? null
+  const ownerSystemId = lockedSystemId || state.system_id.trim()
+
+  const credentialsQuery = useQuery({
+    queryKey: ['browser-login-credentials'],
+    queryFn: async () => unwrap(await api.GET('/api/v1/browser-login-credentials')),
+    enabled: state.login_mode === 'auto',
+  })
+  const credentials = credentialsQuery.data?.items ?? []
+
+  const issues = useMemo(
+    () =>
+      validateTargetForm(state, {
+        system_ids: systemsQuery.isSuccess
+          ? new Set((systemsQuery.data?.items ?? []).map((item) => item.id))
+          : null,
+        credential_ids: credentialsQuery.isSuccess
+          ? new Set((credentialsQuery.data?.items ?? []).map((item) => item.id))
+          : null,
+      }),
+    [
+      state,
+      systemsQuery.isSuccess,
+      systemsQuery.data,
+      credentialsQuery.isSuccess,
+      credentialsQuery.data,
+    ],
+  )
   const serverError = error && isApiError(error) ? error : null
   const serverField = serverError?.field ?? null
   const serverMessage = serverError?.message
@@ -209,42 +257,41 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
         <CardHeader>
           <CardTitle>基本信息</CardTitle>
           <CardDescription>
-            站点 ID 创建后不可修改；入口地址与授权来源决定可访问范围。
+            访问入口属于被测对象，同一被测对象可配置多个入口。入口地址与授权来源决定可访问范围；入口编号由平台自动生成，创建后不可修改。
           </CardDescription>
         </CardHeader>
         <CardContent>
           <FieldGroup>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field data-invalid={errorAt('id') ? true : undefined}>
-                <FieldLabel htmlFor="target-id">站点 ID</FieldLabel>
-                <Input
-                  id="target-id"
-                  value={state.id}
-                  readOnly={mode === 'edit'}
-                  aria-invalid={errorAt('id') ? true : undefined}
-                  onChange={(event) => setValue('id', event.target.value)}
-                  placeholder="例如：campus-portal"
-                  autoComplete="off"
-                />
-                <FieldDescription>
-                  {mode === 'edit'
-                    ? '站点 ID 创建后不可修改。'
-                    : '以字母开头，只包含字母、数字、下划线或短横线。'}
-                </FieldDescription>
-                <FieldError>{errorAt('id')}</FieldError>
-              </Field>
               <Field data-invalid={errorAt('name') ? true : undefined}>
-                <FieldLabel htmlFor="target-name">站点名称</FieldLabel>
+                <FieldLabel htmlFor="target-name">访问入口名称</FieldLabel>
                 <Input
                   id="target-name"
                   value={state.name}
                   aria-invalid={errorAt('name') ? true : undefined}
                   onChange={(event) => setValue('name', event.target.value)}
-                  placeholder="例如：校园门户"
+                  placeholder="例如：测试站"
                   autoComplete="off"
                 />
                 <FieldError>{errorAt('name')}</FieldError>
               </Field>
+              {mode === 'edit' && (
+                <Field data-invalid={errorAt('id') ? true : undefined}>
+                  <FieldLabel htmlFor="target-id">入口编号</FieldLabel>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="target-id"
+                      value={state.id}
+                      readOnly
+                      disabled
+                      className="font-mono text-xs"
+                    />
+                    <CopyButton value={state.id} label="复制入口编号" />
+                  </div>
+                  <FieldDescription>平台自动生成，创建后不可修改。</FieldDescription>
+                  <FieldError>{errorAt('id')}</FieldError>
+                </Field>
+              )}
             </div>
             <Field data-invalid={errorAt('entry_url') ? true : undefined}>
               <FieldLabel htmlFor="target-entry-url">入口地址</FieldLabel>
@@ -261,7 +308,7 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
             </Field>
             <StringListField
               label="授权来源"
-              description="允许站点与登录流程访问的来源，只填写协议与主机。"
+              description="允许该访问入口与登录流程访问的来源，只填写协议与主机。"
               itemLabel="授权来源"
               values={state.allowed_origins}
               placeholder="https://www.example.com"
@@ -279,34 +326,53 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
               onChange={(values) => setValue('dependency_origins', values)}
               error={errorAt('dependency_origins', true)}
             />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field data-invalid={errorAt('system_id') ? true : undefined}>
-                <FieldLabel htmlFor="target-system-id">被测对象 ID</FieldLabel>
-                <Input
-                  id="target-system-id"
-                  value={state.system_id}
-                  aria-invalid={errorAt('system_id') ? true : undefined}
-                  onChange={(event) => setValue('system_id', event.target.value)}
-                  placeholder="可选，例如：portal"
-                  autoComplete="off"
-                />
-                <FieldDescription>可选，可先于被测对象登记填写。</FieldDescription>
-                <FieldError>{errorAt('system_id')}</FieldError>
-              </Field>
-              <Field data-invalid={errorAt('build_id') ? true : undefined}>
-                <FieldLabel htmlFor="target-build-id">被测版本 ID</FieldLabel>
-                <Input
-                  id="target-build-id"
-                  value={state.build_id}
-                  aria-invalid={errorAt('build_id') ? true : undefined}
-                  onChange={(event) => setValue('build_id', event.target.value)}
-                  placeholder="可选，例如：bld_001"
-                  autoComplete="off"
-                />
-                <FieldDescription>可选，用于按被测版本记录回查部署。</FieldDescription>
-                <FieldError>{errorAt('build_id')}</FieldError>
-              </Field>
-            </div>
+            <Field data-invalid={errorAt('system_id') ? true : undefined}>
+              <FieldLabel htmlFor="target-system-id">所属被测对象</FieldLabel>
+              <NativeSelect
+                id="target-system-id"
+                className="w-full"
+                value={state.system_id}
+                disabled={systemsQuery.isPending || lockedSystemId !== ''}
+                aria-invalid={errorAt('system_id') ? true : undefined}
+                onChange={(event) => setValue('system_id', event.target.value)}
+              >
+                <NativeSelectOption value="">
+                  {systemsQuery.isPending
+                    ? '加载中…'
+                    : systemsQuery.isError
+                      ? '加载失败'
+                      : systems.length === 0
+                        ? '暂无可选被测对象'
+                        : '请选择被测对象'}
+                </NativeSelectOption>
+                {state.system_id &&
+                  !systems.some((item) => item.id === state.system_id) && (
+                    <NativeSelectOption value={state.system_id}>
+                      {systemsQuery.isPending
+                        ? `${state.system_id}（加载中…）`
+                        : systemsQuery.isError
+                          ? `${state.system_id}（加载失败，保留原关联）`
+                          : `已失效：${state.system_id}`}
+                    </NativeSelectOption>
+                  )}
+                {systems.map((item) => (
+                  <NativeSelectOption key={item.id} value={item.id}>
+                    {item.name}（{item.id}）
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <FieldDescription>
+                {lockedSystemId
+                  ? selectedSystem
+                    ? `访问入口固定属于被测对象「${selectedSystem.name}」；同一被测对象可配置多个访问入口。`
+                    : '访问入口固定属于创建时选择的被测对象。'
+                  : '访问入口必须归属于一个被测对象；同一被测对象可配置多个访问入口。'}
+              </FieldDescription>
+              {systemsQuery.isError && (
+                <FieldDescription>加载被测对象失败，保留原选择。</FieldDescription>
+              )}
+              <FieldError>{errorAt('system_id')}</FieldError>
+            </Field>
           </FieldGroup>
         </CardContent>
       </Card>
@@ -315,7 +381,7 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
         <CardHeader>
           <CardTitle>登录策略</CardTitle>
           <CardDescription>
-            免登录站点无需配置登录规则；手动或自动登录必须说明登录页路径或页面选择器。
+            免登录访问入口无需配置登录规则；手动或自动登录必须说明登录页路径或页面选择器。
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
@@ -363,7 +429,7 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
               />
               <StringListField
                 label="登录允许来源"
-                description="登录流程允许访问的来源，必须在站点授权来源或依赖来源内；留空则沿用站点授权来源。"
+                description="登录流程允许访问的来源，必须在访问入口授权来源或依赖来源内；留空则沿用入口授权来源。"
                 itemLabel="登录允许来源"
                 values={state.login_allowed_origins}
                 placeholder="https://auth.example.com"
@@ -465,20 +531,53 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
                   <div className="flex flex-col gap-1">
                     <h3 className="text-sm font-medium">自动登录</h3>
                     <p className="text-xs text-muted-foreground">
-                      凭据明文由管理员在凭据管理中单独维护，这里只填写凭据引用。
+                      凭据明文由管理员在凭据管理中单独维护，这里只选择已有凭据。
                     </p>
                   </div>
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field data-invalid={errorAt('login.auto.credential_ref') ? true : undefined}>
-                      <FieldLabel htmlFor="target-auto-credential-ref">凭据引用</FieldLabel>
-                      <Input
+                      <FieldLabel htmlFor="target-auto-credential-ref">自动登录凭据</FieldLabel>
+                      <NativeSelect
                         id="target-auto-credential-ref"
+                        className="w-full"
                         value={state.credential_ref}
+                        disabled={credentialsQuery.isPending}
                         aria-invalid={errorAt('login.auto.credential_ref') ? true : undefined}
                         onChange={(event) => setValue('credential_ref', event.target.value)}
-                        placeholder="例如：portal-default"
-                        autoComplete="off"
-                      />
+                      >
+                        <NativeSelectOption value="">
+                          {credentialsQuery.isPending
+                            ? '加载中…'
+                            : credentialsQuery.isError
+                              ? '加载失败'
+                              : credentials.length === 0
+                                ? '暂无可选自动登录凭据'
+                                : '请选择自动登录凭据'}
+                        </NativeSelectOption>
+                        {state.credential_ref &&
+                          !credentials.some((item) => item.id === state.credential_ref) && (
+                            <NativeSelectOption value={state.credential_ref}>
+                              {credentialsQuery.isPending
+                                ? `${state.credential_ref}（加载中…）`
+                                : credentialsQuery.isError
+                                  ? `${state.credential_ref}（加载失败，保留原选择）`
+                                  : `已失效：${state.credential_ref}`}
+                            </NativeSelectOption>
+                          )}
+                        {credentials.map((item) => (
+                          <NativeSelectOption key={item.id} value={item.id}>
+                            {item.username}（{item.id}）
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      <FieldDescription>
+                        在这里选择{' '}
+                        <Link to="/targets/credentials">自动登录凭据</Link>{' '}
+                        中已维护的凭据；列表为空时请先创建凭据。
+                      </FieldDescription>
+                      {credentialsQuery.isError && (
+                        <FieldDescription>加载自动登录凭据失败，保留原关联。</FieldDescription>
+                      )}
                       <FieldError>{errorAt('login.auto.credential_ref')}</FieldError>
                     </Field>
                     <Field
@@ -628,7 +727,7 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
         <CardHeader>
           <CardTitle>重置与清理钩子</CardTitle>
           <CardDescription>
-            可选；两项需同时配置或同时留空，地址来源必须在站点授权来源内。
+            可选；两项需同时配置或同时留空，地址来源必须在访问入口授权来源内。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -666,10 +765,16 @@ export function TargetForm({ mode, initial, pending, error, onSubmit }: TargetFo
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" disabled={pending}>
           {pending && <Spinner data-icon="inline-start" />}
-          {pending ? '保存中…' : mode === 'create' ? '创建站点' : '保存修改'}
+          {pending ? '保存中…' : mode === 'create' ? '创建访问入口' : '保存修改'}
         </Button>
         <Button type="button" variant="outline" asChild>
-          <Link to="/targets">取消</Link>
+          {ownerSystemId ? (
+            <Link to="/systems/$systemId" params={{ systemId: ownerSystemId }}>
+              取消
+            </Link>
+          ) : (
+            <Link to="/systems">取消</Link>
+          )}
         </Button>
       </div>
     </form>

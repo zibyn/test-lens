@@ -106,7 +106,7 @@ export function ExplorationQuestionPanel({
               />
               <FieldDescription>
                 {manual
-                  ? '补充说明会发给模型并保留原始目标、站点和已发生事实；接管页面请在下方实时画面操作。'
+                  ? '补充说明会发给模型并保留原始目标、访问入口和已发生事实；接管页面请在下方实时画面操作。'
                   : '答复会发送给模型，请只填写业务信息，不要填写密码、验证码、令牌等敏感内容。'}
               </FieldDescription>
             </Field>

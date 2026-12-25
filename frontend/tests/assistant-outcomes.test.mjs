@@ -293,7 +293,7 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   assert.equal(await pageA.getByLabel('测试集名称', { exact: true }).inputValue(), '助手重试后只创建一次')
   await pageA.getByLabel('测试集名称', { exact: true }).fill('研究任务重试创建核对')
   await pageA.getByLabel('业务任务', { exact: true }).fill('用户重试后只应创建一条研究任务')
-  await pageA.getByLabel('测试集 ID', { exact: true }).fill('assistant-retry-once')
+  assert.equal(await pageA.getByLabel('测试集 ID', { exact: true }).count(), 0)
 
   const sourceSection = pageA.locator('section').filter({ hasText: '固定证据来源与关键检查' })
   const sourceText = await sourceSection.innerText()
@@ -327,12 +327,13 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
     const item = res.data.items[0]
     const rows = item?.content.spec?.cases?.[0]?.rows
     return res.data.total === 1 &&
-      item.target_suite_id === 'assistant-retry-once' &&
       item.content.spec?.goal === '用户重试后只应创建一条研究任务' &&
       rows?.[3]?.values?.object === '研究任务-丁'
       ? item
       : null
   }, '助手模板草稿未保存到服务端')
+  const suiteId = draft.target_suite_id
+  assert.match(suiteId, /^suite_[0-9a-f]{16}$/)
   assert.equal(draft.kind, 'manual')
   assert.equal(draft.source, null)
   assert.equal(draft.content.ui.mode, 'assistant-outcome')
@@ -367,7 +368,7 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   await pageA.reload()
   await pageA
     .getByRole('row')
-    .filter({ hasText: 'assistant-retry-once' })
+    .filter({ hasText: suiteId })
     .getByRole('button', { name: '继续编辑' })
     .click()
   await pageA.getByLabel('样例 4 业务对象').waitFor()
@@ -393,7 +394,7 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   await pageB.goto(`${root}suites`)
   await pageB
     .getByRole('row')
-    .filter({ hasText: 'assistant-retry-once' })
+    .filter({ hasText: suiteId })
     .getByRole('button', { name: '继续编辑' })
     .click()
   await pageB.getByLabel('样例 4 业务对象').waitFor()
@@ -436,7 +437,7 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   }, { times: 1 })
   await pageB.getByRole('button', { name: '发布测试集 v1' }).click()
   await waitUntil(
-    async () => (await api.getSuiteVersion('assistant-retry-once', 1)).status === 200,
+    async () => (await api.getSuiteVersion(suiteId, 1)).status === 200,
     '首次提交未创建 v1',
   )
   await pageB.getByRole('alert').filter({ hasText: /fetch|failed|失败|网络/i }).waitFor()
@@ -448,12 +449,12 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   const replayKeys = publishKeys.filter(Boolean)
   assert.equal(replayKeys.length, 2)
   assert.equal(replayKeys[0], replayKeys[1])
-  const suite = await api.getSuite('assistant-retry-once')
+  const suite = await api.getSuite(suiteId)
   assert.deepEqual(
     suite.data.versions.map((version) => version.version),
     [1],
   )
-  const v1 = await api.getSuiteVersion('assistant-retry-once', 1)
+  const v1 = await api.getSuiteVersion(suiteId, 1)
   assert.equal(v1.data.spec.goal, '乙保留的业务任务')
   assert.equal(v1.data.spec.execution_binding, 'external_sources')
   assert.deepEqual(
@@ -486,13 +487,14 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   await pageB.getByRole('link', { name: '前往导入评测' }).click()
   await pageB.waitForURL(/\/runs\/import\?/)
   await pageB.waitForFunction(
-    () => document.querySelector('#import-suite')?.value === 'assistant-retry-once',
+    (id) => document.querySelector('#import-suite')?.value === id,
+    suiteId,
   )
   await pageB.waitForFunction(
     () => document.querySelector('#import-suite-version')?.value === '1',
   )
 
-  await pageB.goto(`${root}runs?suiteId=assistant-retry-once&suiteVersion=1`)
+  await pageB.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=1`)
   await pageB.getByText('导入评测外部证据', { exact: true }).waitFor()
   assert.equal(await pageB.getByRole('button', { name: '导出回归测试请求' }).count(), 0)
   assert.equal(await pageB.getByLabel('授权目标网址').count(), 0)
@@ -500,21 +502,21 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   await importLink.waitFor()
   const href = await importLink.getAttribute('href')
   assert.match(href, /\/runs\/import\?/)
-  assert.match(href, /suiteId=assistant-retry-once/)
+  assert.match(href, new RegExp(`suiteId=${suiteId}`))
   assert.match(href, /suiteVersion=1/)
 
-  await pageB.goto(`${root}suites/assistant-retry-once`)
+  await pageB.goto(`${root}suites/${suiteId}`)
   await pageB.getByLabel('样例 1 业务对象').waitFor()
   assert.equal(await pageB.getByLabel('样例 1 业务对象').inputValue(), '研究任务-甲')
   assert.equal(await pageB.getByLabel('测试集名称', { exact: true }).inputValue(), '研究任务重试创建核对')
   await pageB.getByLabel('样例 1 业务对象').fill('研究任务-甲（修正）')
   await pageB.getByRole('button', { name: '发布测试集版本 v2' }).click()
   await pageB.getByRole('row').filter({ hasText: 'v2' }).first().waitFor()
-  const v2 = await api.getSuiteVersion('assistant-retry-once', 2)
+  const v2 = await api.getSuiteVersion(suiteId, 2)
   assert.equal(v2.data.spec.cases[0].rows[0].values.object, '研究任务-甲（修正）')
   assert.equal(v2.data.spec.cases[0].rows[1].values.object, '研究任务-乙')
   assert.equal(v2.data.spec.execution_binding, 'external_sources')
-  assert.equal((await api.getSuiteVersion('assistant-retry-once', 1)).data.spec.cases[0].rows[0].values.object, '研究任务-甲')
+  assert.equal((await api.getSuiteVersion(suiteId, 1)).data.spec.cases[0].rows[0].values.object, '研究任务-甲')
   await pageB.close()
 })
 

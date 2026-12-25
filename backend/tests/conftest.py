@@ -196,12 +196,27 @@ async def save_suite(
 async def seed_browser_targets(
     targets: list[dict[str, Any]],
 ) -> list[Any]:
-    """写入授权站点种子：targets 为站点字典列表，已存在同 ID 时整份替换。"""
+    """写入访问入口种子：targets 为入口字典列表，已存在同 ID 时整份替换。"""
+    from test_lens.catalog.models import SystemModel
     from test_lens.identity import target_service
+    from test_lens.shared.db import async_session_factory
 
     seeded = []
     for target in targets:
-        config = target_service.validate_target_payload(target)
+        payload = dict(target)
+        system_id = payload.setdefault("system_id", "test-lens")
+        async with async_session_factory() as session:
+            async with session.begin():
+                if await session.get(SystemModel, system_id) is None:
+                    session.add(
+                        SystemModel(
+                            id=system_id,
+                            name=system_id,
+                            description="",
+                            created_ms=now_ms(),
+                        )
+                    )
+        config = target_service.validate_target_payload(payload)
         existing = await target_service.get_target_config(config.id)
         if existing is None:
             seeded.append(await target_service.create_target_config(config))

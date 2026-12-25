@@ -127,7 +127,7 @@ test('无站点时明确说明并禁止启动探索', async (t) => {
   page.setDefaultTimeout(8000)
 
   await page.goto(root + 'explorations/new')
-  await page.getByText('暂无可用站点', { exact: true }).waitFor()
+  await page.getByText('暂无可用访问入口', { exact: true }).waitFor()
   await page.getByText('禁止启动探索', { exact: true }).waitFor()
   assert.ok(await page.getByRole('button', { name: '开始探索', exact: true }).isDisabled())
   const body = await page.locator('body').innerText()
@@ -197,19 +197,24 @@ test('一个入口、一条任务与一个工作台', async (t) => {
 
   const workbenchGoal = () => page.getByRole('heading', { level: 1, name: '探索任务' })
 
-  await t.test('从站点进入自动填入网址，入口先选择站点再填写目标并进入稳定工作台', async () => {
+  await t.test('从访问入口进入自动填入网址，入口先选择访问入口再填写目标并进入稳定工作台', async () => {
     const homeBody = await page.locator('body').innerText()
-    assert.match(homeBody, /选择授权站点、填写目标/)
+    assert.match(homeBody, /选择被测对象的访问入口、填写目标/)
     assert.equal(homeBody.includes('填写网址和目标'), false)
-    await page.goto(root + 'targets')
-    const card = page.locator('[data-slot="card"]').filter({ hasText: '测试站点' })
-    await card.getByRole('link', { name: '探索该站点', exact: true }).click()
+    const publicTargets = await page.evaluate(async () => {
+      const response = await fetch('/api/v1/browser-targets')
+      return (await response.json()).items
+    })
+    const siteTarget = publicTargets.find((item) => item.id === 'site')
+    await page.goto(`${root}systems/${siteTarget.system_id}`)
+    const card = page.locator('[data-slot="card"]').filter({ hasText: '测试站点' }).last()
+    await card.getByRole('link', { name: '探索此入口', exact: true }).click()
     await page.waitForURL(
       (url) => url.pathname === '/explorations/new' && url.searchParams.get('target') === 'site',
     )
     assert.equal(await page.getByLabel('网址').inputValue(), 'https://site.example/app/')
     const body = await page.locator('body').innerText()
-    assert.match(body, /先选择授权站点、填写目标/)
+    assert.match(body, /先选择被测对象的访问入口、填写目标/)
     assert.match(body, /写入测试数据/)
     assert.equal(body.includes('保存探索请求'), false)
     assert.equal(body.includes('执行代次'), false)
@@ -219,7 +224,7 @@ test('一个入口、一条任务与一个工作台', async (t) => {
     await page.getByLabel('目标').fill('从站点进入的目标')
     await page.getByLabel('网址').fill('https://site.example/outside')
     await page.getByRole('button', { name: '开始探索', exact: true }).click()
-    await page.getByText(/授权入口范围内/).waitFor()
+    await page.getByText(/授权范围内/).waitFor()
 
     await page.getByLabel('网址').fill('https://site.example/app/orders')
     const startRequested = page.waitForRequest(
@@ -368,7 +373,7 @@ test('一个入口、一条任务与一个工作台', async (t) => {
         return input && input.value === '重做启动恢复'
       })
       assert.equal(await page.getByLabel('网址').inputValue(), url)
-      assert.equal(await page.getByLabel('授权站点').inputValue(), 'site')
+      assert.equal(await page.getByLabel('访问入口').inputValue(), 'site')
       await page.getByRole('button', { name: '开始探索', exact: true }).click()
       const child = await (await childCreated).json()
       assert.equal(child.retry_of_request_id, parent.id)
@@ -765,7 +770,7 @@ test('一个入口、一条任务与一个工作台', async (t) => {
       return input && input.value === '历史未启动任务'
     })
     assert.equal(await page.getByLabel('网址').inputValue(), 'https://site.example/app/saved')
-    assert.equal(await page.getByLabel('授权站点').inputValue(), 'site')
+    assert.equal(await page.getByLabel('访问入口').inputValue(), 'site')
     await page.getByRole('button', { name: '开始探索', exact: true }).click()
     await page.waitForURL((url) => url.pathname.startsWith('/explorations/tasks/req_'))
     await workbenchGoal().waitFor()
@@ -1043,7 +1048,7 @@ test('一个入口、一条任务与一个工作台', async (t) => {
       const beforeConfirm = await api.getExploration(expId)
       await page.locator('#review-reason').fill('已核对截图与读取值')
       await page.getByRole('button', { name: '确认并生成草稿', exact: true }).click()
-      await page.getByLabel('测试集 ID').waitFor()
+      await page.getByLabel('测试集名称').waitFor()
       await page.locator('dd[data-review-status="CONFIRMED"]').waitFor()
       assert.equal((await currentReviewBadge('CONFIRMED')).text, '当前：已确认发现')
       await page.getByText('证据可追溯', { exact: true }).waitFor()
@@ -1087,14 +1092,14 @@ test('一个入口、一条任务与一个工作台', async (t) => {
       assert.equal(badge.text, '已确认发现')
       await confirmedListRow.getByRole('link', { name: '查看草稿', exact: true }).click()
       await page.waitForURL((u) => u.pathname === `/explorations/${expId}`)
-      await page.getByLabel('测试集 ID').waitFor()
+      await page.getByLabel('测试集名称').waitFor()
 
       await page.locator('#review-reason').fill('请补充 Redis 截图')
       await page.getByRole('button', { name: '要求补证', exact: true }).click()
       await page.getByRole('listitem').filter({ hasText: '请补充 Redis 截图' }).waitFor()
       await page.locator('dd[data-review-status="NEEDS_EVIDENCE"]').waitFor()
       assert.equal((await currentReviewBadge('NEEDS_EVIDENCE')).text, '当前：需补证')
-      assert.equal(await page.getByLabel('测试集 ID').count(), 0)
+      assert.equal(await page.getByLabel('测试集名称').count(), 0)
       assert.equal(await page.getByText('测试集草稿已折叠', { exact: true }).count(), 0)
       const redoLink = page.getByRole('link', { name: '查看理由并重做', exact: true })
       assert.equal(await redoLink.getAttribute('href'), `/explorations/new?retry=${request.id}`)
@@ -1134,7 +1139,7 @@ test('一个入口、一条任务与一个工作台', async (t) => {
         await page.getByRole('link', { name: '查看理由并重做', exact: true }).count(),
         0,
       )
-      assert.equal(await page.getByLabel('测试集 ID').count(), 0)
+      assert.equal(await page.getByLabel('测试集名称').count(), 0)
 
       await page
         .getByRole('link', { name: new RegExp(`请求 ${request.id.slice(0, 12)}`) })
@@ -1251,13 +1256,13 @@ test('一个入口、一条任务与一个工作台', async (t) => {
         return input && input.value === '核对订单详情并截图'
       })
       assert.equal(await page.getByLabel('网址').inputValue(), url)
-      assert.equal(await page.getByLabel('授权站点').inputValue(), 'site')
+      assert.equal(await page.getByLabel('访问入口').inputValue(), 'site')
       assert.equal(await page.getByLabel('目标').inputValue(), goal)
       const sourceBlock = page.locator(`[data-retry-source="${parent.id}"]`)
       await sourceBlock.waitFor()
       const sourceText = await sourceBlock.innerText()
       assert.match(sourceText, /本轮来源/)
-      assert.match(sourceText, /原站点/)
+      assert.match(sourceText, /原访问入口/)
       assert.match(sourceText, /测试站点/)
       assert.match(sourceText, /网址/)
       assert.ok(sourceText.includes(url))

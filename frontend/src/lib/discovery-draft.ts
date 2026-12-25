@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { inferSources, type Exploration, type FactType, type SourceDraft } from '@/lib/exploration'
+import { newClientId } from '@/lib/ids'
 
 export type ValueType = 'text' | 'int' | 'bool'
 export type ExpectedMode = 'literal' | 'row'
@@ -295,7 +296,7 @@ export function newDraft(exploration: Exploration): DiscoveryDraft {
   if (steps.length > 0) {
     const hasRead = steps.some((step) => step.action === 'read')
     return {
-      suiteId: `task-${exploration.id.replace(/[^A-Za-z0-9_-]/g, '').slice(-8)}`,
+      suiteId: newClientId('suite'),
       name: exploration.goal.slice(0, 80),
       goal: exploration.goal,
       caseId: 'case-1',
@@ -315,7 +316,7 @@ export function newDraft(exploration: Exploration): DiscoveryDraft {
       value: typeof value === 'string' ? value : JSON.stringify(value),
     }))
   return {
-    suiteId: `task-${exploration.id.replace(/[^A-Za-z0-9_-]/g, '').slice(-8)}`,
+    suiteId: newClientId('suite'),
     name: exploration.goal.slice(0, 80),
     goal: exploration.goal,
     caseId: 'case-1',
@@ -330,10 +331,10 @@ export function newDraft(exploration: Exploration): DiscoveryDraft {
 
 export function normalizeDraft(content: Partial<DiscoveryDraft>): DiscoveryDraft {
   return {
-    suiteId: content.suiteId ?? '',
+    suiteId: content.suiteId || newClientId('suite'),
     name: content.name ?? '',
     goal: content.goal ?? '',
-    caseId: content.caseId ?? '',
+    caseId: content.caseId || 'case-1',
     caseName: content.caseName ?? '',
     binding: content.binding ?? '',
     rows: Array.isArray(content.rows) ? content.rows : [],

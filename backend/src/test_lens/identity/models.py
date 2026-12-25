@@ -55,6 +55,7 @@ class BrowserTargetModel(Base):
             "login_mode IN ('none', 'manual', 'auto')",
             name="browser_targets_login_mode_check",
         ),
+        Index("browser_targets_system", "system_id"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -64,8 +65,7 @@ class BrowserTargetModel(Base):
     dependency_origins: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     login_mode: Mapped[str] = mapped_column(Text, nullable=False)
     login: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    system_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    build_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), nullable=False)
     capture: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     reset_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     cleanup_url: Mapped[str | None] = mapped_column(Text, nullable=True)

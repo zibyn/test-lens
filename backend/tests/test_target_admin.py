@@ -1,8 +1,16 @@
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 
+from test_lens.catalog import service as catalog_service
+from test_lens.catalog.schemas import SystemCreate
 from test_lens.identity import service as identity_service
+
+
+@pytest.fixture(autouse=True)
+async def _sample_system(_clean_state) -> None:
+    await catalog_service.create_system(SystemCreate(id="sample-system", name="示例系统"))
 
 
 def target_payload(target_id: str = "site-auto") -> dict[str, Any]:
@@ -34,7 +42,6 @@ def target_payload(target_id: str = "site-auto") -> dict[str, Any]:
             },
         },
         "system_id": "sample-system",
-        "build_id": "bld_001",
         "capture": {
             "region": "main",
             "mask_selectors": ["[data-mask]"],
@@ -64,6 +71,40 @@ async def test_admin_creates_and_reads_target(client_factory) -> None:
     loaded = await admin.get("/api/v1/browser-targets/site-auto")
     assert loaded.status_code == 200, loaded.text
     assert loaded.json() == target_payload()
+
+
+async def test_target_requires_existing_system_and_keeps_multiple_entries(
+    client_factory,
+) -> None:
+    await identity_service.create_user("root", "root-password-1", "usr_root", is_admin=True)
+    admin = await _login(client_factory, "root", "root-password-1")
+
+    missing_owner = {**target_payload(), "system_id": None}
+    plain = await admin.post("/api/v1/browser-targets", json=missing_owner)
+    assert plain.status_code == 422, plain.text
+    assert plain.json()["code"] == "VALIDATION_ERROR"
+    assert plain.json()["field"] == "system_id"
+
+    unknown_owner = {**target_payload(), "system_id": "missing-system"}
+    unknown = await admin.post("/api/v1/browser-targets", json=unknown_owner)
+    assert unknown.status_code == 422, unknown.text
+    assert unknown.json()["code"] == "INVALID_REFERENCE"
+    assert unknown.json()["field"] == "system_id"
+
+    with_build = {**target_payload(), "build_id": "bld_001"}
+    rejected = await admin.post("/api/v1/browser-targets", json=with_build)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["code"] == "VALIDATION_ERROR"
+
+    first = await admin.post("/api/v1/browser-targets", json=target_payload("site-a"))
+    second = await admin.post("/api/v1/browser-targets", json=target_payload("site-b"))
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    listed = await admin.get("/api/v1/browser-targets")
+    assert sorted(item["system_id"] for item in listed.json()["items"]) == [
+        "sample-system",
+        "sample-system",
+    ]
 
 
 async def test_create_target_maps_nested_validation_errors(client_factory) -> None:
@@ -100,6 +141,7 @@ async def test_update_target_replaces_whole_config(client_factory) -> None:
         "name": "新站点",
         "entry_url": "https://new.example.org/",
         "login_mode": "none",
+        "system_id": "sample-system",
     }
     expected = {
         "id": "site-auto",
@@ -109,8 +151,7 @@ async def test_update_target_replaces_whole_config(client_factory) -> None:
         "dependency_origins": [],
         "login_mode": "none",
         "login": None,
-        "system_id": None,
-        "build_id": None,
+        "system_id": "sample-system",
         "capture": None,
         "reset_url": None,
         "cleanup_url": None,
@@ -142,6 +183,7 @@ async def test_update_target_rejects_id_mismatch_and_missing(client_factory) -> 
         "name": "不存在",
         "entry_url": "https://example.org/",
         "login_mode": "none",
+        "system_id": "sample-system",
     }
     missing = await admin.put("/api/v1/browser-targets/site-missing", json=missing_payload)
     assert missing.status_code == 404, missing.text
@@ -226,6 +268,7 @@ async def test_non_admin_forbidden_and_summary_stays_readable(
                 "name": "自动登录站点",
                 "entry_url": "https://example.org/app",
                 "login_mode": "auto",
+                "system_id": "sample-system",
             }
         ],
         "total": 1,

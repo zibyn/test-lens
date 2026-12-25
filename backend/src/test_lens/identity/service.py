@@ -289,6 +289,7 @@ async def browser_targets_for() -> BrowserTargetList:
             name=target.name,
             entry_url=target.entry_url,
             login_mode=target.login_mode,
+            system_id=target.system_id,
         )
         for target in targets
     ]

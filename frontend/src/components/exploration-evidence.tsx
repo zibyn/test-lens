@@ -289,7 +289,7 @@ export function ExplorationReportCard({ exploration }: { exploration: Exploratio
             )}
             {report.cleanup.status === 'NOT_CONFIGURED' && (
               <span className="text-xs text-muted-foreground">
-                站点未配置清理钩子，清理状态未确认。
+                访问入口未配置清理钩子，清理状态未确认。
               </span>
             )}
           </div>

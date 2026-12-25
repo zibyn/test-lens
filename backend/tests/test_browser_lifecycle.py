@@ -256,8 +256,6 @@ async def _configure_target(
         "login_mode": "none",
         "system_id": system_id,
     }
-    if build_id is not None:
-        target["build_id"] = build_id
     if reset_url is not None:
         target["reset_url"] = reset_url
     if cleanup_url is not None:

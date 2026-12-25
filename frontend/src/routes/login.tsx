@@ -54,7 +54,7 @@ function LoginPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-6">
-      <PageHeader title="登录见微" description="使用管理员分配的平台账号登录，只查看本人获准访问的授权站点和记录。" />
+      <PageHeader title="登录见微" description="使用管理员分配的平台账号登录，只查看本人获准访问的访问入口与记录。" />
       <Card>
         <CardHeader>
           <CardTitle>平台账号</CardTitle>

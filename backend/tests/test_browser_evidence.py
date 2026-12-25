@@ -308,7 +308,6 @@ async def _seed(
         "dependency_origins": [],
         "login_mode": "none",
         "system_id": "test-lens",
-        "build_id": build["id"],
     }
     if capture is not None:
         target["capture"] = capture
