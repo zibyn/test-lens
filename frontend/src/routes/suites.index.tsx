@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, formatApiError, isApiError, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
 import { DraftSaveStatus } from '@/components/checklist-template'
 import { CopyButton } from '@/components/copy-button'
+import { SuiteSampleRunPicker } from '@/components/discovery-draft-form'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { SuiteEditor } from '@/components/suite-editor'
 import { PageHeader } from '@/components/page-header'
@@ -250,6 +251,7 @@ function SuitesPage({
                 继续新建
               </Button>
             </div>
+            <SuiteSampleRunPicker suiteId={published.suiteId} version={published.version} />
           </CardContent>
         </Card>
       </div>
@@ -480,28 +482,41 @@ function SuitesPage({
               </TableHeader>
               <TableBody>
                 {suites.data.items.map((suite) => (
-                  <TableRow key={suite.id}>
-                    <TableCell className="font-mono text-xs font-medium">{suite.id}</TableCell>
-                    <TableCell>{suite.name}</TableCell>
-                    <TableCell>
-                      <Badge variant="outline">v{suite.latest_version}</Badge>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {formatMs(suite.created_ms)}
-                    </TableCell>
-                    <TableCell className="space-x-2 text-right">
-                      <Button variant="outline" size="xs" asChild>
-                        <Link to="/runs" search={{ suiteId: suite.id, suiteVersion: suite.latest_version }}>
-                          运行最新版
-                        </Link>
-                      </Button>
-                      <Button variant="outline" size="xs" asChild>
-                        <Link to="/suites/$suiteId" params={{ suiteId: suite.id }}>
-                          版本历史
-                        </Link>
-                      </Button>
-                    </TableCell>
-                  </TableRow>
+                  <Fragment key={suite.id}>
+                    <TableRow>
+                      <TableCell className="font-mono text-xs font-medium">{suite.id}</TableCell>
+                      <TableCell>{suite.name}</TableCell>
+                      <TableCell>
+                        <Badge variant="outline">v{suite.latest_version}</Badge>
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {formatMs(suite.created_ms)}
+                      </TableCell>
+                      <TableCell className="space-x-2 text-right">
+                        <Button variant="outline" size="xs" asChild>
+                          <Link
+                            to="/runs"
+                            search={{ suiteId: suite.id, suiteVersion: suite.latest_version }}
+                          >
+                            运行最新版
+                          </Link>
+                        </Button>
+                        <Button variant="outline" size="xs" asChild>
+                          <Link to="/suites/$suiteId" params={{ suiteId: suite.id }}>
+                            版本历史
+                          </Link>
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={5} className="whitespace-normal bg-muted/20">
+                        <SuiteSampleRunPicker
+                          suiteId={suite.id}
+                          version={suite.latest_version}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  </Fragment>
                 ))}
               </TableBody>
             </Table>

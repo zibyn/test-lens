@@ -413,6 +413,111 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await page.getByRole('button', { name: '用于新版本' }).first().click()
   await page.getByText('此版本包含评分项、复杂嵌套值或不在可视化编辑器范围内的步骤，只能编辑完整 JSON 定义。').waitFor()
   await page.getByLabel('定义 JSON').waitFor()
+
+  // 已发布的步骤版本从清单选择具体样例进入单条执行；提交前不执行，提交后仅计划一条并标明局部范围。
+  const sampleCase = buildSuite.cases[0]
+  await page.goto(`${root}suites`)
+  const advancedPicker = page
+    .locator('section[aria-label="测这一条或导入这一条"]')
+    .filter({ hasText: 'advanced-suite' })
+  await advancedPicker.getByText('步骤', { exact: true }).first().waitFor()
+  const buildRow = advancedPicker.getByRole('row').filter({ hasText: 'field=build' }).first()
+  const runLink = buildRow.getByRole('link', { name: '运行这一条' })
+  const importLink = buildRow.getByRole('link', { name: '导入这一条' })
+  const runHref = await runLink.getAttribute('href')
+  const importHref = await importLink.getAttribute('href')
+  for (const href of [runHref, importHref]) {
+    assert.match(href, /suiteId=advanced-suite/)
+    assert.match(href, /suiteVersion=1/)
+    assert.match(href, /selectionKind=selected/)
+    assert.match(href, new RegExp(`caseId=${sampleCase.id}`))
+    assert.match(href, /rowId=build/)
+    assert.match(href, /repeats=1/)
+  }
+  assert.match(runHref, /^\/runs\?/)
+  assert.match(importHref, /^\/runs\/import\?/)
+
+  const runsBeforeSingle = (
+    await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })
+  ).data.total
+  await runLink.click()
+  await page.waitForURL(/\/runs\?/)
+  const singleRunUrl = new URL(page.url())
+  assert.equal(singleRunUrl.searchParams.get('suiteId'), 'advanced-suite')
+  assert.equal(singleRunUrl.searchParams.get('suiteVersion'), '1')
+  assert.equal(singleRunUrl.searchParams.get('selectionKind'), 'selected')
+  assert.equal(singleRunUrl.searchParams.get('caseId'), sampleCase.id)
+  assert.equal(singleRunUrl.searchParams.get('rowId'), 'build')
+  assert.equal(singleRunUrl.searchParams.get('repeats'), '1')
+  await page.getByText('单条样例预填（局部范围）', { exact: true }).waitFor()
+  assert.equal(
+    (await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })).data.total,
+    runsBeforeSingle,
+  )
+  await page.getByLabel('被测对象', { exact: true }).selectOption(DEPLOY_SYSTEM)
+  await page.getByLabel('被测版本', { exact: true }).selectOption(DEPLOY_BUILD_ID)
+  const singlePreview = page.locator('section[aria-label="提交前核对"]')
+  await singlePreview.filter({ hasText: '指定样例（局部范围' }).waitFor()
+  const singlePreviewText = await singlePreview.innerText()
+  assert.match(singlePreviewText, /样例数\s*1 个样例/)
+  assert.match(singlePreviewText, /计划次数\s*1 次/)
+  assert.match(singlePreviewText, /选中样例/)
+  assert.match(singlePreviewText, /写操作/)
+  assert.match(singlePreviewText, /检查登记信息/)
+  assert.equal(
+    (await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })).data.total,
+    runsBeforeSingle,
+  )
+  await page.getByRole('button', { name: '开始测试', exact: true }).click()
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+  const singleRunId = page.url().split('/').pop()
+  const singleRun = await api.getRun(singleRunId)
+  assert.deepEqual(singleRun.selection, {
+    kind: 'selected',
+    pairs: [{ case_id: sampleCase.id, row_id: 'build' }],
+  })
+  assert.equal(singleRun.repeats, 1)
+  assert.equal(singleRun.expected, 1)
+  await waitUntil(
+    async () => (await api.getRun(singleRunId)).state === 'FINISHED',
+    '单条样例运行未在时限内完成',
+    30_000,
+  )
+  const singleTrials = await api.listTrials(singleRunId)
+  assert.deepEqual(
+    singleTrials.items.map((trial) => [trial.row_id, trial.verdict]),
+    [['build', 'PASS']],
+  )
+  await page.getByText(/指定样例属于局部范围/).waitFor()
+
+  // 参数缺失、失效或目标版本无效时阻止意外全量提交，并提示重新选择。
+  await page.goto(
+    `${root}runs?suiteId=advanced-suite&suiteVersion=1&caseId=${sampleCase.id}&rowId=build`,
+  )
+  await page.getByText(/样例参数无效或无法定位/).first().waitFor()
+  await page.getByLabel('被测对象', { exact: true }).selectOption(DEPLOY_SYSTEM)
+  await page.getByLabel('被测版本', { exact: true }).selectOption(DEPLOY_BUILD_ID)
+  await page.getByRole('button', { name: '开始测试', exact: true }).click()
+  await page.getByText(/样例参数无效或无法定位/).first().waitFor()
+  await page.waitForTimeout(300)
+  assert.equal(
+    (await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })).data.total,
+    runsBeforeSingle + 1,
+  )
+  await page.goto(
+    `${root}runs?suiteId=advanced-suite&suiteVersion=1&selectionKind=selected&caseId=${sampleCase.id}&rowId=missing-row`,
+  )
+  await page.getByText(/预填的样例引用已失效/).first().waitFor()
+  await page.goto(
+    `${root}runs/import?suiteId=bad!&suiteVersion=1&selectionKind=selected&caseId=${sampleCase.id}&rowId=build`,
+  )
+  await page.getByText(/链接中的测试集或测试集版本无效/).first().waitFor()
+  assert.equal(await page.getByLabel('测试集', { exact: true }).inputValue(), '')
+  await page.goto(
+    `${root}runs/import?suiteId=advanced-suite&suiteVersion=99&selectionKind=selected&caseId=${sampleCase.id}&rowId=build`,
+  )
+  await page.getByText(/所选测试集版本已失效/).first().waitFor()
+  assert.equal(await page.getByLabel('测试集版本', { exact: true }).inputValue(), '')
 })
 
 test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序', async (t) => {

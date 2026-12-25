@@ -74,14 +74,38 @@ test('探索发布的版本通过导入评测提交只读回归，系统更名�
   assert.match(suite.id, /^suite_[0-9a-f]{16}$/)
   const suiteId = suite.id
   const { data: version } = await api.getSuiteVersion(suiteId, 1)
+  const publishedCase = version.spec.cases[0]
+  const publishedRow = publishedCase.rows[0]
+  const browserTargetRequests = []
+  page.on('request', (request) => {
+    try {
+      if (new URL(request.url()).pathname.startsWith('/api/v1/browser-targets')) {
+        browserTargetRequests.push(request.url())
+      }
+    } catch {
+      // Ignore non-URL internal requests.
+    }
+  })
+
+  // 探索发布的外部来源版本只提供导入，单条入口锁定样例并明确局部范围。
+  const picker = page.locator('section[aria-label="测这一条或导入这一条"]')
+  await picker.getByText('外部来源', { exact: true }).waitFor()
+  assert.equal(await picker.getByRole('link', { name: '运行这一条' }).count(), 0)
+  const sampleImport = picker.getByRole('link', { name: '导入这一条' })
+  const sampleImportHref = await sampleImport.getAttribute('href')
+  assert.match(sampleImportHref, /^\/runs\/import\?/)
+  assert.match(sampleImportHref, new RegExp(`suiteId=${suiteId}`))
+  assert.match(sampleImportHref, /suiteVersion=1/)
+  assert.match(sampleImportHref, /selectionKind=selected/)
+  assert.match(sampleImportHref, new RegExp(`caseId=${publishedCase.id}`))
+  assert.match(sampleImportHref, new RegExp(`rowId=${publishedRow.id}`))
+  assert.match(sampleImportHref, /repeats=1/)
+  const fullImportLink = page.getByRole('link', { name: '前往导入评测' })
+  assert.match(await fullImportLink.getAttribute('href'), /\/runs\/import\?/)
+  assert.match(await fullImportLink.getAttribute('href'), new RegExp(`suiteId=${suiteId}`))
+  assert.match(await fullImportLink.getAttribute('href'), /suiteVersion=1/)
+  assert.equal(await page.getByRole('link', { name: '运行这一条' }).count(), 0)
   await api.saveSuiteVersion(suiteId, version.spec, 1)
-  await page.getByRole('link', { name: '开始测试' }).last().click()
-  await page.getByText('导入评测外部证据', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('button', { name: '导出回归测试请求' }).count(), 0)
-  assert.equal(await page.getByLabel('授权目标网址').count(), 0)
-  const importLink = page.getByRole('link', { name: '前往导入评测' })
-  assert.match(await importLink.getAttribute('href'), /\/runs\/import\?/)
-  assert.match(await importLink.getAttribute('href'), new RegExp(`suiteId=${suiteId}`))
 
   function observationsFor(spec, expectedName) {
     const observations = []
@@ -211,4 +235,54 @@ test('探索发布的版本通过导入评测提交只读回归，系统更名�
   await page.getByText('对比结论').locator('..').getByText('依据不完整').waitFor()
   await page.getByRole('button', { name: '查看样例测试 ' + trial.id }).click()
   await page.getByRole('cell', { name: 'Test Lens Preview', exact: true }).first().waitFor()
+
+  // 探索发布的外部来源单条入口：显式提交后才产生一条局部导入，不调用被测对象、不自动关联问题。
+  browserTargetRequests.length = 0
+  const runsBefore = (await api.request('GET', '/api/v1/runs')).data.total
+  await page.goto(root + sampleImportHref)
+  await page.waitForURL(/\/runs\/import\?/)
+  const importUrl = new URL(page.url())
+  assert.equal(importUrl.searchParams.get('suiteId'), suiteId)
+  assert.equal(importUrl.searchParams.get('suiteVersion'), '1')
+  assert.equal(importUrl.searchParams.get('selectionKind'), 'selected')
+  assert.equal(importUrl.searchParams.get('caseId'), publishedCase.id)
+  assert.equal(importUrl.searchParams.get('rowId'), publishedRow.id)
+  assert.equal(importUrl.searchParams.get('repeats'), '1')
+  await page.getByText('单条导入预填（局部范围）', { exact: true }).waitFor()
+  assert.equal((await api.request('GET', '/api/v1/runs')).data.total, runsBefore)
+  await page.getByLabel('被测对象', { exact: true }).selectOption('test-lens')
+  await page.getByLabel('被测版本', { exact: true }).selectOption(build.id)
+  await page.getByLabel('来源标识', { exact: true }).fill('single-sample-import')
+  const jsonMode = page.getByRole('radio', { name: 'JSON 数组', exact: true })
+  if (await jsonMode.count()) await jsonMode.click()
+  await page
+    .getByLabel('观测记录 JSON 数组（必选）', { exact: true })
+    .fill(JSON.stringify(observationsFor(version.spec, 'Test Lens')))
+  const preview = page.locator('section[aria-label="提交前核对"]')
+  await preview.filter({ hasText: '指定样例（局部范围' }).waitFor()
+  const previewText = await preview.innerText()
+  assert.match(previewText, new RegExp(`${publishedCase.id}/${publishedRow.id}`))
+  assert.match(previewText, /样例数\s*1 个样例/)
+  assert.match(previewText, /计划次数\s*1 次/)
+  assert.match(previewText, /不调用被测对象/)
+  assert.match(previewText, /不自动关联测试问题/)
+  assert.equal((await api.request('GET', '/api/v1/runs')).data.total, runsBefore)
+  await page.getByRole('button', { name: '开始导入', exact: true }).click()
+  await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
+  const singleImportRunId = page.url().split('/').pop()
+  const singleImportRun = await api.getRun(singleImportRunId)
+  assert.deepEqual(singleImportRun.selection, {
+    kind: 'selected',
+    pairs: [{ case_id: publishedCase.id, row_id: publishedRow.id }],
+  })
+  assert.equal(singleImportRun.repeats, 1)
+  assert.equal(singleImportRun.expected, 1)
+  const singleImportTrials = await api.listTrials(singleImportRunId)
+  assert.deepEqual(
+    singleImportTrials.items.map((trial) => [trial.row_id, trial.verdict]),
+    [[publishedRow.id, 'PASS']],
+  )
+  await page.getByText(/指定样例属于局部范围/).waitFor()
+  assert.equal((await api.request('GET', '/api/v1/findings')).data.total, 0)
+  assert.deepEqual(browserTargetRequests, [])
 })

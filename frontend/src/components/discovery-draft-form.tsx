@@ -23,6 +23,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   DraftSaveError,
@@ -41,9 +49,106 @@ import {
   usePendingPublish,
   type DraftPublishSubmission,
 } from '@/lib/pending-publish'
+import { isExternal } from '@/lib/regression'
 import type { SuiteEditorState } from '@/lib/suite-editor'
+import { useSuiteVersion } from '@/lib/use-suite-version'
 
 type SuiteVersionRef = components['schemas']['SuiteVersionRef']
+
+function sampleRowSummary(values: Record<string, boolean | number | string | null>): string {
+  return Object.entries(values)
+    .map(([key, value]) => `${key}=${typeof value === 'string' ? value : JSON.stringify(value)}`)
+    .join(' · ')
+}
+
+export function SuiteSampleRunPicker({
+  suiteId,
+  version,
+  spec,
+}: {
+  suiteId: string
+  version: number
+  spec?: components['schemas']['SuiteDefinition']
+}) {
+  const versionQuery = useSuiteVersion(suiteId, spec ? 0 : version)
+  const resolvedSpec = spec ?? versionQuery.data?.spec ?? null
+  if (!resolvedSpec) {
+    if (versionQuery.isError) {
+      return <ErrorAlert>读取单条样例列表失败：{formatApiError(versionQuery.error)}</ErrorAlert>
+    }
+    return <p className="text-xs text-muted-foreground">正在读取单条样例列表…</p>
+  }
+  const samples = resolvedSpec.cases.flatMap((testCase) =>
+    testCase.rows.map((row) => ({
+      caseId: testCase.id,
+      caseName: testCase.name,
+      rowId: row.id,
+      external: isExternal(testCase),
+      summary: sampleRowSummary(row.values),
+    })),
+  )
+  const sampleSearch = (caseId: string, rowId: string) => ({
+    suiteId,
+    suiteVersion: version,
+    selectionKind: 'selected' as const,
+    caseId,
+    rowId,
+    repeats: 1,
+  })
+  return (
+    <section className="flex flex-col gap-2" aria-label="测这一条或导入这一条">
+      <div>
+        <h3 className="text-sm font-medium">测这一条或导入这一条</h3>
+        <p className="text-xs text-muted-foreground">
+          测试集 <span className="font-mono">{suiteId}</span> · v{version}。选中一条样例进入单条执行或单条导入：
+          只计划该样例重复 1 次，属于局部范围，不能代替全量测试。外部来源用例只提供导入；步骤用例可平台执行，也可导入按步骤采集的事实。
+          打开链接、刷新或返回都不会自动执行。
+        </p>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>用例</TableHead>
+            <TableHead>样例</TableHead>
+            <TableHead>输入</TableHead>
+            <TableHead className="text-right">操作</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {samples.map((sample) => (
+            <TableRow key={`${sample.caseId}/${sample.rowId}`}>
+              <TableCell>
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span>{sample.caseName}</span>
+                  <span className="font-mono text-xs text-muted-foreground">{sample.caseId}</span>
+                  <Badge variant="outline">{sample.external ? '外部来源' : '步骤'}</Badge>
+                </span>
+              </TableCell>
+              <TableCell className="font-mono text-xs">{sample.rowId}</TableCell>
+              <TableCell className="whitespace-normal text-xs text-muted-foreground">
+                {sample.summary || '（无输入）'}
+              </TableCell>
+              <TableCell className="space-x-2 text-right">
+                {!sample.external && (
+                  <Button variant="outline" size="xs" asChild>
+                    <Link to="/runs" search={sampleSearch(sample.caseId, sample.rowId)}>
+                      运行这一条
+                    </Link>
+                  </Button>
+                )}
+                <Button variant="outline" size="xs" asChild>
+                  <Link to="/runs/import" search={sampleSearch(sample.caseId, sample.rowId)}>
+                    导入这一条
+                  </Link>
+                </Button>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </section>
+  )
+}
 
 export function DiscoveryDraftForm({
   exploration,
@@ -451,6 +556,7 @@ function DiscoveryDraftFormContent({
   )
 
   if (published) {
+    const externalPublished = binding === 'external_sources'
     return (
       <Card>
         <CardHeader>
@@ -467,9 +573,9 @@ function DiscoveryDraftFormContent({
               <Badge variant="success">v{published.version}</Badge>
             </AlertTitle>
             <AlertDescription>
-              {binding === 'steps'
-                ? '发布不会自动开始测试或批准发布检查。下一步请选择被测对象、被测版本并确认访问入口后从工作台开始测试。'
-                : '发布不会自动开始测试或批准发布检查。下一步请为此版本选择被测对象和被测版本，通过导入评测提交外部观测记录。'}
+              {externalPublished
+                ? '发布不会自动开始测试或批准发布检查。下一步请为此版本选择被测对象和被测版本，通过导入评测提交外部观测记录。'
+                : '发布不会自动开始测试或批准发布检查。下一步请选择被测对象、被测版本并确认访问入口后从工作台开始测试。'}
             </AlertDescription>
           </Alert>
           <div className="flex flex-wrap gap-2">
@@ -478,15 +584,30 @@ function DiscoveryDraftFormContent({
                 查看测试集版本与来源
               </Link>
             </Button>
-            <Button variant="outline" asChild>
-              <Link
-                to="/runs"
-                search={{ suiteId: published.id, suiteVersion: published.version }}
-              >
-                开始测试
-              </Link>
-            </Button>
+            {externalPublished ? (
+              <Button variant="outline" asChild>
+                <Link
+                  to="/runs/import"
+                  search={{ suiteId: published.id, suiteVersion: published.version }}
+                >
+                  前往导入评测
+                </Link>
+              </Button>
+            ) : (
+              <Button variant="outline" asChild>
+                <Link
+                  to="/runs"
+                  search={{ suiteId: published.id, suiteVersion: published.version }}
+                >
+                  开始测试
+                </Link>
+              </Button>
+            )}
           </div>
+          <SuiteSampleRunPicker
+            suiteId={published.id}
+            version={published.version}
+          />
         </CardContent>
       </Card>
     )

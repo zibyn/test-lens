@@ -15,6 +15,7 @@ import {
   BrowserHealthReadable,
 } from '@/components/browser-health-template'
 import { ChecklistReadable, DraftSaveStatus } from '@/components/checklist-template'
+import { SuiteSampleRunPicker } from '@/components/discovery-draft-form'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { PageHeader } from '@/components/page-header'
 import { SuiteEditor, SuiteReadableView } from '@/components/suite-editor'
@@ -434,7 +435,14 @@ function SuiteDetailPage({ suiteId }: { suiteId: string }) {
                                   <ErrorAlert>{formatApiError(previewQuery.error)}</ErrorAlert>
                                 )}
                                 {previewQuery.data && (
-                                  <VersionDetail spec={previewQuery.data.spec} />
+                                  <>
+                                    <VersionDetail spec={previewQuery.data.spec} />
+                                    <SuiteSampleRunPicker
+                                      suiteId={suiteId}
+                                      version={version.version}
+                                      spec={previewQuery.data.spec}
+                                    />
+                                  </>
                                 )}
                               </div>
                             </TableCell>
@@ -856,6 +864,10 @@ function SuiteVersionEditorCard({
               </span>
             </AlertDescription>
           </Alert>
+        )}
+
+        {publishedVersion !== null && (
+          <SuiteSampleRunPicker suiteId={suiteId} version={publishedVersion} />
         )}
 
         {mode === 'editor' ? (

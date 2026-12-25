@@ -94,6 +94,8 @@ type ImportSearch = {
   buildId?: string
   suiteId?: string
   suiteVersion?: number
+  invalidSuite?: boolean
+  invalidSelection?: boolean
   repeats?: number
   selectionKind?: SelectionKind
   caseId?: string
@@ -113,16 +115,24 @@ export const Route = createFileRoute('/runs/import')({
     rowId,
   }): ImportSearch => {
     const list: ImportSearch = {}
-    if (typeof findingId === 'string' && ID_PATTERN.test(findingId)) list.findingId = findingId
+    const validFindingId =
+      typeof findingId === 'string' && ID_PATTERN.test(findingId) ? findingId : undefined
+    if (validFindingId) list.findingId = validFindingId
     if (typeof systemId === 'string' && ID_PATTERN.test(systemId)) list.systemId = systemId
     if (typeof buildId === 'string' && ID_PATTERN.test(buildId)) list.buildId = buildId
-    if (typeof suiteId === 'string' && ID_PATTERN.test(suiteId)) list.suiteId = suiteId
-    if (
-      typeof suiteVersion === 'number' &&
-      Number.isSafeInteger(suiteVersion) &&
-      suiteVersion > 0
-    ) {
-      list.suiteVersion = suiteVersion
+    if (suiteId !== undefined || suiteVersion !== undefined) {
+      if (
+        typeof suiteId === 'string' &&
+        ID_PATTERN.test(suiteId) &&
+        typeof suiteVersion === 'number' &&
+        Number.isSafeInteger(suiteVersion) &&
+        suiteVersion > 0
+      ) {
+        list.suiteId = suiteId
+        list.suiteVersion = suiteVersion
+      } else {
+        list.invalidSuite = true
+      }
     }
     if (
       typeof repeats === 'number' &&
@@ -135,10 +145,34 @@ export const Route = createFileRoute('/runs/import')({
     if (selectionKind === 'all' || selectionKind === 'selected' || selectionKind === 'failed') {
       list.selectionKind = selectionKind
     }
-    if (typeof caseId === 'string' && ID_PATTERN.test(caseId)) list.caseId = caseId
-    if (typeof rowId === 'string' && ID_PATTERN.test(rowId)) list.rowId = rowId
+    const validCaseId =
+      typeof caseId === 'string' && ID_PATTERN.test(caseId) ? caseId : undefined
+    const validRowId = typeof rowId === 'string' && ID_PATTERN.test(rowId) ? rowId : undefined
+    if (validCaseId) list.caseId = validCaseId
+    if (validRowId) list.rowId = validRowId
+    if (
+      !validFindingId &&
+      (caseId !== undefined || rowId !== undefined || selectionKind === 'selected') &&
+      (!validCaseId || !validRowId || selectionKind !== 'selected')
+    ) {
+      list.invalidSelection = true
+      list.selectionKind = 'selected'
+    }
     return list
   },
+  remountDeps: ({ search }) => [
+    search.findingId,
+    search.systemId,
+    search.buildId,
+    search.suiteId,
+    search.suiteVersion,
+    search.invalidSuite,
+    search.invalidSelection,
+    search.repeats,
+    search.selectionKind,
+    search.caseId,
+    search.rowId,
+  ],
   component: ImportRunPage,
 })
 
@@ -354,6 +388,8 @@ function ImportWorkspace({
   )
   const seedNumeric = typeof initialSeedRaw === 'number'
   const [parentRunId, setParentRunId] = useState('')
+  const [ignoreInvalidSuite, setIgnoreInvalidSuite] = useState(false)
+  const [ignoreInvalidSelection, setIgnoreInvalidSelection] = useState(false)
   const [draftRowsByTarget, setDraftRowsByTarget] = useState<
     Record<string, Record<string, ObservationDraftRow>>
   >({})
@@ -396,13 +432,18 @@ function ImportWorkspace({
   })
   const effectiveSystemId = systemResolution.value
   const effectiveSystem = systemResolution.item
-  const suiteResolution = resolveOptionSelection({
+  const invalidSuite = Boolean(search.invalidSuite) && !ignoreInvalidSuite
+  const invalidSelection = Boolean(search.invalidSelection) && !ignoreInvalidSelection
+  const rawSuiteResolution = resolveOptionSelection({
     selectedId: suiteId,
     items: suites.data?.items ?? [],
     total: suites.data?.total,
     pending: suites.isPending,
     error: suites.isError,
   })
+  const suiteResolution = invalidSuite
+    ? { ...rawSuiteResolution, status: 'invalid' as const, value: '', item: null }
+    : rawSuiteResolution
   const effectiveSuiteId = suiteResolution.value
   const effectiveSuite = suiteResolution.item
 
@@ -635,6 +676,26 @@ function ImportWorkspace({
     (specVersionConfirmed || suiteVersionResolution.status === 'pending') &&
     versionSpecQuery.isPending
   const specUnavailable = specVersionConfirmed && versionSpecQuery.isError
+  const selectedSampleText =
+    scope.pairs.length === 0
+      ? '未定位到可用样例'
+      : scope.pairs
+          .map((pair) => {
+            const row = suiteRows.find(
+              (item) => item.caseId === pair.case_id && item.rowId === pair.row_id,
+            )
+            return row
+              ? `${row.caseName}（${pair.case_id}/${pair.row_id}）`
+              : `${pair.case_id}/${pair.row_id}`
+          })
+          .join('、')
+  const entrySummaryText =
+    '导入评测（只读取平台内登记的被测对象与版本信息，不访问被测对象）'
+  const partialSuffix =
+    selectionKind === 'selected' ? '（指定样例属于局部范围，不能代替全量测试）' : ''
+  const writeSummaryText = finding
+    ? `提交后只写入本次导入运行与观测记录，并尝试关联原测试问题；不调用被测对象，不修改测试集版本或历史报告。本次仅计划 ${scope.plannedCount} 次${partialSuffix}。`
+    : `提交后只写入本次导入运行与观测记录；不调用被测对象，不自动关联测试问题，不修改测试集版本或历史报告。本次仅计划 ${scope.plannedCount} 次${partialSuffix}。`
 
   function clearFieldError(field: ImportField) {
     setFieldErrors((prev) => {
@@ -646,6 +707,7 @@ function ImportWorkspace({
   }
 
   function toggleSelection(key: string) {
+    setIgnoreInvalidSelection(true)
     setSelectionKeys((prev) => {
       const validKeys = new Set(suiteRows.map((row) => `${row.caseId}/${row.rowId}`))
       const valid = prev.filter((item) => validKeys.has(item))
@@ -856,6 +918,9 @@ function ImportWorkspace({
     else if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
     else if (specLoading) errors.suiteVersion = '正在加载测试集定义…'
     else if (specUnavailable) errors.suiteVersion = '读取测试集定义失败，请重查后再提交'
+    if (invalidSelection) {
+      errors.selection = '链接中的样例参数无效或无法定位，请重新选择样例，或明确改选全量测试'
+    }
     const repeatsNumber = Number(repeats)
     if (!Number.isInteger(repeatsNumber) || repeatsNumber < 1 || repeatsNumber > 10) {
       errors.repeats = '重复次数必须是 1 到 10 之间的整数'
@@ -1034,6 +1099,27 @@ function ImportWorkspace({
         </Alert>
       )}
 
+      {!finding && search.selectionKind === 'selected' && search.caseId && search.rowId && (
+        <Alert>
+          <AlertTitle>单条导入预填（局部范围）</AlertTitle>
+          <AlertDescription>
+            已预填测试集 <span className="font-mono">{search.suiteId}</span> v
+            {search.suiteVersion} 的用例 <span className="font-mono">{search.caseId}</span>、样例{' '}
+            <span className="font-mono">{search.rowId}</span>，初始为指定样例、重复{' '}
+            {search.repeats ?? 1} 次。打开链接、刷新或返回都不会自动执行；请选择被测对象、被测版本并填写已有观测记录后显式提交。
+            提交后仅导入这一条，属于局部范围，不能代替全量测试。单条导入不调用被测对象，也不会自动关联测试问题。
+          </AlertDescription>
+        </Alert>
+      )}
+      {!finding && invalidSelection && (
+        <ErrorAlert>
+          链接中的样例参数无效或无法定位，已阻止按全量提交。请重新选择样例，或明确改选全量测试。
+        </ErrorAlert>
+      )}
+      {invalidSuite && !effectiveSuiteId && (
+        <ErrorAlert>链接中的测试集或测试集版本无效，请重新选择。</ErrorAlert>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>新建导入评测</CardTitle>
@@ -1170,6 +1256,8 @@ function ImportWorkspace({
                   disabled={suiteIds.length === 0}
                   aria-invalid={fieldErrors.suiteId ? true : undefined}
                   onChange={(event) => {
+                    setIgnoreInvalidSuite(true)
+                    setIgnoreInvalidSelection(true)
                     setSuiteId(event.target.value)
                     setSuiteVersion('')
                     setSelectionKeys([])
@@ -1227,6 +1315,8 @@ function ImportWorkspace({
                   disabled={suiteVersions.length === 0}
                   aria-invalid={fieldErrors.suiteVersion ? true : undefined}
                   onChange={(event) => {
+                    setIgnoreInvalidSuite(true)
+                    setIgnoreInvalidSelection(true)
                     setSuiteVersion(event.target.value)
                     setSelectionKeys([])
                     setParentRunId('')
@@ -1348,6 +1438,7 @@ function ImportWorkspace({
                 onValueChange={(value) => {
                   if (!value) return
                   const next = value as SelectionKind
+                  setIgnoreInvalidSelection(true)
                   setSelectionKind(next)
                   clearTableState()
                   clearFieldError('selection')
@@ -1743,9 +1834,23 @@ function ImportWorkspace({
                   <dt className="text-muted-foreground">目标摘要</dt>
                   <dd>{targetSummaryText}</dd>
                 </div>
+                <div className="sm:col-span-2">
+                  <dt className="text-muted-foreground">实际入口</dt>
+                  <dd>{entrySummaryText}</dd>
+                </div>
+                {selectionKind === 'selected' && (
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">选中样例</dt>
+                    <dd>{selectedSampleText}</dd>
+                  </div>
+                )}
                 <div>
                   <dt className="text-muted-foreground">范围</dt>
                   <dd>{scopeText}</dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className="text-muted-foreground">写操作</dt>
+                  <dd>{writeSummaryText}</dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">重复次数</dt>

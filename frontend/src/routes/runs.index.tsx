@@ -71,6 +71,7 @@ type RunSearch = {
   suiteId?: string
   suiteVersion?: number
   invalidSuite?: boolean
+  invalidSelection?: boolean
   state?: RunState
   page?: number
   view?: 'history'
@@ -133,7 +134,9 @@ export const Route = createFileRoute('/runs/')({
     if (view === 'history') list.view = view
     if (typeof state === 'string' && Object.hasOwn(runStateMeta, state)) list.state = state as RunState
     if (typeof page === 'number' && Number.isSafeInteger(page) && page > 1) list.page = page
-    if (typeof findingId === 'string' && ID_PATTERN.test(findingId)) list.findingId = findingId
+    const validFindingId =
+      typeof findingId === 'string' && ID_PATTERN.test(findingId) ? findingId : undefined
+    if (validFindingId) list.findingId = validFindingId
     if (typeof systemId === 'string' && ID_PATTERN.test(systemId)) list.systemId = systemId
     if (typeof buildId === 'string' && ID_PATTERN.test(buildId)) list.buildId = buildId
     if (
@@ -147,8 +150,19 @@ export const Route = createFileRoute('/runs/')({
     if (selectionKind === 'all' || selectionKind === 'selected' || selectionKind === 'failed') {
       list.selectionKind = selectionKind
     }
-    if (typeof caseId === 'string' && ID_PATTERN.test(caseId)) list.caseId = caseId
-    if (typeof rowId === 'string' && ID_PATTERN.test(rowId)) list.rowId = rowId
+    const validCaseId =
+      typeof caseId === 'string' && ID_PATTERN.test(caseId) ? caseId : undefined
+    const validRowId = typeof rowId === 'string' && ID_PATTERN.test(rowId) ? rowId : undefined
+    if (validCaseId) list.caseId = validCaseId
+    if (validRowId) list.rowId = validRowId
+    if (
+      !validFindingId &&
+      (caseId !== undefined || rowId !== undefined || selectionKind === 'selected') &&
+      (!validCaseId || !validRowId || selectionKind !== 'selected')
+    ) {
+      list.invalidSelection = true
+      list.selectionKind = 'selected'
+    }
     if (suiteId === undefined && suiteVersion === undefined) return list
     if (
       typeof suiteId === 'string' &&
@@ -165,6 +179,7 @@ export const Route = createFileRoute('/runs/')({
     search.suiteId,
     search.suiteVersion,
     search.invalidSuite,
+    search.invalidSelection,
     search.findingId,
     search.systemId,
     search.buildId,
@@ -364,6 +379,7 @@ function RunsWorkspace({
   const seedNumeric = typeof initialSeedRaw === 'number'
   const [parentRunId, setParentRunId] = useState('')
   const [ignoreInvalidSuite, setIgnoreInvalidSuite] = useState(false)
+  const [ignoreInvalidSelection, setIgnoreInvalidSelection] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RunField, string>>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const stateFilter = search.state ?? ''
@@ -406,6 +422,8 @@ function RunsWorkspace({
   const effectiveSystemId = systemResolution.value
   const effectiveSystem = systemResolution.item
 
+  const invalidSuite = Boolean(search.invalidSuite) && !ignoreInvalidSuite
+  const invalidSelection = Boolean(search.invalidSelection) && !ignoreInvalidSelection
   const rawSuiteResolution = resolveOptionSelection({
     selectedId: suiteId,
     items: suites.data?.items ?? [],
@@ -413,10 +431,9 @@ function RunsWorkspace({
     pending: suites.isPending,
     error: suites.isError,
   })
-  const suiteResolution =
-    search.invalidSuite && !ignoreInvalidSuite
-      ? { ...rawSuiteResolution, status: 'invalid' as const, value: '', item: null }
-      : rawSuiteResolution
+  const suiteResolution = invalidSuite
+    ? { ...rawSuiteResolution, status: 'invalid' as const, value: '', item: null }
+    : rawSuiteResolution
   const effectiveSuiteId = suiteResolution.value
   const effectiveSuite = suiteResolution.item
 
@@ -755,6 +772,61 @@ function RunsWorkspace({
     (specVersionConfirmed || suiteVersionResolution.status === 'pending') &&
     versionSpecQuery.isPending
   const specUnavailable = specVersionConfirmed && versionSpecQuery.isError
+  const selectedSampleText =
+    scope.pairs.length === 0
+      ? '未定位到可用样例'
+      : scope.pairs
+          .map((pair) => {
+            const row = suiteRows.find(
+              (item) => item.caseId === pair.case_id && item.rowId === pair.row_id,
+            )
+            return row
+              ? `${row.caseName}（${pair.case_id}/${pair.row_id}）`
+              : `${pair.case_id}/${pair.row_id}`
+          })
+          .join('、')
+  const entrySummaryText =
+    targetSummary.mode === 'imported'
+      ? '导入评测（不访问被测对象）'
+      : targetSummary.executionMode === 'browser'
+        ? effectiveTarget
+          ? `操作服务器浏览器 · 访问入口 ${effectiveTarget.name}（${effectiveTarget.entry_url}）`
+          : '操作服务器浏览器 · 尚未确认访问入口'
+        : targetSummary.executionMode === 'catalog'
+          ? `构建历史查询 · 查询对象：${
+              catalogQuerySystems.length ? catalogQuerySystems.join('、') : '未声明'
+            }`
+          : targetSummary.executionMode === 'sandbox'
+            ? '检查登记信息（不访问外部站点）'
+            : '未推导出执行方式'
+  const partialSuffix =
+    selectionKind === 'selected' ? '（指定样例属于局部范围，不能代替全量测试）' : ''
+  const singleSelectedPair =
+    selectionKind === 'selected' && scope.pairs.length === 1 ? scope.pairs[0] : null
+  const externalImportSearch = {
+    suiteId: effectiveSuiteId,
+    suiteVersion: Number(effectiveSuiteVersion),
+    ...(effectiveSystemId ? { systemId: effectiveSystemId } : {}),
+    ...(effectiveBuildId ? { buildId: effectiveBuildId } : {}),
+    ...(singleSelectedPair
+      ? {
+          selectionKind: 'selected' as const,
+          caseId: singleSelectedPair.case_id,
+          rowId: singleSelectedPair.row_id,
+          repeats: scope.repeatsNumber > 0 ? scope.repeatsNumber : 1,
+        }
+      : {}),
+  }
+  const writeSummaryText =
+    targetSummary.mode === 'imported'
+      ? '不会启动平台执行；转入导入评测后只写入本次观测记录，不调用被测对象，不修改测试集版本或历史报告。'
+      : targetSummary.executionMode === 'browser'
+        ? `提交后将在访问入口回放步骤，可能产生业务写操作；本次仅计划 ${scope.plannedCount} 次${partialSuffix}，不修改测试集版本或历史报告。`
+        : targetSummary.executionMode === 'catalog'
+          ? `提交后只读取构建历史记录做只读核验；本次仅计划 ${scope.plannedCount} 次${partialSuffix}，不修改测试集版本或历史报告。`
+          : targetSummary.executionMode === 'sandbox'
+            ? `提交后只检查登记信息，不访问外部站点；本次仅计划 ${scope.plannedCount} 次${partialSuffix}。`
+            : '尚未推导出执行方式，暂不能核对写操作。'
 
   function clearFieldError(field: RunField) {
     setFieldErrors((prev) => {
@@ -774,6 +846,7 @@ function RunsWorkspace({
   }
 
   function toggleSelection(key: string) {
+    setIgnoreInvalidSelection(true)
     setSelectionKeys((prev) => {
       const validKeys = new Set(suiteRows.map((row) => `${row.caseId}/${row.rowId}`))
       const valid = prev.filter((item) => validKeys.has(item))
@@ -798,12 +871,14 @@ function RunsWorkspace({
 
   function handleSuiteChange(next: string) {
     setIgnoreInvalidSuite(true)
+    setIgnoreInvalidSelection(true)
     setSuiteId(next)
     handleSuiteVersionChange('')
     clearFieldError('suiteId')
   }
 
   function handleSuiteVersionChange(next: string) {
+    setIgnoreInvalidSelection(true)
     setSuiteVersion(next)
     setSelectionKind('all')
     setSelectionKeys([])
@@ -900,6 +975,9 @@ function RunsWorkspace({
     const versionIssue = blocking('suiteVersion')
     if (versionIssue) errors.suiteVersion = versionIssue.message
     else if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
+    if (invalidSelection) {
+      errors.selection = '链接中的样例参数无效或无法定位，请重新选择样例，或明确改选全量测试'
+    }
     if (!external && !mixed && browserExecution) {
       const targetIssue = blocking('target')
       if (targetPrefillPrompt) errors.targetId = targetPrefillPrompt
@@ -1030,6 +1108,24 @@ function RunsWorkspace({
             </div>
           </AlertDescription>
         </Alert>
+      )}
+
+      {!finding && search.selectionKind === 'selected' && search.caseId && search.rowId && (
+        <Alert>
+          <AlertTitle>单条样例预填（局部范围）</AlertTitle>
+          <AlertDescription>
+            已预填测试集 <span className="font-mono">{search.suiteId}</span> v
+            {search.suiteVersion} 的用例 <span className="font-mono">{search.caseId}</span>、样例{' '}
+            <span className="font-mono">{search.rowId}</span>，初始为指定样例、重复{' '}
+            {search.repeats ?? 1} 次。打开链接、刷新或返回都不会自动执行；请选择被测对象、被测版本并核对实际入口后显式提交。
+            提交后仅计划这一条，属于局部范围，不能代替全量测试。
+          </AlertDescription>
+        </Alert>
+      )}
+      {!finding && invalidSelection && (
+        <ErrorAlert>
+          链接中的样例参数无效或无法定位，已阻止按全量提交。请重新选择样例，或明确改选全量测试。
+        </ErrorAlert>
       )}
 
       <Card className={search.view === 'history' ? 'hidden' : undefined}>
@@ -1521,6 +1617,7 @@ function RunsWorkspace({
                 onValueChange={(value) => {
                   if (!value) return
                   const next = value as SelectionKind
+                  setIgnoreInvalidSelection(true)
                   setSelectionKind(next)
                   clearFieldError('selection')
                   clearFieldError('parentId')
@@ -1669,7 +1766,7 @@ function RunsWorkspace({
               </Field>
             )}
 
-            {search.invalidSuite && !effectiveSuiteId && (
+            {invalidSuite && !effectiveSuiteId && (
               <ErrorAlert>链接中的测试集或测试集版本无效，请重新选择。</ErrorAlert>
             )}
             {systems.isError && (
@@ -1822,9 +1919,23 @@ function RunsWorkspace({
                     <dt className="text-muted-foreground">目标摘要</dt>
                     <dd>{targetSummaryText}</dd>
                   </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">实际入口</dt>
+                    <dd>{entrySummaryText}</dd>
+                  </div>
+                  {selectionKind === 'selected' && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-muted-foreground">选中样例</dt>
+                      <dd>{selectedSampleText}</dd>
+                    </div>
+                  )}
                   <div>
                     <dt className="text-muted-foreground">范围</dt>
                     <dd>{scopeText}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">写操作</dt>
+                    <dd>{writeSummaryText}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">重复次数</dt>
@@ -1880,15 +1991,7 @@ function RunsWorkspace({
                 </p>
                 <div>
                   <Button asChild>
-                    <Link
-                      to="/runs/import"
-                      search={{
-                        suiteId: effectiveSuiteId,
-                        suiteVersion: Number(effectiveSuiteVersion),
-                        ...(effectiveSystemId ? { systemId: effectiveSystemId } : {}),
-                        ...(effectiveBuildId ? { buildId: effectiveBuildId } : {}),
-                      }}
-                    >
+                    <Link to="/runs/import" search={externalImportSearch}>
                       前往导入评测
                     </Link>
                   </Button>
