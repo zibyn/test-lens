@@ -18,26 +18,18 @@ import { verifySelftest } from "./verification.mjs";
 const systemId = "test-lens";
 const suiteId = "test-lens-selftest";
 
-export async function openProject(resources, url) {
-  const isolated = !url;
-  if (isolated) {
-    const api = await startIsolatedPlatform({ label: "selftest" });
-    resources.defer(async () => {
-      const cleanup = await api.stop();
-      assert.ok(cleanup.db_dropped, cleanup.error || "自测数据库清理失败");
-    });
-    const server = await serveFrontend(api.baseUrl);
-    resources.defer(() => server.close());
-    url = server.resolvedUrls.local[0];
-  }
-  const target = new URL(url);
-  if (!["http:", "https:"].includes(target.protocol) || target.href !== target.origin + "/") {
-    throw new Error("--url 请填写前端根地址，不附带路径、凭据或查询参数");
-  }
-  const { origin } = target;
+export async function openProject(resources) {
+  const api = await startIsolatedPlatform({ label: "selftest" });
+  resources.defer(async () => {
+    const cleanup = await api.stop();
+    assert.ok(cleanup.db_dropped, cleanup.error || "自测数据库清理失败");
+  });
+  const server = await serveFrontend(api.baseUrl);
+  resources.defer(() => server.close());
+  const origin = server.resolvedUrls.local[0];
   const { browser } = await launchChromium();
   resources.defer(() => browser.close());
-  return { origin, platform: new PlatformClient(origin), browser, isolated };
+  return { origin, platform: new PlatformClient(origin), browser, isolated: true };
 }
 
 export async function prepareRegression({ platform, origin }, build) {
@@ -249,7 +241,7 @@ async function checkRunPage({ browser, origin, isolated }, result, { testReport 
   return outcome;
 }
 
-async function checkRegression(project, request, showLink) {
+async function checkRegression(project, request) {
   const result = await runRegression(request, project);
   const { local_dir: dir, run_id: runId, platform_readback: readback } = result;
   console.log(`自测记录和截图保存在 ${dir}`);
@@ -261,7 +253,6 @@ async function checkRegression(project, request, showLink) {
     if (runId) {
       const scope = request.selection.kind === "all" ? "全量测试" : "指定样例，仅限局部";
       console.log(`运行 ${runId}（${scope}），单次结论 ${readback?.gate_decision?.decision ?? "未读取"}`);
-      if (showLink) console.log(`查看运行详情 ${project.origin}/runs/${runId}`);
       test = await project.platform.getReport(runId, "test");
       analysis = await project.platform.getReport(runId, "analysis");
       await writeFile(path.join(dir, "test.md"), test);
@@ -399,13 +390,13 @@ function printUiReviews(reviews) {
   }
 }
 
-export async function selfTest(project, build, { showLink = false } = {}) {
+export async function selfTest(project, build) {
   const request = await prepareRegression(project, build);
   const results = [];
   const pageChecks = [];
   let failure = null;
   try {
-    const full = await checkRegression(project, request, showLink);
+    const full = await checkRegression(project, request);
     results.push(full.result);
     pageChecks.push(full.pageCheck);
     if (full.failure) throw full.failure;
@@ -416,7 +407,7 @@ export async function selfTest(project, build, { showLink = false } = {}) {
         ...request,
         idempotency_key: newSubmissionKey(),
         selection: { kind: "selected", pairs: [{ case_id: "catalog", row_id: "test_lens" }] },
-      }, false);
+      });
       results.push(partial.result);
       pageChecks.push(partial.pageCheck);
       if (partial.failure) throw partial.failure;
@@ -463,26 +454,19 @@ export async function selfTest(project, build, { showLink = false } = {}) {
 }
 
 async function main() {
-  const { values: { url, build, help } } = parseArgs({
+  const { values: { help } } = parseArgs({
     options: {
-      url: { type: "string" },
-      build: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (help) {
     console.log(`在临时实例自测，结束后保留本地证据和报告
-  make self-test
-在已有测试实例登记自测资产并保存运行，构建号请替换为实际值
-  node selftest/run.mjs --url http://localhost:5180 --build local`);
+  make self-test`);
     return;
   }
-  if ((url !== undefined || build !== undefined) && (!url || !build?.trim())) {
-    throw new Error("请指定前端根地址 --url 和当前部署的构建号 --build");
-  }
   await using resources = new AsyncDisposableStack();
-  const project = await openProject(resources, url);
-  await selfTest(project, build ?? "worktree", { showLink: Boolean(url) });
+  const project = await openProject(resources);
+  await selfTest(project, "worktree");
 }
 
 if (import.meta.main) {

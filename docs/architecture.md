@@ -82,7 +82,7 @@ flowchart LR
     Worker -->|智能探索时调用| Model[兼容 Chat Completions 端点]
     Web -->|只读观看/登录控制| Stream[受鉴权 WebSocket]
     Stream --> Executor
-    Runner[项目侧 CLI<br/>回归导出、导入与读取] -->|回查事实、导入观测、读取报告| API
+    Runner[项目侧 CLI<br/>导入、比较与读取] -->|导入观测、比较版本、读取报告| API
 ```
 
 下表按当前后端模块列出实现位置。部分业务职责分布在多个目录中，例如站点接入与环境配置。规划中的维护方见[领域设计](domain-design.md)第 4 节。
@@ -123,7 +123,7 @@ flowchart LR
 
 ### 平台自测与部署验收
 
-`make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。项目侧执行器通过前端的同源代理访问 API。它登记系统、构建和[测试集版本](../selftest/suite.json)，运行[浏览器脚本](../selftest/regression.mjs)，再调用 `POST /api/v1/runs/import`。平台按测试集规则判定每个样例并封存报告。自测核对样例测试详情中的证据、页面发布检查、报告终态与接口结果。此流程无需 Worker 或模型。
+`make self-test` 使用当前代码启动临时 PostgreSQL 数据库、API 和 Vite 前端。自测脚本在本地运行[浏览器脚本](../selftest/regression.mjs)并通过同源代理调用 `POST /api/v1/runs/import`，登记系统、构建和[测试集版本](../selftest/suite.json)。平台按测试集规则判定每个样例并封存报告。自测核对样例测试详情中的证据、页面发布检查、报告终态与接口结果。此流程无需 Worker 或模型。
 
 服务端在线上路径由隔离验收覆盖：`make verify-browser-runtime` 在独立 Compose 项目以双会话配置验证执行器与沙箱、容量拒绝、名额释放和清理，`make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` 在隔离全栈经网页验证首次无模型回归、只读观看、同页登录接管与复核发布浏览器步骤复验，`make verify-online-exploration` 使用获授权兼容模型端点验证探索报告、网页复核发布与关闭模型后的同版本回放全链路，与固定历史样本回放 `make verify-online-replay` 分开记录。`make verify-online-browser` 串行复用这些入口，把自动化范围、第三方接入与真人操作分开记录（模板见 [`selftest/acceptance-template.md`](../selftest/acceptance-template.md)）；缺少模型、真实站点、真人登录或另一台电脑时明确标为未验证并返回非零。这些检查不接触已部署实例。工作台入口与系统/助手两条完整路径另有隔离自动化（[`frontend/tests/acceptance-path.test.mjs`](../frontend/tests/acceptance-path.test.mjs)、`assistant-outcomes.test.mjs`、`finding-retest.test.mjs`、`run-list.test.mjs`）和连接 Chrome 的隔离走查，记录见[工作台两条路径验收记录](../selftest/research/workbench-acceptance.md)；首次使用者独立作答与真人理解仍为未验证，任务单见[首次使用者报告](../selftest/research/first-user/report.md)。
 
@@ -131,7 +131,7 @@ flowchart LR
 
 自测分两步。先验证测试集各样例和封存结果，再从运行列表打开该次运行，按被测版本证据所在样例核对来源、对象和本地附件引用。隔离模式另跑一次只选对应样例的局部复测，验证列表和详情的复测提示。页面核对失败会让命令失败，但不会改写已经封存的单次结论。自测能证明的范围见[多维测评设计](evaluation.md)。
 
-平台保存事实和附件引用。浏览器截图、索引和未脱敏的 Playwright 追踪文件留在执行器本地。可按样例测试的用例、样例和重复序号在 `result.json` 中找到对应的 `rep-*/attachments/index.json`，用 `attachment_ref` 匹配索引中的 `ref`。自测结束后释放临时实例，保留本地证据和两份报告。对已有测试实例运行时，按[快速开始](../README.md#快速开始)指定前端地址和构建号，运行记录会保留在该实例中。
+平台保存事实和附件引用。浏览器截图、索引和未脱敏的 Playwright 追踪文件留在执行器本地。可按样例测试的用例、样例和重复序号在 `result.json` 中找到对应的 `rep-*/attachments/index.json`，用 `attachment_ref` 匹配索引中的 `ref`。自测结束后释放临时实例，保留本地证据和两份报告。平台不提供在已有实例上通过命令行手动发起自测的入口。
 
 ## 3. 技术选型
 
@@ -161,7 +161,7 @@ flowchart LR
 5. **健康检查**：`GET /api/health` 并行检查 PG（`SELECT 1`）、Redis（`PING`）、RustFS（`HEAD bucket`），全部正常返回 200，否则 503 + 各依赖明细；compose 的 backend healthcheck 与 worker/frontend 启动顺序都依赖它。
 6. **数据模型与不可变约束**：`builds` 与 `suite_versions` 通过触发器禁止更新删除；`runs` 以判别列约束来源/环境/选择范围组合并冻结清单字段；`trials`/`attempts` 用部分唯一索引与触发器保证单活动尝试、终态不可改、派发标记只写一次、终态必须存在 `trial_results`；`summaries`、`trial_results`、`comparisons`、`reports` 封存后不可修改；`reports` 插入由触发器校验全部样例测试终态、运行进入终态前要求报告已存在。
 7. **身份与共享**：单团队共享目录、测试集、历史、浏览器任务、探索记录、详情、截图、画面与操作，任何登录账号都可以读写；授权站点摘要对所有登录账号可见，只有管理员（`users.is_admin`）可维护授权站点、自动登录凭据与构建历史核验目标，管理员同时管理账号。会话退出、禁用与任务终止关闭访问。
-8. **升级与停用**：迁移向前补齐结构，不清空原构建、草稿、历史探索与封存报告；回归导出、外部观测导入与读取接口保留，旧项目侧探索 CLI 与外部结果写入已移除，外部调用方需迁移到工作台或保存并启动探索请求。旧部署可执行一次 `make import-config` 导入旧目标配置；停用新执行能力可停止 `browser-executor`，撤销站点授权由管理员在「站点」页面删除站点/凭据/构建历史目标（即时生效，无需重启），停用模型需清空 `EXPLORATION_MODEL_*` 后重建 backend/worker，不破坏旧数据；不要用 `down -v` 代替普通停服。
+8. **升级与停用**：迁移向前补齐结构，不清空原构建、草稿、历史探索与封存报告；外部观测导入、版本比较与读取接口保留，旧项目侧探索 CLI、外部结果写入、回归请求导出与项目侧回归执行器已移除，外部调用方需迁移到工作台或导入评测。旧部署可执行一次 `make import-config` 导入旧目标配置；停用新执行能力可停止 `browser-executor`，撤销站点授权由管理员在「站点」页面删除站点/凭据/构建历史目标（即时生效，无需重启），停用模型需清空 `EXPLORATION_MODEL_*` 后重建 backend/worker，不破坏旧数据；不要用 `down -v` 代替普通停服。
 
 ## 5. 约定
 
@@ -177,4 +177,4 @@ flowchart LR
 - 结构化动作覆盖导航、点击、填写、按键与文字读取等界面操作；任意脚本执行、密码或验证码代填、跨任务保存登录态不在范围内。
 - 真实站点兼容性、真实站点与高并发下的性能或长期稳定性、真实模型完成质量与真人理解效果需要单独取证；隔离站点、受控合成样例与受控模型通过不代表其他站点、其他并发容量或总体产品效果。首次使用者从工作台找到入口、手抄编号次数、是否把局部通过误判为可发布以及能否说明版本退化与证据缺口，尚无真实参与者样本，相关记录保持未验证，不填写通过率。
 - 孤立附件定时清理任务、结构化日志 / 指标 / 链路追踪、备份恢复演练与自动化 CI 流水线。
-- 回归导出、导入路径与读取接口保留，不自动升级为服务器托管执行；旧探索 CLI 与外部结果写入已移除，历史无主数据不新增接管入口。
+- 外部观测导入、版本比较与读取接口保留；旧探索 CLI、外部结果写入、回归请求导出与项目侧回归执行器已移除，历史无主数据不新增接管入口。

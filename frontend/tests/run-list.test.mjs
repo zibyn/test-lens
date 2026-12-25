@@ -974,7 +974,8 @@ test('列表区分阻断与局部通过，返回保留筛选，可从历史版�
   await page.getByRole('link', { name: '测试集', exact: true }).click()
   await page.getByRole('link', { name: '版本历史' }).click()
   await page.getByRole('row').filter({ hasText: 'v1' }).getByRole('link', { name: '运行此版本' }).click()
-  await page.getByRole('button', { name: '导出回归测试请求' }).waitFor()
+  await page.getByText('导入评测外部证据', { exact: true }).waitFor()
+  await page.getByRole('link', { name: '前往导入评测' }).waitFor()
   assert.equal(await page.getByLabel('测试集版本', { exact: true }).inputValue(), '1')
 })
 

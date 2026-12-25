@@ -14,7 +14,6 @@ import {
   type RetestScope,
 } from '@/components/finding-panel'
 import { PageHeader } from '@/components/page-header'
-import { useRegressionExport } from '@/components/regression-request'
 import { RunLink } from '@/components/run-link'
 import { RunTable } from '@/components/run-table'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -217,7 +216,7 @@ function PrefillGatePage({ children }: { children: ReactNode }) {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="运行"
-        description="开始测试或导出回归测试请求，查看执行进度、样例测试明细与单次报告。"
+        description="开始测试或导入评测，查看执行进度、样例测试明细与单次报告。"
       />
       {children}
     </div>
@@ -315,7 +314,6 @@ function RunsWorkspace({
 }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const regression = useRegressionExport('导出回归测试请求')
   const origin = finding?.origin
   const activeFindingId = finding?.id ?? null
   const initialVerifiedFixIds = finding ? verifiedFixBuildIds(finding) : []
@@ -746,7 +744,7 @@ function RunsWorkspace({
   })
 
   const targetSummary = summarizeRunTarget({
-    mode: external && !mixed ? (assistantTemplate ? 'imported' : 'export') : 'live',
+    mode: external && !mixed ? 'imported' : 'live',
     environment: effectiveEnvironment,
     browserTargets: browserTargetsQuery.data?.items,
     browserTargetsPending: browserTargetsQuery.isPending && browserExecution,
@@ -787,8 +785,6 @@ function RunsWorkspace({
   let targetSummaryText: string
   if (targetSummary.status === 'import') {
     targetSummaryText = '导入评测不访问运行环境；观测记录由服务端按测试集标准判定。'
-  } else if (targetSummary.status === 'export') {
-    targetSummaryText = '外部事实用例由项目脚本执行；不创建平台运行。'
   } else if (!targetSummary.environment) {
     targetSummaryText = '未选择运行环境'
   } else if (targetSummary.adapter === 'browser') {
@@ -1046,16 +1042,7 @@ function RunsWorkspace({
       suite: { id: selectedSpec.id, version: selectedSpec.version },
       repeats: repeatsNumber,
     }
-    if (external && selection.kind !== 'failed') {
-      if (!assistantTemplate) {
-        regression.exportRequest(
-          event.currentTarget,
-          { ...task, selection },
-          `regression-${selectedSpec.id}-v${selectedSpec.version}.json`,
-        )
-      }
-      return
-    }
+    if (external && selection.kind !== 'failed') return
     const body: LiveRunRequest = { ...task, environment_id: effectiveEnvironmentId, selection }
     if (browserExecution) body.target_id = effectiveTargetId
     const deviceValue = device.trim()
@@ -1081,7 +1068,7 @@ function RunsWorkspace({
     <div className="flex flex-col gap-6">
       <PageHeader
         title="运行"
-        description="开始测试或导出回归测试请求，查看执行进度、样例测试明细与单次报告。"
+        description="开始测试或导入评测，查看执行进度、样例测试明细与单次报告。"
         actions={
           <>
             <Button variant="outline" asChild>
@@ -1128,22 +1115,18 @@ function RunsWorkspace({
       <Card className={search.view === 'history' ? 'hidden' : undefined}>
         <CardHeader>
           <CardTitle>
-            {assistantTemplate && selectedSpec
-              ? '导入评测外部证据'
-              : !selectedSpec || mixed || !external
-                ? '开始测试'
-                : '导出回归测试请求'}
+            {external && selectedSpec && !mixed ? '导入评测外部证据' : '开始测试'}
           </CardTitle>
           <CardDescription>
             {assistantTemplate && selectedSpec
               ? '此测试集版本使用“助手重试后只创建一次”标准，由导入评测填写助手答复与独立业务记录；不会启动浏览器脚本或调用模型。'
               : external && !mixed
-                ? '外部事实用例由项目脚本执行。请确认目标和授权范围，导出回归测试请求后在项目内运行。'
+                ? '外部事实用例由外部工具采集观测记录。请通过导入评测提交记录，平台按测试集版本判定并生成报告，不启动浏览器脚本或调用模型。'
                 : '选择被测对象、被测版本和测试集版本，设置样例范围与重复次数。'}
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} onChange={regression.clear} className="flex flex-col gap-5">
+          <form onSubmit={handleSubmit} className="flex flex-col gap-5">
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
               <Field data-invalid={fieldErrors.systemId ? true : undefined}>
                 <FieldLabel htmlFor="run-system">被测对象</FieldLabel>
@@ -1724,7 +1707,6 @@ function RunsWorkspace({
                 value={selectionKind}
                 onValueChange={(value) => {
                   if (!value) return
-                  regression.clear()
                   const next = value as SelectionKind
                   setSelectionKind(next)
                   clearFieldError('selection')
@@ -2094,10 +2076,10 @@ function RunsWorkspace({
             )}
             {mixed ? (
               <ErrorAlert>平台执行步骤和外部证据用例需分开运行。请用“指定样例”选择同一类用例。</ErrorAlert>
-            ) : external && assistantTemplate ? (
+            ) : external ? (
               <div className="flex flex-col gap-2">
                 <p className="text-sm text-muted-foreground">
-                  此测试集版本使用外部证据来源，请前往导入评测逐样例填写观测记录；不通过项目回归脚本执行。
+                  此测试集版本使用外部证据来源，请前往导入评测逐样例填写观测记录；不会启动浏览器脚本或调用模型。
                 </p>
                 <div>
                   <Button asChild>
@@ -2115,7 +2097,7 @@ function RunsWorkspace({
                   </Button>
                 </div>
               </div>
-            ) : external ? regression.fields : selectedSpec && (
+            ) : selectedSpec && (
               <div>
                 <Button type="submit" disabled={createRun.isPending}>
                   {createRun.isPending && <Spinner data-icon="inline-start" />}
@@ -2176,7 +2158,7 @@ function RunsWorkspace({
             <EmptyState
               title={stateFilter ? '没有符合条件的运行' : '还没有测试运行'}
               description={
-                stateFilter ? '调整状态筛选或开始一次测试。' : '开始一次测试或导出回归测试请求。'
+                stateFilter ? '调整状态筛选或开始一次测试。' : '开始一次测试，或通过导入评测提交外部采集的观测记录。'
               }
             />
           )}

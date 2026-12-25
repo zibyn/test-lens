@@ -68,7 +68,6 @@ function OverviewPage() {
   const taskItems = explorations.data?.items ?? []
   const runItems = runs.data?.items ?? []
   const targetItems = targets.data?.items ?? []
-  const selfTest = `node selftest/run.mjs --url ${window.location.origin} --build local`
   const body = health.data
 
   return (
@@ -384,15 +383,11 @@ function OverviewPage() {
           {runs.isSuccess && runItems.length === 0 && (
             <Empty>
               <EmptyHeader className="max-w-lg">
-                <EmptyTitle>从见微自测开始</EmptyTitle>
+                <EmptyTitle>还没有测试运行</EmptyTitle>
                 <EmptyDescription>
-                  还没有测试运行。可以从上方「开始测试」或「导入评测」创建第一轮，也可以在项目根目录运行以下命令，检查当前实例的被测版本历史、测试集和依赖状态。将 local 换成实际被测版本号，运行后刷新此页查看结果。
+                  点击上方「开始测试」由平台执行已发布的步骤，或点击「导入评测」提交外部采集的观测记录；完成后刷新此页查看结果。
                 </EmptyDescription>
               </EmptyHeader>
-              <div className="flex max-w-full items-center gap-2 rounded-md bg-muted px-3 py-2">
-                <code className="min-w-0 text-left text-xs break-all">{selfTest}</code>
-                <CopyButton value={selfTest} label="复制自测命令" />
-              </div>
             </Empty>
           )}
           {runs.isSuccess && runItems.length > 0 && (

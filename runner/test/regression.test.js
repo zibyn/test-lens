@@ -12,7 +12,7 @@ import { PlatformClient } from "../lib/platform.js";
 import { PROJECT_ROOT, runRegression, validateRegressionRequest } from "../lib/regression.js";
 import { startTestSite } from "../testsite/site.mjs";
 
-const REGRESSION_BIN = path.join(PROJECT_ROOT, "runner", "bin", "regression.js");
+const REGRESSION_BIN = path.join(import.meta.dirname, "support", "regression-process.mjs");
 
 function runRegressionCli(args, env) {
   return new Promise((resolve) => {

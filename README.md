@@ -72,13 +72,7 @@ make up
 
 访问入口由管理员在被测对象页维护，自动登录凭据与构建历史核验目标在 **站点** 页面（`/targets/credentials`、`/targets/catalog`）维护并存入数据库，修改即时对新请求与新登录生效，无需重启 backend/worker。管理员账号通过 `python -m test_lens.identity.cli create-user --username admin --admin` 创建，也可用 `grant-admin` / `revoke-admin` 调整；自动登录凭据密码使用 `APP_ENCRYPTION_KEY` 加密且只写不读。旧部署可通过 `make import-config` 从 `BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 一次性导入后再删除旧变量，详见[部署文档](docs/deployment.md#1-首次初始化准备配置)。
 
-如需在工作台查看自测结果，等待服务健康后执行下面的命令。将 `--build` 设为当前部署的实际构建标识。示例假设本地容器使用当前 Git 提交构建。
-
-```bash
-node selftest/run.mjs --url http://localhost:5180 --build "$(git rev-parse --short HEAD)"
-```
-
-此模式会在指定实例登记自测系统、构建和测试集，只保存一次全量运行，不会额外创建局部复测；核对清单写入这次全量运行目录。按终端给出的链接打开详情。需要比较两个版本时，在同一实例分别保存两次可比的运行。
+工作台中的测试运行和探索都从页面发起；平台不提供在已有实例上用命令创建运行或登记测试资产的入口。需要核对平台自身时，使用下方的隔离自测 `make self-test`。
 
 ### 普通用户从登录到复验的网页路径
 
@@ -110,7 +104,7 @@ node selftest/run.mjs --url http://localhost:5180 --build "$(git rev-parse --sho
 
 创建请求使用 `Idempotency-Key`，同一幂等键必须与同一次提交内容匹配：重复提交相同键和相同载荷会返回原编号，修改内容会返回冲突。创建响应丢失且尚未取得编号时，可在原页面保留原键和相同载荷安全重试；修改目标、网址或访问入口后会按新提交创建。URL 与浏览器本地存储不会保存完整目标、账号或复核理由。
 
-**破坏性变更**：旧的项目侧探索 CLI 与外部写入探索结果接口 `POST /api/v1/explorations` 已移除，不再提供兼容写口；外部调用方需改用工作台或保存探索请求并显式启动托管探索。历史探索记录、复核、草稿、附件以及共享的回归请求导出、`runner/bin/regression.js`、外部观测导入、版本比较、离线分析和访问令牌继续可用。离线分析沿用 `runner/lib/model.js` 与 `TEST_LENS_MODEL_COMMAND` 读取已脱敏结果。
+**破坏性变更**：旧的项目侧探索 CLI、外部写入探索结果接口 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js`，以及 `selftest/run.mjs --url/--build` 在已有实例手动发起自测的入口均已移除，不再提供兼容写口或手动命令通道。外部调用方需改用工作台发起探索与测试，或通过「导入评测」及 `POST /api/v1/runs/import` 提交已有观测记录。历史探索记录、复核、草稿、附件、外部观测导入、版本比较、离线分析和访问令牌继续可用。离线分析沿用 `runner/lib/model.js` 与 `TEST_LENS_MODEL_COMMAND` 读取已脱敏结果。
 
 打开探索记录，沿步骤核对观察结果（包括填写、按键与脱敏后的输入值）。智能体结论、模型声明、证据缺口、停止原因与人工复核状态分开显示；尚未复核时显示 **待复核**。你可以驳回发现、要求补证，或选择 **确认并生成草稿**。复核只追加人工决定与理由，不改写原模型声明、证据缺口、停止原因或版本发布状态，旧决定保留在复核历史中。复核页、任务工作台、首页最近任务和探索列表显示同一轮最新决定，刷新与重新登录后保持一致；补证或驳回后不再保留旧的已确认草稿入口。补充输入行、证据来源和验收条件后，点击 **发布测试集版本**。每次发布都会保留原版本，便于按原标准复验。
 
@@ -122,8 +116,7 @@ node selftest/run.mjs --url http://localhost:5180 --build "$(git rev-parse --sho
 
 | 方式 | 适用场景 | 如何执行 |
 | --- | --- | --- |
-| 浏览器回归 | 项目已有测试环境和可信脚本 | 选择系统、构建、任务版本及范围，点击 **导出回归请求**，在项目侧运行 `runner/bin/regression.js` |
-| 导入评测 | 现有 CI 或智能体评测工具已经采集了结果 | 通过 **导入评测** 或 `POST /api/v1/runs/import` 提交观测，由见微计算判定和报告 |
+| 导入评测 | 现有 CI、项目脚本或智能体评测工具已经采集了结果 | 通过 **导入评测** 或 `POST /api/v1/runs/import` 提交观测，由见微计算判定和报告 |
 | 平台执行 | 用例使用运行环境支持的步骤 | 选择运行环境并点击 **开始测试**。支持 `sandbox` 登记信息检查、`catalog` 构建历史只读查询和 `browser` 服务器浏览器操作 |
 
 内置 `sandbox` 只读取本次运行冻结的构建字段和检查文本。可用[构建信息检查定义](backend/tests/fixtures/build-suite.json)验证 Worker、附件、阻断与失败复跑。示例中的提交号长度是该测试集的要求。旧版模拟业务操作已移除，历史封存报告保留，依赖已移除操作的测试集需要发布新版本。
@@ -134,21 +127,9 @@ node selftest/run.mjs --url http://localhost:5180 --build "$(git rev-parse --sho
 
 浏览器并发由 `BROWSER_MAX_SESSIONS` 与 `WORKER_SLOTS` 配置（同一运行最多同时执行一个浏览器试验，其余自动排队；同时操作五个站点可将两者设为 5 并按每会话约 1G 内存、1 CPU、256 进程与 128M `/tmp` 放大 `BROWSER_EXECUTOR_*`；当前仅支持单 Worker、单执行器，多副本不在范围）；页面快照包含输入类型与状态、下拉选项和勾选状态，页面可发出任意网络请求，动作、目标、脱敏填写值、按键、选择项、勾选状态、路径、导航、请求/响应与登录输入记录在试验的 `trace` 操作记录中（敏感字段与登录文本脱敏）。模型未配置时仍可运行已发布的步骤版本。
 
-使用项目侧脚本时，先在 **被测对象** 中登记被测对象和被测版本。从探索草稿发布外部事实来源版本后，点击 **开始测试**，也可以在 **测试集** 详情中选择 **运行此版本**。核对目标和范围后点击 **导出回归请求**，将文件保存到仓库根目录，按页面提示执行。假设文件名为 `regression.json`，可以运行以下命令。
+已有项目脚本或外部评测工具采集记录时，先在被测对象中登记被测对象和被测版本。从探索草稿发布外部事实来源版本后，在「运行」或「测试集」进入该版本，页面会引导前往 **导入评测**；提交记录的平台判定与报告流程同导入评测说明。平台不导出回归请求，也不提供项目侧手动执行回归的命令。外部用例在 `sources` 中声明字段类型，每条观测用 `evidence` 关联来源、步骤、对象、时间和实际值；步骤型用例沿用 `source_id` 和 `facts`。
 
-```bash
-node runner/bin/regression.js --request regression.json --api-url http://localhost:8010
-```
-
-导出的请求文件带有稳定提交键 `idempotency_key`。执行器在运行目录 `regressions/submissions` 下、加载项目脚本之前原子建立本地执行身份并独占该提交：同键同体再次调用返回原已完成记录，或明确说明仍在执行；同键但目标 API、任务或执行参数不同会在任何外部动作前拒绝。主体身份只保存请求摘要，不保存明文凭据。无键旧请求文件仍可解析，首次执行前会持久化可复用身份；再次执行同一无键请求会提示补充 `idempotency_key` 或重新导出，不会静默生成第二次执行。不同测试集版本、不同重复次数和使用新键的主动重测各自独立执行；有意重测请重新导出请求。崩溃留下的未决身份不会被按经过时间自动解锁重跑。
-
-脚本执行与清理完成后、第一次联网提交前，执行器把原始导入体、提交键、执行与清理结果及证据引用原子保存到运行目录的 `result.json`，不保存令牌、Cookie 或密码。提交响应丢失或进程重启后，同一提交键重试只重送原键与原导入体，不重新载入或执行项目脚本，也不再次调用重置或清理钩子；取得正式运行编号后立即持久化，详情、汇总或报告回读失败时只按该编号回读。脚本执行中被强制终止且尚未形成完整载荷时，重启会非零退出并报告“执行效果待确认”，不声明未创建运行，也不会自动重跑。恢复载荷损坏、不完整或身份记录冲突时会停止并说明原因。
-
-恢复边界是同一运行根目录（`TEST_LENS_RUN_ROOT`，默认 `runner/.runs`）或完整保留并迁移的 CI 产物：需要保留 `regressions/`（含 `submissions/` 身份记录与各运行目录）以及项目脚本和原始请求文件，恢复后保持相同的相对目录结构即可在另一位置继续。该机制不提供无共享记录机器之间的去重；没有原产物时只能重新导出并使用新的提交键有意重测，执行中中断且无法确认外部效果的情况不会自动解锁。
-
-项目脚本从 `ctx.row.values` 读取本次输入，用 `ctx.act` 操作页面、`ctx.queryAudit` 查询业务记录、`ctx.recordEvidence` 提交事实。外部用例在 `sources` 中声明字段类型，每条观测用 `evidence` 关联来源、步骤、对象、时间和实际值。步骤型用例沿用 `source_id` 和 `facts`。
-
-不执行写操作的浏览器回归可留空授权动作、重置路径和清理路径。涉及写操作时，使用可恢复的测试环境，只授予脚本需要的动作，并配置重置和清理接口。执行器在本地运行可信脚本。请限制截图和原始追踪文件的访问范围，并在启用模型前确认允许发送哪些页面内容。
+涉及写操作时，请使用可恢复的测试环境，限制截图和原始追踪文件的访问范围，并在启用模型前确认允许发送哪些页面内容。
 
 ## 在 CI 中比较版本
 
@@ -189,7 +170,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 本地开发
 
-前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给回归命令行与导入工具。
+前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给自测与开发验证工具。
 
 完成 `make install` 和 `make infra` 后，运行 `make migrate`。在三个终端中分别启动 `make dev-api`、`make dev-worker` 和 `make dev-web`，访问 [Vite 开发站点](http://localhost:5173)。本地 API 与容器 API 默认共用 8010 端口，请选择一种启动方式。
 

@@ -1188,7 +1188,7 @@ function DiscoveryDraftFormContent({
             <AlertDescription>
               {binding === 'steps'
                 ? '发布不会自动开始测试或批准发布检查。下一步请选择被测对象、被测版本和已配置的浏览器环境后从工作台开始测试。'
-                : '发布不会自动开始测试或批准发布检查。下一步请为此版本选择被测对象和被测版本，导出回归测试请求后在项目内执行。'}
+                : '发布不会自动开始测试或批准发布检查。下一步请为此版本选择被测对象和被测版本，通过导入评测提交外部观测记录。'}
             </AlertDescription>
           </Alert>
           <div className="flex flex-wrap gap-2">

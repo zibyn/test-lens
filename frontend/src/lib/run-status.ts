@@ -391,11 +391,10 @@ export async function collectFailedPairs(
   return [...seen.values()]
 }
 
-export type RunCheckMode = 'live' | 'imported' | 'export' | 'retest'
+export type RunCheckMode = 'live' | 'imported'
 
 export type RunTargetStatus =
   | 'import'
-  | 'export'
   | 'environment-missing'
   | 'ready'
   | 'target-unconfigured'
@@ -428,8 +427,6 @@ export interface RunTargetSummary {
 const MODE_LABELS: Record<RunCheckMode, string> = {
   live: '平台执行',
   imported: '导入评测',
-  export: '导出回归测试请求',
-  retest: '导出复测请求',
 }
 
 export function summarizeRunTarget(input: {
@@ -456,7 +453,6 @@ export function summarizeRunTarget(input: {
     catalogConfigState: null,
   }
   if (mode === 'imported') return { ...base, status: 'import' }
-  if (mode === 'export' || mode === 'retest') return { ...base, status: 'export' }
   const environment = input.environment ?? null
   if (!environment) return { ...base, status: 'environment-missing' }
   const withEnv = { ...base, environment, adapter: environment.adapter }
