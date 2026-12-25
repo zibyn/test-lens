@@ -131,6 +131,8 @@ async def _create_draft(
     *,
     goal: str = "用户重试后只创建一条研究任务",
     cases: list[dict[str, Any]] | None = None,
+    binding: str = "steps",
+    columns: list[Any] | None = None,
 ) -> dict[str, Any]:
     res = await client.post(
         "/api/v1/suite-drafts",
@@ -142,16 +144,54 @@ async def _create_draft(
                 "spec": {
                     "name": "重试研究任务",
                     "goal": goal,
-                    "execution_binding": "steps",
+                    "execution_binding": binding,
                     "cases": cases or [],
                 },
-                "ui": {"mode": "suite-editor", "columns": [{} for _ in cases or []]},
+                "ui": {
+                    "mode": "suite-editor",
+                    "columns": columns if columns is not None else [{} for _ in cases or []],
+                },
             },
             "source": None,
         },
     )
     assert res.status_code == 201, res.text
     return res.json()
+
+
+async def _run_check_suggestion(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    *,
+    draft: dict[str, Any],
+    output: dict[str, Any],
+    key: str,
+    goal: str = "用户重试后只创建一条研究任务",
+) -> dict[str, Any]:
+    model_server.responder = lambda _body: json.dumps(output, ensure_ascii=False)
+    created = await client.post(
+        "/api/v1/suite-suggestions",
+        json={
+            "goal": goal,
+            "draft_id": draft["id"],
+            "draft_revision": draft["revision"],
+            "mode": "checks",
+        },
+        headers={"Idempotency-Key": key},
+    )
+    assert created.status_code == 201, created.text
+    from test_lens.shared.clock import now_ms
+    from test_lens.suites.suggestion_service import (
+        claim_next_suite_suggestion,
+        process_suite_suggestion_lease,
+    )
+
+    lease = await claim_next_suite_suggestion("suggest-worker", now_ms())
+    assert lease is not None and lease.request_id == created.json()["id"]
+    await process_suite_suggestion_lease(lease)
+    detail = await client.get(f"/api/v1/suite-suggestions/{created.json()['id']}")
+    assert detail.status_code == 200, detail.text
+    return detail.json()
 
 
 async def test_generate_candidates_through_worker_and_read_back(
@@ -930,3 +970,834 @@ async def test_suggestion_failure_does_not_disturb_worker_scheduling(
         assert supervisor.browser_inflight == 0
     finally:
         await supervisor.stop()
+
+
+async def test_check_suggestions_present_old_new_evidence_meaning_and_zero_count(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    goal = "用户重试后只创建一条研究任务；联系 alice@example.com"
+    draft = await _create_draft(
+        client,
+        goal=goal,
+        binding="external_sources",
+        columns=[[{"key": "object", "type": "text"}]],
+        cases=[
+            {
+                "id": "retry",
+                "name": "提交超时后重试",
+                "rows": [{"id": "sample-1", "values": {"object": "研究任务甲"}}],
+                "sources": {"business": {"issued_count": "int"}},
+                "checks": [
+                    {
+                        "id": "created_once",
+                        "actual": "facts.business.issued_count",
+                        "op": "eq",
+                        "expected": 1,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    )
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        goal=goal,
+        key="suite-check-suggestion-tracer-001",
+        output={
+            "suggestions": [
+                {
+                    "case_id": "retry",
+                    "action": "update",
+                    "check_id": "created_once",
+                    "actual": "facts.business.issued_count",
+                    "op": "lte",
+                    "expected_source": "literal",
+                    "expected_type": "int",
+                    "expected_literal": "1",
+                    "expected_row_key": "",
+                    "block": True,
+                    "depends_on_window": True,
+                    "business_meaning": "同一笔提交在完整观察窗口内至多创建 1 条业务记录",
+                    "limits": "至多一次允许零条；观察窗口未核实时无法判定。",
+                }
+            ],
+            "guidance": [],
+        },
+    )
+    assert finished["status"] == "COMPLETED", finished
+    assert finished["mode"] == "checks"
+    assert finished["candidates"] == []
+    assert finished["draft_id"] == draft["id"]
+    assert finished["draft_revision"] == draft["revision"]
+    [item] = finished["check_suggestions"]
+    assert item["case_id"] == "retry"
+    assert item["action"] == "update"
+    assert item["check_id"] == "created_once"
+    assert item["old_value"]["op"] == "eq"
+    assert item["old_value"]["expected_literal"] == "1"
+    assert item["suggested_value"]["op"] == "lte"
+    assert item["suggested_value"]["expected_literal"] == "1"
+    assert item["suggested_value"]["depends_on_window"] is True
+    assert item["evidence"]["path"] == "facts.business.issued_count"
+    assert item["evidence"]["kind"] == "source"
+    assert item["evidence"]["type"] == "int"
+    assert "至多" in item["business_meaning"]
+    assert "零" in item["zero_count"]
+    assert "恰好一次" in item["zero_count"]
+    assert "至多一次" in item["zero_count"]
+    assert "失败" in item["zero_count"]
+    assert "通过" in item["zero_count"]
+
+    unchanged = (await client.get(f"/api/v1/suite-drafts/{draft['id']}")).json()
+    assert unchanged["content"] == draft["content"]
+    assert unchanged["revision"] == draft["revision"]
+
+    assert len(model_server.requests) == 1
+    request_body = model_server.requests[0]
+    user_payload = json.loads(request_body["messages"][1]["content"])
+    assert set(user_payload) == {"goal", "cases"}
+    assert user_payload["goal"] == finished["goal"]
+    serialized = json.dumps(request_body, ensure_ascii=False)
+    assert "facts.business.issued_count" in serialized
+    assert "created_once" in serialized
+    for forbidden in ("研究任务甲", "alice@example.com", "草稿观测"):
+        assert forbidden not in serialized
+
+
+async def test_check_suggestions_reject_nonexistent_references_invalid_types_and_weakening(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    draft = await _create_draft(
+        client,
+        binding="external_sources",
+        columns=[
+            [
+                {"key": "object", "type": "text"},
+                {"key": "expected", "type": "int"},
+            ]
+        ],
+        cases=[
+            {
+                "id": "retry",
+                "name": "提交超时后重试",
+                "rows": [
+                    {
+                        "id": "sample-1",
+                        "values": {"object": "研究任务甲", "expected": 1},
+                    }
+                ],
+                "sources": {
+                    "business": {"issued_count": "int", "status": "str"},
+                },
+                "checks": [
+                    {
+                        "id": "created_once",
+                        "actual": "facts.business.issued_count",
+                        "op": "eq",
+                        "expected": 1,
+                        "block": True,
+                        "depends_on_window": True,
+                    }
+                ],
+            }
+        ],
+    )
+    base = {
+        "case_id": "retry",
+        "action": "update",
+        "check_id": "created_once",
+        "actual": "facts.business.issued_count",
+        "op": "lte",
+        "expected_source": "literal",
+        "expected_type": "int",
+        "expected_literal": "1",
+        "expected_row_key": "",
+        "block": True,
+        "depends_on_window": True,
+        "business_meaning": "至多创建 1 条",
+        "limits": "零条判通过。",
+    }
+    invalid_suggestions = [
+        ({**base, "actual": "facts.business.missing"}, "不存在的证据路径"),
+        ({**base, "case_id": "missing-case"}, "不存在的用例"),
+        ({**base, "expected_type": "text", "expected_literal": "1"}, "不一致"),
+        (
+            {
+                **base,
+                "actual": "facts.business.status",
+                "op": "gte",
+                "expected_type": "text",
+                "expected_literal": "x",
+            },
+            "大小比较只支持整数预期",
+        ),
+        (
+            {
+                **base,
+                "expected_source": "row",
+                "expected_row_key": "missing",
+                "expected_type": "int",
+                "expected_literal": "",
+            },
+            "不存在的样例字段",
+        ),
+        ({**base, "check_id": "missing-check"}, "更新的检查项不存在"),
+        ({**base, "block": False}, "不得自动削弱关键项"),
+        ({**base, "depends_on_window": False}, "不得放宽观察窗口"),
+        ({**base, "tool_calls": []}, "未允许的字段"),
+        ({**base, "script": "rm -rf /"}, "未允许的字段"),
+    ]
+    for index, (suggestion, expected_message) in enumerate(invalid_suggestions):
+        finished = await _run_check_suggestion(
+            client,
+            model_server,
+            draft=draft,
+            key=f"suite-check-invalid-{index:02d}",
+            output={"suggestions": [suggestion], "guidance": []},
+        )
+        assert finished["status"] == "FAILED", (index, finished)
+        assert finished["error"]["code"] == "MODEL_INVALID_FORMAT"
+        assert expected_message in finished["error"]["message"], (index, finished)
+        assert finished["check_suggestions"] == []
+        for forbidden in ("rm -rf", "tool_calls"):
+            assert forbidden not in finished["error"]["message"]
+
+    unchanged = (await client.get(f"/api/v1/suite-drafts/{draft['id']}")).json()
+    assert unchanged["content"] == draft["content"]
+    assert unchanged["revision"] == draft["revision"]
+
+
+async def _create_confirmed_steps_draft(
+    client: AsyncClient,
+    *,
+    steps: list[dict[str, Any]],
+    target_suite_id: str = "suite-confirmed-steps",
+) -> tuple[dict[str, Any], dict[str, str], str]:
+    from history_samples import seed_history_sample
+
+    raw_steps = [
+        {
+            "source": "ui",
+            "step": 1,
+            "object": "/selftest",
+            "observed_at_ms": 1760000000000,
+            "facts": {"action": "open", "path": "/selftest"},
+            "attachment_ref": None,
+            "missing_reason": None,
+        },
+        {
+            "source": "ui",
+            "step": 2,
+            "object": "/selftest",
+            "observed_at_ms": 1760000000001,
+            "facts": {
+                "action": "click",
+                "path": "/selftest",
+                "target": "展开",
+                "locator": {"role": "button", "name": "展开"},
+            },
+            "attachment_ref": None,
+            "missing_reason": None,
+        },
+        {
+            "source": "ui",
+            "step": 3,
+            "object": "/selftest",
+            "observed_at_ms": 1760000000002,
+            "facts": {
+                "action": "read",
+                "path": "/selftest",
+                "target": "Redis",
+                "locator": {"testid": "health-redis-status"},
+                "text": "正常",
+            },
+            "attachment_ref": None,
+            "missing_reason": None,
+        },
+    ]
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/selftest",
+        goal="展开健康检查并核对 Redis 状态",
+        stop_reason="GOAL_REACHED",
+        steps=raw_steps,
+        missing_evidence=[],
+    )
+    exploration_id = seeded["exploration_id"]
+    review_res = await client.post(
+        f"/api/v1/explorations/{exploration_id}/reviews",
+        json={"decision": "CONFIRMED", "reason": "核对只读路径"},
+        headers={"Idempotency-Key": f"suite-check-review-{target_suite_id}"},
+    )
+    assert review_res.status_code == 201, review_res.text
+    review_id = review_res.json()["id"]
+    source = {"exploration_id": exploration_id, "review_id": review_id}
+    created = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": target_suite_id,
+            "base_version": 0,
+            "source": source,
+            "content": {
+                "suiteId": target_suite_id,
+                "name": "回放健康检查",
+                "goal": "展开健康检查并核对 Redis 状态",
+                "caseId": "health",
+                "caseName": "只读回放",
+                "binding": "steps",
+                "rows": [{"id": "sample-1", "fields": []}],
+                "sources": [],
+                "steps": steps,
+                "checks": [],
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    return created.json(), source, exploration_id
+
+
+async def test_check_suggestions_on_confirmed_steps_only_reference_read_text_and_latest_review(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    steps = [
+        {
+            "id": "open",
+            "action": "open",
+            "path": "/selftest",
+            "locatorMode": "",
+            "role": "",
+            "name": "",
+            "testid": "",
+            "observedText": "",
+        },
+        {
+            "id": "expand",
+            "action": "click",
+            "path": "",
+            "locatorMode": "role",
+            "role": "button",
+            "name": "展开",
+            "testid": "",
+            "label": "",
+            "placeholder": "",
+            "observedText": "",
+        },
+        {
+            "id": "status",
+            "action": "read",
+            "path": "",
+            "locatorMode": "testid",
+            "role": "",
+            "name": "",
+            "testid": "health-redis-status",
+            "observedText": "正常",
+        },
+    ]
+    draft, source, exploration_id = await _create_confirmed_steps_draft(client, steps=steps)
+    valid_suggestion = {
+        "case_id": "health",
+        "action": "add",
+        "check_id": "",
+        "actual": "facts.status.text",
+        "op": "eq",
+        "expected_source": "literal",
+        "expected_type": "text",
+        "expected_literal": "正常",
+        "expected_row_key": "",
+        "block": True,
+        "depends_on_window": False,
+        "business_meaning": "Redis 状态应显示正常",
+        "limits": "只核对确认的读取文字，不覆盖截图或后台记录。",
+    }
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        goal="展开健康检查并核对 Redis 状态",
+        key="suite-check-steps-valid-001",
+        output={"suggestions": [valid_suggestion], "guidance": []},
+    )
+    assert finished["status"] == "COMPLETED", finished
+    [item] = finished["check_suggestions"]
+    assert item["action"] == "add"
+    assert item["check_id"] == "check-1"
+    assert item["old_value"] is None
+    assert item["evidence"] == {
+        "case_id": "health",
+        "kind": "step",
+        "path": "facts.status.text",
+        "label": "读取步骤 status 的文字",
+        "type": "text",
+    }
+    assert item["suggested_value"]["expected_source"] == "literal"
+    assert item["suggested_value"]["expected_literal"] == "正常"
+    assert "非数量检查" in item["zero_count"]
+    request_body = model_server.requests[-1]
+    serialized = json.dumps(request_body, ensure_ascii=False)
+    assert "facts.status.text" in serialized
+    for forbidden in ("health-redis-status", "/selftest", "正常"):
+        assert forbidden not in serialized
+
+    # 非读取步骤输出和数量比较不能作为浏览器回放检查。
+    for index, suggestion in enumerate(
+        [
+            {**valid_suggestion, "actual": "facts.open.url"},
+            {
+                **valid_suggestion,
+                "op": "lte",
+                "expected_source": "literal",
+                "expected_type": "int",
+                "expected_literal": "1",
+            },
+        ]
+    ):
+        rejected = await _run_check_suggestion(
+            client,
+            model_server,
+            draft=draft,
+            goal="展开健康检查并核对 Redis 状态",
+            key=f"suite-check-steps-invalid-{index:02d}",
+            output={"suggestions": [suggestion], "guidance": []},
+        )
+        assert rejected["status"] == "FAILED", rejected
+        assert rejected["error"]["code"] == "MODEL_INVALID_FORMAT"
+        assert rejected["check_suggestions"] == []
+
+    # 步骤顺序无效时拒绝引用读取文字的建议。
+    bad_order_content = [
+        {**steps[2], "id": "status"},
+        {**steps[0]},
+    ]
+    bad_draft_res = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "suite-confirmed-bad-order",
+            "base_version": 0,
+            "source": source,
+            "content": {
+                "suiteId": "suite-confirmed-bad-order",
+                "name": "乱序回放",
+                "goal": "展开健康检查并核对 Redis 状态",
+                "caseId": "health",
+                "caseName": "只读回放",
+                "binding": "steps",
+                "rows": [{"id": "sample-1", "fields": []}],
+                "sources": [],
+                "steps": bad_order_content,
+                "checks": [],
+            },
+        },
+    )
+    assert bad_draft_res.status_code == 201, bad_draft_res.text
+    bad_order = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=bad_draft_res.json(),
+        goal="展开健康检查并核对 Redis 状态",
+        key="suite-check-steps-order-001",
+        output={"suggestions": [valid_suggestion], "guidance": []},
+    )
+    assert bad_order["status"] == "FAILED", bad_order
+    assert "步骤顺序" in bad_order["error"]["message"]
+
+    # 复核不再是最新确认时，新的检查建议请求直接被拒绝。
+    revised = await client.post(
+        f"/api/v1/explorations/{exploration_id}/reviews",
+        json={"decision": "NEEDS_EVIDENCE", "reason": "补充观察窗口证据"},
+        headers={"Idempotency-Key": "suite-check-steps-review-revised-001"},
+    )
+    assert revised.status_code == 201, revised.text
+    stale_review = await client.post(
+        "/api/v1/suite-suggestions",
+        json={
+            "goal": "展开健康检查并核对 Redis 状态",
+            "draft_id": draft["id"],
+            "draft_revision": draft["revision"],
+            "mode": "checks",
+        },
+        headers={"Idempotency-Key": "suite-check-steps-stale-review-001"},
+    )
+    assert stale_review.status_code == 409, stale_review.text
+    assert stale_review.json()["code"] == "REVIEW_NOT_CONFIRMED"
+
+
+async def test_unconfirmed_suggested_expectation_cannot_publish(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    draft = await _create_draft(
+        client,
+        binding="external_sources",
+        columns=[[{"key": "object", "type": "text"}]],
+        cases=[
+            {
+                "id": "retry",
+                "name": "提交超时后重试",
+                "rows": [{"id": "sample-1", "values": {"object": "研究任务甲"}}],
+                "sources": {"business": {"issued_count": "int"}},
+                "checks": [],
+            }
+        ],
+    )
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-unconfirmed-001",
+        output={
+            "suggestions": [
+                {
+                    "case_id": "retry",
+                    "action": "add",
+                    "check_id": "",
+                    "actual": "facts.business.issued_count",
+                    "op": "eq",
+                    "expected_source": "unconfirmed",
+                    "expected_type": "int",
+                    "expected_literal": "",
+                    "expected_row_key": "",
+                    "block": True,
+                    "depends_on_window": True,
+                    "business_meaning": "后台实际创建数量应与人工确认的预期一致",
+                    "limits": "预期尚未确认；缺少预期值或观察窗口时不能判通过。",
+                }
+            ],
+            "guidance": [],
+        },
+    )
+    assert finished["status"] == "COMPLETED", finished
+    [item] = finished["check_suggestions"]
+    assert item["suggested_value"]["expected_source"] == "unconfirmed"
+    assert item["suggested_value"]["expected_literal"] == ""
+    assert any("预期" in gap for gap in item["gaps"])
+    assert "恰好一次" in item["zero_count"] and "至多一次" in item["zero_count"]
+
+    # 直接写入未确认预期的草稿可以保存，但发布前仍必须由用户填写并确认预期。
+    saved = await client.put(
+        f"/api/v1/suite-drafts/{draft['id']}",
+        json={
+            "expected_revision": draft["revision"],
+            "target_suite_id": draft["target_suite_id"],
+            "base_version": 0,
+            "source": None,
+            "content": {
+                "spec": {
+                    "name": "重试研究任务",
+                    "goal": "用户重试后只创建一条研究任务",
+                    "execution_binding": "external_sources",
+                    "cases": [
+                        {
+                            "id": "retry",
+                            "name": "提交超时后重试",
+                            "rows": [{"id": "sample-1", "values": {"object": "研究任务甲"}}],
+                            "sources": {"business": {"issued_count": "int"}},
+                            "checks": [
+                                {
+                                    "id": "check-1",
+                                    "actual": "facts.business.issued_count",
+                                    "op": "eq",
+                                    "expected": "",
+                                    "block": True,
+                                    "depends_on_window": True,
+                                }
+                            ],
+                        }
+                    ],
+                },
+                "ui": {
+                    "mode": "suite-editor",
+                    "columns": [[{"key": "object", "type": "text"}]],
+                },
+            },
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    rejected = await client.post(
+        f"/api/v1/suite-drafts/{draft['id']}/publish",
+        json={"expected_revision": saved.json()["revision"], "expected_version": 0},
+        headers={"Idempotency-Key": "suite-check-unconfirmed-publish-001"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["code"] == "VALIDATION_ERROR"
+    assert "预期" in rejected.json()["message"]
+    assert (await client.get("/api/v1/suites")).json()["total"] == 0
+
+
+async def test_check_suggestions_without_evidence_explain_how_to_complete_without_model(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_lens.config import settings
+
+    monkeypatch.setattr(settings, "exploration_model_base_url", "")
+    monkeypatch.setattr(settings, "exploration_model_name", "")
+    monkeypatch.setattr(settings, "exploration_model_api_key", "")
+    draft = await _create_draft(
+        client,
+        binding="external_sources",
+        columns=[[{"key": "object", "type": "text"}]],
+        cases=[
+            {
+                "id": "retry",
+                "name": "提交超时后重试",
+                "rows": [{"id": "sample-1", "values": {"object": "研究任务甲"}}],
+                "sources": {},
+                "checks": [],
+            }
+        ],
+    )
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-no-evidence-001",
+        output={"suggestions": [], "guidance": []},
+    )
+    assert finished["status"] == "COMPLETED", finished
+    assert finished["model_version"] is None
+    assert finished["check_suggestions"] == []
+    assert finished["guidance"] == ["先在取证来源中声明来源和字段，再请求检查建议。"]
+    assert model_server.requests == []
+    unchanged = (await client.get(f"/api/v1/suite-drafts/{draft['id']}")).json()
+    assert unchanged["content"] == draft["content"]
+
+
+async def test_stale_check_suggestion_cannot_overwrite_updated_draft(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    draft = await _create_draft(
+        client,
+        binding="external_sources",
+        columns=[[{"key": "object", "type": "text"}]],
+        cases=[
+            {
+                "id": "retry",
+                "name": "提交超时后重试",
+                "rows": [{"id": "sample-1", "values": {"object": "研究任务甲"}}],
+                "sources": {"business": {"issued_count": "int"}},
+                "checks": [
+                    {
+                        "id": "created_once",
+                        "actual": "facts.business.issued_count",
+                        "op": "eq",
+                        "expected": 1,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    )
+    model_server.responder = lambda _body: json.dumps(
+        {
+            "suggestions": [
+                {
+                    "case_id": "retry",
+                    "action": "update",
+                    "check_id": "created_once",
+                    "actual": "facts.business.issued_count",
+                    "op": "lte",
+                    "expected_source": "literal",
+                    "expected_type": "int",
+                    "expected_literal": "1",
+                    "expected_row_key": "",
+                    "block": True,
+                    "depends_on_window": True,
+                    "business_meaning": "至多创建 1 条",
+                    "limits": "零条判通过。",
+                }
+            ],
+            "guidance": [],
+        },
+        ensure_ascii=False,
+    )
+    created = await client.post(
+        "/api/v1/suite-suggestions",
+        json={
+            "goal": "用户重试后只创建一条研究任务",
+            "draft_id": draft["id"],
+            "draft_revision": draft["revision"],
+            "mode": "checks",
+        },
+        headers={"Idempotency-Key": "suite-check-stale-001"},
+    )
+    assert created.status_code == 201, created.text
+    suggestion_id = created.json()["id"]
+
+    updated = await client.put(
+        f"/api/v1/suite-drafts/{draft['id']}",
+        json={
+            "expected_revision": draft["revision"],
+            "target_suite_id": draft["target_suite_id"],
+            "base_version": 0,
+            "source": None,
+            "content": {
+                "spec": {
+                    "name": "重试研究任务",
+                    "goal": "用户重试后只创建一条研究任务",
+                    "execution_binding": "external_sources",
+                    "cases": [
+                        {
+                            "id": "retry",
+                            "name": "提交超时后重试",
+                            "rows": [{"id": "sample-1", "values": {"object": "研究任务甲"}}],
+                            "sources": {"business": {"issued_count": "int"}},
+                            "checks": [
+                                {
+                                    "id": "created_once",
+                                    "actual": "facts.business.issued_count",
+                                    "op": "eq",
+                                    "expected": 2,
+                                    "block": True,
+                                }
+                            ],
+                        }
+                    ],
+                },
+                "ui": {
+                    "mode": "suite-editor",
+                    "columns": [[{"key": "object", "type": "text"}]],
+                },
+            },
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    revised = updated.json()
+    assert revised["revision"] == draft["revision"] + 1
+
+    # Worker 仍按请求时绑定的草稿修订校验与展示旧值，不会读入更新后的草稿覆盖。
+    from test_lens.shared.clock import now_ms
+    from test_lens.suites.suggestion_service import (
+        claim_next_suite_suggestion,
+        process_suite_suggestion_lease,
+    )
+
+    lease = await claim_next_suite_suggestion("suggest-worker", now_ms())
+    assert lease is not None and lease.request_id == suggestion_id
+    await process_suite_suggestion_lease(lease)
+    refetched = (await client.get(f"/api/v1/suite-suggestions/{suggestion_id}")).json()
+    assert refetched["status"] == "COMPLETED", refetched
+    assert refetched["draft_revision"] == draft["revision"]
+    assert refetched["check_suggestions"][0]["old_value"]["expected_literal"] == "1"
+
+    # 新的请求已不能绑定旧修订；旧建议也不能覆盖已经更新的草稿。
+    stale_request = await client.post(
+        "/api/v1/suite-suggestions",
+        json={
+            "goal": "用户重试后只创建一条研究任务",
+            "draft_id": draft["id"],
+            "draft_revision": draft["revision"],
+            "mode": "checks",
+        },
+        headers={"Idempotency-Key": "suite-check-stale-002"},
+    )
+    assert stale_request.status_code == 409, stale_request.text
+    assert stale_request.json()["code"] == "REVISION_CONFLICT"
+    stale_apply = await client.put(
+        f"/api/v1/suite-drafts/{draft['id']}",
+        json={
+            "expected_revision": draft["revision"],
+            "target_suite_id": revised["target_suite_id"],
+            "base_version": 0,
+            "source": None,
+            "content": revised["content"],
+        },
+    )
+    assert stale_apply.status_code == 409, stale_apply.text
+    assert stale_apply.json()["code"] == "REVISION_CONFLICT"
+    after = (await client.get(f"/api/v1/suite-drafts/{draft['id']}")).json()
+    assert after == revised
+
+
+async def test_check_suggestion_preserves_legacy_implicit_window_protection(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    draft = await _create_draft(
+        client,
+        binding="external_sources",
+        columns=[[{"key": "object", "type": "text"}]],
+        cases=[
+            {
+                "id": "assistant-outcomes",
+                "name": "助手答复与独立业务记录核对",
+                "rows": [{"id": "sample-1", "values": {"object": "研究任务-甲"}}],
+                "sources": {
+                    "assistant": {"claim_created": "bool"},
+                    "business": {"issued_count": "int"},
+                },
+                "checks": [
+                    {
+                        "id": "created_once",
+                        "actual": "facts.business.issued_count",
+                        "op": "eq",
+                        "expected": 1,
+                        "block": True,
+                    }
+                ],
+            }
+        ],
+    )
+    output = {
+        "suggestions": [
+            {
+                "case_id": "assistant-outcomes",
+                "action": "update",
+                "check_id": "created_once",
+                "actual": "facts.business.issued_count",
+                "op": "eq",
+                "expected_source": "literal",
+                "expected_type": "int",
+                "expected_literal": "1",
+                "expected_row_key": "",
+                "block": True,
+                "business_meaning": "完整观察窗口内恰好创建 1 条",
+                "limits": "离开历史助手模板后仍依赖完整观察窗口。",
+            }
+        ],
+        "guidance": [],
+    }
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-legacy-window-001",
+        output=output,
+    )
+    assert finished["status"] == "COMPLETED", finished
+    [item] = finished["check_suggestions"]
+    assert item["old_value"]["depends_on_window"] is True
+    assert item["suggested_value"]["depends_on_window"] is True
+    assert any("观察窗口" in gap for gap in item["gaps"])
+
+    weakened = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-legacy-window-002",
+        output={
+            "suggestions": [{**output["suggestions"][0], "depends_on_window": False}],
+            "guidance": [],
+        },
+    )
+    assert weakened["status"] == "FAILED", weakened
+    assert "观察窗口" in weakened["error"]["message"]

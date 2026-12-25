@@ -13,17 +13,24 @@ import { PlatformClient } from '../../runner/lib/platform.js'
 import { serveFrontend } from './serve.mjs'
 import {
   adoptSelectedCandidates,
+  applySelectedCheckSuggestions,
   candidateNotesFromState,
+  checkSuggestionApplicability,
   dedupeCandidates,
+  describeSuggestedCheck,
   isSuggestionStale,
   markCandidateDuplicates,
   parseCandidateGaps,
   suggestionStatusLabel,
   toEditableCandidates,
+  toEditableCheckSuggestions,
   updateCandidate,
+  updateCheckSuggestion,
+  updateCheckSuggestionExpected,
 } from '../src/lib/suite-suggestions.ts'
 import {
   editorStateFromDraftContent,
+  editorStateFromSpec,
   editorStateToDraftContent,
   goalSuiteState,
   validateSuiteEditor,
@@ -320,6 +327,44 @@ async function startModelServer() {
       send('这不是合法 JSON')
       return
     }
+    let promptPayload = null
+    const userContent = body?.messages?.[1]?.content
+    if (typeof userContent === 'string') {
+      try {
+        promptPayload = JSON.parse(userContent)
+      } catch {
+        promptPayload = null
+      }
+    }
+    if (promptPayload && Array.isArray(promptPayload.cases)) {
+      const firstCase = promptPayload.cases[0] ?? {}
+      const evidence = firstCase.evidence?.[0] ?? {}
+      const existing = firstCase.checks?.[0] ?? {}
+      send(
+        JSON.stringify({
+          suggestions: [
+            {
+              case_id: firstCase.case_id,
+              action: 'update',
+              check_id: existing.id,
+              actual: evidence.ref,
+              op: 'lte',
+              expected_source: 'literal',
+              expected_type: evidence.type,
+              expected_literal: '1',
+              expected_row_key: '',
+              block: existing.block === true,
+              depends_on_window: existing.depends_on_window === true,
+              business_meaning: '同一笔提交在完整观察窗口内至多创建 1 条业务记录',
+              limits: '至多一次允许零条；观察窗口未核实时无法判定。',
+            },
+          ],
+          guidance: [],
+        }),
+        null,
+      )
+      return
+    }
     send(validContent)
   })
   server.listen(0, '127.0.0.1')
@@ -541,4 +586,534 @@ test('加载失败可转手写；采纳后刷新保留缺口与待补内容并�
   const trials = await api.listTrials(imported.id)
   assert.equal(trials.items[0].verdict, 'PASS')
   assert.equal(model.requests.length, modelRequestsBeforeReload)
+})
+
+
+function externalCheckState() {
+  return editorStateFromDraftContent({
+    spec: {
+      name: '重试研究任务',
+      goal: '用户重试后只创建一条研究任务',
+      execution_binding: 'external_sources',
+      cases: [
+        {
+          id: 'retry',
+          name: '提交超时后重试',
+          rows: [{ id: 'sample-1', values: { object: '研究任务甲' } }],
+          sources: { business: { issued_count: 'int' } },
+          checks: [
+            {
+              id: 'created_once',
+              actual: 'facts.business.issued_count',
+              op: 'eq',
+              expected: 1,
+              block: true,
+            },
+          ],
+        },
+      ],
+    },
+    ui: { mode: 'suite-editor', columns: [[{ key: 'object', type: 'text' }]] },
+  })
+}
+
+function updateCheckSuggestionRaw(overrides = {}) {
+  return {
+    id: 'sugc_update',
+    case_id: 'retry',
+    action: 'update',
+    check_id: 'created_once',
+    old_value: {
+      id: 'created_once',
+      actual: 'facts.business.issued_count',
+      op: 'eq',
+      expected_source: 'literal',
+      expected_literal: '1',
+      expected_type: 'int',
+      expected_row_key: '',
+      block: true,
+      depends_on_window: null,
+    },
+    suggested_value: {
+      id: 'created_once',
+      actual: 'facts.business.issued_count',
+      op: 'lte',
+      expected_source: 'literal',
+      expected_literal: '1',
+      expected_type: 'int',
+      expected_row_key: '',
+      block: true,
+      depends_on_window: true,
+    },
+    evidence: {
+      case_id: 'retry',
+      kind: 'source',
+      path: 'facts.business.issued_count',
+      label: '来源 business 的字段 issued_count',
+      type: 'int',
+    },
+    business_meaning: '同一笔提交在完整观察窗口内至多创建 1 条业务记录',
+    limits: '至多一次允许零条；观察窗口未核实时无法判定。',
+    zero_count: '零条（0 条）时：旧值「恰好一次（零条判失败）」，建议值「至多一次（零条判通过）」。',
+    gaps: [],
+    ...overrides,
+  }
+}
+
+test('检查建议展示旧值新值与零条区别，逐项确认后只修改所选字段', () => {
+  const state = externalCheckState()
+  const [raw] = toEditableCheckSuggestions([updateCheckSuggestionRaw()])
+  assert.equal(raw.action, 'update')
+  assert.equal(raw.selected, true)
+  assert.equal(raw.confirmed, false)
+  assert.match(describeSuggestedCheck(raw.oldValue), /等于 1/)
+  assert.match(describeSuggestedCheck(raw.suggestedValue), /至多 1/)
+  assert.match(describeSuggestedCheck(raw.suggestedValue), /依赖完整观察窗口/)
+  assert.match(raw.zeroCount, /恰好一次/)
+  assert.match(raw.zeroCount, /至多一次/)
+
+  // 未确认预期不能应用，草稿保持不变。
+  const [unconfirmed] = toEditableCheckSuggestions([updateCheckSuggestionRaw()])
+  const skipped = applySelectedCheckSuggestions(state, [unconfirmed])
+  assert.equal(skipped.applied.length, 0)
+  assert.equal(skipped.skippedUnconfirmed, 1)
+  assert.equal(skipped.state, state)
+
+  // 确认预期后只替换所选检查项，其他检查项与步骤保持原样。
+  const confirmed = updateCheckSuggestion([unconfirmed], 'sugc_update', { confirmed: true })
+  const applied = applySelectedCheckSuggestions(state, confirmed)
+  assert.equal(applied.applied.length, 1)
+  assert.equal(applied.skippedInvalid, 0)
+  const updated = applied.state.cases[0].checks[0]
+  assert.equal(updated.op, 'lte')
+  assert.equal(updated.expectedLiteral, '1')
+  assert.equal(updated.expectedType, 'int')
+  assert.equal(updated.block, true)
+  assert.equal(updated.dependsOnWindow, true)
+  assert.deepEqual(
+    editorStateToDraftContent(applied.state).spec.cases[0].checks,
+    [
+      {
+        id: 'created_once',
+        actual: 'facts.business.issued_count',
+        op: 'lte',
+        expected: 1,
+        block: true,
+        depends_on_window: true,
+      },
+    ],
+  )
+
+  // 拒绝项、未选项和与当前草稿不一致的引用不改草稿。
+  const rejected = updateCheckSuggestion([raw], 'sugc_update', {
+    confirmed: true,
+    rejected: true,
+    selected: false,
+  })
+  assert.equal(applySelectedCheckSuggestions(state, rejected).applied.length, 0)
+  const missingRef = toEditableCheckSuggestions([
+    updateCheckSuggestionRaw({
+      id: 'sugc_missing',
+      suggested_value: {
+        ...updateCheckSuggestionRaw().suggested_value,
+        actual: 'facts.business.missing',
+      },
+      evidence: { ...updateCheckSuggestionRaw().evidence, path: 'facts.business.missing' },
+    }),
+  ])
+  const missingConfirmed = updateCheckSuggestion(missingRef, 'sugc_missing', { confirmed: true })
+  assert.match(
+    checkSuggestionApplicability(state, { ...missingConfirmed[0], selected: true, rejected: false }),
+    /证据路径已不存在/,
+  )
+  const invalid = applySelectedCheckSuggestions(state, missingConfirmed)
+  assert.equal(invalid.applied.length, 0)
+  assert.equal(invalid.skippedInvalid, 1)
+  assert.equal(invalid.state, state)
+
+  // 当前草稿中的旧检查项已被改动时，过期建议不能覆盖它。
+  const editedState = {
+    ...state,
+    cases: [
+      {
+        ...state.cases[0],
+        checks: [{ ...state.cases[0].checks[0], op: 'lte' }],
+      },
+    ],
+  }
+  const stale = applySelectedCheckSuggestions(editedState, confirmed)
+  assert.equal(stale.applied.length, 0)
+  assert.equal(stale.skippedInvalid, 1)
+  assert.equal(stale.state, editedState)
+})
+
+test('新增检查建议需填写并确认预期，引用样例字段与浏览器读取文字受当前草稿约束', () => {
+  const state = editorStateFromDraftContent({
+    spec: {
+      name: '重试研究任务',
+      goal: '用户重试后只创建一条研究任务',
+      execution_binding: 'external_sources',
+      cases: [
+        {
+          id: 'retry',
+          name: '提交超时后重试',
+          rows: [{ id: 'sample-1', values: { object: '研究任务甲' } }],
+          sources: { business: { issued_count: 'int' } },
+          checks: [],
+        },
+      ],
+    },
+    ui: {
+      mode: 'suite-editor',
+      columns: [[{ key: 'object', type: 'text' }]],
+    },
+  })
+  const rawAdd = updateCheckSuggestionRaw({
+    id: 'sugc_add',
+    action: 'add',
+    check_id: 'check-1',
+    old_value: null,
+    suggested_value: {
+      id: 'check-1',
+      actual: 'facts.business.issued_count',
+      op: 'eq',
+      expected_source: 'unconfirmed',
+      expected_literal: '',
+      expected_type: 'int',
+      expected_row_key: '',
+      block: true,
+      depends_on_window: true,
+    },
+    gaps: ['预期值尚未由用户确认，发布前必须填写并核实'],
+  })
+  let items = toEditableCheckSuggestions([rawAdd])
+  assert.match(
+    checkSuggestionApplicability(state, { ...items[0], confirmed: true }),
+    /预期/,
+  )
+  items = updateCheckSuggestionExpected(items, 'sugc_add', {
+    expected_source: 'literal',
+    expected_literal: '1',
+  })
+  assert.equal(items[0].confirmed, false)
+  items = updateCheckSuggestion(items, 'sugc_add', { confirmed: true })
+  const added = applySelectedCheckSuggestions(state, items)
+  assert.equal(added.applied.length, 1)
+  assert.equal(added.state.cases[0].checks.length, 1)
+  assert.equal(added.state.cases[0].checks[0].id, 'check-1')
+  assert.equal(added.state.cases[0].checks[0].expectedLiteral, '1')
+
+  const rowMissing = toEditableCheckSuggestions([
+    updateCheckSuggestionRaw({
+      id: 'sugc_row',
+      action: 'add',
+      check_id: 'row-check',
+      old_value: null,
+      suggested_value: {
+        ...rawAdd.suggested_value,
+        expected_source: 'row',
+        expected_literal: '',
+        expected_row_key: 'missing',
+        expected_type: 'text',
+        id: 'row-check',
+      },
+    }),
+  ])
+  const rowConfirmed = updateCheckSuggestion(rowMissing, 'sugc_row', { confirmed: true })
+  assert.match(
+    checkSuggestionApplicability(state, { ...rowConfirmed[0], selected: true, rejected: false }),
+    /样例字段不存在/,
+  )
+
+  const discovery = editorStateFromSpec({
+    name: '回放健康检查',
+    goal: '展开健康检查并核对 Redis 状态',
+    execution_binding: 'steps',
+    cases: [
+      {
+        id: 'health',
+        name: '只读回放',
+        rows: [{ id: 'sample-1', values: {} }],
+        steps: [
+          {
+            id: 'open',
+            uses: 'browser.open@1',
+            role: 'reader',
+            args: { path: '/selftest' },
+            timeout_ms: 30000,
+          },
+          {
+            id: 'status',
+            uses: 'browser.read@1',
+            role: 'reader',
+            args: { testid: 'health-redis-status' },
+            timeout_ms: 15000,
+          },
+        ],
+        checks: [],
+      },
+    ],
+  })
+  const readRaw = updateCheckSuggestionRaw({
+    id: 'sugc_read',
+    case_id: 'health',
+    action: 'add',
+    check_id: 'redis_text',
+    old_value: null,
+    suggested_value: {
+      id: 'redis_text',
+      actual: 'facts.status.text',
+      op: 'eq',
+      expected_source: 'literal',
+      expected_literal: '正常',
+      expected_type: 'text',
+      expected_row_key: '',
+      block: true,
+      depends_on_window: null,
+    },
+    evidence: {
+      case_id: 'health',
+      kind: 'step',
+      path: 'facts.status.text',
+      label: '读取步骤 status 的文字',
+      type: 'text',
+    },
+  })
+  const readConfirmed = updateCheckSuggestion(toEditableCheckSuggestions([readRaw]), 'sugc_read', {
+    confirmed: true,
+  })
+  assert.equal(
+    checkSuggestionApplicability(discovery, { ...readConfirmed[0], selected: true, rejected: false }, true),
+    null,
+  )
+  const readApplied = applySelectedCheckSuggestions(discovery, readConfirmed, true)
+  assert.equal(readApplied.applied.length, 1)
+  assert.equal(readApplied.state.cases[0].checks[0].actual, 'facts.status.text')
+
+  const nonRead = toEditableCheckSuggestions([
+    updateCheckSuggestionRaw({
+      ...readRaw,
+      id: 'sugc_non_read',
+      suggested_value: { ...readRaw.suggested_value, actual: 'facts.open.url' },
+      evidence: { ...readRaw.evidence, path: 'facts.open.url', label: '步骤 open 的输出' },
+    }),
+  ])
+  const nonReadConfirmed = updateCheckSuggestion(nonRead, 'sugc_non_read', { confirmed: true })
+  assert.match(
+    checkSuggestionApplicability(discovery, { ...nonReadConfirmed[0], selected: true, rejected: false }, true),
+    /浏览器回放只能检查/,
+  )
+})
+
+
+test('根据已有外部来源建议检查项：逐项确认零条区别、采纳后可改可撤并经真实导入判定', async (t) => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'test-lens-suite-check-suggestions-'))
+  t.after(() => rm(tempDir, { recursive: true, force: true }))
+  const passwordFile = await writePassword(tempDir, 'alice', 'alice-password-1')
+  const model = await startModelServer()
+  t.after(() => model.close())
+  const platform = await startIsolatedPlatform({
+    label: 'suite_check_suggestions',
+    worker: true,
+    isolatedTestMode: false,
+    env: {
+      ...process.env,
+      SESSION_COOKIE_SECURE: 'false',
+      EXPLORATION_MODEL_BASE_URL: `${model.url}/v1`,
+      EXPLORATION_MODEL_NAME: 'compat-model',
+      EXPLORATION_MODEL_API_KEY: 'test-model-key',
+      EXPLORATION_MODEL_TIMEOUT_MS: '5000',
+      BROWSER_TARGETS: '',
+      BROWSER_LOGIN_CREDENTIALS: '',
+      CATALOG_TARGETS: '',
+      HOSTED_BROWSER_ENABLED: 'false',
+      TEST_LENS_MODEL_COMMAND: '',
+      TEST_LENS_WORKER_LOOP: '',
+    },
+    prepare: async ({ databaseUrl, redisUrl }) => {
+      await createUser(databaseUrl, redisUrl, 'alice', 'usr_alice', passwordFile)
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  await api.signIn({ username: 'alice', password: 'alice-password-1' })
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(8_000)
+  page.setDefaultNavigationTimeout(8_000)
+
+  const draftContent = {
+    spec: {
+      name: '建议检查项测试集',
+      goal: '用户重试后只创建一条研究任务',
+      execution_binding: 'external_sources',
+      cases: [
+        {
+          id: 'retry',
+          name: '提交超时后重试',
+          rows: [{ id: 'sample-1', values: { object: '研究任务甲' } }],
+          sources: { business: { issued_count: 'int' } },
+          checks: [
+            {
+              id: 'created_once',
+              actual: 'facts.business.issued_count',
+              op: 'eq',
+              expected: 1,
+              block: true,
+              depends_on_window: true,
+            },
+          ],
+        },
+      ],
+    },
+    ui: { mode: 'suite-editor', columns: [[{ key: 'object', type: 'text' }]] },
+  }
+  await api.request('POST', '/api/v1/suite-drafts', {
+    expect: [201],
+    body: {
+      kind: 'manual',
+      target_suite_id: 'suggest-checks-ui',
+      base_version: 0,
+      content: draftContent,
+      source: null,
+    },
+  })
+  async function currentDraft() {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    return res.data.items.find((item) => item.target_suite_id === 'suggest-checks-ui') ?? null
+  }
+
+  await page.goto(`${root}suites`, { waitUntil: 'domcontentloaded' })
+  await page.waitForURL((url) => url.pathname === '/login')
+  await page.getByLabel('用户名').fill('alice')
+  await page.getByLabel('密码').fill('alice-password-1')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await page.getByTestId('current-user').waitFor()
+  await page.waitForURL((url) => url.pathname === '/')
+  await page.goto(`${root}suites`, { waitUntil: 'domcontentloaded' })
+  const draftRow = page.getByRole('row').filter({ hasText: 'suggest-checks-ui' })
+  await draftRow.getByRole('button', { name: '继续编辑', exact: true }).click()
+  model.setMode('valid')
+  await page.getByRole('button', { name: '建议检查项', exact: true }).click()
+  await page.getByText('检查建议 1', { exact: true }).waitFor()
+  await page.getByText(/旧值：.*等于 1/).waitFor()
+  await page.getByText(/建议值：.*至多 1/).waitFor()
+  await page.getByText(/来源 business 的字段 issued_count/).waitFor()
+  await page.getByText(/业务含义：同一笔提交/).waitFor()
+  await page.getByText(/局限：至多一次允许零条/).waitFor()
+  const zeroNote = page.getByText(/零条判定：/)
+  await zeroNote.waitFor()
+  const zeroText = await zeroNote.innerText()
+  assert.match(zeroText, /恰好一次/)
+  assert.match(zeroText, /至多一次/)
+  assert.match(zeroText, /失败/)
+  assert.match(zeroText, /通过/)
+  assert.equal(
+    await page.getByRole('button', { name: /采纳所选检查项/ }).isDisabled(),
+    true,
+  )
+  await page.getByRole('checkbox', { name: '确认检查建议 1 预期值' }).click()
+  await page.getByRole('button', { name: '采纳所选检查项（1）', exact: true }).click()
+  await page.getByText(/已采纳 1 项检查建议到同一份草稿/).waitFor()
+  const adopted = await waitUntil(async () => {
+    const draft = await currentDraft()
+    const check = draft?.content?.spec?.cases?.[0]?.checks?.[0]
+    return check?.op === 'lte' && check?.depends_on_window === true ? draft : null
+  }, '采纳的检查建议未写入同一份草稿')
+  assert.equal(adopted.content.spec.cases[0].checks[0].expected, 1)
+
+  // 采纳后仍是可编辑草稿：发布前可修改或撤销。
+  await page.getByRole('button', { name: '高级编辑用例 1', exact: true }).click()
+  const opSelect = page.getByLabel('用例 1 检查项 1 判断方式')
+  assert.equal(await opSelect.inputValue(), 'lte')
+  await opSelect.selectOption('eq')
+  await waitUntil(async () => {
+    const draft = await currentDraft()
+    return draft?.content?.spec?.cases?.[0]?.checks?.[0]?.op === 'eq' ? draft : null
+  }, '采纳后的检查项无法撤销为原判断方式')
+  await opSelect.selectOption('lte')
+  await waitUntil(async () => {
+    const draft = await currentDraft()
+    return draft?.content?.spec?.cases?.[0]?.checks?.[0]?.op === 'lte' ? draft : null
+  }, '修改后的检查项未重新保存')
+  await page.getByRole('button', { name: '返回用例 1 清单', exact: true }).click()
+
+  const modelRequestsBeforePublish = model.requests.length
+  await page.getByRole('button', { name: '发布测试集 v1', exact: true }).click()
+  await page.getByText('测试集版本已发布', { exact: true }).waitFor()
+  const version = await api.getSuiteVersion('suggest-checks-ui', 1)
+  const publishedCheck = version.data.spec.cases[0].checks[0]
+  assert.equal(publishedCheck.op, 'lte')
+  assert.equal(publishedCheck.expected, 1)
+  assert.equal(publishedCheck.depends_on_window, true)
+
+  await api.createSystem({ id: 'suggest-sys', name: '检查建议验收对象' })
+  const build = (await api.createBuild('suggest-sys', { build: 'v1' })).data
+  const zeroRun = await api.importRun(
+    {
+      system_id: 'suggest-sys',
+      build_id: build.id,
+      suite: { id: 'suggest-checks-ui', version: 1 },
+      repeats: 1,
+      selection: { kind: 'all' },
+      source_label: 'zero-after-suggestion',
+      observations: [
+        {
+          case_id: 'retry',
+          row_id: 'sample-1',
+          rep: 1,
+          source_id: 'obs-zero',
+          evidence: [
+            {
+              source: 'business',
+              step: 1,
+              object: '研究任务甲',
+              observed_at_ms: 1760000000000,
+              window_completeness: 'complete',
+              facts: { issued_count: 0 },
+            },
+          ],
+        },
+      ],
+    },
+    'suite-check-suggestion-import-zero-01',
+  )
+  const zeroTrials = await api.listTrials(zeroRun.id)
+  assert.equal(zeroTrials.items[0].verdict, 'PASS')
+  const twoRun = await api.importRun(
+    {
+      system_id: 'suggest-sys',
+      build_id: build.id,
+      suite: { id: 'suggest-checks-ui', version: 1 },
+      repeats: 1,
+      selection: { kind: 'all' },
+      source_label: 'two-after-suggestion',
+      observations: [
+        {
+          case_id: 'retry',
+          row_id: 'sample-1',
+          rep: 1,
+          source_id: 'obs-two',
+          evidence: [
+            {
+              source: 'business',
+              step: 1,
+              object: '研究任务甲',
+              observed_at_ms: 1760000000000,
+              window_completeness: 'complete',
+              facts: { issued_count: 2 },
+            },
+          ],
+        },
+      ],
+    },
+    'suite-check-suggestion-import-two-01',
+  )
+  const twoTrials = await api.listTrials(twoRun.id)
+  assert.equal(twoTrials.items[0].verdict, 'FAIL')
+  assert.equal(model.requests.length, modelRequestsBeforePublish)
 })

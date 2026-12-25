@@ -4,6 +4,7 @@
 - 原因：尚无真实首次使用者参与独立作答，因此不填写任何通过率或误放行比例；报告与记录中不使用 0% 或“通过”代替未验证。
 - 自动化与受控样例记录见[工作台两条路径验收记录](../workbench-acceptance.md)，它们只证明工程行为，不代表真人理解效果。
 - 工单 07 的探索清单新增自动化覆盖（`frontend/tests/exploration-confirmation.test.mjs`、`frontend/tests/exploration-ux.test.mjs`、`backend/tests/test_suite_drafts.py`、`backend/tests/test_browser_replay.py` 与回放/探索验收脚本）只验证接口来源约束、确认后初始化动作、独立预期缺口、窗口依赖往返与可见控件操作。真实模型探索成功率（`make verify-online-exploration`）与首次使用者是否能分辨参考读取文字和独立预期仍须单独记录；没有真实参与者时，下方冻结策略与所有比例保持 `unverified`。
+- 工单 12 的检查项建议新增自动化覆盖（`backend/tests/test_suite_generation.py`、`backend/tests/test_browser_replay.py`、`backend/tests/test_suite_drafts.py` 与隔离 Chrome 的 `frontend/tests/suite-generation.test.mjs`、`frontend/tests/exploration-ux.test.mjs`）只验证旧值/建议值/引用证据/业务含义/局限与零条区别展示、逐项确认与拒绝非法引用、过期建议不覆盖草稿、未确认预期不能发布、外部数量检查经真实导入判定及浏览器路径在关闭模型后发布可回放步骤。真实模型建议质量、真实站点差异和首次使用者能否亲自核对预期与理解零条区别仍须单独记录；没有真实参与者或授权模型时，本报告相关结论保持 `unverified`，不填写通过率。
 
 ## 记录口径
 

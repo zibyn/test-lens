@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { once } from 'node:events'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
@@ -1550,4 +1554,234 @@ test('探索复核与草稿', async (t) => {
     assert.equal(detail.data.result, null)
     assert.equal(detail.data.execution.state, 'FINISHED')
   })
+})
+
+
+async function writeExplorationPassword(dir, name, password) {
+  const file = path.join(dir, `${name}.pw`)
+  await writeFile(file, `${password}\n`, 'utf8')
+  await chmod(file, 0o600)
+  return file
+}
+
+async function createExplorationUser(databaseUrl, redisUrl, username, userId, passwordFile) {
+  await execFileAsync(PYTHON, [
+    '-m',
+    'test_lens.identity.cli',
+    'create-user',
+    '--username',
+    username,
+    '--id',
+    userId,
+    '--password-file',
+    passwordFile,
+  ], {
+    cwd: BACKEND_DIR,
+    env: { ...process.env, DATABASE_URL: databaseUrl, REDIS_URL: redisUrl },
+  })
+}
+
+async function startCheckModelServer() {
+  const requests = []
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+      res.writeHead(404)
+      res.end()
+      return
+    }
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    requests.push(body)
+    const prompt = JSON.parse(body.messages[1].content)
+    const firstCase = prompt.cases?.[0] ?? {}
+    const evidence = firstCase.evidence?.[0] ?? {}
+    const existing = firstCase.checks?.[0] ?? null
+    const content = JSON.stringify({
+      suggestions: [
+        {
+          case_id: firstCase.case_id,
+          action: existing ? 'update' : 'add',
+          check_id: existing?.id ?? '',
+          actual: evidence.ref,
+          op: 'eq',
+          expected_source: 'unconfirmed',
+          expected_type: 'text',
+          expected_literal: '',
+          expected_row_key: '',
+          block: true,
+          depends_on_window: false,
+          business_meaning: '页面读取文字应与人工确认的独立预期一致',
+          limits: '只核对已确认的读取文字，不包含截图、登录内容或后台记录。',
+        },
+      ],
+      guidance: [],
+    })
+    const payload = JSON.stringify({
+      model: 'compat-model-2026',
+      choices: [{ message: { role: 'assistant', content } }],
+    })
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload),
+    })
+    res.end(payload)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  let closed = false
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    async close() {
+      if (closed) return
+      closed = true
+      server.closeAllConnections?.()
+      await new Promise((resolve) => server.close(resolve))
+    },
+  }
+}
+
+async function waitForExploration(predicate, message, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const value = await predicate()
+    if (value) return value
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
+  throw new Error(message)
+}
+
+test('确认浏览器路径后建议检查项：人工确认预期，关闭模型后仍可发布', async (t) => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'test-lens-exploration-check-'))
+  t.after(() => rm(tempDir, { recursive: true, force: true }))
+  const passwordFile = await writeExplorationPassword(tempDir, 'bob', 'bob-password-1')
+  const model = await startCheckModelServer()
+  t.after(() => model.close())
+  const platform = await startIsolatedPlatform({
+    label: 'exploration_check_suggestions',
+    worker: true,
+    isolatedTestMode: false,
+    env: {
+      ...process.env,
+      SESSION_COOKIE_SECURE: 'false',
+      EXPLORATION_MODEL_BASE_URL: `${model.url}/v1`,
+      EXPLORATION_MODEL_NAME: 'compat-model',
+      EXPLORATION_MODEL_API_KEY: 'test-model-key',
+      EXPLORATION_MODEL_TIMEOUT_MS: '5000',
+      BROWSER_TARGETS: '',
+      BROWSER_LOGIN_CREDENTIALS: '',
+      CATALOG_TARGETS: '',
+      HOSTED_BROWSER_ENABLED: 'false',
+      TEST_LENS_MODEL_COMMAND: '',
+      TEST_LENS_WORKER_LOOP: '',
+    },
+    prepare: async ({ databaseUrl, redisUrl }) => {
+      await createExplorationUser(databaseUrl, redisUrl, 'bob', 'usr_bob', passwordFile)
+    },
+  })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  await api.signIn({ username: 'bob', password: 'bob-password-1' })
+  const record = await loadHistorySamples({
+    databaseUrl: platform.databaseUrl,
+    url: 'http://127.0.0.1:9/selftest',
+    goal: '展开健康检查并核对 Redis 状态',
+    stop_reason: 'GOAL_REACHED',
+    missing_evidence: [],
+    steps: [
+      {
+        source: 'ui',
+        step: 1,
+        object: '/selftest',
+        observed_at_ms: Date.now(),
+        facts: { action: 'open', path: '/selftest' },
+        missing_reason: null,
+      },
+      {
+        source: 'ui',
+        step: 2,
+        object: '/selftest',
+        observed_at_ms: Date.now(),
+        facts: {
+          action: 'click',
+          path: '/selftest',
+          target: '展开',
+          locator: { role: 'button', name: '展开' },
+        },
+        missing_reason: null,
+      },
+      {
+        source: 'ui',
+        step: 3,
+        object: '/selftest',
+        observed_at_ms: Date.now(),
+        facts: {
+          action: 'read',
+          path: '/selftest',
+          target: 'Redis',
+          locator: { testid: 'health-redis-status' },
+          text: '正常',
+        },
+        missing_reason: null,
+      },
+    ],
+  })
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(10_000)
+  page.setDefaultNavigationTimeout(10_000)
+
+  await page.goto(`${root}explorations/${record.exploration_id}`, { waitUntil: 'domcontentloaded' })
+  await page.waitForURL((url) => url.pathname === '/login')
+  await page.getByLabel('用户名').fill('bob')
+  await page.getByLabel('密码').fill('bob-password-1')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await page.getByTestId('current-user').waitFor()
+  await page.waitForURL((url) => url.pathname !== '/login')
+  await page.goto(`${root}explorations/${record.exploration_id}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('#review-reason').fill('已核对只读路径')
+  await page.getByRole('button', { name: '确认并生成草稿', exact: true }).click()
+  await page.getByText('读取到的实际文字（仅供参考）', { exact: true }).waitFor()
+  await page.getByText('正常', { exact: true }).first().waitFor()
+
+  await page.getByRole('button', { name: '建议检查项', exact: true }).click()
+  await page.getByText('检查建议 1', { exact: true }).waitFor()
+  await page.getByText(/无旧值（新增检查项）|旧值：.*等于/).waitFor()
+  await page.getByText(/建议值：.*预期待确认/).waitFor()
+  await page.getByText(/引用证据：读取步骤 read 的文字/).waitFor()
+  const expectedInput = page.getByLabel('检查建议 1 预期值', { exact: true })
+  assert.equal(await expectedInput.inputValue(), '')
+  const prompt = JSON.stringify(model.requests[0])
+  assert.ok(prompt.includes('facts.read.text'))
+  for (const forbidden of ['health-redis-status', '/selftest', '正正常', '"正常"']) {
+    assert.equal(prompt.includes(forbidden), false)
+  }
+  await expectedInput.fill('正常')
+  await page.getByRole('checkbox', { name: '确认检查建议 1 预期值' }).click()
+  const requestsBeforeAdopt = model.requests.length
+  await page.getByRole('button', { name: '采纳所选检查项（1）', exact: true }).click()
+  await page.getByText(/已采纳 1 项检查建议到同一份草稿/).waitFor()
+  const saved = await waitForExploration(async () => {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    const draft = res.data.items.find((item) => item.source?.exploration_id === record.exploration_id)
+    const check = draft?.content?.checks?.[0]
+    return check?.expectedLiteral === '正常' ? draft : null
+  }, '浏览器路径的检查建议未写入草稿')
+  assert.equal(saved.content.checks[0].actual, 'facts.read.text')
+  assert.equal(saved.content.checks[0].expectedLiteral, '正常')
+
+  // 建议完成后关闭模型，仍可发布已确认的读取文字检查与回放步骤。
+  await model.close()
+  await page.getByRole('button', { name: '发布测试集版本', exact: true }).click()
+  await page.getByText('测试集版本已发布', { exact: true }).waitFor()
+  const version = await api.getSuiteVersion(saved.target_suite_id, 1)
+  assert.equal(version.data.spec.cases[0].checks[0].actual, 'facts.read.text')
+  assert.equal(version.data.spec.cases[0].checks[0].expected, '正常')
+  assert.equal(version.data.spec.cases[0].steps[2].uses, 'browser.read@1')
+  assert.equal(model.requests.length, requestsBeforeAdopt)
 })

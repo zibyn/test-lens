@@ -6,6 +6,7 @@ import type { components } from '@/api/schema'
 import { DraftSaveStatus } from '@/components/checklist-template'
 import { ErrorAlert, LoadingState } from '@/components/feedback'
 import { SuiteEditor } from '@/components/suite-editor'
+import { SuiteSuggestionPanel } from '@/components/suite-suggestions'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -745,6 +746,15 @@ function DiscoveryDraftFormContent({
             idPrefix="discovery"
             discoveryMode
             preview={{ preview: previewDraft }}
+          />
+
+          <SuiteSuggestionPanel
+            suiteState={editorState}
+            revision={serverDraft.revision}
+            flushDraft={serverDraft.flush}
+            onAdopt={handleEditorChange}
+            showCandidates={false}
+            discoveryMode
           />
 
           {showErrors && issues.length > 0 && (

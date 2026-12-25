@@ -2707,3 +2707,37 @@ async def test_replay_rejects_unexecutable_steps(client: AsyncClient) -> None:
     assert model_detail["reviews"] == []
     historical = (await client.get(f"/api/v1/explorations/{empty_exploration['id']}")).json()
     assert [item["decision"] for item in historical["reviews"]] == ["CONFIRMED"]
+
+
+async def test_check_suggestion_rejects_draft_after_review_no_longer_latest(
+    client: AsyncClient,
+) -> None:
+    exploration = await _create_exploration()
+    confirmed = await _review(client, exploration["id"], "CONFIRMED", "replay-suggest-confirm-01")
+    source = {"exploration_id": exploration["id"], "review_id": confirmed["id"]}
+    created = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": "replay-suggest-review",
+            "base_version": 0,
+            "source": source,
+            "content": _replay_content(),
+        },
+    )
+    assert created.status_code == 201, created.text
+    draft = created.json()
+
+    await _review(client, exploration["id"], "NEEDS_EVIDENCE", "replay-suggest-needs-01")
+    denied = await client.post(
+        "/api/v1/suite-suggestions",
+        json={
+            "goal": "展开健康检查并核对 Redis 状态",
+            "draft_id": draft["id"],
+            "draft_revision": draft["revision"],
+            "mode": "checks",
+        },
+        headers={"Idempotency-Key": "replay-suggest-stale-review-001"},
+    )
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["code"] == "REVIEW_NOT_CONFIRMED"

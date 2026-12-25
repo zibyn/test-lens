@@ -9,12 +9,14 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from test_lens.config import settings
+from test_lens.exploration.service import require_confirmed_source, require_replay_source
 from test_lens.identity.principal import Principal
 from test_lens.shared.canonical import canonical_json, canonical_sha
 from test_lens.shared.clock import now_ms
@@ -26,14 +28,23 @@ from test_lens.suites.models import SuiteDraftModel, SuiteSuggestionRequestModel
 from test_lens.suites.suggestion_model import (
     SuggestionOutputError,
     generate_candidate_cases,
+    generate_check_suggestions,
+    guide_from_context,
     redact_goal,
 )
 from test_lens.suites.suggestion_schemas import (
     CreateSuiteSuggestion,
+    SuggestionMode,
+    SuiteCheckSuggestion,
     SuiteSuggestionCandidate,
     SuiteSuggestionFailure,
     SuiteSuggestionRequest,
     SuiteSuggestionStatus,
+)
+from test_lens.suites.validation import (
+    MAX_CONTEXT_BYTES,
+    SuggestionSemanticError,
+    build_suggestion_context,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,6 +60,8 @@ class SuiteSuggestionLease:
     epoch: int
     worker_id: str
     lease_until_ms: int
+    mode: str = SuggestionMode.CASES.value
+    context: dict[str, Any] | None = None
 
 
 class _LeaseLost(Exception):
@@ -60,10 +73,21 @@ def _invalid(field: str | None, message: str, code: str = "VALIDATION_ERROR") ->
 
 
 def _response(row: SuiteSuggestionRequestModel) -> SuiteSuggestionRequest:
+    mode = SuggestionMode(row.mode) if row.mode else SuggestionMode.CASES
     candidates: list[SuiteSuggestionCandidate] = []
+    check_suggestions: list[SuiteCheckSuggestion] = []
+    guidance: list[str] = []
     if row.state == SuiteSuggestionStatus.COMPLETED.value and row.candidates is not None:
         try:
-            candidates = [SuiteSuggestionCandidate.model_validate(item) for item in row.candidates]
+            if mode is SuggestionMode.CHECKS:
+                check_suggestions = [
+                    SuiteCheckSuggestion.model_validate(item) for item in row.candidates
+                ]
+                guidance = list(row.guidance or [])
+            else:
+                candidates = [
+                    SuiteSuggestionCandidate.model_validate(item) for item in row.candidates
+                ]
         except ValidationError as exc:
             raise ApiError(500, "INVALID_STORED_RESULT", "已保存的候选内容无效") from exc
     error = None
@@ -72,19 +96,25 @@ def _response(row: SuiteSuggestionRequestModel) -> SuiteSuggestionRequest:
             code=row.error_code,
             message=row.error_message or "生成失败，请重试",
         )
-    return SuiteSuggestionRequest(
-        id=row.id,
-        goal=row.goal,
-        draft_id=row.draft_id,
-        draft_revision=row.draft_revision,
-        status=SuiteSuggestionStatus(row.state),
-        candidates=candidates,
-        error=error,
-        model_version=row.model_version,
-        created_ms=row.created_ms,
-        started_ms=row.started_ms,
-        ended_ms=row.ended_ms,
-    )
+    try:
+        return SuiteSuggestionRequest(
+            id=row.id,
+            goal=row.goal,
+            draft_id=row.draft_id,
+            draft_revision=row.draft_revision,
+            mode=mode,
+            status=SuiteSuggestionStatus(row.state),
+            candidates=candidates,
+            check_suggestions=check_suggestions,
+            guidance=guidance,
+            error=error,
+            model_version=row.model_version,
+            created_ms=row.created_ms,
+            started_ms=row.started_ms,
+            ended_ms=row.ended_ms,
+        )
+    except ValidationError as exc:
+        raise ApiError(500, "INVALID_STORED_RESULT", "已保存的候选内容无效") from exc
 
 
 def _replay_conflict() -> ApiError:
@@ -124,23 +154,49 @@ async def create_suggestion(
         if replayed is not None:
             return replayed
     draft_revision: int | None = None
+    context: dict[str, Any] | None = None
     if payload.draft_id is not None:
         async with async_session_factory() as session:
             draft = await session.get(SuiteDraftModel, payload.draft_id)
-        if draft is None:
-            raise ApiError(404, "NOT_FOUND", "草稿不存在", "draft_id")
-        if draft.published_version is not None:
-            raise ApiError(409, "DRAFT_PUBLISHED", "已发布的草稿不可用于生成", "draft_id")
-        if payload.draft_revision is not None and draft.revision != payload.draft_revision:
-            raise ApiError(
-                409,
-                "REVISION_CONFLICT",
-                "草稿已被更新，请重新核对",
-                "draft_revision",
+            if draft is None:
+                raise ApiError(404, "NOT_FOUND", "草稿不存在", "draft_id")
+            if draft.published_version is not None:
+                raise ApiError(409, "DRAFT_PUBLISHED", "已发布的草稿不可用于生成", "draft_id")
+            if payload.draft_revision is not None and draft.revision != payload.draft_revision:
+                raise ApiError(
+                    409,
+                    "REVISION_CONFLICT",
+                    "草稿已被更新，请重新核对",
+                    "draft_revision",
+                )
+            draft_revision = (
+                payload.draft_revision if payload.draft_revision is not None else draft.revision
             )
-        draft_revision = (
-            payload.draft_revision if payload.draft_revision is not None else draft.revision
-        )
+            if payload.mode is SuggestionMode.CHECKS:
+                if draft.kind == "checklist":
+                    raise _invalid("draft_id", "中文清单草稿不支持检查建议")
+                if draft.kind == "discovery":
+                    if draft.source_exploration_id is None or draft.source_review_id is None:
+                        raise ApiError(
+                            422, "VALIDATION_ERROR", "发现草稿必须关联确认来源", "draft_id"
+                        )
+                    binding = (
+                        draft.content.get("binding") if isinstance(draft.content, dict) else None
+                    )
+                    if binding == "steps":
+                        await require_replay_source(
+                            session, draft.source_exploration_id, draft.source_review_id
+                        )
+                    else:
+                        await require_confirmed_source(
+                            session, draft.source_exploration_id, draft.source_review_id
+                        )
+                try:
+                    context = build_suggestion_context(draft.kind, draft.content)
+                except SuggestionSemanticError as exc:
+                    raise _invalid("draft_id", str(exc)) from exc
+                if len(canonical_json(context).encode("utf-8")) > MAX_CONTEXT_BYTES:
+                    raise _invalid("draft_id", "草稿元数据过大，无法请求检查建议")
     goal = redact_goal(payload.goal)
     if not goal:
         raise _invalid("goal", "业务目标脱敏后为空，请补充可公开描述的业务目标")
@@ -150,6 +206,8 @@ async def create_suggestion(
         goal=goal,
         draft_id=payload.draft_id,
         draft_revision=draft_revision,
+        mode=payload.mode.value,
+        context=context,
         owner_user_id=principal.user_id,
         request_key=idempotency_key,
         request_sha=request_sha if idempotency_key is not None else None,
@@ -159,6 +217,7 @@ async def create_suggestion(
         lease_until_ms=None,
         dispatched_ms=None,
         candidates=None,
+        guidance=None,
         model_version=None,
         error_code=None,
         error_message=None,
@@ -241,7 +300,8 @@ async def _try_claim_suggestion(
                             lease_until_ms = :lease_until, worker_id = :worker_id,
                             started_ms = COALESCE(started_ms, :now)
                         WHERE id = :request_id AND state = 'QUEUED' AND epoch < 2
-                        RETURNING owner_user_id, draft_id, draft_revision, goal, epoch
+                        RETURNING owner_user_id, draft_id, draft_revision, goal, epoch,
+                                  mode, context
                         """
                     ),
                     {
@@ -263,6 +323,8 @@ async def _try_claim_suggestion(
                     epoch=int(row.epoch),
                     worker_id=worker_id,
                     lease_until_ms=lease_until,
+                    mode=row.mode or SuggestionMode.CASES.value,
+                    context=row.context,
                 )
     except (IntegrityError, DBAPIError) as exc:
         if is_lock_error(exc):
@@ -329,22 +391,24 @@ async def mark_suite_suggestion_dispatched(lease: SuiteSuggestionLease, now_ms_v
         return False
 
 
-async def commit_suite_suggestion_candidates(
+async def _commit_suite_suggestion_result(
     lease: SuiteSuggestionLease,
-    candidates: list[SuiteSuggestionCandidate],
-    model_version: str,
+    wire: list[dict[str, object]],
+    guidance: list[str] | None,
+    model_version: str | None,
     now_ms_value: int,
 ) -> bool:
-    wire = [candidate.model_dump(mode="json") for candidate in candidates]
+    guidance_sql = "CAST(:guidance AS jsonb)" if guidance is not None else "NULL"
     try:
         async with async_session_factory() as session:
             async with session.begin():
                 await set_lock_timeout(session)
                 result = await session.execute(
                     text(
-                        """
+                        f"""
                         UPDATE suite_suggestion_requests
                         SET state = 'COMPLETED', candidates = CAST(:candidates AS jsonb),
+                            guidance = {guidance_sql},
                             model_version = :model_version, ended_ms = :now,
                             lease_until_ms = NULL, error_code = NULL, error_message = NULL
                         WHERE id = :request_id AND state = 'RUNNING'
@@ -354,7 +418,8 @@ async def commit_suite_suggestion_candidates(
                     ),
                     {
                         "candidates": canonical_json(wire),
-                        "model_version": model_version[:200],
+                        "guidance": canonical_json(guidance or []),
+                        "model_version": model_version[:200] if model_version else None,
                         "now": now_ms_value,
                         "request_id": lease.request_id,
                         "epoch": lease.epoch,
@@ -365,6 +430,27 @@ async def commit_suite_suggestion_candidates(
     except DBAPIError as exc:
         logger.warning("suite suggestion commit failed for %s: %s", lease.request_id, exc)
         return False
+
+
+async def commit_suite_suggestion_candidates(
+    lease: SuiteSuggestionLease,
+    candidates: list[SuiteSuggestionCandidate],
+    model_version: str,
+    now_ms_value: int,
+) -> bool:
+    wire = [candidate.model_dump(mode="json") for candidate in candidates]
+    return await _commit_suite_suggestion_result(lease, wire, None, model_version, now_ms_value)
+
+
+async def commit_suite_suggestion_checks(
+    lease: SuiteSuggestionLease,
+    suggestions: list[SuiteCheckSuggestion],
+    guidance: list[str],
+    model_version: str | None,
+    now_ms_value: int,
+) -> bool:
+    wire = [suggestion.model_dump(mode="json") for suggestion in suggestions]
+    return await _commit_suite_suggestion_result(lease, wire, guidance, model_version, now_ms_value)
 
 
 async def commit_suite_suggestion_failure(
@@ -432,11 +518,44 @@ def _safe_failure_message(message: str, fallback: str) -> str:
     return cleaned[:300] or fallback
 
 
+async def _generate_check_with_lease(
+    lease: SuiteSuggestionLease,
+) -> tuple[list[SuiteCheckSuggestion], list[str], str]:
+    context = lease.context or {}
+    task = asyncio.create_task(generate_check_suggestions(lease.goal, context))
+    try:
+        next_renew = time.monotonic() + settings.heartbeat_ms / 1000
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.2)
+            if task.done():
+                break
+            if time.monotonic() >= next_renew:
+                if not await renew_suite_suggestion_lease(lease, now_ms()):
+                    raise _LeaseLost()
+                next_renew = time.monotonic() + settings.heartbeat_ms / 1000
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
 async def process_suite_suggestion_lease(lease: SuiteSuggestionLease) -> None:
     if not await mark_suite_suggestion_dispatched(lease, now_ms()):
         return
     try:
-        candidates, model_version = await _generate_with_lease(lease)
+        if lease.mode == SuggestionMode.CHECKS.value:
+            context = lease.context or {}
+            has_evidence = any(case.get("evidence") for case in context.get("cases", []))
+            if not has_evidence:
+                await commit_suite_suggestion_checks(
+                    lease, [], guide_from_context(context), None, now_ms()
+                )
+                return
+            suggestions, guidance, model_version = await _generate_check_with_lease(lease)
+        else:
+            candidates, model_version = await _generate_with_lease(lease)
     except _LeaseLost:
         return
     except ModelFailure as exc:
@@ -463,7 +582,10 @@ async def process_suite_suggestion_lease(lease: SuiteSuggestionLease) -> None:
             lease, "EXECUTION_ERROR", "生成任务执行异常，请重试", now_ms()
         )
         return
-    await commit_suite_suggestion_candidates(lease, candidates, model_version, now_ms())
+    if lease.mode == SuggestionMode.CHECKS.value:
+        await commit_suite_suggestion_checks(lease, suggestions, guidance, model_version, now_ms())
+    else:
+        await commit_suite_suggestion_candidates(lease, candidates, model_version, now_ms())
 
 
 async def reap_expired_suite_suggestions(now_ms_value: int) -> int:

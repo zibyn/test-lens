@@ -4633,6 +4633,10 @@
               }
             ],
             "title": "Draft Revision"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/SuggestionMode",
+            "default": "cases"
           }
         },
         "additionalProperties": false,
@@ -9587,6 +9591,228 @@
         ],
         "title": "Step"
       },
+      "SuggestedCheckValue": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "actual": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Actual"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "gte",
+              "lte"
+            ],
+            "title": "Op"
+          },
+          "expected_source": {
+            "type": "string",
+            "enum": [
+              "literal",
+              "row",
+              "unconfirmed"
+            ],
+            "title": "Expected Source"
+          },
+          "expected_literal": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Expected Literal",
+            "default": ""
+          },
+          "expected_type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "int",
+              "bool"
+            ],
+            "title": "Expected Type"
+          },
+          "expected_row_key": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Expected Row Key",
+            "default": ""
+          },
+          "block": {
+            "type": "boolean",
+            "title": "Block"
+          },
+          "depends_on_window": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depends On Window"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "actual",
+          "op",
+          "expected_source",
+          "expected_type",
+          "block"
+        ],
+        "title": "SuggestedCheckValue"
+      },
+      "SuggestedEvidence": {
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Case Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "source",
+              "step"
+            ],
+            "title": "Kind"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "type": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Type"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "case_id",
+          "kind",
+          "path",
+          "label",
+          "type"
+        ],
+        "title": "SuggestedEvidence"
+      },
+      "SuggestionMode": {
+        "type": "string",
+        "enum": [
+          "cases",
+          "checks"
+        ],
+        "title": "SuggestionMode"
+      },
+      "SuiteCheckSuggestion": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "title": "Id"
+          },
+          "case_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Case Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "update"
+            ],
+            "title": "Action"
+          },
+          "check_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Check Id"
+          },
+          "old_value": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuggestedCheckValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suggested_value": {
+            "$ref": "#/components/schemas/SuggestedCheckValue"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/SuggestedEvidence"
+          },
+          "business_meaning": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Business Meaning"
+          },
+          "limits": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Limits"
+          },
+          "zero_count": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Zero Count"
+          },
+          "gaps": {
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Gaps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "case_id",
+          "action",
+          "check_id",
+          "suggested_value",
+          "evidence",
+          "business_meaning",
+          "limits",
+          "zero_count"
+        ],
+        "title": "SuiteCheckSuggestion"
+      },
       "SuiteDefinition": {
         "properties": {
           "name": {
@@ -10052,6 +10278,10 @@
             ],
             "title": "Draft Revision"
           },
+          "mode": {
+            "$ref": "#/components/schemas/SuggestionMode",
+            "default": "cases"
+          },
           "status": {
             "$ref": "#/components/schemas/SuiteSuggestionStatus"
           },
@@ -10061,6 +10291,22 @@
             },
             "type": "array",
             "title": "Candidates"
+          },
+          "check_suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/SuiteCheckSuggestion"
+            },
+            "type": "array",
+            "title": "Check Suggestions"
+          },
+          "guidance": {
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Guidance"
           },
           "error": {
             "anyOf": [

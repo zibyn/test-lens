@@ -1,5 +1,11 @@
 import type { components } from '@/api/schema'
-import { LOCAL_ID_PATTERN, type EditorCase, type SuiteEditorState } from './suite-editor.ts'
+import {
+  LOCAL_ID_PATTERN,
+  getOp,
+  type EditorCase,
+  type EditorCheck,
+  type SuiteEditorState,
+} from './suite-editor.ts'
 
 export type SuggestionCandidate = components['schemas']['SuiteSuggestionCandidate']
 export type SuggestionRequest = components['schemas']['SuiteSuggestionRequest']
@@ -283,4 +289,307 @@ export function suggestionStatusLabel(status: SuggestionStatus): string {
   if (status === 'RUNNING') return '生成中'
   if (status === 'COMPLETED') return '已完成'
   return '生成失败'
+}
+
+
+export type CheckSuggestion = components['schemas']['SuiteCheckSuggestion']
+export type SuggestedCheckValue = components['schemas']['SuggestedCheckValue']
+export type SuggestedEvidence = components['schemas']['SuggestedEvidence']
+
+export interface EditableCheckSuggestion {
+  id: string
+  caseId: string
+  action: 'add' | 'update'
+  checkId: string
+  oldValue: SuggestedCheckValue | null
+  suggestedValue: SuggestedCheckValue
+  evidence: SuggestedEvidence
+  businessMeaning: string
+  limits: string
+  zeroCount: string
+  gaps: string[]
+  selected: boolean
+  rejected: boolean
+  confirmed: boolean
+}
+
+export function toEditableCheckSuggestions(
+  suggestions: CheckSuggestion[],
+): EditableCheckSuggestion[] {
+  return suggestions.map((suggestion) => ({
+    id: suggestion.id,
+    caseId: suggestion.case_id,
+    action: suggestion.action,
+    checkId: suggestion.check_id,
+    oldValue: suggestion.old_value ?? null,
+    suggestedValue: { ...suggestion.suggested_value },
+    evidence: { ...suggestion.evidence },
+    businessMeaning: suggestion.business_meaning,
+    limits: suggestion.limits,
+    zeroCount: suggestion.zero_count,
+    gaps: [...(suggestion.gaps ?? [])],
+    selected: true,
+    rejected: false,
+    confirmed: false,
+  }))
+}
+
+export function updateCheckSuggestion(
+  items: EditableCheckSuggestion[],
+  id: string,
+  patch: Partial<Omit<EditableCheckSuggestion, 'id'>>,
+): EditableCheckSuggestion[] {
+  return items.map((item) => (item.id === id ? { ...item, ...patch } : item))
+}
+
+export function updateCheckSuggestionExpected(
+  items: EditableCheckSuggestion[],
+  id: string,
+  patch: Partial<
+    Pick<SuggestedCheckValue, 'expected_source' | 'expected_literal' | 'expected_type' | 'expected_row_key'>
+  >,
+): EditableCheckSuggestion[] {
+  return items.map((item) =>
+    item.id === id
+      ? {
+          ...item,
+          confirmed: false,
+          suggestedValue: { ...item.suggestedValue, ...patch },
+        }
+      : item,
+  )
+}
+
+export function describeSuggestedCheck(value: SuggestedCheckValue): string {
+  const opLabel = value.op === 'eq' ? '等于' : value.op === 'gte' ? '至少' : '至多'
+  let expected: string
+  if (value.expected_source === 'row') {
+    expected = `样例字段“${value.expected_row_key || '（未选择）'}”`
+  } else if (value.expected_source === 'unconfirmed') {
+    expected = '（预期待确认）'
+  } else if (value.expected_type === 'bool') {
+    expected = value.expected_literal === 'true' ? '是' : value.expected_literal === 'false' ? '否' : '（未选择）'
+  } else {
+    expected = value.expected_literal.trim() || '（未填写）'
+  }
+  const flags = [
+    value.block ? '关键项' : '非关键项',
+    value.depends_on_window ? '依赖完整观察窗口' : '不要求完整观察窗口',
+  ]
+  return `读取 ${value.actual || '（未选择）'} ${opLabel} ${expected}（${flags.join('，')}）`
+}
+
+function stepOutputTypeText(type: string): string {
+  if (type === 'text' || type === 'int' || type === 'bool') return type
+  return '其他类型'
+}
+
+function evidenceConstraint(kind: 'source' | 'step', type: string): 'text' | 'int' | 'bool' | null {
+  if (kind === 'source') {
+    if (type === 'str') return 'text'
+    if (type === 'int') return 'int'
+    if (type === 'bool') return 'bool'
+    return null
+  }
+  if (type === 'text' || type === 'int' || type === 'bool') return type
+  return null
+}
+
+function findCaseEvidence(
+  caseItem: EditorCase,
+  actual: string,
+): { kind: 'source' | 'step'; type: string; stepUses?: string; output?: string } | null {
+  const parts = actual.split('.')
+  if (parts.length !== 3 || parts[0] !== 'facts') return null
+  const [, sourceName, fieldName] = parts
+  const hasSources = caseItem.sources.length > 0
+  const hasSteps = caseItem.steps.length > 0
+  if (hasSources === hasSteps) return null
+  if (hasSources) {
+    const source = caseItem.sources.find((item) => item.name === sourceName)
+    const field = source?.fields.find((item) => item.name === fieldName)
+    if (!source || !field) return null
+    return { kind: 'source', type: field.type }
+  }
+  const step = caseItem.steps.find((item) => item.id === sourceName)
+  const output = step ? getOp(step.uses)?.outputs.find((item) => item.name === fieldName) : null
+  if (!step || !output) return null
+  return { kind: 'step', type: output.type, stepUses: step.uses, output: fieldName }
+}
+
+function expectedValueReason(
+  value: SuggestedCheckValue,
+  caseItem: EditorCase,
+  evidence: { kind: 'source' | 'step'; type: string; stepUses?: string; output?: string },
+  discoveryMode: boolean,
+): string | null {
+  if (discoveryMode && evidence.kind === 'step' && evidence.stepUses !== 'browser.read@1') {
+    return '浏览器回放只能检查已确认的读取文字'
+  }
+  if (value.expected_source === 'unconfirmed') return '预计值尚未确认，请填写并确认预期值'
+  const mapped = evidenceConstraint(evidence.kind, evidence.type)
+  if (discoveryMode && evidence.kind === 'step') {
+    if (value.op !== 'eq' || value.expected_type !== 'text') {
+      return '浏览器读取检查只支持文本等于'
+    }
+  }
+  if (value.expected_source === 'row') {
+    const key = value.expected_row_key.trim()
+    const column = caseItem.columns.find((item) => item.key === key)
+    if (!key || !column) return `引用的样例字段不存在：${key || '（未选择）'}`
+    if (column.type !== value.expected_type) {
+      return `引用的样例字段类型应为 ${value.expected_type}`
+    }
+    if (value.op !== 'eq') {
+      if (column.type !== 'int') return '大小比较只支持整数样例字段'
+      if (evidence.kind === 'source' && evidence.type !== 'int') {
+        return '大小比较只支持整数来源字段'
+      }
+      if (evidence.kind === 'step' && mapped !== null && mapped !== 'int') {
+        return '该步骤输出不是整数，不能做大小比较'
+      }
+    }
+    if (mapped !== null && column.type !== mapped) {
+      return `引用的证据字段是${stepOutputTypeText(mapped)}，样例字段类型不匹配`
+    }
+    if (discoveryMode && evidence.kind === 'step' && column.type !== 'text') {
+      return '浏览器读取检查的预期必须是文本'
+    }
+    return null
+  }
+  if (mapped !== null && value.expected_type !== mapped) {
+    return `该证据字段是${stepOutputTypeText(mapped)}，预期类型不匹配`
+  }
+  if (value.op !== 'eq') {
+    if (value.expected_type !== 'int') return '大小比较的预期必须是整数'
+    if (evidence.kind === 'source' && evidence.type !== 'int') {
+      return '大小比较只支持整数来源字段'
+    }
+    if (evidence.kind === 'step' && mapped !== null && mapped !== 'int') {
+      return '该步骤输出不是整数，不能做大小比较'
+    }
+  }
+  if (value.expected_type === 'int') {
+    const trimmed = value.expected_literal.trim()
+    if (!/^-?\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
+      return '请输入整数预期值'
+    }
+  } else if (value.expected_type === 'bool') {
+    if (value.expected_literal !== 'true' && value.expected_literal !== 'false') {
+      return '请选择 true 或 false'
+    }
+  } else if (value.expected_literal.trim() === '') {
+    return '请填写预期值'
+  }
+  return null
+}
+
+function sameCheckValue(current: EditorCheck, oldValue: SuggestedCheckValue): boolean {
+  return (
+    current.id === oldValue.id &&
+    current.actual === oldValue.actual &&
+    current.op === oldValue.op &&
+    current.expectedSource === oldValue.expected_source &&
+    current.expectedLiteral === oldValue.expected_literal &&
+    current.expectedType === oldValue.expected_type &&
+    current.expectedRowKey === oldValue.expected_row_key &&
+    current.block === oldValue.block &&
+    (current.dependsOnWindow ?? null) === (oldValue.depends_on_window ?? null)
+  )
+}
+
+export function checkSuggestionApplicability(
+  state: SuiteEditorState,
+  item: EditableCheckSuggestion,
+  discoveryMode = false,
+): string | null {
+  if (item.rejected) return '已拒绝'
+  if (!item.selected) return '未选择'
+  if (!item.confirmed) return '尚未确认预期值'
+  const caseItem = state.cases.find((candidate) => candidate.id === item.caseId)
+  if (!caseItem) return '目标用例已不存在'
+  const value = item.suggestedValue
+  const evidence = findCaseEvidence(caseItem, value.actual)
+  if (!evidence) return '引用的证据路径已不存在'
+  if (value.actual !== item.evidence.path) return '证据路径与建议不一致'
+  const reason = expectedValueReason(value, caseItem, evidence, discoveryMode)
+  if (reason) return reason
+  if (item.action === 'update') {
+    const current = caseItem.checks.find((check) => check.id === item.checkId)
+    if (!current || item.oldValue === null) return '要修改的检查项已不存在'
+    if (!sameCheckValue(current, item.oldValue)) return '检查项已被修改，请重新请求建议'
+  } else if (caseItem.checks.some((check) => check.id === item.checkId)) {
+    return '新增检查项编号已存在'
+  }
+  return null
+}
+
+export function applySelectedCheckSuggestions(
+  state: SuiteEditorState,
+  items: EditableCheckSuggestion[],
+  discoveryMode = false,
+): {
+  state: SuiteEditorState
+  applied: EditableCheckSuggestion[]
+  skippedInvalid: number
+  skippedUnconfirmed: number
+} {
+  const applied: EditableCheckSuggestion[] = []
+  let skippedInvalid = 0
+  let skippedUnconfirmed = 0
+  const cases = state.cases.map((caseItem) => ({ ...caseItem, checks: [...caseItem.checks] }))
+  for (const item of items) {
+    if (item.rejected || !item.selected) continue
+    if (!item.confirmed) {
+      skippedUnconfirmed += 1
+      continue
+    }
+    const currentState = { ...state, cases }
+    const reason = checkSuggestionApplicability(currentState, item, discoveryMode)
+    if (reason) {
+      skippedInvalid += 1
+      continue
+    }
+    const caseIndex = cases.findIndex((candidate) => candidate.id === item.caseId)
+    if (caseIndex < 0) {
+      skippedInvalid += 1
+      continue
+    }
+    const caseItem = cases[caseIndex]
+    const value = item.suggestedValue
+    const nextCheck: EditorCheck = {
+      id: item.checkId,
+      actual: value.actual,
+      op: value.op,
+      expectedSource: value.expected_source === 'row' ? 'row' : 'literal',
+      expectedLiteral: value.expected_source === 'row' ? '' : value.expected_literal,
+      expectedType: value.expected_type,
+      expectedRowKey: value.expected_source === 'row' ? value.expected_row_key.trim() : '',
+      block: value.block,
+      ...(value.depends_on_window === null || value.depends_on_window === undefined
+        ? {}
+        : { dependsOnWindow: value.depends_on_window }),
+    }
+    if (item.action === 'update') {
+      const checkIndex = caseItem.checks.findIndex((check) => check.id === item.checkId)
+      if (checkIndex < 0) {
+        skippedInvalid += 1
+        continue
+      }
+      caseItem.checks[checkIndex] = nextCheck
+    } else {
+      caseItem.checks.push(nextCheck)
+    }
+    cases[caseIndex] = caseItem
+    applied.push(item)
+  }
+  if (applied.length === 0) {
+    return { state, applied, skippedInvalid, skippedUnconfirmed }
+  }
+  return {
+    state: { ...state, cases },
+    applied,
+    skippedInvalid,
+    skippedUnconfirmed,
+  }
 }

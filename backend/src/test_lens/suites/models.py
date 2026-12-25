@@ -130,6 +130,14 @@ class SuiteSuggestionRequestModel(Base):
             name="suite_suggestion_requests_candidates_type_check",
         ),
         CheckConstraint(
+            "mode IN ('cases','checks')",
+            name="suite_suggestion_requests_mode_check",
+        ),
+        CheckConstraint(
+            "guidance IS NULL OR jsonb_typeof(guidance) = 'array'",
+            name="suite_suggestion_requests_guidance_type_check",
+        ),
+        CheckConstraint(
             "(draft_id IS NULL) = (draft_revision IS NULL)",
             name="suite_suggestion_requests_draft_check",
         ),
@@ -144,6 +152,8 @@ class SuiteSuggestionRequestModel(Base):
     goal: Mapped[str] = mapped_column(Text, nullable=False)
     draft_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     draft_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mode: Mapped[str] = mapped_column(Text, nullable=False, default="cases", server_default="cases")
+    context: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     owner_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", name="suite_suggestion_requests_owner_user_id_fkey"),
         nullable=True,
@@ -158,6 +168,7 @@ class SuiteSuggestionRequestModel(Base):
     candidates: Mapped[list[dict[str, Any]] | None] = mapped_column(
         JSONB(none_as_null=True), nullable=True
     )
+    guidance: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     model_version: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

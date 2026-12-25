@@ -1263,6 +1263,8 @@ export interface components {
             draft_id?: string | null;
             /** Draft Revision */
             draft_revision?: number | null;
+            /** @default cases */
+            mode: components["schemas"]["SuggestionMode"];
         };
         /** Delta */
         Delta: {
@@ -2819,6 +2821,88 @@ export interface components {
             timeout_ms: number;
             when?: components["schemas"]["When"] | null;
         };
+        /** SuggestedCheckValue */
+        SuggestedCheckValue: {
+            /** Id */
+            id: string;
+            /** Actual */
+            actual: string;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "eq" | "gte" | "lte";
+            /**
+             * Expected Source
+             * @enum {string}
+             */
+            expected_source: "literal" | "row" | "unconfirmed";
+            /**
+             * Expected Literal
+             * @default
+             */
+            expected_literal: string;
+            /**
+             * Expected Type
+             * @enum {string}
+             */
+            expected_type: "text" | "int" | "bool";
+            /**
+             * Expected Row Key
+             * @default
+             */
+            expected_row_key: string;
+            /** Block */
+            block: boolean;
+            /** Depends On Window */
+            depends_on_window?: boolean | null;
+        };
+        /** SuggestedEvidence */
+        SuggestedEvidence: {
+            /** Case Id */
+            case_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "source" | "step";
+            /** Path */
+            path: string;
+            /** Label */
+            label: string;
+            /** Type */
+            type: string;
+        };
+        /**
+         * SuggestionMode
+         * @enum {string}
+         */
+        SuggestionMode: "cases" | "checks";
+        /** SuiteCheckSuggestion */
+        SuiteCheckSuggestion: {
+            /** Id */
+            id: string;
+            /** Case Id */
+            case_id: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "add" | "update";
+            /** Check Id */
+            check_id: string;
+            old_value?: components["schemas"]["SuggestedCheckValue"] | null;
+            suggested_value: components["schemas"]["SuggestedCheckValue"];
+            evidence: components["schemas"]["SuggestedEvidence"];
+            /** Business Meaning */
+            business_meaning: string;
+            /** Limits */
+            limits: string;
+            /** Zero Count */
+            zero_count: string;
+            /** Gaps */
+            gaps?: string[];
+        };
         /** SuiteDefinition */
         SuiteDefinition: {
             /** Name */
@@ -2961,9 +3045,15 @@ export interface components {
             draft_id?: string | null;
             /** Draft Revision */
             draft_revision?: number | null;
+            /** @default cases */
+            mode: components["schemas"]["SuggestionMode"];
             status: components["schemas"]["SuiteSuggestionStatus"];
             /** Candidates */
             candidates?: components["schemas"]["SuiteSuggestionCandidate"][];
+            /** Check Suggestions */
+            check_suggestions?: components["schemas"]["SuiteCheckSuggestion"][];
+            /** Guidance */
+            guidance?: string[];
             error?: components["schemas"]["SuiteSuggestionFailure"] | null;
             /** Model Version */
             model_version?: string | null;
