@@ -26,8 +26,12 @@ export default async function run(ctx) {
     await ctx.act({ type: "navigate", url: origin + path });
     await ctx.act({
       type: "click", selector: `tr[aria-expanded] :text-is("v${values.version}")`,
-      viewSafe: true, waitForSelector: "pre",
+      viewSafe: true,
     }, { label: "展开版本定义" });
+    await ctx.act({
+      type: "click", selector: 'summary:text-is("完整定义（JSON）")',
+      viewSafe: true, waitForSelector: "pre",
+    }, { label: "展开完整定义" });
     const preview = JSON.parse(await ctx.textContent("pre"));
     const { spec } = await ctx.queryAudit(`/api/v1${path}/versions/${values.version}`);
     ctx.recordEvidence({

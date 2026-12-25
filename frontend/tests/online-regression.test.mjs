@@ -411,7 +411,7 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await advancedRow.click()
   await page.getByText(/无法无损还原为中文清单/).waitFor()
   await page.getByRole('button', { name: '用于新版本' }).first().click()
-  await page.getByText('此版本包含外部事实来源或不在可视化编辑器范围内的步骤，只能编辑完整 JSON 定义。').waitFor()
+  await page.getByText('此版本包含评分项、复杂嵌套值或不在可视化编辑器范围内的步骤，只能编辑完整 JSON 定义。').waitFor()
   await page.getByLabel('定义 JSON').waitFor()
 })
 
