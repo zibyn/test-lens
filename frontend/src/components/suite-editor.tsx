@@ -1,5 +1,6 @@
-import { PlusIcon, Trash2Icon } from 'lucide-react'
+import { PlusIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { SampleImportPanel } from '@/components/suite-sample-import'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -1699,6 +1700,7 @@ export function SuiteEditor({
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({})
   const [selectedSamples, setSelectedSamples] = useState<Record<string, number>>({})
   const [openChecks, setOpenChecks] = useState<Record<string, boolean>>({})
+  const [sampleImportOpen, setSampleImportOpen] = useState<Record<string, boolean>>({})
   const caseRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const previousShowErrors = useRef(false)
 
@@ -2085,6 +2087,21 @@ export function SuiteEditor({
                   <Badge variant="outline">{external ? '外部事实来源' : '执行步骤'}</Badge>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={`导入用例 ${caseIndex + 1} 样例`}
+                    onClick={() =>
+                      setSampleImportOpen((previous) => ({
+                        ...previous,
+                        [caseItem.id]: !previous[caseItem.id],
+                      }))
+                    }
+                  >
+                    <UploadIcon />
+                    导入样例
+                  </Button>
                   {!isAdvanced && (
                     <>
                       <Button
@@ -2149,6 +2166,22 @@ export function SuiteEditor({
                   <p className="text-xs font-medium text-destructive">待补内容</p>
                   <IssueGaps issues={caseGapIssues} onFix={fixIssue} />
                 </div>
+              )}
+
+              {sampleImportOpen[caseItem.id] && (
+                <SampleImportPanel
+                  state={state}
+                  caseIndex={caseIndex}
+                  caseItem={caseItem}
+                  idPrefix={`${idPrefix}-case-${caseIndex}`}
+                  onChange={onChange}
+                  onCancel={() =>
+                    setSampleImportOpen((previous) => ({
+                      ...previous,
+                      [caseItem.id]: false,
+                    }))
+                  }
+                />
               )}
 
               {isAdvanced ? (

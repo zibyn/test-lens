@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
@@ -916,4 +919,284 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
   const healthVersion = await api.getSuiteVersion(healthSuite.id, 1)
   assert.equal(healthVersion.status, 200)
   assert.deepEqual(healthVersion.data.spec, onlineSuite)
+})
+
+test('粘贴表格或上传 CSV 导入样例：取消不改草稿、错误整批不写、冲突重送不重复、发布后逐行一致', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'suite_sample_import' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'test-lens-sample-import-'))
+  t.after(() => rm(tempDir, { recursive: true, force: true }))
+  const csvPath = path.join(tempDir, 'samples.csv')
+  await writeFile(
+    csvPath,
+    '\uFEFF被测对象 ID,被测版本 ID,期望版本号\r\n' +
+      'sample-system,bld_csv,"v3,含逗号"\r\n' +
+      'sample-system,bld_csv2,"v4\r\n第二行"\r\n',
+    'utf8',
+  )
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await page.goto(`${root}suites`)
+  await page.getByRole('radio', { name: '按编号找回已登记被测版本', exact: true }).click()
+  await page.getByLabel('用例 1 第 1 个样例 被测对象 ID').waitFor()
+  const panel = page.locator('section[aria-label="导入用例 1 样例"]')
+  const importText = page.getByLabel('用例 1 导入表格文本')
+
+  // 取消与错误预览都不改草稿。
+  await page.getByRole('button', { name: '导入用例 1 样例' }).click()
+  await importText.fill(
+    '被测对象 ID\t被测版本 ID\t期望版本号\t备注\n' +
+      'sample-system\t00123\tv1\t"第一行\n第二行"\n' +
+      'sample-system\tbld_2\tv2\t备注二\n',
+  )
+  await page.getByLabel('用例 1 列映射 第 4 列').selectOption('@ignore')
+  await page.getByText('将追加 2 条样例（追加后共 3 条）').waitFor()
+  assert.equal(await page.getByText('00123', { exact: true }).textContent(), '00123')
+  await page.getByText('未使用字段', { exact: true }).waitFor()
+  const pasteUnused = panel
+    .locator('li')
+    .filter({ hasText: '第 4 列「备注」' })
+    .first()
+  assert.equal(
+    await pasteUnused.textContent(),
+    '第 4 列「备注」：第一行\n第二行、备注二',
+  )
+  await page.getByRole('button', { name: '取消导入用例 1 样例' }).click()
+  assert.equal(await page.getByLabel('用例 1 导入表格文本').count(), 0)
+  assert.equal((await api.request('GET', '/api/v1/suite-drafts')).data.total, 0)
+
+  await page.getByRole('button', { name: '导入用例 1 样例' }).click()
+  await importText.fill(
+    '被测对象 ID\t被测版本 ID\t期望版本号\n' +
+      'sample-system\tbld_1\tv1\n' +
+      '\tbld_2\tv2\n',
+  )
+  await page.getByText('有 1 项问题，修正前不会追加任何样例').waitFor()
+  await page.getByText(/第 3 行第 1 列「被测对象 ID」/).waitFor()
+  assert.equal(
+    await page.getByRole('button', { name: '确认追加用例 1 样例' }).isDisabled(),
+    true,
+  )
+  assert.equal((await api.request('GET', '/api/v1/suite-drafts')).data.total, 0)
+  await page.getByRole('button', { name: '取消导入用例 1 样例' }).click()
+
+  // 粘贴表格确认后追加；等待草稿保存。
+  await page.getByRole('button', { name: '导入用例 1 样例' }).click()
+  await importText.fill(
+    '被测对象 ID\t被测版本 ID\t期望版本号\t备注\n' +
+      'sample-system\t00123\tv1\t"第一行\n第二行"\n' +
+      'sample-system\tbld_2\tv2\t备注二\n',
+  )
+  await page.getByLabel('用例 1 列映射 第 4 列').selectOption('@ignore')
+  await page.getByRole('button', { name: '确认追加用例 1 样例' }).click()
+  await page.getByText('sample-3', { exact: true }).waitFor()
+  await page.getByText(/草稿已保存/).waitFor()
+
+  const savedAfterPaste = await waitUntil(async () => {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    const item = res.data.items[0]
+    return item?.content?.spec?.cases?.[0]?.rows?.length === 3 ? item : null
+  }, '粘贴导入后的草稿未保存')
+
+  // 模拟另一会话更新草稿，再上传 CSV 确认，保存时应发生冲突并保留当前输入。
+  const externalContent = structuredClone(savedAfterPaste.content)
+  externalContent.spec.goal = '其他会话修改的目标'
+  const bumped = await api.request('PUT', `/api/v1/suite-drafts/${savedAfterPaste.id}`, {
+    body: {
+      expected_revision: savedAfterPaste.revision,
+      target_suite_id: savedAfterPaste.target_suite_id,
+      base_version: savedAfterPaste.base_version,
+      content: externalContent,
+      source: savedAfterPaste.source ?? null,
+    },
+    expect: [200],
+  })
+  assert.equal(bumped.data.revision, savedAfterPaste.revision + 1)
+
+  await page.getByRole('button', { name: '导入用例 1 样例' }).click()
+  await page.getByLabel('用例 1 选择 CSV 文件').setInputFiles(csvPath)
+  await page.getByText('将追加 2 条样例（追加后共 5 条）').waitFor()
+  await page.getByText(/已读取 samples\.csv/).waitFor()
+  const csvMultiline = panel.locator('tbody td').filter({ hasText: 'v4' }).first()
+  assert.equal(await csvMultiline.textContent(), 'v4\n第二行')
+  await page.getByRole('button', { name: '确认追加用例 1 样例' }).click()
+  await page.getByText('草稿已在其他会话更新，请重新核对；当前输入已保留。').waitFor()
+  await page.getByText('sample-5', { exact: true }).waitFor()
+
+  await page.getByRole('button', { name: '重新核对并保留当前输入' }).click()
+  const resolved = await waitUntil(async () => {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    const item = res.data.items[0]
+    return item?.content?.spec?.cases?.[0]?.rows?.length === 5 ? item : null
+  }, '冲突后重送未保存导入样例')
+  assert.equal(resolved.content.spec.goal, '确认已登记的被测版本记录仍能按被测对象与编号取回且版本一致')
+  assert.equal(resolved.content.spec.cases[0].rows.length, 5)
+
+  // 刷新后继续编辑草稿，补齐模板第 1 条样例并发布，读取版本逐行对照。
+  await page.reload()
+  const draftRow = page.getByRole('row').filter({ hasText: resolved.target_suite_id })
+  await draftRow.getByRole('button', { name: '继续编辑' }).click()
+  await page.getByLabel('用例 1 第 1 个样例 被测对象 ID').fill('sample-system')
+  await page.getByLabel('用例 1 第 1 个样例 被测版本 ID').fill('bld_initial')
+  await page.getByLabel('用例 1 第 1 个样例 期望版本号').fill('v0')
+  await page.getByText('sample-5', { exact: true }).waitFor()
+
+  await page.getByRole('button', { name: '发布测试集 v1' }).click()
+  await page.getByText('测试集版本已发布', { exact: true }).waitFor()
+  const suites = await api.request('GET', '/api/v1/suites')
+  const suite = suites.data.items.find((item) => item.name === '按编号找回已登记被测版本')
+  assert.ok(suite)
+  const version = await api.getSuiteVersion(suite.id, 1)
+  assert.equal(version.status, 200)
+  assert.deepEqual(version.data.spec.cases[0].rows, [
+    {
+      id: 'sample-1',
+      values: {
+        system_id: 'sample-system',
+        build_id: 'bld_initial',
+        expected_build: 'v0',
+      },
+    },
+    {
+      id: 'sample-2',
+      values: {
+        system_id: 'sample-system',
+        build_id: '00123',
+        expected_build: 'v1',
+      },
+    },
+    {
+      id: 'sample-3',
+      values: {
+        system_id: 'sample-system',
+        build_id: 'bld_2',
+        expected_build: 'v2',
+      },
+    },
+    {
+      id: 'sample-4',
+      values: {
+        system_id: 'sample-system',
+        build_id: 'bld_csv',
+        expected_build: 'v3,含逗号',
+      },
+    },
+    {
+      id: 'sample-5',
+      values: {
+        system_id: 'sample-system',
+        build_id: 'bld_csv2',
+        expected_build: 'v4\n第二行',
+      },
+    },
+  ])
+  assert.deepEqual(version.data.spec.cases[0].steps, [
+    {
+      id: 'lookup',
+      uses: 'catalog.lookup@1',
+      role: 'reader',
+      args: {
+        system_id: { $: 'row.system_id' },
+        build_id: { $: 'row.build_id' },
+      },
+      timeout_ms: 10000,
+    },
+  ])
+  assert.deepEqual(version.data.spec.cases[0].checks, [
+    {
+      id: 'found',
+      actual: 'facts.lookup.found',
+      op: 'eq',
+      expected: true,
+      block: true,
+    },
+    {
+      id: 'build_matches',
+      actual: 'facts.lookup.build',
+      op: 'eq',
+      expected: { $: 'row.expected_build' },
+      block: true,
+    },
+  ])
+})
+
+test('外部来源用例按业务字段导入独立预期，发布后读取版本逐行对照', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'suite_external_sample_import' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  await page.goto(`${root}suites`)
+  await page.getByLabel('业务目标', { exact: true }).fill('核对后台创建数量')
+  await page.getByRole('button', { name: '从业务目标开始' }).click()
+  await page.getByRole('button', { name: '添加外部来源用例' }).click()
+  await page.getByRole('button', { name: '高级编辑用例 1' }).click()
+  await page.getByLabel('用例 1 名称').fill('后台创建数量核对')
+  await page.getByRole('button', { name: '为用例 1 添加列' }).click()
+  await page.getByLabel('用例 1 列 2 字段名').fill('expected')
+  await page.getByLabel('用例 1 列 2 类型').selectOption('int')
+  await page.getByRole('button', { name: '为用例 1 添加来源' }).click()
+  await page.getByLabel('用例 1 来源 1 名称').fill('business')
+  await page.getByLabel('用例 1 来源 1 字段 1 名称').fill('issued_count')
+  await page.getByRole('button', { name: '为用例 1 添加检查项' }).click()
+  await page.getByLabel('用例 1 检查项 1 预期来源').selectOption('row')
+  await page.getByLabel('用例 1 检查项 1 引用样例字段').selectOption('expected')
+  await page.getByRole('button', { name: '返回用例 1 清单' }).click()
+  await page.getByLabel('用例 1 第 1 个样例 业务对象').fill('订单-初始')
+  await page.getByLabel('用例 1 第 1 个样例 期望显示').fill('1')
+
+  await page.getByText('后台创建数量等于').first().waitFor()
+  await page.getByRole('button', { name: '导入用例 1 样例' }).click()
+  await page
+    .getByLabel('用例 1 导入表格文本')
+    .fill('业务对象\t期望显示\n订单-甲\t0\n订单-乙\t2\n')
+  await page.getByText('将追加 2 条样例（追加后共 3 条）').waitFor()
+  const panel = page.locator('section[aria-label="导入用例 1 样例"]')
+  assert.equal(await page.getByLabel('用例 1 列映射 第 1 列').inputValue(), 'object')
+  assert.equal(await page.getByLabel('用例 1 列映射 第 2 列').inputValue(), 'expected')
+  await panel.locator('th').filter({ hasText: '期望显示（独立预期）' }).waitFor()
+  await page.getByRole('button', { name: '确认追加用例 1 样例' }).click()
+  await page.getByText('sample-3', { exact: true }).waitFor()
+  await page.getByText(/草稿已保存/).waitFor()
+
+  await page.getByRole('button', { name: '发布测试集 v1' }).click()
+  await page.getByText('测试集版本已发布', { exact: true }).waitFor()
+  const suites = await api.request('GET', '/api/v1/suites')
+  const suite = suites.data.items[0]
+  assert.ok(suite)
+  const version = await api.getSuiteVersion(suite.id, 1)
+  assert.equal(version.status, 200)
+  assert.equal(version.data.spec.execution_binding, 'external_sources')
+  assert.deepEqual(version.data.spec.cases[0].rows, [
+    { id: 'sample-1', values: { object: '订单-初始', expected: 1 } },
+    { id: 'sample-2', values: { object: '订单-甲', expected: 0 } },
+    { id: 'sample-3', values: { object: '订单-乙', expected: 2 } },
+  ])
+  assert.deepEqual(version.data.spec.cases[0].sources, {
+    business: { issued_count: 'int' },
+  })
+  assert.deepEqual(version.data.spec.cases[0].checks, [
+    {
+      id: 'check-1',
+      actual: 'facts.business.issued_count',
+      op: 'eq',
+      expected: { $: 'row.expected' },
+      block: true,
+    },
+  ])
 })
