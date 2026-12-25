@@ -46,13 +46,11 @@
 
 ## 5. 自动化验证记录
 
-```bash
-node --test --test-concurrency=1 frontend/tests/acceptance-path.test.mjs frontend/tests/assistant-outcomes.test.mjs frontend/tests/finding-retest.test.mjs frontend/tests/run-list.test.mjs
-node --test research/decisions.test.mjs
-```
+> 2026-12-25：下列定向浏览器自动化测试已移除；`make test` 现只保留纯逻辑单元测试。
 
+历史记录（当时执行）：
 - 定向浏览器测试：32 项通过，0 项失败（含工作台入口与普通用户/管理员可见性、系统路径版本不符与无权读取及失败样例复测、助手两批导入/对比/问题/局部与全量复验、导航与筛选回归）。
-- 首次使用者记录规则：18 项通过，0 项失败；无样本时显示 `unverified` 且所有比例为 `null`。
+- 首次使用者记录规则：18 项通过，0 项失败；无样本时显示 `unverified` 且所有比例为 `null`（现仍可通过 `make test` 运行 `research/decisions.test.mjs`）。
 
 ## 6. 边界与未验证项
 

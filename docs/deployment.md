@@ -219,7 +219,7 @@ docker compose up -d
 1. 记录升级前部署版本与 Git 提交号，确认命名卷和备份可用。
 2. 停止新建浏览器任务后按文档更新代码/镜像，执行 `make migrate`（或由 backend 启动执行 `alembic upgrade head`）。迁移只向前补齐结构，不清空已有数据。若此前使用 `BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 配置目标，先设置 `APP_ENCRYPTION_KEY`，再按第 2 节执行一次 `make import-config`，成功后从 `.env` 删除这三个旧变量。
 3. 升级前后分别打开原构建、测试集草稿、历史探索记录、外部导入结果、旧版项目侧导入的运行与已封存报告，核对系统、构建、清单版本、判定与报告内容保持可查；外部观测导入与读取入口保留，旧探索 CLI、外部结果写入与项目侧回归执行入口不再可用。
-4. 升级后在浏览器中按第 4 节路径核对关键流程，并运行 `make test` / `make test-ux` 验证工程回归。
+4. 升级后在浏览器中按第 4 节路径核对关键流程，并运行 `make test`、`make lint`、`make typecheck`。
 5. 任何时候都不要用 `docker compose down -v` 代替普通停服，除非明确要删除全部持久数据。
 
 ## 7. 敏感信息处理与保留期限

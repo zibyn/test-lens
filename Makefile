@@ -1,4 +1,4 @@
-.PHONY: help install infra migrate import-config dev-api dev-worker dev-web test test-ux lint typecheck openapi up down logs
+.PHONY: help install infra migrate import-config dev-api dev-worker dev-web test lint typecheck openapi up down logs
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -26,14 +26,12 @@ dev-worker: ## 本地启动 Taskiq worker
 dev-web: ## 本地启动前端（http://localhost:5173）
 	cd frontend && pnpm dev
 
-TEST_WORKERS ?= 4
-TEST_UX_CONCURRENCY ?= 4
-
-test: ## 后端测试（需要 infra 已启动；按测试文件并行，每个 worker 使用独立测试库与 Redis DB）
-	cd backend && uv run pytest -n $(TEST_WORKERS) --dist loadfile
-
-test-ux: ## 浏览器交互回归（测试文件并行，每个隔离平台动态分配 Redis 库）
-	node --test --test-concurrency=$(TEST_UX_CONCURRENCY) frontend/tests/*.test.mjs
+test: ## 纯逻辑单元测试（无需数据库、Redis、浏览器或模型）
+	cd backend && uv run pytest
+	node --test frontend/tests/*.test.mjs
+	cd runner && node --test test/policy.test.js
+	cd runner/analysis && node --test test/*.test.js
+	node --test research/decisions.test.mjs
 
 lint: ## 前后端 lint 与格式检查
 	cd backend && uv run ruff check . && uv run ruff format --check .

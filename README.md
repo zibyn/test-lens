@@ -38,13 +38,12 @@
 
 ```bash
 make install
-make infra
-make migrate
 make test
-make test-ux
+make lint
+make typecheck
 ```
 
-`make test` 使用真实 PostgreSQL、Redis 与 RustFS 运行后端测试；`make test-ux` 在隔离实例上运行浏览器交互回归。其它检查命令见[本地开发](#本地开发)的命令表。找不到浏览器时，可用 `TEST_LENS_CHROMIUM_EXECUTABLE` 指定 Chrome 的可执行文件路径。
+`make test` 运行纯逻辑单元测试，不需要数据库、Redis、浏览器或模型；准备本地运行环境时再执行 `make infra` 与 `make migrate`。其它命令见[本地开发](#本地开发)的命令表。
 
 ### 在工作台保留运行记录
 
@@ -56,7 +55,7 @@ make up
 
 访问入口由管理员在被测对象页维护，自动登录凭据与构建历史核验目标在 **站点** 页面（`/targets/credentials`、`/targets/catalog`）维护并存入数据库，修改即时对新请求与新登录生效，无需重启 backend/worker。管理员账号通过 `python -m test_lens.identity.cli create-user --username admin --admin` 创建，也可用 `grant-admin` / `revoke-admin` 调整；自动登录凭据密码使用 `APP_ENCRYPTION_KEY` 加密且只写不读。旧部署可通过 `make import-config` 从 `BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 一次性导入后再删除旧变量，详见[部署文档](docs/deployment.md#1-首次初始化准备配置)。
 
-工作台中的测试运行和探索都从页面发起；平台不提供在已有实例上用命令创建运行或登记测试资产的入口。本地验证使用 `make test`、`make test-ux`、`make lint` 和 `make typecheck`。
+工作台中的测试运行和探索都从页面发起；平台不提供在已有实例上用命令创建运行或登记测试资产的入口。本地验证使用 `make test`、`make lint` 和 `make typecheck`。
 
 ### 普通用户从登录到复验的网页路径
 
@@ -160,11 +159,9 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 | 命令 | 用途 |
 | --- | --- |
-| `make test` | 使用真实依赖并行运行后端测试（默认 4 个 worker，按文件分配；每个 worker 使用独立的测试库与 Redis 库，可用 `TEST_WORKERS=1` 串行）。会清空对应的测试数据表和 Redis 库 |
+| `make test` | 运行纯逻辑单元测试：后端 pytest、前端纯转换测试、runner 策略与分析测试、研究决策规则；无需 `make infra`、数据库、浏览器或模型 |
 | `make lint`、`make typecheck` | 检查前后端代码规范和类型 |
 | `make openapi` | 从后端导出 OpenAPI 并生成前端类型 |
-| `make test-ux` | 并行在隔离实例验证探索、草稿、回归、对比和复测（默认 4 个测试文件并发，每个平台动态分配 Redis 库；可用 `TEST_UX_CONCURRENCY=1` 串行） |
-| `make -C runner/analysis verify` | 检查分析结果的证据引用和模型不可用时的行为 |
 | `make logs`、`make down` | 查看容器日志、停止服务 |
 
 更多资料见 [架构与技术选型](docs/architecture.md)、[领域设计](docs/domain-design.md)、[API 契约](openapi.json) 和 [协作约定](AGENTS.md)。

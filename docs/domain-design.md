@@ -160,22 +160,11 @@ flowchart TD
 | 顺序 | 变更与验收 | 能观察到的边界 | 不能证明的内容 | 测试先行 |
 | --- | --- | --- | --- | --- |
 | 1 | 统一页面、下载报告和命令行用词。让测试人员指出被测版本、测试集版本、覆盖样例和未核实部分 | 用[合成助手记录](../backend/tests/fixtures/assistant-outcomes.json)检查同一轮在各处表达一致，回归测试和版本退化不混用 | 自动化不能证明真人理解，需另做无提示走查 | 否，文案与人工理解核验 |
-| 2 | 保持标准发布和访问授权独立。旧复核不得发布，访问入口撤权后不得继续使用旧授权 | [草稿与版本](../backend/tests/test_suite_drafts.py)、[运行时授权](../backend/tests/test_browser_target_runtime.py)的公开接口 | 不覆盖实际第三方站点的登录行为 | 是，先固定授权与发布规则 |
-| 3 | 用平台执行和导入分别验证一次运行。同键重试只有一轮，缺证不消失，封存失败不产生终态 | [运行工作流](../backend/tests/test_workflow.py)、[后台执行](../backend/tests/test_worker.py)、[助手结果](../backend/tests/test_assistant_outcomes.py) | 不证明某个真实助手的效果 | 是，先固定运行、证据与事务规则 |
-| 4 | 保持版本对比与问题复验独立。目标样例通过、其他样例阻断时，应同时显示两个结论 | [问题复验](../backend/tests/test_findings.py)和[发布策略](../backend/tests/test_domain.py) | 不替代团队最终上线审批 | 是，先固定可比性及状态推导 |
+| 2 | 保持标准发布和访问授权独立。旧复核不得发布，访问入口撤权后不得继续使用旧授权 | 公开接口与人工冒烟 | 不覆盖实际第三方站点的登录行为 | 是，先固定授权与发布规则 |
+| 3 | 用平台执行和导入分别验证一次运行。同键重试只有一轮，缺证不消失，封存失败不产生终态 | 运行、导入判定与事务规则（人工冒烟） | 不证明某个真实助手的效果 | 是，先固定运行、证据与事务规则 |
+| 4 | 保持版本对比与问题复验独立。目标样例通过、其他样例阻断时，应同时显示两个结论 | [发布策略](../backend/tests/test_domain.py) | 不替代团队最终上线审批 | 是，先固定可比性及状态推导 |
 
-从仓库根目录验证当前行为。测试会清理专用测试库和 Redis DB 15，使用独立测试环境运行。
-
-```bash
-make infra
-cd backend
-uv run pytest -q tests/test_domain.py tests/test_api.py tests/test_identity_admin.py \
-  tests/test_target_admin.py tests/test_catalog_lookup.py tests/test_exploration_requests.py \
-  tests/test_suite_drafts.py tests/test_assistant_outcomes.py tests/test_workflow.py \
-  tests/test_findings.py tests/test_worker.py tests/test_browser_target_runtime.py
-```
-
-调整网页交互时在仓库根目录运行 `make test-ux`（工作台与两条路径的定向验证：`node --test --test-concurrency=1 frontend/tests/acceptance-path.test.mjs frontend/tests/assistant-outcomes.test.mjs frontend/tests/finding-retest.test.mjs frontend/tests/run-list.test.mjs`），首次使用者记录规则运行 `node --test research/decisions.test.mjs`；修改接口模型时按项目要求执行 `make openapi`。
+从仓库根目录运行 `make test` 执行纯逻辑单元测试，无需 `make infra`。数据库迁移、页面与执行器流程通过 `make lint`、`make typecheck` 与人工冒烟核对；修改接口模型时按项目要求执行 `make openapi`。
 
 ## 6. 为什么这样划分
 

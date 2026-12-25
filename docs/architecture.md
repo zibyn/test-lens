@@ -124,7 +124,7 @@ flowchart LR
 
 ### 运行核对与部署验收
 
-线上路径与部署就绪按[部署与交付验收](deployment.md)检查；规则执行、导入、判定、版本比较与复测由 `make test` 和 `make test-ux` 覆盖。工作台入口与系统/助手两条完整路径的隔离自动化（[`frontend/tests/acceptance-path.test.mjs`](../frontend/tests/acceptance-path.test.mjs)、`assistant-outcomes.test.mjs`、`finding-retest.test.mjs`、`run-list.test.mjs`）与连接 Chrome 的隔离走查记录见[工作台两条路径验收记录](../research/workbench-acceptance.md)；首次使用者独立作答与真人理解仍为未验证，任务单见[首次使用者报告](../research/first-user/report.md)。
+线上路径与部署就绪按[部署与交付验收](deployment.md)检查；领域判定、编译、转换、分析与比较决策由 `make test` 纯逻辑单元测试覆盖。页面、数据库迁移、Worker 与浏览器流程通过 `make lint`、`make typecheck` 与人工冒烟核对；历史隔离走查记录见[工作台两条路径验收记录](../research/workbench-acceptance.md)；首次使用者独立作答与真人理解仍为未验证，任务单见[首次使用者报告](../research/first-user/report.md)。
 
 不执行写操作的回归无需重置数据；涉及写操作时应使用可恢复的测试环境。请求一旦授予动作权限，或提供了 `target.reset_url` 和 `target.cleanup_url` 之一，就必须同时提供两个获授权的地址。执行器为每次重复分配独立数据集，重置成功后即使脚本中断也会尝试清理。脚本通过 `ctx.build` 读取选定构建，通过 `ctx.resetData` 读取重置响应，用 `ctx.setObject(id)` 指定观测对象。托管站点的写操作同样应由管理员配置成对的 `reset_url` 与 `cleanup_url`，未配置钩子的站点保持只读友好行为，不会把缺失的重置记录显示成已重置。
 
@@ -147,7 +147,7 @@ flowchart LR
 | 路由 / 数据 | TanStack Router（文件路由 + 代码分割）+ TanStack Query | 类型安全路由与查询缓存；运行中状态用 `refetchInterval` 轮询 |
 | UI | Tailwind CSS v4 + shadcn/ui（Radix，nova 预设） | 组件源码归项目所有，`@/*` 别名指向 `src/`；图标 lucide-react |
 | 前后端契约 | `openapi.json` → openapi-typescript → openapi-fetch | `make openapi` 一条命令刷新；生成文件 `frontend/src/api/schema.d.ts` |
-| 后端质量 | ruff（lint + format）+ ty | ty 为 Astral 类型检查器，支持 Python 3.14；测试用 pytest + pytest-asyncio + httpx + asgi-lifespan |
+| 后端质量 | ruff（lint + format）+ ty | ty 为 Astral 类型检查器，支持 Python 3.14；单元测试用 pytest（纯逻辑，不连外部依赖） |
 | 前端质量 | oxlint + `tsc -b` | Vite 模板默认；生成路由树 `src/routeTree.gen.ts` 由插件维护 |
 | 本地与部署编排 | Docker Compose（PG / Redis / RustFS / backend / worker / browser-executor / frontend） | 前端镜像用 nginx 托管静态文件并反代 `/api` 与 WebSocket 到 backend；私有控制网络与站点出口网络分离 |
 
@@ -156,7 +156,7 @@ flowchart LR
 1. **端口避开常见占用**：PostgreSQL `5433`、API `8010`、RustFS `9100`（控制台 `9101`）、前端容器 `5180`；本地 Vite 开发 `5173`。全部可在 `.env` 中修改；修改 `API_PORT` 时需同步修改 `frontend/vite.config.ts` 的代理目标。
 2. **队列失败语义**：创建接口在入队失败时仅记录告警（DB 轮询是事实来源）；worker 内部异常回滚。未确认消息 30 分钟后可被重投，`claim_next` 只领取 `READY` 样例测试，避免重复执行。
 3. **对象存储实现细节**：API 启动时 `ensure_bucket`（带重试，等 RustFS 就绪），worker 执行任务前也会幂等确保 bucket 存在；因此 compose 不需要额外的 bucket 初始化容器。健康检查 `storage.check` 在 bucket 不存在时失败（返回 503）。
-4. **测试直连真实依赖**：测试创建独立数据库 `<db>_test` 并通过 Alembic 升级到 head；Redis 使用 DB 15 并在每个用例前清空。`make infra` 必须先启动。未做测试容器自动拉起。测试覆盖健康检查正常/降级、目录与版本校验、幂等创建、并发同键、平台执行全流程、同步导入、租约过期与取消、封存屏障与不可变性。
+4. **测试只保留纯逻辑单元测试**：`make test` 不连接数据库、Redis、对象存储、Worker、浏览器或模型，不需要 `make infra`。测试覆盖领域编译与判定、转换、分析与决策规则；数据库迁移、HTTP 路由、Worker、浏览器与页面流程依赖 `make lint`、`make typecheck` 与人工核对。
 5. **健康检查**：`GET /api/health` 并行检查 PG（`SELECT 1`）、Redis（`PING`）、RustFS（`HEAD bucket`），全部正常返回 200，否则 503 + 各依赖明细；compose 的 backend healthcheck 与 worker/frontend 启动顺序都依赖它。
 6. **数据模型与不可变约束**：`builds` 与 `suite_versions` 通过触发器禁止更新删除；`runs` 以判别列约束来源/选择范围组合并冻结清单字段；`trials`/`attempts` 用部分唯一索引与触发器保证单活动尝试、终态不可改、派发标记只写一次、终态必须存在 `trial_results`；`summaries`、`trial_results`、`comparisons`、`reports` 封存后不可修改；`reports` 插入由触发器校验全部样例测试终态、运行进入终态前要求报告已存在。
 7. **身份与共享**：单团队共享目录、测试集、历史、浏览器任务、探索记录、详情、截图、画面与操作，任何登录账号都可以读写；授权站点摘要对所有登录账号可见，只有管理员（`users.is_admin`）可维护授权站点、自动登录凭据与构建历史核验目标，管理员同时管理账号。会话退出、禁用与任务终止关闭访问。

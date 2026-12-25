@@ -29,7 +29,7 @@
       "id": "unchanged",
       "file": "unchanged.json",
       "scenario": "unchanged",
-      "label": "自测结果无变化",
+      "label": "验收结果无变化",
       "authorized": true,
       "desensitized": true
     }

@@ -1,8 +1,8 @@
-.PHONY: verify evaluate
+.PHONY: test evaluate
 
 NODE ?= node
 
-verify:
+test:
 	$(NODE) --test test/verify.test.js test/design-comparison.test.js
 
 evaluate:

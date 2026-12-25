@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "verify": "node --test test/verify.test.js test/design-comparison.test.js",
+    "test": "node --test test/verify.test.js test/design-comparison.test.js",
     "evaluate": "node bin/evaluate.js",
     "analyze": "node bin/analyze.js",
     "compare-design": "node bin/compare-design.js"

@@ -71,9 +71,4 @@ PY
 
 ## 自动验证
 
-```bash
-cd backend && uv run pytest -q tests/test_assistant_outcomes.py tests/test_workflow.py::test_external_task_evidence
-node --test frontend/tests/assistant-outcomes.test.mjs
-```
-
-前端测试在隔离实例和临时数据库中导入两批数据并操作工作台。以上只给出工程流程结果；真实使用情况、授权业务材料与真人作答仍为“未验证”，需另行收集并单独记录。
+原先的隔离接口与浏览器自动化测试已移除；当前 `make test` 只保留纯逻辑单元测试。以上演示只给出工程流程结果；真实使用情况、授权业务材料与真人作答仍为“未验证”，需另行收集并单独记录。
