@@ -2,7 +2,7 @@ import copy
 import json
 from typing import Any
 
-from conftest import save_suite
+from conftest import fixture, save_suite
 from history_samples import seed_history_sample
 from httpx import AsyncClient
 
@@ -835,3 +835,53 @@ async def test_manual_draft_round_trip_and_publish_validates_spec(client: AsyncC
     )
     assert rejected.status_code == 422, rejected.text
     assert (await client.get("/api/v1/suites/invalid-manual")).status_code == 404
+
+
+async def test_fidelity_definitions_survive_draft_publish_and_version_readback(
+    client: AsyncClient,
+) -> None:
+    fidelity = fixture("suite-fidelity")
+    ui = {"columns": [[{"key": "expected", "type": "int"}]]}
+    for index, (suite_id, spec) in enumerate(fidelity["definitions"].items()):
+        content = {"spec": spec, "ui": ui}
+        created = await client.post(
+            "/api/v1/suite-drafts",
+            json={
+                "kind": "manual",
+                "target_suite_id": suite_id,
+                "base_version": 0,
+                "content": content,
+            },
+        )
+        assert created.status_code == 201, created.text
+        draft = created.json()
+        assert draft["content"] == content
+        restored = await client.get(f"/api/v1/suite-drafts/{draft['id']}")
+        assert restored.status_code == 200, restored.text
+        assert restored.json() == draft
+        updated_content = {"spec": copy.deepcopy(spec), "ui": ui}
+        updated = await client.put(
+            f"/api/v1/suite-drafts/{draft['id']}",
+            json={
+                "expected_revision": 1,
+                "target_suite_id": suite_id,
+                "base_version": 0,
+                "content": updated_content,
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["revision"] == 2
+        assert updated.json()["content"] == updated_content
+        published = await client.post(
+            f"/api/v1/suite-drafts/{draft['id']}/publish",
+            json={"expected_revision": 2, "expected_version": 0},
+            headers={"Idempotency-Key": f"fidelity-draft-publish-{index}"},
+        )
+        assert published.status_code == 201, published.text
+        assert published.json() == {"id": suite_id, "version": 1}
+        version = await client.get(f"/api/v1/suites/{suite_id}/versions/1")
+        assert version.status_code == 200, version.text
+        assert version.json()["spec"] == spec
+        stored = (await client.get(f"/api/v1/suite-drafts/{draft['id']}")).json()
+        assert stored["content"] == updated_content
+        assert stored["published"] == {"id": suite_id, "version": 1}

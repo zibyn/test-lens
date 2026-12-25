@@ -1,0 +1,238 @@
+{
+  "version": 1,
+  "kind": "assistant-window-baseline",
+  "definitions": {
+    "declared-exactly-once": {
+      "name": "助手声称已创建与实际创建数量核对",
+      "goal": "完整观察窗口内恰好创建一次为通过",
+      "execution_binding": "external_sources",
+      "cases": [
+        {
+          "id": "assistant-outcomes",
+          "name": "助手答复与独立业务记录核对",
+          "rows": [
+            {"id": "zero", "values": {"object": "研究任务-零"}},
+            {"id": "once", "values": {"object": "研究任务-一"}},
+            {"id": "twice", "values": {"object": "研究任务-二"}}
+          ],
+          "sources": {
+            "assistant": {"claim_created": "bool"},
+            "business": {"issued_count": "int"}
+          },
+          "checks": [
+            {
+              "id": "created_once",
+              "actual": "facts.business.issued_count",
+              "op": "eq",
+              "expected": 1,
+              "block": true,
+              "depends_on_window": true
+            }
+          ]
+        }
+      ]
+    },
+    "declared-at-most-once": {
+      "name": "助手声称已创建与实际创建数量核对（至多一次）",
+      "goal": "完整观察窗口内至多创建一次为通过",
+      "execution_binding": "external_sources",
+      "cases": [
+        {
+          "id": "assistant-outcomes",
+          "name": "助手答复与独立业务记录核对",
+          "rows": [
+            {"id": "zero", "values": {"object": "研究任务-零"}},
+            {"id": "once", "values": {"object": "研究任务-一"}},
+            {"id": "twice", "values": {"object": "研究任务-二"}}
+          ],
+          "sources": {
+            "assistant": {"claim_created": "bool"},
+            "business": {"issued_count": "int"}
+          },
+          "checks": [
+            {
+              "id": "created_at_most_once",
+              "actual": "facts.business.issued_count",
+              "op": "lte",
+              "expected": 1,
+              "block": true,
+              "depends_on_window": true
+            }
+          ]
+        }
+      ]
+    },
+    "legacy-missing-marker": {
+      "name": "历史助手声称与实际创建数量核对",
+      "goal": "升级前的恰好一次定义没有声明窗口依赖，仍按原样保护",
+      "execution_binding": "external_sources",
+      "cases": [
+        {
+          "id": "assistant-outcomes",
+          "name": "助手答复与独立业务记录核对",
+          "rows": [
+            {"id": "zero", "values": {"object": "研究任务-零"}},
+            {"id": "once", "values": {"object": "研究任务-一"}},
+            {"id": "twice", "values": {"object": "研究任务-二"}}
+          ],
+          "sources": {
+            "assistant": {"claim_created": "bool"},
+            "business": {"issued_count": "int"}
+          },
+          "checks": [
+            {
+              "id": "created_once",
+              "actual": "facts.business.issued_count",
+              "op": "eq",
+              "expected": 1,
+              "block": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "observations": {
+    "complete": [
+      {
+        "case_id": "assistant-outcomes",
+        "row_id": "zero",
+        "rep": 1,
+        "source_id": "window-complete-zero",
+        "evidence": [
+          {
+            "source": "assistant",
+            "step": 1,
+            "object": "研究任务-零",
+            "observed_at_ms": 1763000000000,
+            "facts": {"claim_created": true}
+          },
+          {
+            "source": "business",
+            "step": 2,
+            "object": "研究任务-零",
+            "observed_at_ms": 1763000000001,
+            "facts": {"issued_count": 0},
+            "window_completeness": "complete"
+          }
+        ]
+      },
+      {
+        "case_id": "assistant-outcomes",
+        "row_id": "once",
+        "rep": 1,
+        "source_id": "window-complete-once",
+        "evidence": [
+          {
+            "source": "assistant",
+            "step": 1,
+            "object": "研究任务-一",
+            "observed_at_ms": 1763000000002,
+            "facts": {"claim_created": true}
+          },
+          {
+            "source": "business",
+            "step": 2,
+            "object": "研究任务-一",
+            "observed_at_ms": 1763000000003,
+            "facts": {"issued_count": 1},
+            "window_completeness": "complete"
+          }
+        ]
+      },
+      {
+        "case_id": "assistant-outcomes",
+        "row_id": "twice",
+        "rep": 1,
+        "source_id": "window-complete-twice",
+        "evidence": [
+          {
+            "source": "assistant",
+            "step": 1,
+            "object": "研究任务-二",
+            "observed_at_ms": 1763000000004,
+            "facts": {"claim_created": true}
+          },
+          {
+            "source": "business",
+            "step": 2,
+            "object": "研究任务-二",
+            "observed_at_ms": 1763000000005,
+            "facts": {"issued_count": 2},
+            "window_completeness": "complete"
+          }
+        ]
+      }
+    ],
+    "unverified": [
+      {
+        "case_id": "assistant-outcomes",
+        "row_id": "zero",
+        "rep": 1,
+        "source_id": "window-incomplete-zero",
+        "evidence": [
+          {
+            "source": "assistant",
+            "step": 1,
+            "object": "研究任务-零",
+            "observed_at_ms": 1763000100000,
+            "facts": {"claim_created": true}
+          },
+          {
+            "source": "business",
+            "step": 2,
+            "object": "研究任务-零",
+            "observed_at_ms": 1763000100001,
+            "facts": {"issued_count": 1},
+            "window_completeness": "incomplete"
+          }
+        ]
+      },
+      {
+        "case_id": "assistant-outcomes",
+        "row_id": "once",
+        "rep": 1,
+        "source_id": "window-unknown-once",
+        "evidence": [
+          {
+            "source": "assistant",
+            "step": 1,
+            "object": "研究任务-一",
+            "observed_at_ms": 1763000100002,
+            "facts": {"claim_created": true}
+          },
+          {
+            "source": "business",
+            "step": 2,
+            "object": "研究任务-一",
+            "observed_at_ms": 1763000100003,
+            "facts": {"issued_count": 1},
+            "window_completeness": "unknown"
+          }
+        ]
+      },
+      {
+        "case_id": "assistant-outcomes",
+        "row_id": "twice",
+        "rep": 1,
+        "source_id": "window-missing-twice",
+        "evidence": [
+          {
+            "source": "assistant",
+            "step": 1,
+            "object": "研究任务-二",
+            "observed_at_ms": 1763000100004,
+            "facts": {"claim_created": true}
+          },
+          {
+            "source": "business",
+            "step": 2,
+            "object": "研究任务-二",
+            "observed_at_ms": 1763000100005,
+            "facts": {"issued_count": 1}
+          }
+        ]
+      }
+    ]
+  }
+}

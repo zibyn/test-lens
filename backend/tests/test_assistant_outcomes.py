@@ -339,6 +339,146 @@ async def test_incomplete_or_unknown_window_is_unknown_and_keeps_independent_fai
     assert details["ex-04-missing-window"]["result"]["blocked"] is False
 
 
+async def test_declared_windows_and_legacy_missing_marker_preserve_verdicts(
+    client: AsyncClient,
+) -> None:
+    demo = _demo()
+    baseline = fixture("assistant-window-definitions")
+    definitions = baseline["definitions"]
+    await create_system(client, demo["system"]["id"], demo["system"]["name"])
+    build = await create_build(client, demo["system"]["id"], demo["build"]["build"])
+    for suite_id, spec in definitions.items():
+        saved = await save_suite(client, suite_id, spec)
+        assert saved == {"id": suite_id, "version": 1}
+        version = (await client.get(f"/api/v1/suites/{suite_id}/versions/1")).json()
+        assert version["spec"] == spec
+        assert [check["id"] for check in version["spec"]["cases"][0]["checks"]] == [
+            check["id"] for check in spec["cases"][0]["checks"]
+        ]
+    assert "depends_on_window" not in definitions["legacy-missing-marker"]["cases"][0]["checks"][0]
+
+    async def import_rows(
+        suite_id: str, observations: list[dict[str, Any]], key: str
+    ) -> dict[str, dict[str, Any]]:
+        response = await client.post(
+            "/api/v1/runs/import",
+            json={
+                "system_id": demo["system"]["id"],
+                "build_id": build["id"],
+                "suite": {"id": suite_id, "version": 1},
+                "repeats": 1,
+                "selection": {"kind": "all"},
+                "source_label": key,
+                "observations": observations,
+            },
+            headers={"Idempotency-Key": key},
+        )
+        assert response.status_code == 202, response.text
+        run = response.json()
+        trials = (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"]
+        return {trial["row_id"]: trial for trial in trials}
+
+    expected_complete = {
+        "declared-exactly-once": {"zero": "FAIL", "once": "PASS", "twice": "FAIL"},
+        "declared-at-most-once": {"zero": "PASS", "once": "PASS", "twice": "FAIL"},
+        "legacy-missing-marker": {"zero": "FAIL", "once": "PASS", "twice": "FAIL"},
+    }
+    for suite_id, verdicts in expected_complete.items():
+        trials = await import_rows(
+            suite_id, baseline["observations"]["complete"], f"complete-{suite_id}"
+        )
+        assert {row_id: trial["verdict"] for row_id, trial in trials.items()} == verdicts
+        for trial in trials.values():
+            detail = (await client.get(f"/api/v1/trials/{trial['id']}")).json()
+            [check] = detail["result"]["checks"]
+            assert check["status"] == trial["verdict"]
+            assert check["block"] is True
+            assert detail["result"]["blocked"] is (trial["verdict"] == "FAIL")
+
+    expected_unverified = {
+        "zero": "WINDOW_INCOMPLETE",
+        "once": "WINDOW_UNKNOWN",
+        "twice": "WINDOW_UNKNOWN",
+    }
+    for suite_id in definitions:
+        trials = await import_rows(
+            suite_id, baseline["observations"]["unverified"], f"unverified-{suite_id}"
+        )
+        assert {row_id: trial["verdict"] for row_id, trial in trials.items()} == {
+            "zero": "UNKNOWN",
+            "once": "UNKNOWN",
+            "twice": "UNKNOWN",
+        }
+        for row_id, reason in expected_unverified.items():
+            detail = (await client.get(f"/api/v1/trials/{trials[row_id]['id']}")).json()
+            [check] = detail["result"]["checks"]
+            assert check["status"] == "UNKNOWN"
+            assert check["reason"] == reason
+            assert check["actual"] == 1
+            assert check["block"] is True
+            assert detail["result"]["blocked"] is False
+
+
+async def test_fixed_nested_zero_and_score_evidence_round_trips(
+    client: AsyncClient,
+) -> None:
+    demo = _demo()
+    fidelity = fixture("suite-fidelity")
+    suite_id = "external-nested-score-evidence"
+    spec = fidelity["definitions"][suite_id]
+    observations = fidelity["evidence"][suite_id]
+    await create_system(client, demo["system"]["id"], demo["system"]["name"])
+    build = await create_build(client, demo["system"]["id"], demo["build"]["build"])
+    saved = await save_suite(client, suite_id, spec)
+    assert saved == {"id": suite_id, "version": 1}
+    response = await client.post(
+        "/api/v1/runs/import",
+        json={
+            "system_id": demo["system"]["id"],
+            "build_id": build["id"],
+            "suite": {"id": suite_id, "version": 1},
+            "repeats": 1,
+            "selection": {"kind": "all"},
+            "source_label": "fidelity-nested-score",
+            "observations": observations,
+        },
+        headers={"Idempotency-Key": "fidelity-nested-score-01"},
+    )
+    assert response.status_code == 202, response.text
+    run = response.json()
+    assert (run["state"], run["expected"], run["settled"]) == ("FINISHED", 2, 2)
+    trials = (await client.get(f"/api/v1/runs/{run['id']}/trials")).json()["items"]
+    by_row = {trial["row_id"]: trial for trial in trials}
+    assert {row_id: trial["verdict"] for row_id, trial in by_row.items()} == {
+        "zero": "PASS",
+        "one": "PASS",
+    }
+    for observation in observations:
+        detail = (await client.get(f"/api/v1/trials/{by_row[observation['row_id']]['id']}")).json()
+        expected = observation["evidence"][0]
+        [stored] = detail["evidence"]
+        assert stored["source"] == "audit"
+        assert stored["step"] == expected["step"]
+        assert stored["observed_at_ms"] == expected["observed_at_ms"]
+        assert stored["facts"] == expected["facts"]
+        assert detail["result"]["facts"]["audit"] == expected["facts"]
+        count_check, score_check = detail["result"]["checks"]
+        assert count_check["actual"] == expected["facts"]["count"]
+        assert score_check["status"] == "SCORED"
+        assert score_check["actual"] == expected["facts"]["score"]
+    summary = (await client.get(f"/api/v1/runs/{run['id']}/summary")).json()
+    assert summary["scores"] == [
+        {
+            "case_id": "external-case",
+            "check_id": "audit_score",
+            "mean": 0.375,
+            "count": 2,
+            "missing": 0,
+        }
+    ]
+    assert summary["unknown_checks"] == 0
+
+
 async def test_window_dependency_is_not_inferred_from_name_or_arbitrary_eq(
     client: AsyncClient,
 ) -> None:

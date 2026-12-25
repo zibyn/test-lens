@@ -152,6 +152,102 @@ test('参考模板可替换，用例、步骤和检查项可完整编辑并增�
   assert.deepEqual(second.rows[0].values, { input: 'hello' })
   assert.equal(second.steps[0].id, 'step-1')
   assert.deepEqual(second.steps[0].args, { path: '/selftest' })
+  assert.deepEqual(spec, {
+    name: '自定义构建检查',
+    goal: '核对构建记录并检查说明文本',
+    execution_binding: 'steps',
+    cases: [
+      {
+        id: 'history',
+        name: '核对与说明',
+        rows: [
+          {
+            id: 'sample-1',
+            values: {
+              system_id: 'sample-system',
+              build_id: 'bld_sample',
+              expected_build: 'v1',
+              owner: 'alice',
+            },
+          },
+          {
+            id: 'sample-2',
+            values: {
+              system_id: 'sample-system',
+              build_id: 'bld_second',
+              expected_build: 'v2',
+              owner: 'bob',
+            },
+          },
+        ],
+        steps: [
+          {
+            id: 'lookup',
+            uses: 'catalog.lookup@1',
+            role: 'reader',
+            args: {
+              system_id: { $: 'row.owner' },
+              build_id: { $: 'row.build_id' },
+            },
+            timeout_ms: 10000,
+          },
+          {
+            id: 'step-1',
+            uses: 'text.inspect@1',
+            role: 'reader',
+            args: { text: 'ok' },
+            timeout_ms: 10000,
+          },
+        ],
+        checks: [
+          {
+            id: 'found',
+            actual: 'facts.lookup.found',
+            op: 'eq',
+            expected: true,
+            block: true,
+          },
+          {
+            id: 'build_matches',
+            actual: 'facts.lookup.build',
+            op: 'eq',
+            expected: { $: 'row.expected_build' },
+            block: true,
+          },
+          {
+            id: 'check-1',
+            actual: 'facts.step-1.present',
+            op: 'eq',
+            expected: true,
+            block: true,
+          },
+        ],
+      },
+      {
+        id: 'case-1',
+        name: '第二个用例',
+        rows: [{ id: 'sample-1', values: { input: 'hello' } }],
+        steps: [
+          {
+            id: 'step-1',
+            uses: 'browser.open@1',
+            role: 'reader',
+            args: { path: '/selftest' },
+            timeout_ms: 30000,
+          },
+        ],
+        checks: [
+          {
+            id: 'check-1',
+            actual: 'facts.step-1.url',
+            op: 'eq',
+            expected: '',
+            block: true,
+          },
+        ],
+      },
+    ],
+  })
 
   // 不修改参考模板直接发布，生成的定义与原模板保持一致。
   await page.getByRole('button', { name: '继续新建' }).click()

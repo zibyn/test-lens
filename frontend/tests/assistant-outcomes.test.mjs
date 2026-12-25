@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import demo from '../../backend/tests/fixtures/assistant-outcomes.json' with { type: 'json' }
+import windowDefinitions from '../../backend/tests/fixtures/assistant-window-definitions.json' with { type: 'json' }
 import examples from '../../selftest/research/online-regression/examples.json' with { type: 'json' }
 import { launchChromium } from '../../runner/lib/browser.js'
 import { startIsolatedPlatform } from '../../runner/lib/isolated-platform.js'
@@ -242,6 +243,30 @@ test('助手模板只识别支持范围，未知结构留给原有查看与 JSON
   assert.deepEqual(assistantOutcomeDraftContent(restoredMeta).ui, withMeta.ui)
 })
 
+test('固定窗口依赖定义：恰好一次原样保留，缺少标记的历史定义只补标记', () => {
+  const declared = windowDefinitions.definitions['declared-exactly-once']
+  const declaredTemplate = parseAssistantOutcomeTemplate(declared)
+  assert.ok(declaredTemplate)
+  assert.deepEqual(assistantOutcomeDraftContent(declaredTemplate).spec, declared)
+  assert.deepEqual(parseAssistantOutcomeDraftContent({ spec: declared }), declaredTemplate)
+
+  const legacy = windowDefinitions.definitions['legacy-missing-marker']
+  const legacyTemplate = parseAssistantOutcomeTemplate(legacy)
+  assert.ok(legacyTemplate)
+  assert.deepEqual(parseAssistantOutcomeDraftContent({ spec: legacy }), legacyTemplate)
+  const legacyCheck = legacy.cases[0].checks[0]
+  assert.equal('depends_on_window' in legacyCheck, false)
+  assert.deepEqual(assistantOutcomeDraftContent(legacyTemplate).spec, {
+    ...legacy,
+    cases: [
+      {
+        ...legacy.cases[0],
+        checks: [{ ...legacyCheck, depends_on_window: true }],
+      },
+    ],
+  })
+})
+
 test('从网页新建助手评测标准，恢复草稿、冲突保留并发布后进入导入评测', async (t) => {
   const platform = await startIsolatedPlatform({
     label: 'assistant_outcome_template',
@@ -334,34 +359,46 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
   }, '助手模板草稿未保存到服务端')
   const suiteId = draft.target_suite_id
   assert.match(suiteId, /^suite_[0-9a-f]{16}$/)
+  const expectedDraftSpec = {
+    name: '研究任务重试创建核对',
+    goal: '用户重试后只应创建一条研究任务',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        id: 'assistant-outcomes',
+        name: '助手答复与独立业务记录核对',
+        rows: [
+          { id: 'sample-1', values: { object: '研究任务-甲' } },
+          { id: 'sample-2', values: { object: '研究任务-乙' } },
+          { id: 'sample-3', values: { object: '研究任务-丙' } },
+          { id: 'sample-4', values: { object: '研究任务-丁' } },
+        ],
+        sources: {
+          assistant: { claim_created: 'bool' },
+          business: { issued_count: 'int' },
+        },
+        checks: [
+          {
+            id: 'created_once',
+            actual: 'facts.business.issued_count',
+            op: 'eq',
+            expected: 1,
+            block: true,
+            depends_on_window: true,
+          },
+        ],
+      },
+    ],
+  }
   assert.equal(draft.kind, 'manual')
   assert.equal(draft.source, null)
-  assert.equal(draft.content.ui.mode, 'assistant-outcome')
-  assert.equal(draft.content.spec.execution_binding, 'external_sources')
-  assert.deepEqual(
-    draft.content.spec.cases[0].rows.map((row) => [row.id, row.values]),
-    [
-      ['sample-1', { object: '研究任务-甲' }],
-      ['sample-2', { object: '研究任务-乙' }],
-      ['sample-3', { object: '研究任务-丙' }],
-      ['sample-4', { object: '研究任务-丁' }],
-    ],
-  )
-  assert.deepEqual(draft.content.spec.cases[0].sources, {
-    assistant: { claim_created: 'bool' },
-    business: { issued_count: 'int' },
-  })
-  assert.deepEqual(draft.content.spec.cases[0].checks, [
-    {
-      id: 'created_once',
-      actual: 'facts.business.issued_count',
-      op: 'eq',
-      expected: 1,
-      block: true,
-      depends_on_window: true,
+  assert.deepEqual(draft.content, {
+    spec: expectedDraftSpec,
+    ui: {
+      mode: 'assistant-outcome',
+      columns: [[{ key: 'object', type: 'text' }]],
     },
-  ])
-  assert.equal('steps' in draft.content.spec.cases[0], false)
+  })
   assert.equal(JSON.stringify(draft.content).includes('observations'), false)
   assert.equal(JSON.stringify(draft.content.spec.cases[0].rows).includes('issued_count'), false)
 
@@ -455,32 +492,10 @@ test('从网页新建助手评测标准，恢复草稿、冲突保留并发布�
     [1],
   )
   const v1 = await api.getSuiteVersion(suiteId, 1)
-  assert.equal(v1.data.spec.goal, '乙保留的业务任务')
-  assert.equal(v1.data.spec.execution_binding, 'external_sources')
-  assert.deepEqual(
-    v1.data.spec.cases[0].rows.map((row) => [row.id, row.values.object]),
-    [
-      ['sample-1', '研究任务-甲'],
-      ['sample-2', '研究任务-乙'],
-      ['sample-3', '研究任务-丙'],
-      ['sample-4', '研究任务-丁'],
-    ],
-  )
-  assert.deepEqual(v1.data.spec.cases[0].sources, {
-    assistant: { claim_created: 'bool' },
-    business: { issued_count: 'int' },
+  assert.deepEqual(v1.data.spec, {
+    ...expectedDraftSpec,
+    goal: '乙保留的业务任务',
   })
-  assert.deepEqual(v1.data.spec.cases[0].checks, [
-    {
-      id: 'created_once',
-      actual: 'facts.business.issued_count',
-      op: 'eq',
-      expected: 1,
-      block: true,
-      depends_on_window: true,
-    },
-  ])
-  assert.equal('steps' in v1.data.spec.cases[0], false)
   assert.equal((await api.request('GET', '/api/v1/runs')).data.total, 0)
   assert.equal(runPosts, 0)
 

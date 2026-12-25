@@ -529,7 +529,10 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
   assert.equal((await api.getSuite('conflict-suite')).data.latest_version, 1)
   const publishedVersion = await api.getSuiteVersion('conflict-suite', 1)
   assert.equal(publishedVersion.status, 200)
-  assert.equal(publishedVersion.data.spec.name, '乙保留的清单')
+  assert.deepEqual(publishedVersion.data.spec, {
+    ...manualSpec,
+    name: '乙保留的清单',
+  })
   await contextB.goto(`${root}suites/conflict-suite`)
   await contextB.getByRole('row').filter({ hasText: 'v1' }).first().waitFor()
   await contextA.close()
