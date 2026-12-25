@@ -67,6 +67,12 @@ from test_lens.shared.evidence import Evidence
 from test_lens.shared.ids import new_id
 from test_lens.suites.models import SuiteVersionModel
 from test_lens.suites.registry import registry, validate_output
+from test_lens.suites.suggestion_service import (
+    SuiteSuggestionLease,
+    claim_next_suite_suggestion,
+    process_suite_suggestion_lease,
+    reap_expired_suite_suggestions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1797,6 +1803,7 @@ class Supervisor:
         self.worker_id = worker_id or f"worker-{os.getpid()}"
         self.inflight: dict[str, asyncio.Task[None]] = {}
         self.exploration_inflight: dict[str, asyncio.Task[None]] = {}
+        self.suggestion_inflight: dict[str, asyncio.Task[None]] = {}
         self.browser_inflight = 0
         self.browser_runs: set[str] = set()
         self.stop_event = asyncio.Event()
@@ -1824,7 +1831,11 @@ class Supervisor:
             self.task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.task
-        tasks = list(self.inflight.values()) + list(self.exploration_inflight.values())
+        tasks = (
+            list(self.inflight.values())
+            + list(self.exploration_inflight.values())
+            + list(self.suggestion_inflight.values())
+        )
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -1852,6 +1863,9 @@ class Supervisor:
         self.exploration_inflight.pop(f"exp:{request_id}", None)
         self.browser_inflight -= 1
 
+    def _finish_suggestion(self, request_id: str) -> None:
+        self.suggestion_inflight.pop(f"sug:{request_id}", None)
+
     async def _run_trial(self, lease: Lease, browser: bool) -> None:
         try:
             await process_lease(lease)
@@ -1863,6 +1877,12 @@ class Supervisor:
             await process_exploration_lease(lease)
         finally:
             self._finish_exploration(lease.request_id)
+
+    async def _run_suggestion(self, lease: SuiteSuggestionLease) -> None:
+        try:
+            await process_suite_suggestion_lease(lease)
+        finally:
+            self._finish_suggestion(lease.request_id)
 
     async def tick(self) -> None:
         now_wall = now_ms()
@@ -1877,11 +1897,15 @@ class Supervisor:
             try:
                 await reap_expired(now_wall)
                 await reap_expired_explorations(now_wall)
+                await reap_expired_suite_suggestions(now_wall)
                 await finalize_pending(now_wall)
             except Exception:  # noqa: BLE001
                 logger.exception("recovery tick failed")
             self._last_recovery = mono
-        while len(self.inflight) + len(self.exploration_inflight) < settings.worker_slots:
+        while (
+            len(self.inflight) + len(self.exploration_inflight) + len(self.suggestion_inflight)
+            < settings.worker_slots
+        ):
             browser_allowed = self.browser_inflight < settings.browser_max_sessions
             lease = await claim_next(
                 self.worker_id,
@@ -1901,6 +1925,19 @@ class Supervisor:
                         self.browser_runs.add(lease.run_id)
                 except Exception:  # noqa: BLE001
                     logger.exception("failed to schedule trial %s", lease.trial_id)
+                    break
+                continue
+            # Suggestions use ordinary worker slots and never a browser slot.
+            suggestion_lease = await claim_next_suite_suggestion(self.worker_id, now_ms())
+            if suggestion_lease is not None:
+                key = f"sug:{suggestion_lease.request_id}"
+                try:
+                    task = asyncio.create_task(self._run_suggestion(suggestion_lease))
+                    self.suggestion_inflight[key] = task
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "failed to schedule suite suggestion %s", suggestion_lease.request_id
+                    )
                     break
                 continue
             # Exploration shares browser capacity with browser trials.

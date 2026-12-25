@@ -8,6 +8,7 @@ import { CopyButton } from '@/components/copy-button'
 import { SuiteSampleRunPicker } from '@/components/discovery-draft-form'
 import { EmptyState, ErrorAlert, LoadingState } from '@/components/feedback'
 import { SuiteEditor } from '@/components/suite-editor'
+import { SuiteSuggestionPanel } from '@/components/suite-suggestions'
 import { PageHeader } from '@/components/page-header'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
@@ -818,6 +819,15 @@ function SuiteDraftComposer({
           ) : (
             <>
               <DraftSaveStatus draft={serverDraft} />
+              <SuiteSuggestionPanel
+                suiteState={suiteState}
+                revision={serverDraft.revision}
+                flushDraft={serverDraft.flush}
+                onAdopt={(next) => {
+                  setSuiteState(next)
+                  setFormError(null)
+                }}
+              />
               <SuiteEditor
                 state={suiteState}
                 onChange={(next) => {

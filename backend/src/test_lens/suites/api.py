@@ -8,7 +8,7 @@ from test_lens.api.common import ERROR_RESPONSE, StrictAPIRoute
 from test_lens.identity.auth import require_principal
 from test_lens.identity.principal import Principal
 from test_lens.shared.schemas import ID_PATTERN
-from test_lens.suites import service
+from test_lens.suites import service, suggestion_service
 from test_lens.suites.schemas import (
     CreateSuiteDraft,
     DraftKind,
@@ -23,6 +23,10 @@ from test_lens.suites.schemas import (
     SuiteVersion,
     SuiteVersionRef,
     UpdateSuiteDraft,
+)
+from test_lens.suites.suggestion_schemas import (
+    CreateSuiteSuggestion,
+    SuiteSuggestionRequest,
 )
 
 router = APIRouter(route_class=StrictAPIRoute, responses=ERROR_RESPONSE)
@@ -153,3 +157,27 @@ async def publish_suite_draft(
     ] = None,
 ) -> SuiteVersionRef:
     return await service.publish_draft(draft_id, payload, idempotency_key, principal)
+
+
+@router.post(
+    "/suite-suggestions",
+    response_model=SuiteSuggestionRequest,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_suite_suggestion(
+    payload: CreateSuiteSuggestion,
+    principal: Annotated[Principal, Depends(require_principal)],
+    idempotency_key: Annotated[
+        str | None,
+        Header(alias="Idempotency-Key", min_length=8, max_length=128),
+    ] = None,
+) -> SuiteSuggestionRequest:
+    """按用户显式请求排队生成候选用例；模型只在受信任 Worker 中调用。"""
+    return await suggestion_service.create_suggestion(payload, idempotency_key, principal)
+
+
+@router.get("/suite-suggestions/{suggestion_id}", response_model=SuiteSuggestionRequest)
+async def get_suite_suggestion(
+    suggestion_id: Annotated[str, Path(pattern=ID_PATTERN)],
+) -> SuiteSuggestionRequest:
+    return await suggestion_service.get_suggestion(suggestion_id)

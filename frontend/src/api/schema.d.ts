@@ -383,6 +383,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/suite-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Suite Suggestion
+         * @description 按用户显式请求排队生成候选用例；模型只在受信任 Worker 中调用。
+         */
+        post: operations["create_suite_suggestion_api_v1_suite_suggestions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suite-suggestions/{suggestion_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Suite Suggestion */
+        get: operations["get_suite_suggestion_api_v1_suite_suggestions__suggestion_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/exploration-requests": {
         parameters: {
             query?: never;
@@ -1217,6 +1254,15 @@ export interface components {
             stable: number;
             /** Rows */
             rows: number;
+        };
+        /** CreateSuiteSuggestion */
+        CreateSuiteSuggestion: {
+            /** Goal */
+            goal: string;
+            /** Draft Id */
+            draft_id?: string | null;
+            /** Draft Revision */
+            draft_revision?: number | null;
         };
         /** Delta */
         Delta: {
@@ -2876,6 +2922,63 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** SuiteSuggestionCandidate */
+        SuiteSuggestionCandidate: {
+            /** Id */
+            id: string;
+            /** Scenario */
+            scenario: string;
+            /** Inputs */
+            inputs?: components["schemas"]["SuiteSuggestionInput"][];
+            /** Expected */
+            expected: string;
+            /** Evidence */
+            evidence: string;
+            /** Gaps */
+            gaps?: string[];
+        };
+        /** SuiteSuggestionFailure */
+        SuiteSuggestionFailure: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** SuiteSuggestionInput */
+        SuiteSuggestionInput: {
+            /** Name */
+            name: string;
+            /** Value */
+            value: string;
+        };
+        /** SuiteSuggestionRequest */
+        SuiteSuggestionRequest: {
+            /** Id */
+            id: string;
+            /** Goal */
+            goal: string;
+            /** Draft Id */
+            draft_id?: string | null;
+            /** Draft Revision */
+            draft_revision?: number | null;
+            status: components["schemas"]["SuiteSuggestionStatus"];
+            /** Candidates */
+            candidates?: components["schemas"]["SuiteSuggestionCandidate"][];
+            error?: components["schemas"]["SuiteSuggestionFailure"] | null;
+            /** Model Version */
+            model_version?: string | null;
+            /** Created Ms */
+            created_ms: number;
+            /** Started Ms */
+            started_ms?: number | null;
+            /** Ended Ms */
+            ended_ms?: number | null;
+        };
+        /**
+         * SuiteSuggestionStatus
+         * @enum {string}
+         */
+        SuiteSuggestionStatus: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
         /** SuiteVersion */
         SuiteVersion: {
             /** Id */
@@ -4279,6 +4382,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuiteVersionRef"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_suite_suggestion_api_v1_suite_suggestions_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSuiteSuggestion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteSuggestionRequest"];
+                };
+            };
+            /** @description 请求失败，按 code 处理 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_suite_suggestion_api_v1_suite_suggestions__suggestion_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                suggestion_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteSuggestionRequest"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

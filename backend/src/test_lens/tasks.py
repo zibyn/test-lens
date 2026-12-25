@@ -60,3 +60,14 @@ async def execute_exploration(request_id: str) -> None:
     from test_lens.exploration.runner import drain_exploration
 
     await drain_exploration(request_id)
+
+
+@broker.task
+async def execute_suite_suggestion(request_id: str) -> None:
+    """Wake-up hint for AI case suggestions; durable leases remain authoritative."""
+    if supervisor_running():
+        wake_supervisor()
+        return
+    from test_lens.suites.suggestion_service import drain_suite_suggestions
+
+    await drain_suite_suggestions(request_id)

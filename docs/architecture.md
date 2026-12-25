@@ -50,6 +50,7 @@ flowchart TD
 | --- | --- | --- |
 | 找对象和标准 | `GET /systems` → `GET /systems/{system_id}/builds` 取构建 ID。`GET /suites` → `GET /suites/{suite_id}` 取版本，再读取 `GET /suites/{suite_id}/versions/{version}` | 直接登记外部标准用 `POST /suites/{suite_id}/versions`。首版传 `expected_version=0`，`spec` 可参考[助手样例](../backend/tests/fixtures/assistant-outcomes.json)的 `suite.spec` |
 | 可选探索 | `GET /browser-targets` 选访问入口。用网址、目标和入口 ID 创建 `POST /exploration-requests`，再显式 `POST /exploration-requests/{request_id}/start`；允许来源由入口配置与网址推导 | 先用 `GET /exploration-requests/{request_id}` 查状态。请求编号用于跟踪，结果编号用于复核。保存请求、执行结束、人工确认、发布标准是四个不同动作 |
+| AI 候选用例 | 在清单新建页写下业务目标并显式点击生成，`POST /suite-suggestions` 传脱敏目标、草稿编号与预期修订及 `Idempotency-Key` | 用 `GET /suite-suggestions/{suggestion_id}` 查排队、执行、完成或失败与受限候选；刷新只查询。采纳前不改草稿，采纳后仍保留预期与取证缺口，补齐检查项并核对后才能发布 |
 | 平台执行 | `POST /runs`，传系统、构建、测试集及版本、范围和重复数；执行方式由步骤推导，浏览器执行另传 `target_id` | 返回 202 后用 `GET /runs/{run_id}` 跟踪。本轮实测先为 `QUEUED`，完成后为 `FINISHED` |
 | 导入评测 | `POST /runs/import`，以来源标识和观测数组提交已采集记录。用 `case_id`、`row_id`、`rep` 对应计划内的样例测试。外部来源提供 `evidence`，步骤型观测提供 `source_id` 和 `facts` | 同步判定并封存，也返回 202。漏掉的计划样例测试计无法判定。重复或越界的样例测试、对象不匹配等无效观测会被拒绝，按错误字段修正 |
 | 核对结果 | `GET /runs/{run_id}/summary`、`GET /runs/{run_id}/gate-decision` 查汇总和单次结论。从 `GET /runs/{run_id}/trials` 进入 `GET /trials/{trial_id}` 查证 | `409 REPORT_PENDING` 表示报告尚未就绪。稍后查询原运行。报告由 `GET /runs/{run_id}/reports/{kind}` 获取，类型为 `test` 或 `analysis` |
@@ -78,7 +79,7 @@ flowchart LR
     Worker -->|私有控制协议| Executor[Node.js browser-executor<br/>Playwright + Chromium]
     Executor -->|授权站点出口| Target[获授权被测站点]
     Worker -->|构建历史只读查询| History[已配置的构建历史服务]
-    Worker -->|智能探索时调用| Model[兼容 Chat Completions 端点]
+    Worker -->|智能探索与候选用例生成时调用| Model[兼容 Chat Completions 端点]
     Web -->|只读观看/登录控制| Stream[受鉴权 WebSocket]
     Stream --> Executor
     Runner[项目侧 CLI<br/>导入、比较与读取] -->|导入观测、比较版本、读取报告| API
@@ -90,7 +91,7 @@ flowchart LR
 | --- | --- | --- |
 | `catalog` | 被测对象、不可变构建、构建历史核验目标 | `systems`、`builds`、`catalog_targets` |
 | `identity` | 个人账号、可撤销会话、受限 CLI 令牌、管理员角色、授权站点与自动登录凭据 | `users`、`sessions`、`browser_targets`、`browser_login_credentials` |
-| `suites` | 测试集版本、操作契约、定义校验、中文清单与步骤发布 | `suites`、`suite_versions`、`suite_drafts` |
+| `suites` | 测试集版本、操作契约、定义校验、中文清单与步骤发布、AI 候选用例请求与受限结果 | `suites`、`suite_versions`、`suite_drafts`、`suite_suggestion_requests` |
 | `exploration` | 探索请求、服务端智能探索执行、脱敏证据、人工复核与安全动作摘要 | `exploration_requests`、`exploration_executions`、`explorations`、`exploration_reviews` 等 |
 | `execution` | 运行创建、范围选择、运行计划编译、租约调度、Worker、[三种执行方式](../backend/src/test_lens/execution/adapters/__init__.py)、登录等待、附件与运行封存 | `runs`、`trials`、`attempts`、`artifacts`、`browser_sessions`、`browser_login_sessions` |
 | `browser_stream` / `browser_handoff` | 同源 WebSocket 只读画面、单控制器输入权、断线换代与身份核验 | 会话登录与控制状态 |
@@ -113,10 +114,11 @@ flowchart LR
 1. `POST /api/v1/runs` 校验幂等键与请求摘要，加载被测对象、被测版本与测试集版本，校验选择范围、父运行兼容性，由选中步骤推导执行方式并校验操作支持，冻结清单并在 PostgreSQL 事务内写入 `runs` 和全部 `READY` 样例测试；提交后 `execute_run.kiq()` 仅作为唤醒提示（Redis 不可用不影响 DB 轮询领取）。
 2. 导入评测走独立入口 `POST /api/v1/runs/import`：不需要 Worker，在单个事务内写入运行、样例测试、观测、判定、汇总、发布检查结论与报告并直接封存。
 3. 探索请求经 `POST /api/v1/exploration-requests` 创建后由网页显式调用启动接口；服务端 Worker 通过租约执行，是探索结果的唯一写入路径，模型只返回受限动作，页面文字与模型输出均视为不可信。一个请求编号对应一条任务和至多一条执行，网页以 `/explorations/tasks/{requestId}` 为稳定工作台，旧 `/explorations/new?request=…` 跳转到该工作台；列表与首页使用同一任务摘要，已关联结果只出现一次，无请求编号的历史结果经 `GET /api/v1/explorations?unlinked=true` 在服务端先筛选再分页。任务状态由服务端从执行与封存结果推导为未开始、排队、探索中、正在停止、已结束、未完成或已取消，收到结果不代表目标达成。结果按唯一探索编号封存，复核确认后的浏览器步骤可经草稿发布为不可变步骤测试集版本。旧项目侧探索 CLI 与外部写入路由 `POST /api/v1/explorations` 已移除（破坏性变更），历史记录、复核、草稿与附件继续可读可写。
+    AI 候选用例生成是独立请求 `suite_suggestion_requests`：网页仅在用户明确点击后发送经脱敏且限长的业务目标、草稿编号与当前修订；API 只保存排队请求并唤醒 Worker，不调用模型。受信任 Worker 经共享兼容模型传输（与探索复用 `EXPLORATION_MODEL_*` 配置）使用独立提示，输出长度受配置字节上限与候选数上限约束，并严格拒绝脚本、步骤、工具调用、自动发布等未允许字段；模型不可配置、超时、不可达或格式异常均记录安全可读失败。Worker 以请求编号、代次、Worker 身份与租约完成领取和提交，未派发中断可重新排队，已派发中断明确失败，迟到结果不能覆盖；任务占普通 Worker 槽位，不占浏览器名额，也不创建探索或运行。结果独立于测试集版本，未经采纳不改草稿；采纳只按普通草稿修订保存候选场景、输入、建议预期、建议取证与待补项，未补齐取证字段或检查项的定义在发布时仍被拒绝，关闭模型后手工继续、发布和导入均不受影响。
 4. 服务器浏览器运行在创建与派发前核验所选访问入口属于本次被测对象、检查执行器就绪；Worker 通过私有控制协议启动每任务独立浏览器会话，登记派发标记后执行 `browser.open@1`、`browser.click@1`、`browser.read@1`、`browser.fill@1`、`browser.press@1`、`browser.select@1`、`browser.check@1`、`browser.hover@1`、`browser.wait@1`，页面快照返回输入类型、标签、占位符、禁用和只读状态、下拉选项与勾选状态，按站点 `capture` 生成脱敏截图。托管浏览器放行授权站点上的界面操作（含填写、按键、选择、勾选、悬停、等待与任意可见控件点击）以及页面发出的全部 HTTP/HTTPS/WebSocket 请求（含方法、路径与跨来源请求），并在样例测试的 `trace` 附件中记录所有浏览器操作：结构化动作、目标、脱敏填写值、按键、选择项、勾选状态、等待路径与结果、页面导航、网络请求与响应、页面错误及登录接管输入（敏感字段与登录文本脱敏）。站点配置 `reset_url` 与 `cleanup_url` 时，其地址冻结进站点策略快照并计入站点策略版本；托管样例测试和探索在访问、打开目标页面前带稳定数据集标识重置测试数据，在结束、取消、超时、失败或执行器失联后的收尾中尝试清理，结果、耗时、数据集标识和失败原因写入操作记录或探索证据（不包含凭据或响应正文），清理失败不覆盖已采集的事实和结论；重置失败时不访问目标页面并按准备失败停止。站点配置移除、账号禁用、租约丢失或取消会停止动作并拒绝过期写入。
 5. 登录页触发手动登录等待：自动化、模型、取证与普通直播暂停，只有本人单个连接临时获得输入权；断线后短时等待原用户重连并换代，交还前按站点 `identity` 信号核验账号与项目空间，不匹配或过期则保持暂停/停止并回收名额。
 6. 实时观看与登录控制经同源受鉴权 WebSocket 传输；输入与画面绑定会话、执行代次和归属用户，会话结束、退出、禁用与站点撤权都会关闭相应访问。
-7. Taskiq worker 主进程（`--workers 1`）每 500ms 按租约领取样例测试，最多 `WORKER_SLOTS` 个槽位（默认 4），其中浏览器样例测试与探索共享 `BROWSER_MAX_SESSIONS` 个浏览器名额（默认 1）。同一运行最多同时执行一个浏览器样例测试，不同运行可并行；超出容量的样例测试保持 `READY`、探索保持 `QUEUED`，等待不消耗租约、超时与执行代次，名额释放后下一轮调度自动领取。每 10s 续租并刷新心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。当前只支持单 Worker 进程与单 `browser-executor` 容器部署，多 Worker/多执行器副本不共享名额。
+7. Taskiq worker 主进程（`--workers 1`）每 500ms 按租约领取样例测试，最多 `WORKER_SLOTS` 个槽位（默认 4），AI 候选用例任务也占普通槽位；其中浏览器样例测试与探索共享 `BROWSER_MAX_SESSIONS` 个浏览器名额（默认 1），候选用例不占浏览器名额。同一运行最多同时执行一个浏览器样例测试，不同运行可并行；超出容量的样例测试保持 `READY`、探索与候选用例请求保持 `QUEUED`，等待不消耗租约、超时与执行代次，名额释放后下一轮调度自动领取。每 10s 续租并刷新心跳，每 5s 回收过期租约、取消收尾、恢复或明确失败过期候选用例任务与扫描未封存运行。当前只支持单 Worker 进程与单 `browser-executor` 容器部署，多 Worker/多执行器副本不共享名额。
 8. 样例测试提交在单事务内写入执行终态、尝试、附件与评测结果；执行服务协调封存事务，校验租约/尝试/终态/清单完整性，写入 `Summary`、`Report`（含默认发布检查结论）并把运行置为 `FINISHED` 或 `CANCELLED`。局部复测产生新运行，关联问题时仍要求全量复验才能核验解决，原报告不变。
 9. `GET /api/v1/artifacts/{artifact_id}` 检查关联运行或探索请求和保留期限，从 RustFS 读取附件并校验大小与 SHA-256。汇总、单次结论与报告接口只读已封存结果。
 
@@ -160,7 +162,7 @@ flowchart LR
 5. **健康检查**：`GET /api/health` 并行检查 PG（`SELECT 1`）、Redis（`PING`）、RustFS（`HEAD bucket`），全部正常返回 200，否则 503 + 各依赖明细；compose 的 backend healthcheck 与 worker/frontend 启动顺序都依赖它。
 6. **数据模型与不可变约束**：`builds` 与 `suite_versions` 通过触发器禁止更新删除；`runs` 以判别列约束来源/选择范围组合并冻结清单字段；`trials`/`attempts` 用部分唯一索引与触发器保证单活动尝试、终态不可改、派发标记只写一次、终态必须存在 `trial_results`；`summaries`、`trial_results`、`comparisons`、`reports` 封存后不可修改；`reports` 插入由触发器校验全部样例测试终态、运行进入终态前要求报告已存在。
 7. **身份与共享**：单团队共享目录、测试集、历史、浏览器任务、探索记录、详情、截图、画面与操作，任何登录账号都可以读写；授权站点摘要对所有登录账号可见，只有管理员（`users.is_admin`）可维护授权站点、自动登录凭据与构建历史核验目标，管理员同时管理账号。会话退出、禁用与任务终止关闭访问。
-8. **升级与停用**：迁移向前补齐结构，不清空原构建、草稿、历史探索与封存报告；外部观测导入、版本比较与读取接口保留，旧项目侧探索 CLI、外部结果写入、回归请求导出与项目侧回归执行器已移除，外部调用方需迁移到工作台或导入评测。旧部署可执行一次 `make import-config` 导入旧目标配置；停用新执行能力可停止 `browser-executor`，撤销站点授权由管理员在「站点」页面删除站点/凭据/构建历史目标（即时生效，无需重启），停用模型需清空 `EXPLORATION_MODEL_*` 后重建 backend/worker，不破坏旧数据；不要用 `down -v` 代替普通停服。
+8. **升级与停用**：迁移向前补齐结构，不清空原构建、草稿、历史探索与封存报告；外部观测导入、版本比较与读取接口保留，旧项目侧探索 CLI、外部结果写入、回归请求导出与项目侧回归执行器已移除，外部调用方需迁移到工作台或导入评测。旧部署可执行一次 `make import-config` 导入旧目标配置；停用新执行能力可停止 `browser-executor`，撤销站点授权由管理员在「站点」页面删除站点/凭据/构建历史目标（即时生效，无需重启），停用模型需清空 `EXPLORATION_MODEL_*` 后重建 backend/worker，此时探索与 AI 候选用例生成均不可用，但手工建集、补齐草稿、发布和导入评测继续可用，不破坏旧数据；不要用 `down -v` 代替普通停服。
 
 ## 5. 约定
 
@@ -174,6 +176,6 @@ flowchart LR
 - 多租户组织权限、浏览器农场与完整桌面、弹窗单点登录、自动托管测试账号、设备密钥与通用脚本编辑器。
 - 单 Worker 进程与单 `browser-executor` 容器部署；多 Worker 进程或多执行器副本之间的分布式名额协调、跨节点浏览器农场不在范围。`BROWSER_MAX_SESSIONS` 与 `WORKER_SLOTS` 控制单节点并发（`WORKER_SLOTS` 需不小于 `BROWSER_MAX_SESSIONS`），每个会话按约 1G 内存、1 CPU、256 进程与 128M 临时目录作为起始资源口径；例如五个站点并行时可将两者设为 5 并按该口径放大 `BROWSER_EXECUTOR_*` 资源上限。任务时长与模型调用量保持受控假设。
 - 结构化动作覆盖导航、点击、填写、按键与文字读取等界面操作；任意脚本执行、密码或验证码代填、跨任务保存登录态不在范围内。
-- 真实站点兼容性、真实站点与高并发下的性能或长期稳定性、真实模型完成质量与真人理解效果需要单独取证；隔离站点、受控合成样例与受控模型通过不代表其他站点、其他并发容量或总体产品效果。首次使用者从工作台找到入口、手抄编号次数、是否把局部通过误判为可发布以及能否说明版本退化与证据缺口，尚无真实参与者样本，相关记录保持未验证，不填写通过率。
+- 真实站点兼容性、真实站点与高并发下的性能或长期稳定性、真实模型完成质量（含探索与 AI 候选用例）与真人理解效果需要单独取证；隔离站点、受控合成样例与受控模型通过不代表其他站点、其他并发容量或总体产品效果，未接入授权真实模型时保持未验证。首次使用者从工作台找到入口、手抄编号次数、是否把局部通过误判为可发布以及能否说明版本退化与证据缺口，尚无真实参与者样本，相关记录保持未验证，不填写通过率。
 - 孤立附件定时清理任务、结构化日志 / 指标 / 链路追踪、备份恢复演练与自动化 CI 流水线。
 - 外部观测导入、版本比较与读取接口保留；旧探索 CLI、外部结果写入、回归请求导出与项目侧回归执行器已移除，历史无主数据不新增接管入口。
