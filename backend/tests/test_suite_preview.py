@@ -201,6 +201,29 @@ async def test_preview_selected_case_while_other_case_incomplete(client: AsyncCl
     assert res.json()["publish_ready"] is False
 
 
+async def test_preview_marks_invalid_target_suite_id_as_not_publish_ready(
+    client: AsyncClient,
+) -> None:
+    for index, target_suite_id in enumerate(("", "invalid target-id")):
+        draft = await _create_manual_draft(
+            client, _external_spec(), target_suite_id=target_suite_id
+        )
+        res = await client.post(
+            f"/api/v1/suite-drafts/{draft['id']}/preview",
+            json={
+                "expected_revision": 1,
+                "case_id": "orders",
+                "row_id": "order-a",
+                "observation": _orders_observation(),
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["publish_ready"] is False, (index, body)
+        gap = next(gap for gap in body["gaps"] if gap["code"] == "SUITE_NOT_READY")
+        assert "target_suite_id" in gap["message"]
+
+
 def _assistant_spec() -> dict[str, Any]:
     return copy.deepcopy(fixture("assistant-outcomes")["suite"]["spec"])
 

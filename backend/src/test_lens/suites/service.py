@@ -1294,8 +1294,6 @@ async def publish_draft(
                 )
                 source = _draft_source(row)
                 _check_draft_source(source, row.kind)
-                if row.kind == DraftKind.DISCOVERY and source is None:
-                    raise _invalid("source", "发现草稿必须关联确认来源")
                 spec_model, spec = _compile_stored_draft(row)
                 await _validate_publish(session, spec_model, spec, source)
                 ref = await _insert_version_locked(
@@ -1461,8 +1459,6 @@ async def preview_draft(
             )
         source = _draft_source(row)
         _check_draft_source(source, row.kind)
-        if row.kind == DraftKind.DISCOVERY and source is None:
-            raise _invalid("source", "发现草稿必须关联确认来源")
         if row.kind == DraftKind.MANUAL:
             case, publish_ready, publish_gaps = await _prepare_manual_preview(
                 session, row, payload.case_id
@@ -1471,6 +1467,9 @@ async def preview_draft(
             case, publish_ready, publish_gaps = await _prepare_compiled_preview(
                 session, row, payload.case_id, source
             )
+        if not row.target_suite_id or re.fullmatch(ID_PATTERN, row.target_suite_id) is None:
+            publish_ready = False
+            publish_gaps = ["target_suite_id：目标测试集 ID 无效", *publish_gaps]
         selected_row = next((item for item in case["rows"] if item["id"] == payload.row_id), None)
         if selected_row is None:
             raise _invalid("row_id", "选中的样例不存在")

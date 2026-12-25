@@ -534,6 +534,7 @@ BROWSER_SUGGESTION_ACTIONS = (
 SUGGESTION_OPS = ("eq", "gte", "lte")
 SUGGESTION_EXPECTED_TYPES = ("text", "int", "bool")
 SUGGESTION_EXPECTED_SOURCES = ("literal", "row", "unconfirmed")
+UNCONFIRMED_EXPECTATION_GAP = "预期值尚未由用户确认，发布前必须填写并核实"
 
 
 class SuggestionSemanticError(ValueError):
@@ -546,14 +547,13 @@ def _normalize_evidence_type(raw_type: str) -> str:
     return raw_type
 
 
-def _expected_type_constraint(evidence_kind: str, evidence_type: str) -> str | None:
+def _expected_type_constraint(evidence_type: str) -> str | None:
     if evidence_type in SUGGESTION_EXPECTED_TYPES:
         return evidence_type
     return None
 
 
-def _legacy_assistant_case_shape(case: dict[str, Any]) -> bool:
-    sources = case.get("sources")
+def _legacy_assistant_sources_shape(sources: Any) -> bool:
     if not isinstance(sources, dict) or set(sources) != {"assistant", "business"}:
         return False
     return sources.get("assistant") == {"claim_created": "bool"} and sources.get("business") == {
@@ -561,15 +561,48 @@ def _legacy_assistant_case_shape(case: dict[str, Any]) -> bool:
     }
 
 
+def _legacy_assistant_case_shape(case: dict[str, Any]) -> bool:
+    return _legacy_assistant_sources_shape(case.get("sources"))
+
+
+def _legacy_assistant_discovery_sources_shape(raw_sources: Any) -> bool:
+    if not isinstance(raw_sources, list):
+        return False
+    sources: dict[str, dict[str, str]] = {}
+    for source in raw_sources:
+        if not isinstance(source, dict):
+            return False
+        name = source.get("name")
+        fields = source.get("fields")
+        if not isinstance(name, str) or name in sources or not isinstance(fields, list):
+            return False
+        entries: dict[str, str] = {}
+        for field in fields:
+            if not isinstance(field, dict):
+                return False
+            field_name = field.get("name")
+            field_type = field.get("type")
+            if not isinstance(field_name, str) or not isinstance(field_type, str):
+                return False
+            entries[field_name] = field_type
+        sources[name] = entries
+    return _legacy_assistant_sources_shape(sources)
+
+
 def _legacy_assistant_check_shape(check: dict[str, Any]) -> bool:
     expected = check.get("expected")
+    matches_manual = type(expected) is int and expected == 1
+    matches_discovery = (
+        check.get("expectedMode") == "literal"
+        and check.get("expectedLiteral") == "1"
+        and check.get("expectedType") == "int"
+    )
     return (
         check.get("id") == "created_once"
         and check.get("actual") == "facts.business.issued_count"
         and check.get("op") == "eq"
         and check.get("block") is True
-        and type(expected) is int
-        and expected == 1
+        and (matches_manual or matches_discovery)
     )
 
 
@@ -689,7 +722,7 @@ def _manual_checks(
                 "expected_type": expected_type,
                 "expected_row_key": expected_row_key,
                 "block": block,
-                "depends_on_window": True if window_protected else depends,
+                "depends_on_window": depends,
                 "window_protected": window_protected,
             }
         )
@@ -841,7 +874,7 @@ def _discovery_columns(content: dict[str, Any]) -> list[dict[str, str]]:
     return columns
 
 
-def _discovery_checks(content: dict[str, Any]) -> list[dict[str, Any]]:
+def _discovery_checks(content: dict[str, Any], *, legacy_assistant: bool) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     raw_checks = content.get("checks")
     if not isinstance(raw_checks, list):
@@ -879,6 +912,8 @@ def _discovery_checks(content: dict[str, Any]) -> list[dict[str, Any]]:
         depends = raw.get("dependsOnWindow")
         if depends is not None and type(depends) is not bool:
             depends = None
+        implicit_window = legacy_assistant and _legacy_assistant_check_shape(raw)
+        window_protected = depends is True or implicit_window
         checks.append(
             {
                 "id": check_id,
@@ -890,7 +925,7 @@ def _discovery_checks(content: dict[str, Any]) -> list[dict[str, Any]]:
                 "expected_row_key": expected_row_key if expected_mode == "row" else "",
                 "block": block,
                 "depends_on_window": depends,
-                "window_protected": depends is True,
+                "window_protected": window_protected,
             }
         )
         seen.add(check_id)
@@ -905,6 +940,9 @@ def _discovery_context_cases(content: dict[str, Any], hints: list[str]) -> list[
         return []
     raw_binding = content.get("binding")
     binding = raw_binding if raw_binding in ("steps", "external_sources") else ""
+    legacy_assistant = binding == "external_sources" and _legacy_assistant_discovery_sources_shape(
+        content.get("sources")
+    )
     columns = _discovery_columns(content)
     evidence: list[dict[str, Any]] = []
     steps_meta: list[dict[str, Any]] = []
@@ -1004,7 +1042,7 @@ def _discovery_context_cases(content: dict[str, Any], hints: list[str]) -> list[
             "columns": columns,
             "evidence": evidence,
             "steps": steps_meta,
-            "checks": _discovery_checks(content),
+            "checks": _discovery_checks(content, legacy_assistant=legacy_assistant),
         }
     ]
     return cases
@@ -1084,7 +1122,6 @@ def _zero_count_text(
         new_expected = _parse_int_literal(new_literal, "建议预期")
         new_label, new_outcome = _describe_zero(suggested["op"], new_expected)
         parts = [f"零条（0 条）时：建议值「{new_label}」"]
-        changed = False
         if (
             old is not None
             and old["expected_source"] == "literal"
@@ -1094,10 +1131,7 @@ def _zero_count_text(
             old_label, old_outcome = _describe_zero(old["op"], old_expected)
             if old_label != new_label or old_outcome != new_outcome:
                 parts = [f"零条（0 条）时：旧值「{old_label}」，建议值「{new_label}」"]
-                changed = True
         parts.append("。恰好一次要求恰好 1 条（零条判失败）；至多一次允许零条（判通过）。")
-        if changed:
-            return "".join(parts)
         return "".join(parts)
     return (
         "预期由样例字段或人工确认提供；恰好一次要求恰好 1 条（零条判失败），"
@@ -1192,7 +1226,7 @@ def validate_check_suggestions(
                 "expected_type": old_check["expected_type"],
                 "expected_row_key": old_check["expected_row_key"],
                 "block": old_check["block"],
-                "depends_on_window": True if old_window else old_check.get("depends_on_window"),
+                "depends_on_window": old_check.get("depends_on_window"),
             }
             depends_on_window = True if raw_window is None and old_window else raw_window
         else:
@@ -1222,13 +1256,13 @@ def validate_check_suggestions(
         if expected_row_key.strip() and len(expected_row_key.strip()) > 64:
             raise SuggestionSemanticError(f"{prefix}的样例字段名超过长度上限")
         expected_row_key = expected_row_key.strip()
-        constraint = _expected_type_constraint(evidence["kind"], evidence["type"])
+        constraint = _expected_type_constraint(evidence["type"])
         if expected_source == "unconfirmed":
             if expected_literal.strip() or expected_row_key:
                 raise SuggestionSemanticError(f"{prefix}未确认预期时不应填写预期值")
             expected_literal = ""
             expected_row_key = ""
-            gaps: list[str] = ["预期值尚未由用户确认，发布前必须填写并核实"]
+            gaps: list[str] = [UNCONFIRMED_EXPECTATION_GAP]
         else:
             gaps = []
         if expected_source == "row":
@@ -1255,14 +1289,15 @@ def validate_check_suggestions(
                 expected_literal = expected_literal.strip()
                 if expected_literal:
                     _parse_int_literal(expected_literal, f"{prefix}的预期值")
+                elif UNCONFIRMED_EXPECTATION_GAP not in gaps:
+                    gaps.append(UNCONFIRMED_EXPECTATION_GAP)
             elif expected_type == "bool":
                 expected_literal = expected_literal.strip()
                 if expected_literal not in ("true", "false"):
                     raise SuggestionSemanticError(f"{prefix}的预期值必须是 true 或 false")
             else:
-                if not expected_literal.strip():
-                    if "预期值尚未由用户确认，发布前必须填写并核实" not in gaps:
-                        gaps.append("预期值尚未由用户确认，发布前必须填写并核实")
+                if not expected_literal.strip() and UNCONFIRMED_EXPECTATION_GAP not in gaps:
+                    gaps.append(UNCONFIRMED_EXPECTATION_GAP)
         if case["browser_read_only"] and (op != "eq" or expected_type != "text"):
             raise SuggestionSemanticError(f"{prefix}的浏览器读取检查只支持文本等于")
         if depends_on_window is True and "依赖完整观察窗口，需确认采集覆盖完整窗口" not in gaps:

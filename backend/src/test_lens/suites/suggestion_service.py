@@ -7,7 +7,7 @@ import contextlib
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any
 
@@ -489,10 +489,8 @@ async def commit_suite_suggestion_failure(
         return False
 
 
-async def _generate_with_lease(
-    lease: SuiteSuggestionLease,
-) -> tuple[list[SuiteSuggestionCandidate], str]:
-    task = asyncio.create_task(generate_candidate_cases(lease.goal))
+async def _await_with_lease[T](lease: SuiteSuggestionLease, awaitable: Coroutine[Any, Any, T]) -> T:
+    task = asyncio.create_task(awaitable)
     try:
         next_renew = time.monotonic() + settings.heartbeat_ms / 1000
         while not task.done():
@@ -509,6 +507,12 @@ async def _generate_with_lease(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+
+async def _generate_with_lease(
+    lease: SuiteSuggestionLease,
+) -> tuple[list[SuiteSuggestionCandidate], str]:
+    return await _await_with_lease(lease, generate_candidate_cases(lease.goal))
 
 
 def _safe_failure_message(message: str, fallback: str) -> str:
@@ -522,23 +526,7 @@ async def _generate_check_with_lease(
     lease: SuiteSuggestionLease,
 ) -> tuple[list[SuiteCheckSuggestion], list[str], str]:
     context = lease.context or {}
-    task = asyncio.create_task(generate_check_suggestions(lease.goal, context))
-    try:
-        next_renew = time.monotonic() + settings.heartbeat_ms / 1000
-        while not task.done():
-            await asyncio.wait({task}, timeout=0.2)
-            if task.done():
-                break
-            if time.monotonic() >= next_renew:
-                if not await renew_suite_suggestion_lease(lease, now_ms()):
-                    raise _LeaseLost()
-                next_renew = time.monotonic() + settings.heartbeat_ms / 1000
-        return task.result()
-    finally:
-        if not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+    return await _await_with_lease(lease, generate_check_suggestions(lease.goal, context))
 
 
 async def process_suite_suggestion_lease(lease: SuiteSuggestionLease) -> None:

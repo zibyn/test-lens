@@ -702,10 +702,7 @@ async def test_lease_identity_recovery_and_late_result_cannot_overwrite(
     lease_b = await claim_next_suite_suggestion("worker-b", now_ms())
     assert lease_b is not None and lease_b.request_id == first_id and lease_b.epoch == 2
     # 旧租约在重新领取后迟到提交不能覆盖新执行。
-    late = [c.model_dump(mode="json") for c in []]
-    from test_lens.suites.suggestion_schemas import SuiteSuggestionCandidate as Candidate
-
-    stale_candidate = Candidate(
+    stale_candidate = SuiteSuggestionCandidate(
         id="cand_stale",
         scenario="迟到结果",
         inputs=[],
@@ -753,7 +750,6 @@ async def test_lease_identity_recovery_and_late_result_cannot_overwrite(
     )
     still_failed = (await client.get(f"/api/v1/suite-suggestions/{second_id}")).json()
     assert still_failed == failed
-    del late
 
 
 async def test_supervisor_runs_suggestions_in_worker_slots_without_browser_capacity(
@@ -1264,6 +1260,138 @@ async def _create_confirmed_steps_draft(
     return created.json(), source, exploration_id
 
 
+async def _create_confirmed_discovery_draft(
+    client: AsyncClient,
+    *,
+    content: dict[str, Any],
+    key: str,
+) -> dict[str, Any]:
+    from history_samples import seed_history_sample
+
+    seeded = await seed_history_sample(
+        url="http://127.0.0.1:9/suites",
+        goal=content["goal"],
+        stop_reason="GOAL_REACHED",
+        steps=[
+            {
+                "source": "ui",
+                "step": 1,
+                "object": "/suites",
+                "observed_at_ms": 1760000000000,
+                "facts": {"action": "open", "path": "/suites"},
+                "attachment_ref": None,
+                "missing_reason": None,
+            }
+        ],
+        missing_evidence=[],
+    )
+    exploration_id = seeded["exploration_id"]
+    review_res = await client.post(
+        f"/api/v1/explorations/{exploration_id}/reviews",
+        json={"decision": "CONFIRMED", "reason": "确认用于检查建议"},
+        headers={"Idempotency-Key": f"{key}-review"},
+    )
+    assert review_res.status_code == 201, review_res.text
+    created = await client.post(
+        "/api/v1/suite-drafts",
+        json={
+            "kind": "discovery",
+            "target_suite_id": content["suiteId"],
+            "base_version": 0,
+            "source": {"exploration_id": exploration_id, "review_id": review_res.json()["id"]},
+            "content": content,
+        },
+    )
+    assert created.status_code == 201, created.text
+    return created.json()
+
+
+async def test_check_suggestion_preserves_legacy_implicit_window_for_external_discovery_draft(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    content = {
+        "suiteId": "suite-discovery-legacy-window",
+        "name": "助手结果核对",
+        "goal": "用户重试后只创建一条研究任务",
+        "caseId": "assistant-outcomes",
+        "caseName": "助手答复与独立业务记录核对",
+        "binding": "external_sources",
+        "rows": [
+            {
+                "id": "sample-1",
+                "fields": [{"key": "object", "type": "text", "value": "研究任务-甲"}],
+            }
+        ],
+        "sources": [
+            {"name": "assistant", "fields": [{"name": "claim_created", "type": "bool"}]},
+            {"name": "business", "fields": [{"name": "issued_count", "type": "int"}]},
+        ],
+        "checks": [
+            {
+                "id": "created_once",
+                "actual": "facts.business.issued_count",
+                "op": "eq",
+                "expectedMode": "literal",
+                "expectedLiteral": "1",
+                "expectedType": "int",
+                "expectedRowKey": "",
+                "block": True,
+            }
+        ],
+    }
+    draft = await _create_confirmed_discovery_draft(
+        client, content=content, key="suite-check-discovery-legacy-window"
+    )
+    output = {
+        "suggestions": [
+            {
+                "case_id": "assistant-outcomes",
+                "action": "update",
+                "check_id": "created_once",
+                "actual": "facts.business.issued_count",
+                "op": "lte",
+                "expected_source": "literal",
+                "expected_type": "int",
+                "expected_literal": "1",
+                "expected_row_key": "",
+                "block": True,
+                "business_meaning": "完整观察窗口内至多创建 1 条",
+                "limits": "离开历史助手模板后仍依赖完整观察窗口。",
+            }
+        ],
+        "guidance": [],
+    }
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-discovery-legacy-window-001",
+        output=output,
+    )
+    assert finished["status"] == "COMPLETED", finished
+    [item] = finished["check_suggestions"]
+    assert item["old_value"]["depends_on_window"] is None
+    assert item["suggested_value"]["op"] == "lte"
+    assert item["suggested_value"]["depends_on_window"] is True
+    assert any("观察窗口" in gap for gap in item["gaps"])
+
+    weakened = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-discovery-legacy-window-002",
+        output={
+            "suggestions": [{**output["suggestions"][0], "depends_on_window": False}],
+            "guidance": [],
+        },
+    )
+    assert weakened["status"] == "FAILED", weakened
+    assert "观察窗口" in weakened["error"]["message"]
+
+
 async def test_check_suggestions_on_confirmed_steps_only_reference_read_text_and_latest_review(
     client: AsyncClient,
     model_server: _ModelServer,
@@ -1537,6 +1665,58 @@ async def test_unconfirmed_suggested_expectation_cannot_publish(
     assert (await client.get("/api/v1/suites")).json()["total"] == 0
 
 
+async def test_check_suggestion_empty_int_literal_reports_unconfirmed_expectation_gap(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    draft = await _create_draft(
+        client,
+        binding="external_sources",
+        columns=[[{"key": "object", "type": "text"}]],
+        cases=[
+            {
+                "id": "retry",
+                "name": "提交超时后重试",
+                "rows": [{"id": "sample-1", "values": {"object": "研究任务甲"}}],
+                "sources": {"business": {"issued_count": "int"}},
+                "checks": [],
+            }
+        ],
+    )
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-empty-int-literal-001",
+        output={
+            "suggestions": [
+                {
+                    "case_id": "retry",
+                    "action": "add",
+                    "check_id": "",
+                    "actual": "facts.business.issued_count",
+                    "op": "eq",
+                    "expected_source": "literal",
+                    "expected_type": "int",
+                    "expected_literal": "",
+                    "expected_row_key": "",
+                    "block": True,
+                    "depends_on_window": False,
+                    "business_meaning": "后台创建数量应与预期一致",
+                    "limits": "预期尚未填写。",
+                }
+            ],
+            "guidance": [],
+        },
+    )
+    assert finished["status"] == "COMPLETED", finished
+    [item] = finished["check_suggestions"]
+    assert item["suggested_value"]["expected_literal"] == ""
+    assert any("预期值尚未由用户确认" in gap for gap in item["gaps"])
+
+
 async def test_check_suggestions_without_evidence_explain_how_to_complete_without_model(
     client: AsyncClient,
     model_server: _ModelServer,
@@ -1726,6 +1906,176 @@ async def test_stale_check_suggestion_cannot_overwrite_updated_draft(
     assert after == revised
 
 
+async def test_check_suggestions_parse_discovery_external_row_and_window_fields(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    content = {
+        "suiteId": "suite-discovery-suggestion-fields",
+        "name": "外部来源建议",
+        "goal": "用户重试后只创建一条研究任务",
+        "caseId": "history",
+        "caseName": "版本数量核对",
+        "binding": "external_sources",
+        "rows": [
+            {
+                "id": "row-1",
+                "fields": [
+                    {"key": "expected_count", "type": "int", "value": "1"},
+                    {"key": "object", "type": "text", "value": "研究任务-甲"},
+                ],
+            }
+        ],
+        "sources": [{"name": "ledger", "fields": [{"name": "issued", "type": "int"}]}],
+        "checks": [
+            {
+                "id": "existing_row_check",
+                "actual": "facts.ledger.issued",
+                "op": "eq",
+                "expectedMode": "row",
+                "expectedLiteral": "",
+                "expectedType": "int",
+                "expectedRowKey": "expected_count",
+                "block": True,
+                "dependsOnWindow": True,
+            }
+        ],
+    }
+    draft = await _create_confirmed_discovery_draft(
+        client, content=content, key="suite-check-discovery-fields"
+    )
+    update = {
+        "case_id": "history",
+        "action": "update",
+        "check_id": "existing_row_check",
+        "actual": "facts.ledger.issued",
+        "op": "lte",
+        "expected_source": "literal",
+        "expected_type": "int",
+        "expected_literal": "1",
+        "expected_row_key": "",
+        "block": True,
+        "depends_on_window": True,
+        "business_meaning": "至多创建 1 条",
+        "limits": "零条判通过。",
+    }
+    add = {
+        "case_id": "history",
+        "action": "add",
+        "check_id": "",
+        "actual": "facts.ledger.issued",
+        "op": "eq",
+        "expected_source": "row",
+        "expected_type": "int",
+        "expected_literal": "",
+        "expected_row_key": "expected_count",
+        "block": False,
+        "depends_on_window": False,
+        "business_meaning": "数量应与该样例的预期一致",
+        "limits": "预期来自样例字段。",
+    }
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-discovery-fields-001",
+        output={"suggestions": [update, add], "guidance": []},
+    )
+    assert finished["status"] == "COMPLETED", finished
+    updated_item, added_item = finished["check_suggestions"]
+    assert updated_item["old_value"]["expected_source"] == "row"
+    assert updated_item["old_value"]["expected_row_key"] == "expected_count"
+    assert updated_item["old_value"]["depends_on_window"] is True
+    assert updated_item["suggested_value"]["op"] == "lte"
+    assert any("观察窗口" in gap for gap in updated_item["gaps"])
+    assert added_item["action"] == "add"
+    assert added_item["check_id"] == "check-1"
+    assert added_item["old_value"] is None
+    assert added_item["suggested_value"]["expected_source"] == "row"
+    assert added_item["suggested_value"]["expected_row_key"] == "expected_count"
+    assert added_item["suggested_value"]["depends_on_window"] is False
+
+    weakened = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-discovery-fields-002",
+        output={"suggestions": [{**update, "depends_on_window": False}], "guidance": []},
+    )
+    assert weakened["status"] == "FAILED", weakened
+    assert "观察窗口" in weakened["error"]["message"]
+
+
+async def test_check_suggestions_on_manual_steps_reference_step_text_output(
+    client: AsyncClient,
+    model_server: _ModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_model(monkeypatch, model_server)
+    draft = await _create_draft(
+        client,
+        binding="steps",
+        cases=[
+            {
+                "id": "inspect",
+                "name": "核对构建标题",
+                "rows": [{"id": "row-1", "values": {"object": "研究任务-甲"}}],
+                "steps": [
+                    {
+                        "id": "digest",
+                        "uses": "build.field@1",
+                        "role": "reader",
+                        "args": {"field": "title"},
+                        "timeout_ms": 30000,
+                    }
+                ],
+                "sources": {},
+                "checks": [],
+            }
+        ],
+    )
+    finished = await _run_check_suggestion(
+        client,
+        model_server,
+        draft=draft,
+        key="suite-check-manual-steps-text-001",
+        output={
+            "suggestions": [
+                {
+                    "case_id": "inspect",
+                    "action": "add",
+                    "check_id": "",
+                    "actual": "facts.digest.text",
+                    "op": "eq",
+                    "expected_source": "literal",
+                    "expected_type": "text",
+                    "expected_literal": "ready",
+                    "expected_row_key": "",
+                    "block": True,
+                    "depends_on_window": False,
+                    "business_meaning": "构建标题应显示 ready",
+                    "limits": "只核对步骤读取文字。",
+                }
+            ],
+            "guidance": [],
+        },
+    )
+    assert finished["status"] == "COMPLETED", finished
+    [item] = finished["check_suggestions"]
+    assert item["check_id"] == "check-1"
+    assert item["old_value"] is None
+    assert item["evidence"] == {
+        "case_id": "inspect",
+        "kind": "step",
+        "path": "facts.digest.text",
+        "label": "步骤 digest（build.field@1）输出 text",
+        "type": "text",
+    }
+    assert item["suggested_value"]["expected_literal"] == "ready"
+
+
 async def test_check_suggestion_preserves_legacy_implicit_window_protection(
     client: AsyncClient,
     model_server: _ModelServer,
@@ -1785,7 +2135,7 @@ async def test_check_suggestion_preserves_legacy_implicit_window_protection(
     )
     assert finished["status"] == "COMPLETED", finished
     [item] = finished["check_suggestions"]
-    assert item["old_value"]["depends_on_window"] is True
+    assert item["old_value"]["depends_on_window"] is None
     assert item["suggested_value"]["depends_on_window"] is True
     assert any("观察窗口" in gap for gap in item["gaps"])
 
