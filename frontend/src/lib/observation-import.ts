@@ -244,13 +244,20 @@ function caseSourceDefs(plan: EvidenceTablePlan): Array<{
   sourceName: string
   fields: EvidenceTableSourceField[]
 }> {
-  const byName = new Map<string, EvidenceTableSourceField[]>()
+  const byName = new Map<string, Map<string, EvidenceTableSourceField>>()
   for (const testCase of plan.cases) {
     for (const source of testCase.sources) {
-      if (!byName.has(source.name)) byName.set(source.name, source.fields)
+      const fields = byName.get(source.name) ?? new Map<string, EvidenceTableSourceField>()
+      for (const field of source.fields) {
+        if (!fields.has(field.name)) fields.set(field.name, field)
+      }
+      byName.set(source.name, fields)
     }
   }
-  return [...byName.entries()].map(([sourceName, fields]) => ({ sourceName, fields }))
+  return [...byName.entries()].map(([sourceName, fields]) => ({
+    sourceName,
+    fields: [...fields.values()],
+  }))
 }
 
 function fieldTargets(plan: EvidenceTablePlan): Map<string, string> {
@@ -269,7 +276,7 @@ export function suggestObservationMapping(
 ): ObservationColumnTarget[] {
   const fields = fieldTargets(plan)
   const fieldNames = new Map<string, string[]>()
-  const labelNames = new Map<string, string[]>()
+  const labelNames = new Map<string, Set<string>>()
   for (const target of fields.keys()) {
     const dot = target.indexOf('.')
     const sourceName = target.slice(0, dot)
@@ -280,7 +287,9 @@ export function suggestObservationMapping(
       factFieldLabel(fieldName),
       `${sourceNameLabel(sourceName)}${factFieldLabel(fieldName)}`,
     ]) {
-      labelNames.set(label, [...(labelNames.get(label) ?? []), target])
+      const targets = labelNames.get(label) ?? new Set<string>()
+      targets.add(target)
+      labelNames.set(label, targets)
     }
   }
   return headers.map((rawHeader) => {
@@ -292,7 +301,7 @@ export function suggestObservationMapping(
     const byFieldName = fieldNames.get(header)
     if (byFieldName?.length === 1) return byFieldName[0]
     const byLabel = labelNames.get(header)
-    if (byLabel?.length === 1) return byLabel[0]
+    if (byLabel?.size === 1) return [...byLabel][0]
     if (meta !== '') return meta
     return ''
   })
@@ -908,7 +917,16 @@ function buildObservationImport(
       }
       const fieldName = column.fieldName ?? ''
       const fieldDef = sourceDef?.fields.find((field) => field.name === fieldName)
-      if (!fieldDef) continue
+      if (!fieldDef) {
+        if (sourceDef && nonEmptyCell(raw)) {
+          addIssue(
+            column.column,
+            `错误配对：第 ${rowNumber} 行第 ${column.column} 列「${column.header}」的字段 ${fieldName} 不在用例「${caseId}」来源 ${sourceName} 的字段中，不能写入该来源`,
+            { caseId, rowId, rep: rep ?? undefined, source: sourceName, field: fieldName },
+          )
+        }
+        continue
+      }
       const hasValue = fieldDef.type === 'str' ? raw !== '' : raw.trim() !== ''
       if (effectiveMissing.has(fieldName)) {
         if (hasValue) {

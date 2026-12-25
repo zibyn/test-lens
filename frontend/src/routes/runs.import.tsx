@@ -613,12 +613,14 @@ function ImportWorkspace({
   }, [targetKey])
   const sourceLabel = sourceLabelByTarget[targetKey] ?? ''
   const validRepeats = scope.repeatsNumber
+  const tooManyTrials = scope.tooManyTrials
   const evidencePlan =
     specVersionConfirmed && versionSpecQuery.data
       ? buildEvidenceTablePlan({
           spec: versionSpecQuery.data.spec,
           pairs: scope.pairs,
-          repeats: validRepeats,
+          // 超上限时只检查能否用表格，不构造全部计划行，避免渲染上万个输入项。
+          repeats: tooManyTrials ? 0 : validRepeats,
         })
       : null
   const tableAvailable = evidencePlan?.tableAvailable ?? false
@@ -632,16 +634,17 @@ function ImportWorkspace({
       (explicitlyExternal && jsonText.trim() === '' && !jsonDirty ? 'table' : 'json'))
     : 'json'
   const tableRows: ObservationDraftRow[] =
-    evidencePlan && validRepeats > 0
+    evidencePlan && validRepeats > 0 && !tooManyTrials
       ? evidencePlan.rows.map(
           (planRow) =>
             draftRows[`${planRow.caseId}/${planRow.rowId}/${planRow.rep}`] ??
             newObservationDraftRow(planRow),
         )
       : []
-  const tableConversion = evidencePlan
-    ? convertEvidenceDraft({ plan: evidencePlan, rows: tableRows })
-    : null
+  const tableConversion =
+    evidencePlan && !tooManyTrials
+      ? convertEvidenceDraft({ plan: evidencePlan, rows: tableRows })
+      : null
 
   const rawReadinessIssues = runReadinessIssues({
     mode: targetSummary.mode,
@@ -925,7 +928,7 @@ function ImportWorkspace({
     if (!Number.isInteger(repeatsNumber) || repeatsNumber < 1 || repeatsNumber > 10) {
       errors.repeats = '重复次数必须是 1 到 10 之间的整数'
     } else if (scope.tooManyTrials) {
-      errors.repeats = '选中样例数乘以重复次数不能超过 1000'
+      errors.repeats = '选中样例数乘以重复次数不能超过 1000，请缩小范围'
     }
     if (selectionKind === 'selected' && scope.pairs.length === 0) {
       errors.selection = scope.staleKeys.length
@@ -1598,14 +1601,16 @@ function ImportWorkspace({
                 <div>
                   <h3 className="text-sm font-medium">观测记录（必选）</h3>
                   <p className="text-xs text-muted-foreground">
-                    {tableAvailable
-                      ? '当前所选用例声明了外部来源与字段，可按来源与重复序号填写已有观测，也可切换为 JSON 数组。'
-                      : evidencePlan
-                        ? `当前所选用例包含步骤事实或复杂字段，无法用表格无损表示，沿用 JSON 数组填写。${evidencePlan.reason ? ` ${evidencePlan.reason}` : ''}`
-                        : '尚未读取测试集定义，暂不能生成观测表格；可沿用 JSON 数组填写。'}
+                    {tooManyTrials
+                      ? '计划超过 1,000 次样例测试上限，暂不能填写或导入观测。'
+                      : tableAvailable
+                        ? '当前所选用例声明了外部来源与字段，可按来源与重复序号填写已有观测，也可切换为 JSON 数组。'
+                        : evidencePlan
+                          ? `当前所选用例包含步骤事实或复杂字段，无法用表格无损表示，沿用 JSON 数组填写。${evidencePlan.reason ? ` ${evidencePlan.reason}` : ''}`
+                          : '尚未读取测试集定义，暂不能生成观测表格；可沿用 JSON 数组填写。'}
                   </p>
                 </div>
-                {tableAvailable && (
+                {tableAvailable && !tooManyTrials && (
                   <ToggleGroup
                     type="single"
                     variant="outline"
@@ -1627,7 +1632,13 @@ function ImportWorkspace({
                   <AlertDescription>{modeNotice}</AlertDescription>
                 </Alert>
               )}
-              {mode === 'table' && evidencePlan && tableAvailable && tableConversion ? (
+              {tooManyTrials ? (
+                <div id={FIELD_IDS.observations} tabIndex={-1} className="flex flex-col gap-3">
+                  <ErrorAlert>
+                    当前计划共 {scope.plannedCount} 次样例测试，超过 1,000 次上限，请缩小范围后再填写或导入观测。
+                  </ErrorAlert>
+                </div>
+              ) : mode === 'table' && evidencePlan && tableAvailable && tableConversion ? (
                 <div id={FIELD_IDS.observations} tabIndex={-1} className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs text-muted-foreground">

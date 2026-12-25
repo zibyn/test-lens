@@ -375,6 +375,125 @@ test('只有作用域唯一时才预选常量并显示已选值，多作用域�
   assert.equal(mapped.preview.omitted, 1)
 })
 
+function sameSourceDifferentFieldsSpec() {
+  return {
+    name: '跨用例同来源字段合并',
+    execution_binding: 'external_sources',
+    cases: [
+      {
+        id: 'orders',
+        name: '订单',
+        rows: [{ id: 'order-a', values: { object: '订单-甲' } }],
+        sources: { business: { count: 'int' } },
+        checks: [
+          { id: 'count', actual: 'facts.business.count', op: 'eq', expected: 1, block: true },
+        ],
+      },
+      {
+        id: 'stock',
+        name: '库存',
+        rows: [{ id: 'stock-a', values: { object: '库存-甲' } }],
+        sources: { business: { issued_count: 'int' } },
+        checks: [
+          {
+            id: 'issued',
+            actual: 'facts.business.issued_count',
+            op: 'eq',
+            expected: 1,
+            block: true,
+          },
+        ],
+      },
+    ],
+  }
+}
+
+test('跨用例同名来源合并字段映射，各自按用例声明读取事实', () => {
+  const plan = buildEvidenceTablePlan({
+    spec: sameSourceDifferentFieldsSpec(),
+    repeats: 1,
+  })
+  const headers = [
+    '用例',
+    '样例',
+    '来源',
+    '步骤',
+    '证据对象',
+    '观察时间',
+    'business.count',
+    'business.issued_count',
+  ]
+  assert.deepEqual(suggestObservationMapping(plan, headers), [
+    '@case',
+    '@sample',
+    '@source',
+    '@step',
+    '@object',
+    '@observed_at_ms',
+    'business.count',
+    'business.issued_count',
+  ])
+
+  const table =
+    `${headers.join(',')}\n` +
+    'orders,order-a,business,1,订单-甲,1760080000001,1,\n' +
+    'stock,stock-a,business,2,库存-甲,1760080000002,,3\n'
+  const preview = previewObservationImport(plan, table)
+  assert.deepEqual(preview.issues, [])
+  assert.equal(preview.canCommit, true)
+  assert.deepEqual(
+    preview.observations.map((observation) => [
+      observation.case_id,
+      observation.row_id,
+      observation.evidence[0].facts,
+    ]),
+    [
+      ['orders', 'order-a', { count: 1 }],
+      ['stock', 'stock-a', { issued_count: 3 }],
+    ],
+  )
+})
+
+test('用例未声明的来源字段填写了值时按错误配对拒绝整批提交', () => {
+  const plan = buildEvidenceTablePlan({
+    spec: sameSourceDifferentFieldsSpec(),
+    repeats: 1,
+  })
+  const table =
+    '用例,样例,来源,步骤,证据对象,观察时间,business.count,business.issued_count\n' +
+    'orders,order-a,business,1,订单-甲,1760080000001,1,\n' +
+    'stock,stock-a,business,2,库存-甲,1760080000002,9,3\n'
+  const preview = previewObservationImport(plan, table)
+  assert.equal(preview.canCommit, false)
+  const pairingIssue = preview.issues.find(
+    (issue) =>
+      issue.row === 3 &&
+      issue.column === 7 &&
+      issue.field === 'count' &&
+      issue.source === 'business',
+  )
+  assert.ok(pairingIssue, JSON.stringify(preview.issues))
+  assert.match(pairingIssue.message, /错误配对/)
+  assert.match(pairingIssue.message, /count/)
+  assert.equal(
+    applyObservationImport({ plan, rows: [], table }).applied,
+    false,
+  )
+})
+
+test('观测表头自动映射页面中文标签，同一目标重复生成标签仍能唯一识别', () => {
+  const plan = buildEvidenceTablePlan({ spec: demo.suite.spec, repeats: 1 })
+  assert.deepEqual(
+    suggestObservationMapping(plan, ['业务创建数量', '助手答复', '创建数量', '答复']),
+    [
+      'business.issued_count',
+      'assistant.claim_created',
+      'business.issued_count',
+      'assistant.claim_created',
+    ],
+  )
+})
+
 test('错误定位到原表行列并阻止整批提交', () => {
   const plan = buildEvidenceTablePlan({
     spec: singleSourceSpec(),
