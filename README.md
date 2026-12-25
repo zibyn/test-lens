@@ -44,7 +44,7 @@ make test
 make test-ux
 ```
 
-`make test` 使用真实 PostgreSQL、Redis 与 RustFS 运行后端测试；`make test-ux` 在隔离实例上运行浏览器交互回归。其它验收入口见[本地开发](#本地开发)的命令表。找不到浏览器时，可用 `TEST_LENS_CHROMIUM_EXECUTABLE` 指定 Chrome 的可执行文件路径。
+`make test` 使用真实 PostgreSQL、Redis 与 RustFS 运行后端测试；`make test-ux` 在隔离实例上运行浏览器交互回归。其它检查命令见[本地开发](#本地开发)的命令表。找不到浏览器时，可用 `TEST_LENS_CHROMIUM_EXECUTABLE` 指定 Chrome 的可执行文件路径。
 
 ### 在工作台保留运行记录
 
@@ -56,7 +56,7 @@ make up
 
 访问入口由管理员在被测对象页维护，自动登录凭据与构建历史核验目标在 **站点** 页面（`/targets/credentials`、`/targets/catalog`）维护并存入数据库，修改即时对新请求与新登录生效，无需重启 backend/worker。管理员账号通过 `python -m test_lens.identity.cli create-user --username admin --admin` 创建，也可用 `grant-admin` / `revoke-admin` 调整；自动登录凭据密码使用 `APP_ENCRYPTION_KEY` 加密且只写不读。旧部署可通过 `make import-config` 从 `BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 一次性导入后再删除旧变量，详见[部署文档](docs/deployment.md#1-首次初始化准备配置)。
 
-工作台中的测试运行和探索都从页面发起；平台不提供在已有实例上用命令创建运行或登记测试资产的入口。本地验证使用 `make test`、`make test-ux` 与下方验收入口。
+工作台中的测试运行和探索都从页面发起；平台不提供在已有实例上用命令创建运行或登记测试资产的入口。本地验证使用 `make test`、`make test-ux`、`make lint` 和 `make typecheck`。
 
 ### 普通用户从登录到复验的网页路径
 
@@ -70,7 +70,7 @@ make up
 4. **查结果和复验。** 关闭工作台后后台任务继续，可从运行列表找回。打开详情核对各样例的结果和证据，从失败检查建立测试问题，修复后分别完成局部复测与全量回归；导入复测会尝试自动关联，关联失败只重试关联。按需选择旧版运行对比。旧报告保持只读可查。
 5. **退出登录。** 当前会话会撤销，本地缓存会清理。平台按单团队共享测试记录。
 
-服务端验收入口见[部署与交付验收](docs/deployment.md#5-就绪检查与验收命令)和[验收记录模板](docs/acceptance-template.md)。没有获授权模型、真实站点、真人登录或另一台电脑时，各项分别标为未验证，不写成全部通过。工作台两条路径的受控样例与隔离 Chrome 记录见[工作台两条路径验收记录](research/workbench-acceptance.md)；首次使用者入口选择、手抄次数与理解核查尚无真实参与者，见[首次使用者任务单](research/first-user/report.md)，状态为未验证。
+部署准备与运行检查见[部署与交付验收](docs/deployment.md)。工作台两条路径的受控样例与隔离 Chrome 记录见[工作台两条路径验收记录](research/workbench-acceptance.md)；首次使用者入口选择、手抄次数与理解核查尚无真实参与者，见[首次使用者任务单](research/first-user/report.md)，状态为未验证。
 
 ## 接入自己的项目
 
@@ -88,7 +88,7 @@ make up
 
 创建请求使用 `Idempotency-Key`，同一幂等键必须与同一次提交内容匹配：重复提交相同键和相同载荷会返回原编号，修改内容会返回冲突。创建响应丢失且尚未取得编号时，可在原页面保留原键和相同载荷安全重试；修改目标、网址或访问入口后会按新提交创建。URL 与浏览器本地存储不会保存完整目标、账号或复核理由。
 
-**破坏性变更**：旧的项目侧探索 CLI、外部写入探索结果接口 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js`，以及在已有实例手动发起自测的入口与 `make self-test` 平台自测均已移除，不再提供兼容写口或手动命令通道。外部调用方需改用工作台发起探索与测试，或通过「导入评测」及 `POST /api/v1/runs/import` 提交已有观测记录。历史探索记录、复核、草稿、附件、外部观测导入、版本比较、离线分析和访问令牌继续可用。离线分析沿用 `runner/lib/model.js` 与 `TEST_LENS_MODEL_COMMAND` 读取已脱敏结果。
+**破坏性变更**：旧的项目侧探索 CLI、外部写入探索结果接口 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js`，以及在已有实例手动发起自测的入口、`make self-test` 平台自测与 `make verify-*` 本地验收脚本均已移除，不再提供兼容写口或手动命令通道。外部调用方需改用工作台发起探索与测试，或通过「导入评测」及 `POST /api/v1/runs/import` 提交已有观测记录。历史探索记录、复核、草稿、附件、外部观测导入、版本比较、离线分析和访问令牌继续可用。离线分析沿用 `runner/lib/model.js` 与 `TEST_LENS_MODEL_COMMAND` 读取已脱敏结果。
 
 打开探索记录，沿步骤核对观察结果（包括填写、按键与脱敏后的输入值）。智能体结论、模型声明、证据缺口、停止原因与人工复核状态分开显示；尚未复核时显示 **待复核**。你可以驳回发现、要求补证，或选择 **确认并生成草稿**。复核只追加人工决定与理由，不改写原模型声明、证据缺口、停止原因或版本发布状态，旧决定保留在复核历史中。复核页、任务工作台、首页最近任务和探索列表显示同一轮最新决定，刷新与重新登录后保持一致；补证或驳回后不再保留旧的已确认草稿入口。补充输入行、证据来源和验收条件后，点击 **发布测试集版本**。每次发布都会保留原版本，便于按原标准复验。
 
@@ -154,7 +154,7 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 
 ## 本地开发
 
-前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给开发验证与隔离验收脚本。
+前端使用 React、Vite 和 TanStack Router/Query。后端使用 Python、FastAPI 和 PostgreSQL。Taskiq Worker 通过数据库租约领取试验，Redis 提供唤醒通知和心跳，RustFS 保存 Worker 附件。服务器浏览器由独立 Compose 服务 `browser-executor` 运行，支持配置多会话名额（`BROWSER_MAX_SESSIONS` 默认 1，超出容量排队，`WORKER_SLOTS` 为 Worker 总槽位）；项目侧 Playwright 执行器仍保留给开发验证与自动化测试。
 
 完成 `make install` 和 `make infra` 后，运行 `make migrate`。在三个终端中分别启动 `make dev-api`、`make dev-worker` 和 `make dev-web`，访问 [Vite 开发站点](http://localhost:5173)。本地 API 与容器 API 默认共用 8010 端口，请选择一种启动方式。
 
@@ -164,12 +164,6 @@ node runner/analysis/bin/analyze.js --input decision.json --output analysis.json
 | `make lint`、`make typecheck` | 检查前后端代码规范和类型 |
 | `make openapi` | 从后端导出 OpenAPI 并生成前端类型 |
 | `make test-ux` | 并行在隔离实例验证探索、草稿、回归、对比和复测（默认 4 个测试文件并发，每个平台动态分配 Redis 库；可用 `TEST_UX_CONCURRENCY=1` 串行） |
-| `make verify-browser` | 执行执行器与前端工程测试；真实模型探索验收统一由 `make verify-online-exploration` 执行，未授权时报告未验证 |
-| `make verify-browser-runtime` | 在隔离 Compose 项目验证服务端浏览器沙箱、双会话并发、容量拒绝、打开/点击/读取与回收 |
-| `make verify-online-run`、`make verify-online-view`、`make verify-online-login`、`make verify-online-replay` | 在隔离全栈经网页验收首次无模型回归、只读观看、同页登录接管、固定历史样本的复核发布与复验 |
-| `make verify-online-exploration` | 使用获授权兼容模型端点验证探索报告、网页复核发布并关闭模型回放同一版本的全链路；未配置时标为未验证 |
-| `make verify-online-browser` | 串行运行上述隔离验收入口，区分自动化范围与完整验收；缺少真实模型、真实站点、真人登录或另一台电脑时标为未验证并返回非零。记录模板见[验收记录模板](docs/acceptance-template.md) |
-| `make verify-decision` | 验证版本比较与 CI 退出码 |
 | `make -C runner/analysis verify` | 检查分析结果的证据引用和模型不可用时的行为 |
 | `make logs`、`make down` | 查看容器日志、停止服务 |
 

@@ -5,7 +5,7 @@
 本文区分两类入口：
 
 - **网页在线入口**：登录后保存或启动受控探索、发起服务器浏览器回归、只读观看实时画面、同页接管登录并交还、复核发布浏览器步骤，以及在关闭模型后复测。浏览器进程与模型调用都在服务器侧完成。
-- **项目侧接入**：通过 API 导入外部观测、比较版本或读取报告。旧探索 CLI、外部写入探索结果路由 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js` 以及平台自测入口均已移除（破坏性变更），不再提供手动发起执行的命令通道；外部调用方改用工作台发起探索/测试，或通过「导入评测」/ `POST /api/v1/runs/import` 提交已有观测。历史探索只读查询、复核、草稿与附件保持可用。模型验收统一由服务端托管入口执行，不能以项目侧命令补救服务端模型缺口。
+- **项目侧接入**：通过 API 导入外部观测、比较版本或读取报告。旧探索 CLI、外部写入探索结果路由 `POST /api/v1/explorations`、回归请求导出、项目侧回归执行器 `runner/bin/regression.js` 以及平台自测与 `make verify-*` 本地验收脚本均已移除（破坏性变更），不再提供手动发起执行的命令通道；外部调用方改用工作台发起探索/测试，或通过「导入评测」/ `POST /api/v1/runs/import` 提交已有观测。历史探索只读查询、复核、草稿与附件保持可用。模型验收统一由服务端托管入口执行，不能以项目侧命令补救服务端模型缺口。
 
 ## 1. 首次初始化：准备配置
 
@@ -80,7 +80,7 @@ curl -fsS https://testlens.example.com/api/health
 ### 持久存储与配置完整性核对
 
 - **持久存储**：确认 `postgres-data`、`redis-data`、`rustfs-data` 卷存在且已挂载；重启容器后原构建、草稿、外部结果、封存报告与证据记录仍可查询。对象存储中证据对象按 `EVIDENCE_RETENTION_DAYS` 在部署侧清理。
-- **配置完整性**：`GET /api/health` 应返回 `ok`；`BROWSER_EXECUTOR_TOKEN` 为空、启用了无身份校验的运行模式时，后端或执行器会拒绝启动并在日志给出原因；`HOSTED_BROWSER_ENABLED=true` 且站点表为空时后端仍启动并记录告警。`APP_ENCRYPTION_KEY` 缺失或非法时仍可启动，但无法新增/更新自动登录凭据（`503 CONFIGURATION_ERROR`），已有凭据也会解析失败（`LOGIN_CREDENTIALS_INVALID`）。可运行 `make verify-browser-runtime` 在隔离 Compose 项目验证执行器沙箱、双会话并发、就绪、读取与回收。
+- **配置完整性**：`GET /api/health` 应返回 `ok`；`BROWSER_EXECUTOR_TOKEN` 为空、启用了无身份校验的运行模式时，后端或执行器会拒绝启动并在日志给出原因；`HOSTED_BROWSER_ENABLED=true` 且站点表为空时后端仍启动并记录告警。`APP_ENCRYPTION_KEY` 缺失或非法时仍可启动，但无法新增/更新自动登录凭据（`503 CONFIGURATION_ERROR`），已有凭据也会解析失败（`LOGIN_CREDENTIALS_INVALID`）。
 - **身份与站点**：管理员在「站点」页面维护授权站点、自动登录凭据与构建历史核验目标；网页登录后打开「站点」（`/targets`），所有登录账号都能看到全部已配置站点并使用，站点不按账号区分。
 - **禁止替代**：服务端执行器或模型未就绪时，必须按提示修复部署配置；不要用本地手动执行或本机模型命令冒充服务器能力完成验收。
 
@@ -104,7 +104,6 @@ curl -fsS https://testlens.example.com/api/health
   BROWSER_EXECUTOR_TMP_SIZE=640m
   ```
   当前按单 Worker 进程（`--workers 1`）与单 `browser-executor` 容器验收，多 Worker 或多执行器副本之间的名额协调不在范围；`WORKER_SLOTS` 小于 `BROWSER_MAX_SESSIONS` 时启动日志告警且实际并发受前者限制。
-- `make verify-browser-runtime` 在独立 Compose 项目（独立的子网、端口、网络与卷）以 `BROWSER_MAX_SESSIONS=2` 启动隔离执行器，验证执行器就绪与沙箱、同时准备两个会话且准备不访问目标站、第三个会话收到 409 `SLOT_BUSY`、两个会话独立打开并读取各自页面、续租、点击、读回标记、停止一个会话后名额释放并成功准备第三个会话、全部会话停止后的临时文件与名额回收，并核对测试站实际请求计数与零写入。失败时命令返回非零（就绪/沙箱不可用为 2，其他校验失败为 1）并输出脱敏诊断；不会停止或修改已部署的 `test-lens` 项目。默认 Compose 仍为单名额配置，单名额执行器契约与既有测试保持通过。
 
 ## 3. 初始化个人账号、管理员与站点配置
 
@@ -199,33 +198,28 @@ uv run python -m test_lens.identity.cli reset-password --username alice --passwo
 4. 需要长期复测时再明确复核：确认浏览器步骤与界面操作并补充独立期望后 **发布任务版本**；已发布版本保留来源探索报告与确认复核轮次。之后可关闭模型重新运行。被测站点显示变化后，候选运行可建立问题，再分别发起局部复测与全量复验；旧报告保持不变。
 5. 页面右上角退出会撤销当前会话、清理本地缓存与待提交内容并关闭长连接；禁用账号或撤销站点授权后，旧链接、下载、观看连接与旧控制权都会被拒绝。
 
-## 5. 就绪检查与验收命令
+## 5. 就绪检查
 
 在仓库根目录运行：
 
 ```bash
 docker compose config --quiet
-make verify-browser-runtime
-make verify-online-run
-make verify-online-exploration
-make verify-online-view
-make verify-online-login
-make verify-online-replay
-make verify-online-browser
+docker compose up -d
 ```
 
-- 上述命令都在隔离数据库、隔离 Redis 库、临时端口或独立 Compose 项目（`test-lens-browser-verify`）中运行，不启动、不停止、不修改已部署的 `test-lens` 服务与数据。
-- `make verify-online-exploration` 在授权模型可用时走真实模型探索全链路：探索带稳定标记的页面、网页复核确认并发布、关闭该隔离实例的模型后回放同一版本并核对标记与判定；`make verify-online-replay` 使用固定历史样本验证复核发布与复验，两者分别记录，不互相替代。
-- `make verify-online-browser` 串行复用前六个入口，一项未就绪或失败仍继续其余独立检查，并在 `runner/.runs/acceptance/<时间>/` 保留脱敏的 `acceptance.md`、`acceptance.json` 与日志。
-- 自动化范围与完整验收分开：完整验收还需要获授权模型端点、真实站点授权、真人同页登录和另一台电脑的普通浏览器实测。缺少这些条件时对应项明确标为未验证，命令返回非零；禁止用同机隔离上下文冒充跨设备实测。隔离运行时验收只证明隔离测试站上的双会话并发、容量拒绝与回收，真实站点兼容性及真实站点上的高并发/长期性能与容量调优未验证，需用获授权真实站点另行取证。
-- 人工记录格式与填写要求见 [`acceptance-template.md`](acceptance-template.md)。通过 `node runner/bin/verify-online-browser.js --manual <记录.json>` 合并人工结果；人工作答必须注明是否首次独立完成、首次完成耗时与求助。
+启动后确认：
+
+- `GET /api/health` 返回 `ok`，数据库、Redis 与对象存储三项均正常。
+- 管理员可登录「站点」页面维护授权站点、自动登录凭据与构建历史核验目标；普通账号只能只读查看站点。
+- 工作台各入口可用：服务器浏览器执行器就绪、名额与配额符合 `BROWSER_MAX_SESSIONS` / `WORKER_SLOTS` 配置。
+- 升级或改版后在浏览器中按第 4 节路径核对关键流程；真实模型、真实站点、真人登录与另一台电脑实测需在具备条件的环境单独记录，不用同机隔离结果代替。
 
 ## 6. 升级与升级前后核对
 
 1. 记录升级前部署版本与 Git 提交号，确认命名卷和备份可用。
 2. 停止新建浏览器任务后按文档更新代码/镜像，执行 `make migrate`（或由 backend 启动执行 `alembic upgrade head`）。迁移只向前补齐结构，不清空已有数据。若此前使用 `BROWSER_TARGETS`、`BROWSER_LOGIN_CREDENTIALS`、`CATALOG_TARGETS` 配置目标，先设置 `APP_ENCRYPTION_KEY`，再按第 2 节执行一次 `make import-config`，成功后从 `.env` 删除这三个旧变量。
 3. 升级前后分别打开原构建、测试集草稿、历史探索记录、外部导入结果、旧版项目侧导入的运行与已封存报告，核对系统、构建、清单版本、判定与报告内容保持可查；外部观测导入与读取入口保留，旧探索 CLI、外部结果写入与项目侧回归执行入口不再可用。
-4. 升级后运行 `make verify-online-browser` 或分项隔离命令，记录版本、执行条件、来源、耗时、求助、各项状态与限制。
+4. 升级后在浏览器中按第 4 节路径核对关键流程，并运行 `make test` / `make test-ux` 验证工程回归。
 5. 任何时候都不要用 `docker compose down -v` 代替普通停服，除非明确要删除全部持久数据。
 
 ## 7. 敏感信息处理与保留期限
@@ -265,7 +259,7 @@ make verify-online-browser
 
 ## 10. 隔离测试模式与项目侧 CLI（保留工具）
 
-仅隔离测试实例可设置 `TEST_LENS_ISOLATED_TEST_MODE=1` 运行旧的无账号测试模式；该模式会关闭身份校验并将主体视为管理员，禁止在生产或启用服务端浏览器时使用。隔离验收脚本会在临时库迁移后、启动 API/worker 前，若传入的旧环境变量非空则调用 `test_lens.import_config` 写入临时库，并为隔离测试模式提供测试用 `APP_ENCRYPTION_KEY`。
+仅隔离测试实例可设置 `TEST_LENS_ISOLATED_TEST_MODE=1` 运行旧的无账号测试模式；该模式会关闭身份校验并将主体视为管理员，禁止在生产或启用服务端浏览器时使用。隔离测试平台会在临时库迁移后、启动 API/worker 前，若传入的旧环境变量非空则调用 `test_lens.import_config` 写入临时库，并为隔离测试模式提供测试用 `APP_ENCRYPTION_KEY`。
 
 受保护部署中保留的项目侧工具（外部观测导入、版本比较与只读查询）使用服务端签发的受限令牌。令牌写入权限为 `600` 的文件，不进入 URL、日志或导入文件，也不出现在终端输出中：
 

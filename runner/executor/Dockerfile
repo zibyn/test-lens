@@ -17,23 +17,6 @@ RUN pnpm exec playwright install --with-deps chromium \
     && chmod -R a+rX /ms-playwright
 COPY lib ./lib
 COPY executor ./executor
-COPY testsite ./testsite
 USER 10001:10001
 EXPOSE 8090
 CMD ["node", "executor/server.js"]
-
-FROM base AS testsite
-
-COPY testsite ./testsite
-USER 10001:10001
-EXPOSE 8081
-CMD ["node", "testsite/server.mjs"]
-
-FROM base AS selfcheck
-
-COPY package.json ./
-COPY lib/evidence.js ./lib/
-COPY lib/hosted-client.js ./lib/
-COPY executor/selfcheck.js ./executor/
-USER 10001:10001
-CMD ["node", "executor/selfcheck.js"]

@@ -194,60 +194,6 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  browser-testsite:
-    <<: *logging
-    profiles: ["verify-browser"]
-    build:
-      context: ./runner
-      dockerfile: executor/Dockerfile
-      target: testsite
-    environment:
-      BROWSER_TESTSITE_HOST: 0.0.0.0
-      BROWSER_TESTSITE_PORT: "8081"
-    ports:
-      - "127.0.0.1:${BROWSER_TESTSITE_PORT:-18081}:8081"
-    user: "10001:10001"
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m,mode=1777,nosuid,nodev
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      browser-egress:
-        ipv4_address: ${BROWSER_TESTSITE_IP:-172.30.241.20}
-    restart: unless-stopped
-
-  browser-verify:
-    <<: *logging
-    profiles: ["verify-browser"]
-    build:
-      context: ./runner
-      dockerfile: executor/Dockerfile
-      target: selfcheck
-    environment:
-      BROWSER_EXECUTOR_URL: http://${BROWSER_EXECUTOR_CONTROL_IP:-172.30.240.10}:${BROWSER_EXECUTOR_PORT:-8090}
-      BROWSER_EXECUTOR_TOKEN: '${BROWSER_EXECUTOR_TOKEN:-}'
-      BROWSER_TESTSITE_URL: http://browser-testsite:8081/
-      BROWSER_VERIFY_TIMEOUT_MS: ${BROWSER_VERIFY_TIMEOUT_MS:-60000}
-    user: "10001:10001"
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m,mode=1777,nosuid,nodev
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - browser-control
-      - browser-egress
-    depends_on:
-      browser-executor:
-        condition: service_started
-      browser-testsite:
-        condition: service_started
-
   frontend:
     <<: *logging
     build: ./frontend

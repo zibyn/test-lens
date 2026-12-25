@@ -1,4 +1,4 @@
-.PHONY: help install infra migrate import-config dev-api dev-worker dev-web test test-ux lint typecheck openapi verify-browser verify-decision verify-browser-runtime verify-online-run verify-online-exploration verify-online-view verify-online-login verify-online-replay verify-online-browser up down logs
+.PHONY: help install infra migrate import-config dev-api dev-worker dev-web test test-ux lint typecheck openapi up down logs
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -42,33 +42,6 @@ lint: ## 前后端 lint 与格式检查
 typecheck: ## 前后端类型检查
 	cd backend && uv run ty check
 	cd frontend && pnpm typecheck
-
-verify-browser: ## 执行器与前端工程测试
-	cd runner && pnpm verify
-
-verify-decision: ## 版本对比与 CI 退出码验收（独立进程检查 0/1/2、局部复测与不可比）
-	cd runner && node bin/verify-decision.js
-
-verify-browser-runtime: ## 在隔离 Compose 项目验收服务端浏览器（沙箱、打开/点击/读取与回收）
-	node runner/bin/verify-browser-runtime.js
-
-verify-online-run: ## 在隔离全栈从网页发布并运行首次无模型浏览器回归
-	node runner/bin/verify-online-run.js
-
-verify-online-exploration: ## 用已授权真实兼容模型端点验收隔离页面智能探索
-	node runner/bin/verify-online-exploration.js
-
-verify-online-view: ## 在隔离全栈经真实代理验收只读实时观看与重连拒绝
-	node runner/bin/verify-online-view.js
-
-verify-online-login: ## 在隔离全栈验收同页手动登录、交还核验与超时回收
-	node runner/bin/verify-online-login.js
-
-verify-online-replay: ## 从脱敏探索记录发布浏览器步骤回放并在关闭模型后完成失败、局部与全量复验
-	node runner/bin/verify-online-replay.js
-
-verify-online-browser: ## 串行服务端交付验收（隔离入口、外部条件与人工记录分开标记）
-	node runner/bin/verify-online-browser.js
 
 openapi: ## 导出 OpenAPI 并刷新前端类型
 	cd backend && uv run test-lens-openapi ../openapi.json

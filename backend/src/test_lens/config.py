@@ -62,9 +62,6 @@ class Settings(BaseSettings):
     browser_control_subnet: str = "172.30.240.0/24"
     browser_egress_subnet: str = "172.30.241.0/24"
     browser_executor_control_ip: str = "172.30.240.10"
-    browser_testsite_ip: str = "172.30.241.20"
-    browser_testsite_port: int = 18081
-    browser_verify_timeout_ms: int = 60_000
     # 手动登录接管：等待上限、单次控制有效期与断线重连宽限
     browser_login_wait_timeout_ms: int = 120_000
     browser_login_control_timeout_ms: int = 60_000

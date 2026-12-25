@@ -56,7 +56,7 @@ node runner/analysis/bin/ui-review.js \
 `bin/compare-design.js` 只读消费同一任务在两个真实版本下的 `verification.json`，以及可用的
 `ui-review.json` 和 `decision-review.json`，把按维度的比较结果与中文摘要写到独立目录。
 它不改写原始封存结论、报告、运行文件或发布门禁，退出码 0 只表示比较已产出，1 表示输入或执行错误；
-现有 `compare.js` / `verify-decision` 的 0/1/2 退出码含义保持不变。
+现有 `compare.js` 的 0/1/2 退出码含义保持不变。
 
 ```bash
 node runner/analysis/bin/compare-design.js \

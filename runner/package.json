@@ -5,8 +5,6 @@
   "type": "module",
   "scripts": {
     "test:policy": "node --test test/policy.test.js",
-    "verify": "node bin/verify-browser.js",
-    "verify:decision": "node bin/verify-decision.js",
     "compare": "node bin/compare.js"
   },
   "dependencies": {
