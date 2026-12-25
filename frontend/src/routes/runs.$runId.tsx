@@ -74,6 +74,7 @@ import {
   rowStateMeta,
   runStateMeta,
   selectionLabel,
+  executionModeLabel,
   sourceLabel,
   trialStateMeta,
   verdictMeta,
@@ -304,7 +305,7 @@ function RunDetailPage({ runId }: { runId: string }) {
   const active = run !== undefined && isActive(run.state)
   const terminal = run !== undefined && !active
   const liveBrowser =
-    run !== undefined && run.source.kind === 'live' && run.environment?.adapter === 'browser'
+    run !== undefined && run.source.kind === 'live' && run.execution_mode === 'browser'
   const liveActive = run?.state === 'QUEUED' || run?.state === 'RUNNING'
 
   useEffect(() => {
@@ -359,15 +360,15 @@ function RunDetailPage({ runId }: { runId: string }) {
   })
 
   function handleRerun() {
-    if (!run || run.source.kind !== 'live' || !run.environment) return
+    if (!run || run.source.kind !== 'live') return
     const body: LiveRunRequest = {
       system_id: run.system.id,
       build_id: run.build.id,
-      environment_id: run.environment.id,
       suite: { id: run.suite.id, version: run.suite.version },
       repeats: run.repeats,
       selection: run.selection,
     }
+    if (run.execution_mode === 'browser' && run.target) body.target_id = run.target.id
     const bodyJson = JSON.stringify(body)
     if (!rerunKeyRef.current || rerunKeyRef.current.body !== bodyJson) {
       rerunKeyRef.current = { body: bodyJson, key: newIdempotencyKey() }
@@ -460,7 +461,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                 </AlertDialogContent>
               </AlertDialog>
             )}
-            {run && terminal && run.source.kind === 'live' && run.environment && (
+            {run && terminal && run.source.kind === 'live' && (
               <Button
                 type="button"
                 variant="outline"
@@ -708,12 +709,12 @@ function RunDetailPage({ runId }: { runId: string }) {
                       {run.build.commit ?? run.build.id}
                     </span>
                   </Meta>
-                  <Meta label="运行环境">
-                    {run.environment ? (
+                  <Meta label="执行方式">
+                    {run.execution_mode ? (
                       <>
-                        <span className="text-sm">{run.environment.name}</span>{' '}
+                        <span className="text-sm">{executionModeLabel(run.execution_mode)}</span>{' '}
                         <span className="font-mono text-xs text-muted-foreground">
-                          {run.environment.adapter}
+                          {run.execution_mode}
                         </span>
                       </>
                     ) : (
@@ -742,7 +743,7 @@ function RunDetailPage({ runId }: { runId: string }) {
                   <Meta label="测试集版本">
                     <span className="font-mono text-xs">v{run.suite.version}</span>
                   </Meta>
-                  <Meta label="执行方式">{sourceLabel(run.source)}</Meta>
+                  <Meta label="运行来源">{sourceLabel(run.source)}</Meta>
                   {run.selection.kind === 'failed' && (
                     <Meta label="原运行">
                       <RunLink runId={run.selection.parent_run_id} short />

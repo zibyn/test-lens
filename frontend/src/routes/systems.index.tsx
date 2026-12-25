@@ -105,12 +105,9 @@ function SystemsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="被测对象"
-        description="管理被测对象、不可变被测版本及访问入口。运行环境、测试账号与构建历史查询配置在独立页面维护。"
+        description="管理被测对象、不可变被测版本及访问入口。自动登录凭据与构建历史查询配置在独立页面维护。"
         actions={
           <>
-            <Button variant="outline" size="sm" asChild>
-              <Link to="/environments">运行环境</Link>
-            </Button>
             {isAdmin && (
               <>
                 <Button variant="outline" size="sm" asChild>
@@ -183,9 +180,6 @@ function SystemsPage() {
             {systems.data ? `共 ${systems.data.total} 个被测对象` : '展示每个被测对象的最新状态。'}
           </CardDescription>
           <CardAction>
-            <Button variant="outline" size="sm" asChild>
-              <Link to="/environments">管理运行环境</Link>
-            </Button>
           </CardAction>
         </CardHeader>
         <CardContent>

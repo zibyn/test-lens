@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     save_suite,
     seed_browser_targets,
@@ -38,7 +37,7 @@ from test_lens.shared.db import async_session_factory
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER_DIR = ROOT / "runner"
-EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run"
+EXECUTOR_IMAGE = "test-lens-browser-executor:test-evidence"
 
 
 def _evidence_suite(path: str, testid: str, expected: str) -> dict[str, Any]:
@@ -109,7 +108,7 @@ def _fetch_json(url: str, *, token: str | None = None, timeout: float = 2.0) -> 
         return exc.code, payload
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def browser_executor() -> Any:
     build = subprocess.run(
         [
@@ -298,7 +297,6 @@ async def _seed(
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "evidence-check", suite or EVIDENCE_SUITE)
     target: dict[str, Any] = {
         "id": target_id,
@@ -321,7 +319,6 @@ def _run_payload(build_id: str, target_id: str = "evidence") -> dict[str, Any]:
     return {
         "system_id": "test-lens",
         "build_id": build_id,
-        "environment_id": "browser",
         "target_id": target_id,
         "suite": {"id": "evidence-check", "version": 1},
         "repeats": 1,
@@ -505,11 +502,9 @@ async def test_missing_or_corrupt_screenshot(
             }
         ],
     )
-    await create_environment(client, "browser-login", "登录浏览器", "browser")
     await save_suite(client, "login-check", LOGIN_SUITE)
     login_payload = {
         **_run_payload(build["id"], "evidence-login"),
-        "environment_id": "browser-login",
         "suite": {"id": "login-check", "version": 1},
     }
     created = await client.post(
@@ -538,7 +533,6 @@ async def test_missing_or_corrupt_screenshot(
     assert (login_check["status"], login_check["actual"]) == ("UNKNOWN", None)
 
     # Corrupt and expired objects return distinct Chinese errors.
-    await create_environment(client, "browser-capture", "截图浏览器", "browser")
     await _configure_targets(
         monkeypatch,
         [
@@ -556,7 +550,6 @@ async def test_missing_or_corrupt_screenshot(
     )
     capture_payload = {
         **_run_payload(build["id"], "evidence-capture"),
-        "environment_id": "browser-capture",
     }
     created = await client.post(
         "/api/v1/runs",
@@ -636,13 +629,11 @@ async def test_browser_auto_login_runs_regression_steps(
         ],
     )
     await seed_login_credentials({"alice": {"username": "alice", "password": "alice-password-1"}})
-    await create_environment(client, "browser-auto", "自动登录浏览器", "browser")
     await save_suite(client, "auto-login-check", AUTO_LOGIN_SUITE)
     created = await client.post(
         "/api/v1/runs",
         json={
             **_run_payload(build["id"], "auto-login"),
-            "environment_id": "browser-auto",
             "suite": {"id": "auto-login-check", "version": 1},
         },
         headers={"Idempotency-Key": "evidence-auto-login"},

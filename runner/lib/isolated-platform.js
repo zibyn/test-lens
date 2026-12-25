@@ -1,8 +1,20 @@
 // Starts a throwaway Test Lens API from the current backend code and a
 // temporary PostgreSQL database. Never stops or modifies existing containers.
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  existsSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 
 import { redactText } from "./evidence.js";
@@ -48,6 +60,87 @@ function runCommand(command, args, { cwd, env = process.env, timeoutMs = 60_000 
       else reject(new Error(`${path.basename(command)} 退出码 ${code}: ${sanitizeError(stderr || stdout)}`));
     });
   });
+}
+
+const REDIS_SLOT_MIN = 8;
+const REDIS_SLOT_MAX = 15;
+
+function redisSlotLock(db) {
+  return path.join(os.tmpdir(), `test-lens-isolated-redis-${db}.lock`);
+}
+
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function tryLockRedisSlot(db) {
+  const lock = redisSlotLock(db);
+  try {
+    const fd = openSync(lock, "wx");
+    writeSync(fd, String(process.pid));
+    closeSync(fd);
+    let released = false;
+    return {
+      db,
+      release() {
+        if (released) return;
+        released = true;
+        try {
+          unlinkSync(lock);
+        } catch {
+          // 另一个进程可能已清理
+        }
+      },
+    };
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    try {
+      const owner = Number(readFileSync(lock, "utf8").trim());
+      if (!processAlive(owner)) unlinkSync(lock);
+    } catch {
+      // 锁文件可能刚被释放
+    }
+    return null;
+  }
+}
+
+async function acquireRedisSlot(env) {
+  let preferred = null;
+  const explicit = String(env.TEST_LENS_ISOLATED_REDIS_URL || "");
+  if (explicit) {
+    const match = explicit.match(/\/(\d+)$/);
+    if (match) preferred = Number(match[1]);
+  }
+  const candidates = [];
+  if (
+    preferred !== null &&
+    preferred >= REDIS_SLOT_MIN &&
+    preferred <= REDIS_SLOT_MAX
+  ) {
+    candidates.push(preferred);
+  }
+  for (let db = REDIS_SLOT_MIN; db <= REDIS_SLOT_MAX; db += 1) {
+    if (!candidates.includes(db)) candidates.push(db);
+  }
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    for (const db of candidates) {
+      const slot = tryLockRedisSlot(db);
+      if (slot) {
+        slot.releaseOnExit = () => slot.release();
+        process.once("exit", slot.releaseOnExit);
+        return slot;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("无法分配隔离 Redis 库");
 }
 
 function freePort() {
@@ -154,23 +247,140 @@ import asyncpg
 
 base = os.environ["VERIFY_BASE_DB_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
 parsed = urlparse(base)
-name = os.environ["VERIFY_TEMP_DB"]
 admin_url = urlunparse(parsed._replace(path="/postgres"))
 action = os.environ["VERIFY_DB_ACTION"]
+template = os.environ.get("VERIFY_TEMPLATE_DB")
+name = os.environ.get("VERIFY_TEMP_DB") or template
 
 async def main():
     conn = await asyncpg.connect(admin_url)
     try:
         if action == "create":
-            await conn.execute(f'CREATE DATABASE "{name}"')
+            if template:
+                await conn.execute(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
+            else:
+                await conn.execute(f'CREATE DATABASE "{name}"')
         elif action == "drop":
             await conn.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", name)
             await conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
+        elif action == "ensure_template":
+            exists = await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", template)
+            if exists:
+                print("exists", flush=True)
+            else:
+                await conn.execute(f'CREATE DATABASE "{template}"')
+                print("created", flush=True)
     finally:
         await conn.close()
 
 asyncio.run(main())
 `;
+
+const baseDbUrlCache = new Map();
+const templateCache = new Map();
+
+async function baseDatabaseUrl(python, env) {
+  const key = env.DATABASE_URL || "";
+  if (!baseDbUrlCache.has(key)) {
+    const pending = runCommand(
+      python,
+      ["-c", "from test_lens.config import settings; print(settings.database_url)"],
+      { cwd: BACKEND_DIR, env, timeoutMs: 15_000 },
+    ).then((result) => result.stdout.trim().split("\n").pop());
+    baseDbUrlCache.set(key, pending);
+    pending.catch(() => baseDbUrlCache.delete(key));
+  }
+  return baseDbUrlCache.get(key);
+}
+
+function migrationFingerprint() {
+  const versionsDir = path.join(BACKEND_DIR, "migrations", "versions");
+  const files = readdirSync(versionsDir)
+    .filter((name) => name.endsWith(".py"))
+    .sort();
+  const hash = createHash("sha256");
+  for (const name of files) {
+    hash.update(name);
+    hash.update(readFileSync(path.join(versionsDir, name)));
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
+async function acquireTemplateLock(templateName, timeoutMs = 60_000) {
+  const lock = path.join(os.tmpdir(), `test-lens-template-${templateName}.lock`);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const fd = openSync(lock, "wx");
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        try {
+          unlinkSync(lock);
+        } catch {
+          // 另一个进程可能已清理
+        }
+      };
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      try {
+        const owner = Number(readFileSync(lock, "utf8").trim());
+        if (!processAlive(owner)) unlinkSync(lock);
+      } catch {
+        // 锁文件可能刚被释放
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  throw new Error("等待测试模板数据库超时");
+}
+
+async function ensureTemplateDatabase(python, alembic, isolatedEnv, commonEnv, templateName, templateUrl) {
+  const key = `${templateName}:${commonEnv.VERIFY_BASE_DB_URL}`;
+  if (!templateCache.has(key)) {
+    templateCache.set(
+      key,
+      (async () => {
+        const release = await acquireTemplateLock(templateName);
+        try {
+          const ensured = await dbCommand(python, DDL_SCRIPT, {
+            ...commonEnv,
+            VERIFY_TEMPLATE_DB: templateName,
+            VERIFY_DB_ACTION: "ensure_template",
+          });
+          if (ensured.stdout.trim().split("\n").pop() === "created") {
+            try {
+              await runCommand(alembic, ["upgrade", "head"], {
+                cwd: BACKEND_DIR,
+                env: { ...isolatedEnv, DATABASE_URL: templateUrl },
+                timeoutMs: 60_000,
+              });
+            } catch (error) {
+              await dbCommand(python, DDL_SCRIPT, {
+                ...commonEnv,
+                VERIFY_TEMP_DB: templateName,
+                VERIFY_TEMPLATE_DB: templateName,
+                VERIFY_DB_ACTION: "drop",
+              }).catch(() => {});
+              throw error;
+            }
+          }
+        } finally {
+          release();
+        }
+      })(),
+    );
+    templateCache
+      .get(key)
+      .catch(() => {
+        templateCache.delete(key);
+      });
+  }
+  await templateCache.get(key);
+}
 
 export async function startIsolatedPlatform({
   env = process.env,
@@ -214,12 +424,7 @@ export async function startIsolatedPlatform({
     error.kind = "unverified";
     throw error;
   }
-  const baseQuery = await runCommand(
-    python,
-    ["-c", "from test_lens.config import settings; print(settings.database_url)"],
-    { cwd: BACKEND_DIR, env: isolatedEnv, timeoutMs: 15_000 },
-  );
-  const baseDbUrl = baseQuery.stdout.trim().split("\n").pop();
+  const baseDbUrl = await baseDatabaseUrl(python, isolatedEnv);
   if (!baseDbUrl) {
     const error = new Error("无法读取后端数据库配置");
     error.kind = "unverified";
@@ -229,20 +434,40 @@ export async function startIsolatedPlatform({
   const dbName = `test_lens_${label.replace(/[^a-z0-9_]/gi, "_")}_${suffix}`.slice(0, 60);
   if (!/^[a-z0-9_]+$/.test(dbName)) throw new Error("临时数据库名无效");
   const tempUrl = baseDbUrl.replace(/\/[^/?]+(?=\?|$)/, `/${dbName}`);
-  const redisUrl = env.TEST_LENS_ISOLATED_REDIS_URL || "redis://localhost:6379/14";
   const commonEnv = { ...isolatedEnv, VERIFY_BASE_DB_URL: baseDbUrl, VERIFY_TEMP_DB: dbName };
+  const templateName = `test_lens_tpl_${migrationFingerprint()}`.slice(0, 63);
+  const templateUrl = baseDbUrl.replace(/\/[^/?]+(?=\?|$)/, `/${templateName}`);
+  await ensureTemplateDatabase(
+    python,
+    alembic,
+    isolatedEnv,
+    commonEnv,
+    templateName,
+    templateUrl,
+  );
+  commonEnv.VERIFY_TEMPLATE_DB = templateName;
 
-  await dbCommand(python, DDL_SCRIPT, { ...commonEnv, VERIFY_DB_ACTION: "create" });
+  // PostgreSQL 克隆模板库期间不允许模板上有其他连接，串行化克隆避免并发冲突。
+  const releaseCloneLock = await acquireTemplateLock(templateName);
+  try {
+    await dbCommand(python, DDL_SCRIPT, { ...commonEnv, VERIFY_DB_ACTION: "create" });
+  } finally {
+    releaseCloneLock();
+  }
+  const redisSlot = await acquireRedisSlot(isolatedEnv);
+  const redisUrl = `redis://localhost:6379/${redisSlot.db}`;
   let child = null;
   let workerChild = null;
   let stopped = false;
   let killChildOnExit = null;
+  const releaseRedisSlot = () => {
+    if (redisSlot.releaseOnExit) {
+      process.removeListener("exit", redisSlot.releaseOnExit);
+      redisSlot.releaseOnExit = null;
+    }
+    redisSlot.release();
+  };
   try {
-    await runCommand(alembic, ["upgrade", "head"], {
-      cwd: BACKEND_DIR,
-      env: { ...isolatedEnv, DATABASE_URL: tempUrl, REDIS_URL: redisUrl },
-      timeoutMs: 60_000,
-    });
     const hasLegacyConfig = [
       isolatedEnv.BROWSER_TARGETS,
       isolatedEnv.BROWSER_LOGIN_CREDENTIALS,
@@ -401,6 +626,7 @@ export async function startIsolatedPlatform({
         } catch (error) {
           cleanup.error = sanitizeError(error.message);
         }
+        releaseRedisSlot();
         return cleanup;
       },
     };
@@ -413,6 +639,7 @@ export async function startIsolatedPlatform({
       VERIFY_REDIS_URL: redisUrl,
     }).catch(() => {});
     await dbCommand(python, DDL_SCRIPT, { ...commonEnv, VERIFY_DB_ACTION: "drop" }).catch(() => {});
+    releaseRedisSlot();
     throw error;
   }
 }

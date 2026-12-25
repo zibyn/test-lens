@@ -34,12 +34,6 @@ const PASSWORD = "verify-password-1";
 const TASKSITE_ABNORMAL = "health-abnormal";
 const TASKSITE_MISSING = "health-missing";
 const TASKSITE_SLOW = "health-slow";
-const TARGET_FOR_ENV = {
-  browser: "health",
-  "browser-abnormal": TASKSITE_ABNORMAL,
-  "browser-missing": TASKSITE_MISSING,
-  "browser-slow": TASKSITE_SLOW,
-};
 const token = randomBytes(24).toString("hex");
 
 function sanitize(value) {
@@ -198,7 +192,7 @@ async function startExecutor() {
 }
 
 const SEED_SCRIPT = `import asyncio
-from test_lens.catalog.models import BuildModel, EnvironmentModel, SystemModel
+from test_lens.catalog.models import BuildModel, SystemModel
 from test_lens.identity.service import create_user
 from test_lens.shared.db import async_session_factory, engine
 
@@ -210,18 +204,6 @@ async def main():
             session.add(SystemModel(id="test-lens", name="见微测试部署", description="", created_ms=1))
             await session.flush()
             session.add(BuildModel(id="bld_online_v1", system_id="test-lens", build="online-v1", commit=None, created_ms=2))
-            for index, (env_id, name) in enumerate([
-                ("browser", "服务器浏览器（见微健康检查）"),
-                ("browser-abnormal", "故障对照（异常）"),
-                ("browser-missing", "故障对照（缺证）"),
-                ("browser-slow", "慢速验证（取消与恢复）"),
-            ]):
-                session.add(EnvironmentModel(
-                    id=env_id,
-                    name=name,
-                    adapter="browser",
-                    created_ms=10 + index,
-                ))
     await engine.dispose()
 
 asyncio.run(main())
@@ -275,14 +257,13 @@ function trialFacts(details) {
   );
 }
 
-async function startRunFromWeb({ root, page, environmentId, repeats }) {
+async function startRunFromWeb({ root, page, targetId, repeats }) {
   await page.goto(`${root}runs?suiteId=${SUITE_ID}&suiteVersion=1`, {
     waitUntil: "domcontentloaded",
   });
   await page.getByLabel("被测对象", { exact: true }).selectOption(SYSTEM_ID);
   await page.getByLabel("被测版本", { exact: true }).selectOption(BUILD_ID);
-  await page.getByLabel("运行环境", { exact: true }).selectOption(environmentId);
-  await page.getByLabel("访问入口", { exact: true }).selectOption(TARGET_FOR_ENV[environmentId]);
+  await page.getByLabel("访问入口", { exact: true }).selectOption(targetId);
   await page.getByRole("radio", { name: "全量测试", exact: true }).click();
   if (repeats !== undefined) {
     await page.getByLabel("重复次数（1-10）", { exact: true }).fill(String(repeats));
@@ -292,8 +273,8 @@ async function startRunFromWeb({ root, page, environmentId, repeats }) {
   return page.url().split("/").pop();
 }
 
-async function runFromWeb({ root, page, api, environmentId, expectTitle }) {
-  const runId = await startRunFromWeb({ root, page, environmentId });
+async function runFromWeb({ root, page, api, targetId, expectTitle }) {
+  const runId = await startRunFromWeb({ root, page, targetId });
   const finished = await waitUntil(async () => {
     const run = await api.getRun(runId);
     return run.state === "FINISHED" || run.state === "CANCELLED" ? run : null;
@@ -308,13 +289,12 @@ async function runFromWeb({ root, page, api, environmentId, expectTitle }) {
   return { runId, run: finished, trials, details };
 }
 
-async function createRunFromApi(api, { environmentId, key, selection }) {
+async function createRunFromApi(api, { targetId, key, selection }) {
   const response = await api.request("POST", "/api/v1/runs", {
     body: {
       system_id: SYSTEM_ID,
       build_id: BUILD_ID,
-      environment_id: environmentId,
-      target_id: TARGET_FOR_ENV[environmentId],
+      target_id: targetId,
       suite: { id: SUITE_ID, version: 1 },
       repeats: 1,
       selection: selection ?? { kind: "all" },
@@ -332,8 +312,8 @@ async function waitRunTerminal(api, runId, timeoutMs = 30_000) {
   }, `运行 ${runId} 未按时进入终态`, timeoutMs);
 }
 
-async function runToCompletionViaApi(api, { environmentId, key, selection }) {
-  const run = await createRunFromApi(api, { environmentId, key, selection });
+async function runToCompletionViaApi(api, { targetId, key, selection }) {
+  const run = await createRunFromApi(api, { targetId, key, selection });
   const finished = await waitRunTerminal(api, run.id);
   assert.equal(finished.state, "FINISHED", `${key}: 运行未正常封存`);
   const trials = await api.listTrials(run.id);
@@ -458,7 +438,7 @@ async function main() {
     const api = new PlatformClient(platform.baseUrl);
     await api.signIn({ username: USERNAME, password: PASSWORD });
     assert.equal((await api.request("GET", "/api/v1/runs")).data.total, 0);
-    console.log("[通过] 隔离全栈就绪：空账号工作台、管理员关联的站点/系统/构建/浏览器环境");
+    console.log("[通过] 隔离全栈就绪：空账号工作台、管理员关联的站点/系统/构建/访问入口");
 
     const { browser: launched } = await launchChromium();
     browser = launched;
@@ -502,7 +482,7 @@ async function main() {
       root,
       page,
       api,
-      environmentId: "browser",
+      targetId: "health",
       expectTitle: "正常运行",
     });
     assert.deepEqual(
@@ -638,7 +618,7 @@ async function main() {
       root,
       page,
       api,
-      environmentId: "browser-abnormal",
+      targetId: TASKSITE_ABNORMAL,
       expectTitle: "异常对照",
     });
     const abnormalVerdicts = Object.fromEntries(
@@ -671,7 +651,7 @@ async function main() {
       root,
       page,
       api,
-      environmentId: "browser-missing",
+      targetId: TASKSITE_MISSING,
       expectTitle: "缺证对照",
     });
     const missingVerdicts = Object.fromEntries(
@@ -703,7 +683,7 @@ async function main() {
     // Close the workspace while a slow browser run is executing, reopen it and
     // find the finished run from the list.
     const reopenBaseline = requestCount(slowSite, "GET /selftest");
-    const reopenedRunId = await startRunFromWeb({ root, page, environmentId: "browser-slow" });
+    const reopenedRunId = await startRunFromWeb({ root, page, targetId: TASKSITE_SLOW });
     await page.close();
     const reopenedFinished = await waitRunTerminal(api, reopenedRunId, 45_000);
     assert.equal(reopenedFinished.state, "FINISHED");
@@ -728,7 +708,7 @@ async function main() {
     // Start another slow run, close the page, reopen the list and cancel from
     // the row action. Later rows must not be visited after cancellation.
     const cancelBaseline = requestCount(slowSite, "GET /selftest");
-    const cancelRunId = await startRunFromWeb({ root, page, environmentId: "browser-slow" });
+    const cancelRunId = await startRunFromWeb({ root, page, targetId: TASKSITE_SLOW });
     await page.close();
     page = await userContext.newPage();
     page.setDefaultTimeout(20_000);
@@ -774,7 +754,7 @@ async function main() {
     const workerKillBaseline = requestCount(slowSite, "GET /selftest");
     const expandedBeforeWorkerKill = requestCount(slowSite, "GET /expanded");
     const workerKilledRun = await createRunFromApi(api, {
-      environmentId: "browser-slow",
+      targetId: TASKSITE_SLOW,
       key: "verify-kill-worker",
       selection: { kind: "selected", pairs: [{ case_id: "health", row_id: "database" }] },
     });
@@ -804,7 +784,7 @@ async function main() {
       "Worker 失联后已派发任务不得自行重放",
     );
     const afterWorkerKill = await runToCompletionViaApi(api, {
-      environmentId: "browser",
+      targetId: "health",
       key: "verify-after-kill-worker",
     });
     assert.deepEqual(
@@ -818,7 +798,7 @@ async function main() {
     const execKillBaseline = requestCount(slowSite, "GET /selftest");
     const expandedBeforeExecKill = requestCount(slowSite, "GET /expanded");
     const execKilledRun = await createRunFromApi(api, {
-      environmentId: "browser-slow",
+      targetId: TASKSITE_SLOW,
       key: "verify-kill-executor",
       selection: { kind: "selected", pairs: [{ case_id: "health", row_id: "database" }] },
     });
@@ -844,7 +824,7 @@ async function main() {
     await executor.restart();
     await waitForSlotAvailable(executor.url, 15_000);
     const afterExecutorKill = await runToCompletionViaApi(api, {
-      environmentId: "browser",
+      targetId: "health",
       key: "verify-after-kill-executor",
     });
     assert.deepEqual(

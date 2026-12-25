@@ -33,6 +33,7 @@ from test_lens.execution.adapters.browser import (
     target_hook_urls,
 )
 from test_lens.execution.heartbeat import heartbeat
+from test_lens.execution.mode import manifest_execution_mode
 from test_lens.execution.models import RunModel, TrialModel
 from test_lens.execution.plan import resolve_path
 from test_lens.execution.scheduler import (
@@ -261,7 +262,7 @@ class _LiveRunner:
         self.suite_spec = suite_spec
         snapshot = run.manifest
         plan = snapshot["plan"]
-        self.environment = plan["environment"]
+        self.execution_mode = manifest_execution_mode(plan)
         self.build = plan["build"]
         self.system = plan["system"]
         self.allowed_connections = snapshot.get("allowed_connections", [])
@@ -304,7 +305,7 @@ class _LiveRunner:
         self.reset_ok = False
         self.cleanup_attempted = False
         self.session_established = False
-        if self.environment["adapter"] == "browser":
+        if self.execution_mode == "browser":
             frozen_target = run.manifest.get("target") if isinstance(run.manifest, dict) else None
             if isinstance(frozen_target, dict):
                 self.hooks = target_hook_urls(frozen_target.get("policy"))
@@ -347,7 +348,7 @@ class _LiveRunner:
         )
 
     async def _browser_target_denied_code(self) -> str | None:
-        if self.environment["adapter"] != "browser":
+        if self.execution_mode != "browser":
             return None
         frozen = self.run_record.manifest.get("target")
         if not isinstance(frozen, dict):
@@ -1014,7 +1015,7 @@ class _LiveRunner:
         self.cleanup_operation = {"kind": "cleanup", "at": now_ms(), **result}
 
     def _should_upload_trace(self) -> bool:
-        if self.environment["adapter"] == "browser":
+        if self.execution_mode == "browser":
             return self.dispatched
         return self.trace_wanted
 
@@ -1035,7 +1036,7 @@ class _LiveRunner:
 
     async def _run(self) -> tuple[TrialOutcome | None, bool]:
         target: dict[str, Any] | None = None
-        if self.environment["adapter"] == "catalog":
+        if self.execution_mode == "catalog":
             try:
                 resolved = await catalog_target_service.resolve_catalog_target(self.build["id"])
             except ValueError:
@@ -1043,7 +1044,7 @@ class _LiveRunner:
             if resolved is None:
                 return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
             target = resolved.wire()
-        elif self.environment["adapter"] == "browser":
+        elif self.execution_mode == "browser":
             frozen = self.run_record.manifest.get("target")
             if not isinstance(frozen, dict) or not isinstance(frozen.get("policy"), dict):
                 return _outcome_before_dispatch("TARGET_NOT_CONFIGURED"), False
@@ -1067,7 +1068,7 @@ class _LiveRunner:
             "run_id": self.lease.run_id,
             "trial_id": self.lease.trial_id,
             "epoch": self.lease.epoch,
-            "environment": self.environment,
+            "execution_mode": self.execution_mode,
             "build": self.build,
             "system": self.system,
             "row": {"id": self.row["id"], "values": self.row["values"]},
@@ -1107,7 +1108,7 @@ class _LiveRunner:
                 await self._terminate()
                 return None, False
 
-            if self.environment["adapter"] == "browser":
+            if self.execution_mode == "browser":
                 session = ready_payload.get("session")
                 handshake_error = self._session_handshake_error(session)
                 if handshake_error is not None:
@@ -1169,7 +1170,7 @@ class _LiveRunner:
             protocol_failed = False
             killed_in_write = False
             extra_errors: list[str] = []
-            is_browser = self.environment["adapter"] == "browser"
+            is_browser = self.execution_mode == "browser"
             for step_index, step in enumerate(self.case["steps"], start=1):
                 if await self._refresh_cancel_intent() or self.cancel_event.is_set():
                     cancelled_mid = True

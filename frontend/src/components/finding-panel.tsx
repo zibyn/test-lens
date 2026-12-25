@@ -25,10 +25,12 @@ import { formatMs, shortId } from '@/lib/format'
 import {
   checkStatusMeta,
   decisionMeta,
+  executionModeLabel,
   selectionKindLabels,
   verdictMeta,
   type BadgeMeta,
   type BuildOption,
+  type ExecutionMode,
 } from '@/lib/run-status'
 
 type Run = components['schemas']['Run']
@@ -111,7 +113,7 @@ export function validateRetestPrefill(
     'rows',
     'device',
     'data_seed',
-    'environment_adapter',
+    'execution_mode',
   ].filter((key) => !Object.hasOwn(conditions, key))
   if (missingKeys.length > 0) {
     return `原问题缺少有效的原测试条件（${missingKeys.join('、')}），无法预填。请返回重新选择。`
@@ -128,11 +130,11 @@ export function validateRetestPrefill(
   if (seed !== null && typeof seed !== 'string' && typeof seed !== 'number') {
     return '原问题原条件中的数据种子无效，无法预填。请返回重新选择。'
   }
-  if (conditions.environment_adapter !== null && typeof conditions.environment_adapter !== 'string') {
-    return '原问题原条件中的运行环境无效，无法预填。请返回重新选择。'
+  if (conditions.execution_mode !== null && typeof conditions.execution_mode !== 'string') {
+    return '原问题原条件中的执行方式无效，无法预填。请返回重新选择。'
   }
-  if (origin.source === 'live' && typeof conditions.environment_adapter !== 'string') {
-    return '原问题缺少有效的运行环境条件，无法预填。请返回重新选择。'
+  if (origin.source === 'live' && typeof conditions.execution_mode !== 'string') {
+    return '原问题缺少有效的执行方式条件，无法预填。请返回重新选择。'
   }
   const conditionMismatches: string[] = []
   if (conditions.system_id !== origin.system_id) conditionMismatches.push('被测对象')
@@ -508,11 +510,17 @@ function FindingCard({ finding }: { finding: Finding }) {
           </span>
           <span>被测版本 {origin.build}</span>
           <span>
-            执行方式{' '}
+            运行来源{' '}
             {origin.source === 'imported'
               ? `导入评测（${origin.source_label ?? ''}）`
               : '平台执行'}
           </span>
+          {origin.source === 'live' && typeof origin.conditions.execution_mode === 'string' && (
+            <span>
+              执行方式{' '}
+              {executionModeLabel(origin.conditions.execution_mode as ExecutionMode)}
+            </span>
+          )}
           <span>重复次数 {origin.repeats} 次</span>
           <span>原始单次结论 {origin.gate_decision ?? '—'}</span>
         </div>

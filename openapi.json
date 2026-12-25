@@ -880,101 +880,6 @@
         }
       }
     },
-    "/api/v1/environments": {
-      "get": {
-        "tags": [
-          "catalog"
-        ],
-        "summary": "List Environments",
-        "operationId": "list_environments_api_v1_environments_get",
-        "parameters": [
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "title": "Offset"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EnvironmentList"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "请求失败，按 code 处理",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "catalog"
-        ],
-        "summary": "Create Environment",
-        "operationId": "create_environment_api_v1_environments_post",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EnvironmentCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Environment"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "请求失败，按 code 处理",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/catalog-targets": {
       "get": {
         "tags": [
@@ -5085,116 +4990,6 @@
         ],
         "title": "DraftKind"
       },
-      "Environment": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Id"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Name"
-          },
-          "adapter": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Adapter"
-          },
-          "created_ms": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Created Ms"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "name",
-          "adapter",
-          "created_ms"
-        ],
-        "title": "Environment"
-      },
-      "EnvironmentCreate": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Id"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Name"
-          },
-          "adapter": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Adapter"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "name",
-          "adapter"
-        ],
-        "title": "EnvironmentCreate"
-      },
-      "EnvironmentList": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/Environment"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "total": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Total"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "items",
-          "total"
-        ],
-        "title": "EnvironmentList"
-      },
-      "EnvironmentRef": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Id"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Name"
-          },
-          "adapter": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Adapter"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "name",
-          "adapter"
-        ],
-        "title": "EnvironmentRef"
-      },
       "Error": {
         "properties": {
           "code": {
@@ -5352,6 +5147,15 @@
           "external_sources"
         ],
         "title": "ExecutionBinding"
+      },
+      "ExecutionMode": {
+        "type": "string",
+        "enum": [
+          "sandbox",
+          "catalog",
+          "browser"
+        ],
+        "title": "ExecutionMode"
       },
       "Exploration": {
         "properties": {
@@ -6994,18 +6798,6 @@
             ],
             "title": "Source Label"
           },
-          "environment_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Environment Id"
-          },
           "repeats": {
             "type": "integer",
             "maximum": 10.0,
@@ -7530,11 +7322,6 @@
             "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
             "title": "Build Id"
           },
-          "environment_id": {
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
-            "title": "Environment Id"
-          },
           "suite": {
             "$ref": "#/components/schemas/SuiteRef"
           },
@@ -7611,7 +7398,6 @@
         "required": [
           "system_id",
           "build_id",
-          "environment_id",
           "suite",
           "repeats",
           "selection"
@@ -8418,10 +8204,10 @@
           "build": {
             "$ref": "#/components/schemas/BuildRef"
           },
-          "environment": {
+          "execution_mode": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/EnvironmentRef"
+                "$ref": "#/components/schemas/ExecutionMode"
               },
               {
                 "type": "null"
@@ -8522,7 +8308,7 @@
           "state",
           "system",
           "build",
-          "environment",
+          "execution_mode",
           "suite",
           "selection",
           "source",
@@ -8573,10 +8359,10 @@
           "build": {
             "$ref": "#/components/schemas/BuildRef"
           },
-          "environment": {
+          "execution_mode": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/EnvironmentRef"
+                "$ref": "#/components/schemas/ExecutionMode"
               },
               {
                 "type": "null"
@@ -8694,7 +8480,7 @@
           "state",
           "system",
           "build",
-          "environment",
+          "execution_mode",
           "suite",
           "selection",
           "source",

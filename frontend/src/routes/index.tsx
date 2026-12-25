@@ -98,7 +98,7 @@ function OverviewPage() {
           <CardContent className="flex flex-col gap-3 text-sm">
             <p>
               <span className="font-medium">前提：</span>
-              已登记被测对象和被测版本、已发布测试集版本；平台执行还需要可用的运行环境。
+              已登记被测对象和被测版本、已发布测试集版本；平台执行按步骤自动推导执行方式。
             </p>
             <p>
               <span className="font-medium">产物：</span>
@@ -113,9 +113,6 @@ function OverviewPage() {
               </Button>
               <Button variant="outline" asChild>
                 <Link to="/suites">准备测试集</Link>
-              </Button>
-              <Button variant="outline" asChild>
-                <Link to="/environments">配置运行环境</Link>
               </Button>
             </div>
           </CardContent>

@@ -45,8 +45,8 @@ def main() -> int:
     context = json.loads(context_path.read_text(encoding="utf-8"))
     trial_id = context["trial_id"]
     epoch = context["epoch"]
-    env_snapshot = context["environment"]
-    adapter = get_adapter(env_snapshot["adapter"])
+    execution_mode = context.get("execution_mode")
+    adapter = get_adapter(execution_mode) if isinstance(execution_mode, str) else None
     if adapter is None:
         _write_message(
             {

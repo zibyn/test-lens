@@ -28,7 +28,14 @@ import {
 } from '@/components/ui/table'
 import { runOutcomeNextStep } from '@/components/run-outcome'
 import { formatMs } from '@/lib/format'
-import { decisionMeta, isActive, runStateMeta, selectionLabel, sourceLabel } from '@/lib/run-status'
+import {
+  decisionMeta,
+  executionModeLabel,
+  isActive,
+  runStateMeta,
+  selectionLabel,
+  sourceLabel,
+} from '@/lib/run-status'
 
 type RunListItem = components['schemas']['RunListItem']
 
@@ -191,8 +198,11 @@ export function RunTable({ runs }: { runs: RunListItem[] }) {
                 <span className="truncate" title={run.suite.id}>{run.suite.id}</span>
                 v{run.suite.version}
               </div>
-              <div className="mt-1 truncate text-muted-foreground" title={sourceLabel(run.source)}>
-                {sourceLabel(run.source)}
+              <div
+                className="mt-1 truncate text-muted-foreground"
+                title={run.source.kind === 'live' ? executionModeLabel(run.execution_mode) : sourceLabel(run.source)}
+              >
+                {run.source.kind === 'live' ? executionModeLabel(run.execution_mode) : sourceLabel(run.source)}
               </div>
             </TableCell>
             <TableCell>

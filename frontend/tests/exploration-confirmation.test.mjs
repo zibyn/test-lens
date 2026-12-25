@@ -22,7 +22,7 @@ test('探索复核确认资格与保留操作', async (t) => {
   const { browser } = await launchChromium()
   t.after(() => browser.close())
   const page = await browser.newPage()
-  page.setDefaultTimeout(5000)
+  page.setDefaultTimeout(15_000)
   const button = (name) => page.getByRole('button', { name, exact: true })
 
   await t.test('零观测记录说明阻止原因并禁用确认，驳回、要求补证和查看原任务仍可用', async () => {

@@ -10,7 +10,6 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     fixture,
     save_suite,
@@ -281,10 +280,9 @@ async def _configure_target(
         monkeypatch.setattr(settings, key, value)
 
 
-async def _setup_catalog_environment(client: AsyncClient) -> dict[str, Any]:
+async def _setup_catalog(client: AsyncClient) -> dict[str, Any]:
     await create_system(client, DEPLOY_SYSTEM, "被测部署")
     deployment_build = await create_build(client, DEPLOY_SYSTEM, "deploy-v1")
-    await create_environment(client, "catalog", "Catalog", "catalog")
     return deployment_build
 
 
@@ -304,7 +302,6 @@ async def _start_lookup_run(
         json={
             "system_id": DEPLOY_SYSTEM,
             "build_id": deployment_build_id,
-            "environment_id": "catalog",
             "suite": {"id": suite_id, "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
@@ -339,7 +336,7 @@ async def test_history_lookup_across_pages(client: AsyncClient, monkeypatch: Any
         assert target["id"] not in {item["id"] for item in first_page["items"]}
         assert target["id"] in {item["id"] for item in second_page["items"]}
 
-        deployment_build = await _setup_catalog_environment(client)
+        deployment_build = await _setup_catalog(client)
         await _configure_target(monkeypatch, deployment_build["id"], server, [SAMPLE_SYSTEM])
         run = await _start_lookup_run(
             client,
@@ -435,7 +432,7 @@ async def test_missing_vs_incomplete(client: AsyncClient, monkeypatch: Any) -> N
         target = server.register_build(SAMPLE_SYSTEM, "v-target", "commit-target-secret")
         for index in range(149):
             server.register_build(SAMPLE_SYSTEM, f"v-{index}", "commit-unrelated-secret")
-        deployment_build = await _setup_catalog_environment(client)
+        deployment_build = await _setup_catalog(client)
         await _configure_target(
             monkeypatch,
             deployment_build["id"],
@@ -686,8 +683,6 @@ async def test_lookup_capability_and_replay(client: AsyncClient, monkeypatch: An
         await create_system(client, DEPLOY_SYSTEM, "被测部署")
         deployment_build = await create_build(client, DEPLOY_SYSTEM, "deploy-v1")
         unconfigured_build = await create_build(client, DEPLOY_SYSTEM, "deploy-v2")
-        await create_environment(client, "sandbox", "Sandbox", "sandbox")
-        await create_environment(client, "catalog", "Catalog", "catalog")
         spec = fixture("catalog-lookup")
         spec["cases"][0]["rows"] = [
             {
@@ -700,64 +695,17 @@ async def test_lookup_capability_and_replay(client: AsyncClient, monkeypatch: An
             }
         ]
         await save_suite(client, "catalog-replay", spec)
-        await save_suite(client, "catalog-sandbox-suite", fixture("build-suite"))
 
         payload = {
             "system_id": DEPLOY_SYSTEM,
             "build_id": deployment_build["id"],
-            "environment_id": "sandbox",
             "suite": {"id": "catalog-replay", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
         }
-        wrong_env = await client.post(
-            "/api/v1/runs",
-            json=payload,
-            headers={"Idempotency-Key": "catalog-wrong-env-01"},
-        )
-        assert wrong_env.status_code == 422, wrong_env.text
-        assert wrong_env.json()["code"] == "UNSUPPORTED_OPERATION"
-        assert wrong_env.json()["field"] == "environment_id"
-        assert (await client.get("/api/v1/runs")).json()["total"] == 0
-
-        sandbox_payload = {
-            **payload,
-            "environment_id": "catalog",
-            "suite": {"id": "catalog-sandbox-suite", "version": 1},
-        }
-        wrong_suite = await client.post(
-            "/api/v1/runs",
-            json=sandbox_payload,
-            headers={"Idempotency-Key": "catalog-wrong-suite-01"},
-        )
-        assert wrong_suite.status_code == 422, wrong_suite.text
-        assert wrong_suite.json()["code"] == "UNSUPPORTED_OPERATION"
-        assert (await client.get("/api/v1/runs")).json()["total"] == 0
-
-        for index, config in enumerate(
-            [
-                {"base_url": server.url},
-                {"url": server.url},
-                {"headers": {"Authorization": "secret"}},
-                {"token": "secret"},
-                {"path": "/other"},
-            ]
-        ):
-            rejected = await client.post(
-                "/api/v1/environments",
-                json={
-                    "id": f"bad-catalog-{index}",
-                    "name": "Bad",
-                    "adapter": "catalog",
-                    "config": config,
-                },
-            )
-            assert rejected.status_code == 422, rejected.text
-            assert rejected.json()["field"] == "config"
-
         unconfigured = await client.post(
             "/api/v1/runs",
-            json={**payload, "environment_id": "catalog"},
+            json=payload,
             headers={"Idempotency-Key": "catalog-unconfigured-01"},
         )
         assert unconfigured.status_code == 422, unconfigured.text
@@ -776,7 +724,6 @@ async def test_lookup_capability_and_replay(client: AsyncClient, monkeypatch: An
             "/api/v1/runs",
             json={
                 **payload,
-                "environment_id": "catalog",
                 "build_id": unconfigured_build["id"],
             },
             headers={"Idempotency-Key": "catalog-unconfigured-02"},
@@ -784,7 +731,7 @@ async def test_lookup_capability_and_replay(client: AsyncClient, monkeypatch: An
         assert unconfigured_other.status_code == 422
         assert unconfigured_other.json()["code"] == "TARGET_NOT_CONFIGURED"
 
-        live_payload = {**payload, "environment_id": "catalog"}
+        live_payload = payload
         key = "catalog-replay-key-01"
         created = await client.post(
             "/api/v1/runs",
@@ -828,7 +775,7 @@ async def test_runtime_target_resolution_reads_database_and_deletion_invalidates
     with CatalogServer() as server:
         server.register_system(SAMPLE_SYSTEM)
         sample = server.register_build(SAMPLE_SYSTEM, "v1")
-        deployment_build = await _setup_catalog_environment(client)
+        deployment_build = await _setup_catalog(client)
         await _set_catalog_target(deployment_build["id"], server.url, [SAMPLE_SYSTEM])
         rows = [
             {
@@ -854,7 +801,6 @@ async def test_runtime_target_resolution_reads_database_and_deletion_invalidates
             json={
                 "system_id": DEPLOY_SYSTEM,
                 "build_id": deployment_build["id"],
-                "environment_id": "catalog",
                 "suite": {"id": "catalog-runtime-delete", "version": 1},
                 "repeats": 1,
                 "selection": {"kind": "all"},
@@ -878,7 +824,7 @@ async def test_runtime_invalid_stored_target_reports_config_invalid(client: Asyn
     with CatalogServer() as server:
         server.register_system(SAMPLE_SYSTEM)
         sample = server.register_build(SAMPLE_SYSTEM, "v1")
-        deployment_build = await _setup_catalog_environment(client)
+        deployment_build = await _setup_catalog(client)
         await _set_catalog_target(deployment_build["id"], server.url, [SAMPLE_SYSTEM])
         rows = [
             {
@@ -908,7 +854,6 @@ async def test_runtime_invalid_stored_target_reports_config_invalid(client: Asyn
             json={
                 "system_id": DEPLOY_SYSTEM,
                 "build_id": deployment_build["id"],
-                "environment_id": "catalog",
                 "suite": {"id": "catalog-runtime-invalid", "version": 1},
                 "repeats": 1,
                 "selection": {"kind": "all"},

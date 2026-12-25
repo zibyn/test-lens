@@ -15,7 +15,6 @@ flowchart TD
     System[被测对象或助手] --> Build[登记被测版本]
     Build --> Live[平台执行]
     Spec --> Live
-    Env[运行环境] --> Live
     Build --> Import[导入已有记录]
     Spec --> Import
     Outside[项目脚本或智能体评测工具] --> Import
@@ -29,7 +28,7 @@ flowchart TD
 
 ### 工作台入口与导航
 
-工作台（`frontend/src/routes/index.tsx`）只组合前端既有能力，按用户任务提供「开始测试」「导入评测」「探索网页」「查看结果」四个入口，并说明各自前提与产物。入口分别复用 `/runs`、`/runs/import`、`/explorations/new`、运行/探索/测试集列表以及 `/systems`、`/suites`、`/environments`、`/targets` 等页面；不新增后端 API、存储或业务菜单。未配置授权站点时，工作台读取所有登录账号可见的站点摘要并显示探索限制：管理员获得「配置授权站点」链接，普通用户只看到联系管理员的说明；模型配置状态不由 API 下发，页面说明未配置时启动会返回 `MODEL_NOT_CONFIGURED`，已发布的步骤测试和导入评测仍可使用。普通用户不显示管理写入口，管理接口继续由后端返回 `403 FORBIDDEN`。原路由、分享链接、筛选、分页、登录接管与退出清理保持不变；打开历史、返回或刷新不创建运行。
+工作台（`frontend/src/routes/index.tsx`）只组合前端既有能力，按用户任务提供「开始测试」「导入评测」「探索网页」「查看结果」四个入口，并说明各自前提与产物。入口分别复用 `/runs`、`/runs/import`、`/explorations/new`、运行/探索/测试集列表以及 `/systems`、`/suites`、`/targets` 等页面；不新增后端 API、存储或业务菜单。未配置授权站点时，工作台读取所有登录账号可见的站点摘要并显示探索限制：管理员获得「配置授权站点」链接，普通用户只看到联系管理员的说明；模型配置状态不由 API 下发，页面说明未配置时启动会返回 `MODEL_NOT_CONFIGURED`，已发布的步骤测试和导入评测仍可使用。普通用户不显示管理写入口，管理接口继续由后端返回 `403 FORBIDDEN`。原路由、分享链接、筛选、分页、登录接管与退出清理保持不变；打开历史、返回或刷新不创建运行。
 
 ### 对象如何关联
 
@@ -37,11 +36,11 @@ flowchart TD
 | --- | --- |
 | 被测对象 `System` → 多个被测版本 `Build` | 被测软件和助手都登记为系统。每个构建只能属于一个系统。一个系统可测多个版本，构建记录不执行部署 |
 | 测试集 `Suite` → 多个已发布版本 `SuiteVersion` | 每个版本保存用例、样例、步骤或外部证据来源、检查项。系统与标准在创建运行时配对，不能从测试集名称推断测试目标 |
-| 环境 `Environment` → 实际执行方式 | 只声明 `sandbox`、`catalog` 或 `browser` 执行方式，不保存配置也不绑定访问入口。`sandbox` 读登记信息。`catalog` 按本次构建查核验目标，再按样例编号查询历史。`browser` 运行在请求中选择被测对象的访问入口 `target_id`，服务端校验归属并冻结入口策略 |
+| 步骤 → 执行方式 | 平台执行的执行方式由选中用例的步骤自动推导，不单独配置：`sandbox` 读登记信息；`catalog` 按本次构建查核验目标，再按样例编号查询历史；`browser` 在请求中选择被测对象的访问入口 `target_id`，服务端校验归属并冻结入口策略。跨执行方式的步骤不能在同一次运行中执行 |
 | 测试运行 `Run` → 样例测试 `Trial` → 执行尝试 `Attempt` | 一次运行固定被测版本、测试集版本、范围、重复数和执行条件。每个样例每重复一次计一次样例测试。后台的执行尝试不增加样例覆盖数 |
 | 样例测试结果 → 单次报告 → 对比或问题 | 结构化事实和附件支持逐项判定。单次报告固定后，比较另存结果。问题指向原失败检查，通过关联新运行跟踪修复，保留旧结论 |
 
-访问入口、环境和构建分别回答“允许访问哪里”“通过什么方式执行”“这次声称测哪个版本”。[创建运行](../backend/src/test_lens/execution/service.py)会校验构建归属和所选访问入口是否属于被测对象。测试人员仍要确认部署的实际版本、账号和业务数据。修改访问入口可能改变[策略版本](../backend/src/test_lens/identity/targets.py)，进而影响版本可比性。
+访问入口和构建分别回答“允许访问哪里”“这次声称测哪个版本”；执行方式由选中步骤自动推导。[创建运行](../backend/src/test_lens/execution/service.py)会校验构建归属和所选访问入口是否属于被测对象。测试人员仍要确认部署的实际版本、账号和业务数据。修改访问入口可能改变[策略版本](../backend/src/test_lens/identity/targets.py)，进而影响版本可比性。
 
 ### 接入顺序
 
@@ -51,8 +50,8 @@ flowchart TD
 | --- | --- | --- |
 | 找对象和标准 | `GET /systems` → `GET /systems/{system_id}/builds` 取构建 ID。`GET /suites` → `GET /suites/{suite_id}` 取版本，再读取 `GET /suites/{suite_id}/versions/{version}` | 直接登记外部标准用 `POST /suites/{suite_id}/versions`。首版传 `expected_version=0`，`spec` 可参考[助手样例](../backend/tests/fixtures/assistant-outcomes.json)的 `suite.spec` |
 | 可选探索 | `GET /browser-targets` 选访问入口。用网址、目标和入口 ID 创建 `POST /exploration-requests`，再显式 `POST /exploration-requests/{request_id}/start`；允许来源由入口配置与网址推导 | 先用 `GET /exploration-requests/{request_id}` 查状态。请求编号用于跟踪，结果编号用于复核。保存请求、执行结束、人工确认、发布标准是四个不同动作 |
-| 平台执行 | `GET /environments` 选环境，再 `POST /runs`，传系统、构建、环境、测试集及版本、范围和重复数 | 返回 202 后用 `GET /runs/{run_id}` 跟踪。本轮实测先为 `QUEUED`，完成后为 `FINISHED` |
-| 导入评测 | `POST /runs/import`，以来源标识和观测数组替代环境。用 `case_id`、`row_id`、`rep` 对应计划内的样例测试。外部来源提供 `evidence`，步骤型观测提供 `source_id` 和 `facts` | 同步判定并封存，也返回 202。漏掉的计划样例测试计无法判定。重复或越界的样例测试、对象不匹配等无效观测会被拒绝，按错误字段修正 |
+| 平台执行 | `POST /runs`，传系统、构建、测试集及版本、范围和重复数；执行方式由步骤推导，浏览器执行另传 `target_id` | 返回 202 后用 `GET /runs/{run_id}` 跟踪。本轮实测先为 `QUEUED`，完成后为 `FINISHED` |
+| 导入评测 | `POST /runs/import`，以来源标识和观测数组提交已采集记录。用 `case_id`、`row_id`、`rep` 对应计划内的样例测试。外部来源提供 `evidence`，步骤型观测提供 `source_id` 和 `facts` | 同步判定并封存，也返回 202。漏掉的计划样例测试计无法判定。重复或越界的样例测试、对象不匹配等无效观测会被拒绝，按错误字段修正 |
 | 核对结果 | `GET /runs/{run_id}/summary`、`GET /runs/{run_id}/gate-decision` 查汇总和单次结论。从 `GET /runs/{run_id}/trials` 进入 `GET /trials/{trial_id}` 查证 | `409 REPORT_PENDING` 表示报告尚未就绪。稍后查询原运行。报告由 `GET /runs/{run_id}/reports/{kind}` 获取，类型为 `test` 或 `analysis` |
 | 比较和复验 | `GET /runs?baseline_for={run_id}` 查候选对照运行及不匹配项。`POST /runs/{run_id}/comparisons` 传 `basis_run_id`。用原运行、样例测试、失败检查编号和标题 `POST /findings`，再向 `POST /findings/{finding_id}/retests` 提交新运行编号 | `422 BASIS_MISMATCH` 表示条件不可比。复验允许改变范围，但须包含目标行并保持其他可比条件。导入复验须使用问题建立后创建的新运行。用 `GET /findings/{finding_id}` 核对关联状态 |
 
@@ -85,11 +84,11 @@ flowchart LR
     Runner[项目侧 CLI<br/>导入、比较与读取] -->|导入观测、比较版本、读取报告| API
 ```
 
-下表按当前后端模块列出实现位置。部分业务职责分布在多个目录中，例如站点接入与环境配置。规划中的维护方见[领域设计](domain-design.md)第 4 节。
+下表按当前后端模块列出实现位置。部分业务职责分布在多个目录中，例如站点接入与测试接入配置。规划中的维护方见[领域设计](domain-design.md)第 4 节。
 
 | 模块 | 职责 | 拥有的写入 |
 | --- | --- | --- |
-| `catalog` | 被测对象、不可变构建、运行环境配置、构建历史核验目标 | `systems`、`builds`、`environments`、`catalog_targets` |
+| `catalog` | 被测对象、不可变构建、构建历史核验目标 | `systems`、`builds`、`catalog_targets` |
 | `identity` | 个人账号、可撤销会话、受限 CLI 令牌、管理员角色、授权站点与自动登录凭据 | `users`、`sessions`、`browser_targets`、`browser_login_credentials` |
 | `suites` | 测试集版本、操作契约、定义校验、中文清单与步骤发布 | `suites`、`suite_versions`、`suite_drafts` |
 | `exploration` | 探索请求、服务端智能探索执行、脱敏证据、人工复核与安全动作摘要 | `exploration_requests`、`exploration_executions`、`explorations`、`exploration_reviews` 等 |
@@ -111,10 +110,10 @@ flowchart LR
 
 ### 从提交请求到报告封存
 
-1. `POST /api/v1/runs` 校验幂等键与请求摘要，加载被测对象、被测版本、环境与测试集版本，校验选择范围、父运行兼容性与环境适配器能力，冻结清单并在 PostgreSQL 事务内写入 `runs` 和全部 `READY` 样例测试；提交后 `execute_run.kiq()` 仅作为唤醒提示（Redis 不可用不影响 DB 轮询领取）。
-2. 导入评测走独立入口 `POST /api/v1/runs/import`：不需要环境或 Worker，在单个事务内写入运行、样例测试、观测、判定、汇总、发布检查结论与报告并直接封存。
+1. `POST /api/v1/runs` 校验幂等键与请求摘要，加载被测对象、被测版本与测试集版本，校验选择范围、父运行兼容性，由选中步骤推导执行方式并校验操作支持，冻结清单并在 PostgreSQL 事务内写入 `runs` 和全部 `READY` 样例测试；提交后 `execute_run.kiq()` 仅作为唤醒提示（Redis 不可用不影响 DB 轮询领取）。
+2. 导入评测走独立入口 `POST /api/v1/runs/import`：不需要 Worker，在单个事务内写入运行、样例测试、观测、判定、汇总、发布检查结论与报告并直接封存。
 3. 探索请求经 `POST /api/v1/exploration-requests` 创建后由网页显式调用启动接口；服务端 Worker 通过租约执行，是探索结果的唯一写入路径，模型只返回受限动作，页面文字与模型输出均视为不可信。一个请求编号对应一条任务和至多一条执行，网页以 `/explorations/tasks/{requestId}` 为稳定工作台，旧 `/explorations/new?request=…` 跳转到该工作台；列表与首页使用同一任务摘要，已关联结果只出现一次，无请求编号的历史结果经 `GET /api/v1/explorations?unlinked=true` 在服务端先筛选再分页。任务状态由服务端从执行与封存结果推导为未开始、排队、探索中、正在停止、已结束、未完成或已取消，收到结果不代表目标达成。结果按唯一探索编号封存，复核确认后的浏览器步骤可经草稿发布为不可变步骤测试集版本。旧项目侧探索 CLI 与外部写入路由 `POST /api/v1/explorations` 已移除（破坏性变更），历史记录、复核、草稿与附件继续可读可写。
-4. 服务器浏览器运行在创建与派发前核验所选访问入口属于本次被测对象、检查执行器就绪；Worker 通过私有控制协议启动每任务独立浏览器会话，登记派发标记后执行 `browser.open@1`、`browser.click@1`、`browser.read@1`、`browser.fill@1`、`browser.press@1`、`browser.select@1`、`browser.check@1`、`browser.hover@1`、`browser.wait@1`，页面快照返回输入类型、标签、占位符、禁用和只读状态、下拉选项与勾选状态，按站点 `capture` 生成脱敏截图。托管浏览器放行授权站点上的界面操作（含填写、按键、选择、勾选、悬停、等待与任意可见控件点击）以及页面发出的全部 HTTP/HTTPS/WebSocket 请求（含方法、路径与跨来源请求），并在样例测试的 `trace` 附件中记录所有浏览器操作：结构化动作、目标、脱敏填写值、按键、选择项、勾选状态、等待路径与结果、页面导航、网络请求与响应、页面错误及登录接管输入（敏感字段与登录文本脱敏）。站点配置 `reset_url` 与 `cleanup_url` 时，其地址冻结进站点策略快照并计入站点策略版本；托管样例测试和探索在访问、打开目标页面前带稳定数据集标识重置测试数据，在结束、取消、超时、失败或执行器失联后的收尾中尝试清理，结果、耗时、数据集标识和失败原因写入操作记录或探索证据（不包含凭据或响应正文），清理失败不覆盖已采集的事实和结论；重置失败时不访问目标页面并按环境准备失败停止。站点配置移除、账号禁用、租约丢失或取消会停止动作并拒绝过期写入。
+4. 服务器浏览器运行在创建与派发前核验所选访问入口属于本次被测对象、检查执行器就绪；Worker 通过私有控制协议启动每任务独立浏览器会话，登记派发标记后执行 `browser.open@1`、`browser.click@1`、`browser.read@1`、`browser.fill@1`、`browser.press@1`、`browser.select@1`、`browser.check@1`、`browser.hover@1`、`browser.wait@1`，页面快照返回输入类型、标签、占位符、禁用和只读状态、下拉选项与勾选状态，按站点 `capture` 生成脱敏截图。托管浏览器放行授权站点上的界面操作（含填写、按键、选择、勾选、悬停、等待与任意可见控件点击）以及页面发出的全部 HTTP/HTTPS/WebSocket 请求（含方法、路径与跨来源请求），并在样例测试的 `trace` 附件中记录所有浏览器操作：结构化动作、目标、脱敏填写值、按键、选择项、勾选状态、等待路径与结果、页面导航、网络请求与响应、页面错误及登录接管输入（敏感字段与登录文本脱敏）。站点配置 `reset_url` 与 `cleanup_url` 时，其地址冻结进站点策略快照并计入站点策略版本；托管样例测试和探索在访问、打开目标页面前带稳定数据集标识重置测试数据，在结束、取消、超时、失败或执行器失联后的收尾中尝试清理，结果、耗时、数据集标识和失败原因写入操作记录或探索证据（不包含凭据或响应正文），清理失败不覆盖已采集的事实和结论；重置失败时不访问目标页面并按准备失败停止。站点配置移除、账号禁用、租约丢失或取消会停止动作并拒绝过期写入。
 5. 登录页触发手动登录等待：自动化、模型、取证与普通直播暂停，只有本人单个连接临时获得输入权；断线后短时等待原用户重连并换代，交还前按站点 `identity` 信号核验账号与项目空间，不匹配或过期则保持暂停/停止并回收名额。
 6. 实时观看与登录控制经同源受鉴权 WebSocket 传输；输入与画面绑定会话、执行代次和归属用户，会话结束、退出、禁用与站点撤权都会关闭相应访问。
 7. Taskiq worker 主进程（`--workers 1`）每 500ms 按租约领取样例测试，最多 `WORKER_SLOTS` 个槽位（默认 4），其中浏览器样例测试与探索共享 `BROWSER_MAX_SESSIONS` 个浏览器名额（默认 1）。同一运行最多同时执行一个浏览器样例测试，不同运行可并行；超出容量的样例测试保持 `READY`、探索保持 `QUEUED`，等待不消耗租约、超时与执行代次，名额释放后下一轮调度自动领取。每 10s 续租并刷新心跳，每 5s 回收过期租约、取消收尾与扫描未封存运行。当前只支持单 Worker 进程与单 `browser-executor` 容器部署，多 Worker/多执行器副本不共享名额。
@@ -159,7 +158,7 @@ flowchart LR
 3. **对象存储实现细节**：API 启动时 `ensure_bucket`（带重试，等 RustFS 就绪），worker 执行任务前也会幂等确保 bucket 存在；因此 compose 不需要额外的 bucket 初始化容器。健康检查 `storage.check` 在 bucket 不存在时失败（返回 503）。
 4. **测试直连真实依赖**：测试创建独立数据库 `<db>_test` 并通过 Alembic 升级到 head；Redis 使用 DB 15 并在每个用例前清空。`make infra` 必须先启动。未做测试容器自动拉起。测试覆盖健康检查正常/降级、目录与版本校验、幂等创建、并发同键、平台执行全流程、同步导入、租约过期与取消、封存屏障与不可变性。
 5. **健康检查**：`GET /api/health` 并行检查 PG（`SELECT 1`）、Redis（`PING`）、RustFS（`HEAD bucket`），全部正常返回 200，否则 503 + 各依赖明细；compose 的 backend healthcheck 与 worker/frontend 启动顺序都依赖它。
-6. **数据模型与不可变约束**：`builds` 与 `suite_versions` 通过触发器禁止更新删除；`runs` 以判别列约束来源/环境/选择范围组合并冻结清单字段；`trials`/`attempts` 用部分唯一索引与触发器保证单活动尝试、终态不可改、派发标记只写一次、终态必须存在 `trial_results`；`summaries`、`trial_results`、`comparisons`、`reports` 封存后不可修改；`reports` 插入由触发器校验全部样例测试终态、运行进入终态前要求报告已存在。
+6. **数据模型与不可变约束**：`builds` 与 `suite_versions` 通过触发器禁止更新删除；`runs` 以判别列约束来源/选择范围组合并冻结清单字段；`trials`/`attempts` 用部分唯一索引与触发器保证单活动尝试、终态不可改、派发标记只写一次、终态必须存在 `trial_results`；`summaries`、`trial_results`、`comparisons`、`reports` 封存后不可修改；`reports` 插入由触发器校验全部样例测试终态、运行进入终态前要求报告已存在。
 7. **身份与共享**：单团队共享目录、测试集、历史、浏览器任务、探索记录、详情、截图、画面与操作，任何登录账号都可以读写；授权站点摘要对所有登录账号可见，只有管理员（`users.is_admin`）可维护授权站点、自动登录凭据与构建历史核验目标，管理员同时管理账号。会话退出、禁用与任务终止关闭访问。
 8. **升级与停用**：迁移向前补齐结构，不清空原构建、草稿、历史探索与封存报告；外部观测导入、版本比较与读取接口保留，旧项目侧探索 CLI、外部结果写入、回归请求导出与项目侧回归执行器已移除，外部调用方需迁移到工作台或导入评测。旧部署可执行一次 `make import-config` 导入旧目标配置；停用新执行能力可停止 `browser-executor`，撤销站点授权由管理员在「站点」页面删除站点/凭据/构建历史目标（即时生效，无需重启），停用模型需清空 `EXPLORATION_MODEL_*` 后重建 backend/worker，不破坏旧数据；不要用 `down -v` 代替普通停服。
 

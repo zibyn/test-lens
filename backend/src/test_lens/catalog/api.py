@@ -14,9 +14,6 @@ from test_lens.catalog.schemas import (
     CatalogTargetCreate,
     CatalogTargetList,
     CatalogTargetUpdate,
-    Environment,
-    EnvironmentCreate,
-    EnvironmentList,
     System,
     SystemCreate,
     SystemList,
@@ -75,19 +72,6 @@ async def create_build(
     payload: BuildCreate,
 ) -> Build:
     return await service.create_build(system_id, payload)
-
-
-@router.get("/environments", response_model=EnvironmentList)
-async def list_environments(
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
-) -> EnvironmentList:
-    return await service.list_environments(offset, limit)
-
-
-@router.post("/environments", response_model=Environment, status_code=status.HTTP_201_CREATED)
-async def create_environment(payload: EnvironmentCreate) -> Environment:
-    return await service.create_environment(payload)
 
 
 def _catalog_target(record: target_service.CatalogTargetRecord) -> CatalogTarget:

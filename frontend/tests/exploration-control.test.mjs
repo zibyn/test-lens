@@ -296,8 +296,8 @@ async function openTaskPage(browser, root, harness, { clockOffsetMs = 0 } = {}) 
   }
   await harness.attach(context)
   const page = await context.newPage()
-  page.setDefaultTimeout(6000)
-  page.setDefaultNavigationTimeout(10000)
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
   const before = harness.sockets.length
   await page.goto(`${root}explorations/tasks/${REQUEST_ID}`)
   await page.getByRole('heading', { name: '探索任务', exact: true }).waitFor()

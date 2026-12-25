@@ -2,7 +2,7 @@
 
 Everything here is pure: no database, clock, filesystem or network access. The
 execution service loads immutable snapshots, then this module combines them with
-the selected scope, parent run, environment capabilities and repeat count.
+the selected scope, parent run, derived execution mode and repeat count.
 """
 
 from __future__ import annotations
@@ -10,12 +10,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, NoReturn
 
-from test_lens.catalog.service import BuildSnapshot, EnvironmentSnapshot, SystemSnapshot
+from test_lens.catalog.service import BuildSnapshot, SystemSnapshot
+from test_lens.execution.adapters import get_adapter
+from test_lens.execution.mode import (
+    ExecutionMode,
+    MixedExecutionModesError,
+    execution_mode_for_operations,
+)
 from test_lens.shared.canonical import canonical_sha
 from test_lens.shared.errors import CompileError
-from test_lens.suites.registry import AdapterCapabilities, Registry
+from test_lens.suites.registry import Registry
 from test_lens.suites.registry import registry as default_registry
-from test_lens.suites.validation import validate_suite
+from test_lens.suites.validation import ValidatedSuite, validate_suite
 
 
 @dataclass(frozen=True)
@@ -93,36 +99,17 @@ def _fail(code: str, message: str, field_path: str | None = None) -> NoReturn:
     raise CompileError(code, message, field_path)
 
 
-def compile_plan(
+def resolve_selection_pairs(
     *,
-    system: SystemSnapshot,
-    build: BuildSnapshot,
-    environment: EnvironmentSnapshot | None,
+    validated: ValidatedSuite,
     suite: SuiteVersionData,
+    system_id: str,
     selection: SelectionInput,
-    source: SourceInput,
+    source_kind: str,
     repeats: int,
-    parent: ParentInfo | None = None,
-    capabilities: AdapterCapabilities | None = None,
-    reg: Registry = default_registry,
-    policy: CompilePolicy | None = None,
-    target: dict[str, Any] | None = None,
-    owner_user_id: str | None = None,
-) -> CompiledRun:
-    policy = policy or CompilePolicy()
-    validated = validate_suite(suite.spec, reg)
-
-    if source.kind == "live":
-        if environment is None or capabilities is None:
-            _fail("VALIDATION_ERROR", "live 运行必须指定运行环境", "environment_id")
-        if environment.adapter == "browser" and target is None:
-            _fail("VALIDATION_ERROR", "浏览器运行必须冻结访问入口授权策略", "target_id")
-    else:
-        if environment is not None or capabilities is not None:
-            _fail("VALIDATION_ERROR", "导入运行不能指定运行环境", "environment_id")
-        if target is not None:
-            _fail("VALIDATION_ERROR", "导入运行不能指定访问入口策略", "target_id")
-
+    parent: ParentInfo | None,
+) -> tuple[list[tuple[str, str]], dict[str, Any]]:
+    """Resolve and validate the selected rows; returns (pairs, selection wire)."""
     all_rows = list(validated.rows)
     all_row_set = set(all_rows)
 
@@ -130,7 +117,8 @@ def compile_plan(
         if selection.pairs or selection.parent_run_id is not None:
             _fail("VALIDATION_ERROR", "selection=all 不允许附带其他字段", "selection")
         selected_pairs = sorted(all_rows)
-    elif selection.kind == "selected":
+        return selected_pairs, {"kind": "all"}
+    if selection.kind == "selected":
         if selection.parent_run_id is not None:
             _fail("VALIDATION_ERROR", "selection=selected 不允许 parent_run_id", "selection")
         if not selection.pairs:
@@ -147,7 +135,11 @@ def compile_plan(
                 )
             wanted.add(pair)
         selected_pairs = sorted(wanted)
-    elif selection.kind == "failed":
+        return selected_pairs, {
+            "kind": "selected",
+            "pairs": [{"case_id": case_id, "row_id": row_id} for case_id, row_id in selected_pairs],
+        }
+    if selection.kind == "failed":
         if selection.pairs:
             _fail("VALIDATION_ERROR", "selection=failed 不允许 pairs", "selection")
         if selection.parent_run_id is None:
@@ -166,20 +158,96 @@ def compile_plan(
         assert parent_info is not None
         if parent_info.state != "FINISHED":
             _fail("INVALID_REFERENCE", "父运行尚未完成", "selection.parent_run_id")
-        if parent_info.system_id != system.id:
+        if parent_info.system_id != system_id:
             _fail("VALIDATION_ERROR", "parent 必须属于同一被测对象", "selection.parent_run_id")
         if parent_info.suite_id != suite.id or parent_info.suite_version != suite.version:
             _fail("VALIDATION_ERROR", "parent 必须属于同一测试集版本", "selection.parent_run_id")
-        if parent_info.source_kind != source.kind:
+        if parent_info.source_kind != source_kind:
             _fail("VALIDATION_ERROR", "parent 必须属于同一运行来源", "selection.parent_run_id")
         if parent_info.repeats != repeats:
             _fail("VALIDATION_ERROR", "复测必须沿用父运行的重复次数", "repeats")
         failed = sorted({pair for pair in parent_info.failed_rows if pair in all_row_set})
         if not failed:
             _fail("EMPTY_SCOPE", "父运行没有失败行可供复测", "selection")
-        selected_pairs = failed
-    else:
-        _fail("VALIDATION_ERROR", f"未知选择范围: {selection.kind}", "selection")
+        return failed, {"kind": "failed", "parent_run_id": selection.parent_run_id}
+    _fail("VALIDATION_ERROR", f"未知选择范围: {selection.kind}", "selection")
+
+
+def planned_execution_mode(
+    *,
+    suite: SuiteVersionData,
+    system_id: str,
+    selection: SelectionInput,
+    repeats: int,
+    parent: ParentInfo | None = None,
+    reg: Registry = default_registry,
+) -> ExecutionMode:
+    """Derive the single execution mode required by the selected platform steps."""
+    validated = validate_suite(suite.spec, reg)
+    selected_pairs, _ = resolve_selection_pairs(
+        validated=validated,
+        suite=suite,
+        system_id=system_id,
+        selection=selection,
+        source_kind="live",
+        repeats=repeats,
+        parent=parent,
+    )
+    selected_case_ids = sorted({case_id for case_id, _ in selected_pairs})
+    if validated.has_external(selected_case_ids):
+        _fail("VALIDATION_ERROR", "外部事实用例只能通过导入评测运行", "suite")
+    op_versions = validated.operations_for(selected_case_ids)
+    if not op_versions:
+        _fail("VALIDATION_ERROR", "平台执行的用例没有可执行步骤", "suite")
+    try:
+        mode = execution_mode_for_operations(op_versions)
+    except MixedExecutionModesError as exc:
+        _fail("VALIDATION_ERROR", str(exc), "suite")
+    assert mode is not None
+    adapter = get_adapter(mode.value)
+    capabilities = adapter.capabilities() if adapter is not None else None
+    if capabilities is None:
+        _fail("UNSUPPORTED_OPERATION", f"缺少执行方式 {mode.value} 的实现", "suite")
+    assert capabilities is not None
+    unsupported = [uses for uses in op_versions if uses not in capabilities.operations]
+    if unsupported:
+        _fail(
+            "UNSUPPORTED_OPERATION",
+            f"执行方式 {mode.value} 不支持操作: {', '.join(unsupported)}",
+            "suite",
+        )
+    return mode
+
+
+def compile_plan(
+    *,
+    system: SystemSnapshot,
+    build: BuildSnapshot,
+    suite: SuiteVersionData,
+    selection: SelectionInput,
+    source: SourceInput,
+    repeats: int,
+    parent: ParentInfo | None = None,
+    reg: Registry = default_registry,
+    policy: CompilePolicy | None = None,
+    target: dict[str, Any] | None = None,
+    owner_user_id: str | None = None,
+) -> CompiledRun:
+    policy = policy or CompilePolicy()
+    validated = validate_suite(suite.spec, reg)
+
+    if source.kind != "live" and target is not None:
+        _fail("VALIDATION_ERROR", "导入运行不能指定访问入口策略", "target_id")
+
+    selected_pairs, selection_wire = resolve_selection_pairs(
+        validated=validated,
+        suite=suite,
+        system_id=system.id,
+        selection=selection,
+        source_kind=source.kind,
+        repeats=repeats,
+        parent=parent,
+    )
 
     expected = len(selected_pairs) * repeats
     if expected == 0:
@@ -200,26 +268,34 @@ def compile_plan(
             "suite",
         )
     op_versions = list(validated.operations_for(selected_case_ids))
-    if capabilities is not None:
+    execution_mode: ExecutionMode | None = None
+    capabilities = None
+    if source.kind == "live":
+        if not op_versions:
+            _fail("VALIDATION_ERROR", "平台执行的用例没有可执行步骤", "suite")
+        try:
+            execution_mode = execution_mode_for_operations(op_versions)
+        except MixedExecutionModesError as exc:
+            _fail("VALIDATION_ERROR", str(exc), "suite")
+        assert execution_mode is not None
+        adapter = get_adapter(execution_mode.value)
+        capabilities = adapter.capabilities() if adapter is not None else None
+        if capabilities is None:
+            _fail("UNSUPPORTED_OPERATION", f"缺少执行方式 {execution_mode.value} 的实现", "suite")
         unsupported = [uses for uses in op_versions if uses not in capabilities.operations]
         if unsupported:
             _fail(
                 "UNSUPPORTED_OPERATION",
-                f"运行环境不支持操作: {', '.join(unsupported)}",
-                "environment_id",
+                f"执行方式 {execution_mode.value} 不支持操作: {', '.join(unsupported)}",
+                "suite",
             )
+        if execution_mode is ExecutionMode.BROWSER and target is None:
+            _fail("VALIDATION_ERROR", "浏览器运行必须冻结访问入口授权策略", "target_id")
+        if execution_mode is not ExecutionMode.BROWSER and target is not None:
+            _fail("VALIDATION_ERROR", "只有浏览器运行可以选择访问入口", "target_id")
 
     case_pools = validated.case_pools(selected_case_ids)
-    environment_wire = (
-        {
-            "id": environment.id,
-            "name": environment.name,
-            "adapter": environment.adapter,
-        }
-        if environment is not None
-        else None
-    )
-    environment_adapter = environment.adapter if environment is not None else None
+    execution_mode_value = execution_mode.value if execution_mode is not None else None
     observation_window = {"trial_timeout_ms": policy.trial_timeout_ms}
     allowed_connections = list(capabilities.allowed_connections) if capabilities else []
     target_policy_version = target.get("policy_version") if isinstance(target, dict) else None
@@ -232,7 +308,7 @@ def compile_plan(
         "rows": [[case_id, row_id] for case_id, row_id in selected_pairs],
         "repeats": repeats,
         "source_kind": source.kind,
-        "environment_adapter": environment_adapter,
+        "execution_mode": execution_mode_value,
         "operations": op_versions,
         "allowed_connections": allowed_connections,
         "owner_user_id": owner_user_id,
@@ -246,9 +322,9 @@ def compile_plan(
         "observation_window": observation_window,
     }
     comparison_sha = canonical_sha(comparison_payload)
-    environment_fingerprint = canonical_sha(
+    execution_fingerprint = canonical_sha(
         {
-            "environment_adapter": environment_adapter,
+            "execution_mode": execution_mode_value,
             "allowed_connections": allowed_connections,
             "target_policy_version": target_policy_version,
             "browser_version": browser_version,
@@ -260,15 +336,6 @@ def compile_plan(
             "observation_window": observation_window,
         }
     )
-    if selection.kind == "selected":
-        selection_wire: dict[str, Any] = {
-            "kind": "selected",
-            "pairs": [{"case_id": case_id, "row_id": row_id} for case_id, row_id in selected_pairs],
-        }
-    elif selection.kind == "failed":
-        selection_wire = {"kind": "failed", "parent_run_id": selection.parent_run_id}
-    else:
-        selection_wire = {"kind": "all"}
     manifest: dict[str, Any] = {
         "plan": {
             "system": {
@@ -282,7 +349,7 @@ def compile_plan(
                 "build": build.build,
                 "commit": build.commit,
             },
-            "environment": environment_wire,
+            "execution_mode": execution_mode_value,
             "suite": {"id": suite.id, "version": suite.version, "name": suite.name},
             "repeats": repeats,
         },
@@ -298,7 +365,7 @@ def compile_plan(
         "target": target,
         "device": policy.device,
         "data_seed": policy.data_seed,
-        "environment_fingerprint": environment_fingerprint,
+        "execution_fingerprint": execution_fingerprint,
         "evaluator_version": policy.evaluator_version,
         "metric_version": policy.metric_version,
         "observation_window": observation_window,

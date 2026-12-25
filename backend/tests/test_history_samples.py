@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import seed_browser_targets
+from conftest import TEST_DB_NAME, seed_browser_targets
 from history_samples import (
     load_test_site_record,
     require_isolated_database,
@@ -109,7 +109,7 @@ def test_history_samples_refuse_non_isolated_database() -> None:
         )
     with pytest.raises(ValueError, match="隔离"):
         require_isolated_database("postgresql+asyncpg://u:p@localhost:5433/production")
-    assert require_isolated_database(settings.database_url) == "test_lens_test"
+    assert require_isolated_database(settings.database_url) == TEST_DB_NAME
     assert (
         require_isolated_database(
             "postgresql+asyncpg://u:p@localhost:5433/test_lens_verify_42_abcdef"

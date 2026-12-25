@@ -201,24 +201,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/environments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Environments */
-        get: operations["list_environments_api_v1_environments_get"];
-        put?: never;
-        /** Create Environment */
-        post: operations["create_environment_api_v1_environments_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/catalog-targets": {
         parameters: {
             query?: never;
@@ -1494,42 +1476,6 @@ export interface components {
          * @enum {string}
          */
         DraftKind: "checklist" | "discovery" | "manual";
-        /** Environment */
-        Environment: {
-            /** Id */
-            id: string;
-            /** Name */
-            name: string;
-            /** Adapter */
-            adapter: string;
-            /** Created Ms */
-            created_ms: number;
-        };
-        /** EnvironmentCreate */
-        EnvironmentCreate: {
-            /** Id */
-            id: string;
-            /** Name */
-            name: string;
-            /** Adapter */
-            adapter: string;
-        };
-        /** EnvironmentList */
-        EnvironmentList: {
-            /** Items */
-            items: components["schemas"]["Environment"][];
-            /** Total */
-            total: number;
-        };
-        /** EnvironmentRef */
-        EnvironmentRef: {
-            /** Id */
-            id: string;
-            /** Name */
-            name: string;
-            /** Adapter */
-            adapter: string;
-        };
         /** Error */
         Error: {
             /** Code */
@@ -1571,6 +1517,11 @@ export interface components {
          * @enum {string}
          */
         ExecutionBinding: "steps" | "external_sources";
+        /**
+         * ExecutionMode
+         * @enum {string}
+         */
+        ExecutionMode: "sandbox" | "catalog" | "browser";
         /** Exploration */
         Exploration: {
             /** Id */
@@ -2058,8 +2009,6 @@ export interface components {
             source: "live" | "imported";
             /** Source Label */
             source_label: string | null;
-            /** Environment Id */
-            environment_id?: string | null;
             /** Repeats */
             repeats: number;
             /** Conditions */
@@ -2215,8 +2164,6 @@ export interface components {
             system_id: string;
             /** Build Id */
             build_id: string;
-            /** Environment Id */
-            environment_id: string;
             suite: components["schemas"]["SuiteRef"];
             /** Repeats */
             repeats: number;
@@ -2492,7 +2439,7 @@ export interface components {
             state: components["schemas"]["RunState"];
             system: components["schemas"]["SystemRef"];
             build: components["schemas"]["BuildRef"];
-            environment: components["schemas"]["EnvironmentRef"] | null;
+            execution_mode: components["schemas"]["ExecutionMode"] | null;
             target?: components["schemas"]["TargetRef"] | null;
             suite: components["schemas"]["SuiteSnapshot"];
             /** Selection */
@@ -2524,7 +2471,7 @@ export interface components {
             state: components["schemas"]["RunState"];
             system: components["schemas"]["SystemRef"];
             build: components["schemas"]["BuildRef"];
-            environment: components["schemas"]["EnvironmentRef"] | null;
+            execution_mode: components["schemas"]["ExecutionMode"] | null;
             target?: components["schemas"]["TargetRef"] | null;
             suite: components["schemas"]["SuiteSnapshot"];
             /** Selection */
@@ -3715,71 +3662,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Build"];
-                };
-            };
-            /** @description 请求失败，按 code 处理 */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    list_environments_api_v1_environments_get: {
-        parameters: {
-            query?: {
-                offset?: number;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EnvironmentList"];
-                };
-            };
-            /** @description 请求失败，按 code 处理 */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    create_environment_api_v1_environments_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["EnvironmentCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Environment"];
                 };
             };
             /** @description 请求失败，按 code 处理 */

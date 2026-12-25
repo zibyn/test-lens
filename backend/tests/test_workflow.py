@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     fixture,
     save_suite,
@@ -71,7 +70,6 @@ async def _seed_metadata(client: AsyncClient) -> dict[str, Any]:
         "v2": await create_build(client, "test-lens", "v2"),
         "v3": await create_build(client, "test-lens", "v3", "b123456"),
     }
-    await create_environment(client, "sandbox")
     await save_suite(client, "metadata", fixture("build-suite"))
     return builds
 
@@ -87,7 +85,6 @@ def _live_payload(
     return {
         "system_id": "test-lens",
         "build_id": build_id,
-        "environment_id": "sandbox",
         "suite": {"id": suite_id, "version": version},
         "repeats": repeats,
         "selection": selection or {"kind": "all"},
@@ -355,7 +352,6 @@ async def test_optional_commit_check_and_import_of_worker_facts(client: AsyncCli
     gate = (await client.get(f"/api/v1/runs/{run_id}/gate-decision")).json()
     assert gate["decision"] == "CLEAR"
 
-    del payload["environment_id"]
     imported = await client.post(
         "/api/v1/runs/import",
         json={**payload, "source_label": run_id, "observations": observations},
@@ -419,7 +415,7 @@ async def test_import_repeats_scores_and_missing_records(client: AsyncClient) ->
     build_v1 = await create_build(client, "test-lens", "v1")
     build_v2 = await create_build(client, "test-lens", "v2")
     await save_suite(client, "scores", fixture("score-suite"))
-    # Import evaluation does not require a worker or an environment.
+    # Import evaluation does not require a worker or execution steps.
     redis = Redis.from_url(settings.redis_url)
     await redis.delete(HEARTBEAT_KEY)
     await redis.aclose()
@@ -443,7 +439,7 @@ async def test_import_repeats_scores_and_missing_records(client: AsyncClient) ->
     run_a = first.json()
     assert run_a["state"] == "FINISHED"
     assert run_a["source"] == {"kind": "imported", "source_label": "ci-v1"}
-    assert run_a["environment"] is None
+    assert run_a["execution_mode"] is None
     assert run_a["settled"] == 9
     assert run_a["ended_ms"] is not None
     replayed = await client.post(
@@ -1123,7 +1119,6 @@ async def test_manual_version_rejects_mismatched_execution_binding(client: Async
 async def test_external_task_evidence(client: AsyncClient) -> None:
     await create_system(client, "test-lens")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "sandbox")
     spec = _external_version_spec()
     registry_before = registry.all()
     saved = await save_suite(client, "history", spec)
@@ -1138,7 +1133,6 @@ async def test_external_task_evidence(client: AsyncClient) -> None:
         json={
             "system_id": "test-lens",
             "build_id": build["id"],
-            "environment_id": "sandbox",
             "suite": {"id": "history", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
@@ -3175,7 +3169,7 @@ async def test_comparison_source_kind_mismatch(client: AsyncClient) -> None:
 
     options = await client.get("/api/v1/runs", params={"baseline_for": live_run["id"]})
     listed = {item["id"]: item["mismatches"] for item in options.json()["items"]}
-    assert listed[imported_run["id"]] == ["执行方式", "运行环境", "执行策略连接白名单"]
+    assert listed[imported_run["id"]] == ["运行来源", "执行方式", "执行策略连接白名单"]
 
 
 async def test_discovery_review_to_version(client: AsyncClient) -> None:
@@ -3666,7 +3660,6 @@ async def _seed_pre_upgrade_history(
                     owner_user_id=None,
                     system_id=demo["system"]["id"],
                     build_id=build["id"],
-                    environment_id=None,
                     suite_id=demo["suite"]["id"],
                     suite_version=1,
                     selection_kind="all",

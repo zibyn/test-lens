@@ -259,7 +259,7 @@ const STOP_DETAIL_LABELS: Record<string, string> = {
   LEASE_EXPIRED: '执行租约已过期',
   START_FAILED: '执行启动失败',
   WORKER_OFFLINE: 'Worker 不在线',
-  ENVIRONMENT_PREPARE_FAILED: '环境准备失败：测试数据重置未完成',
+  ENVIRONMENT_PREPARE_FAILED: '执行准备失败：测试数据重置未完成',
 }
 
 export function stopDetailText(

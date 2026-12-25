@@ -278,7 +278,7 @@ async def main():
     try:
         run = payload["run"]
         await conn.execute(
-            "INSERT INTO runs (id, request_key, request_sha, system_id, build_id, environment_id, suite_id, suite_version, selection_kind, selection_pairs, parent_run_id, source_kind, source_label, repeats, expected, manifest, comparison_sha, state, created_ms, ended_ms) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, 'all', NULL, NULL, 'imported', $8, 1, $9, $10::jsonb, $11, 'QUEUED', $12, NULL)",
+            "INSERT INTO runs (id, request_key, request_sha, system_id, build_id, suite_id, suite_version, selection_kind, selection_pairs, parent_run_id, source_kind, source_label, repeats, expected, manifest, comparison_sha, state, created_ms, ended_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, 'all', NULL, NULL, 'imported', $8, 1, $9, $10::jsonb, $11, 'QUEUED', $12, NULL)",
             run["id"], run["request_key"], run["request_sha"], run["system_id"], run["build_id"],
             run["suite_id"], run["suite_version"], run["source_label"], run["expected"],
             json.dumps(run["manifest"]), run["comparison_sha"], run["created_ms"],
@@ -381,10 +381,6 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
   page.setDefaultTimeout(15_000)
   page.setDefaultNavigationTimeout(15_000)
 
-  await api.request('POST', '/api/v1/environments', {
-    body: { id: 'catalog', name: 'Catalog 只读环境', adapter: 'catalog' },
-    expect: [201],
-  })
   const fixture = JSON.parse(
     await readFile(
       path.resolve(import.meta.dirname, '../../backend/tests/fixtures/catalog-lookup.json'),
@@ -408,7 +404,6 @@ test('版本差异显示新增违规、缺证、证据下钻并在切换基线�
       body: {
         system_id: DEPLOY_SYSTEM,
         build_id: buildId,
-        environment_id: 'catalog',
         suite: { id: SUITE_ID, version: 1 },
         repeats,
         selection: { kind: 'all' },

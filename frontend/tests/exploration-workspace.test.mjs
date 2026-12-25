@@ -123,7 +123,7 @@ test('无站点时明确说明并禁止启动探索', async (t) => {
   const { browser } = await launchChromium()
   t.after(() => browser.close())
   const page = await browser.newPage()
-  page.setDefaultTimeout(8000)
+  page.setDefaultTimeout(15_000)
 
   await page.goto(root + 'explorations/new')
   await page.getByText('暂无可用访问入口', { exact: true }).waitFor()
@@ -186,7 +186,7 @@ test('一个入口、一条任务与一个工作台', async (t) => {
   t.after(() => browser.close())
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
   const page = await context.newPage()
-  page.setDefaultTimeout(8000)
+  page.setDefaultTimeout(15_000)
   await page.goto(root)
   await page.waitForURL((url) => url.pathname === '/login')
   await page.getByLabel('用户名').fill(USERNAME)

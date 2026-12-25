@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 from conftest import fixture
 
-from test_lens.catalog.service import BuildSnapshot, EnvironmentSnapshot, SystemSnapshot
+from test_lens.catalog.service import BuildSnapshot, SystemSnapshot
 from test_lens.evaluation.results import evaluate, summarize
 from test_lens.execution.adapters import get_adapter
 from test_lens.execution.plan import (
@@ -18,7 +18,7 @@ from test_lens.execution.plan import (
 from test_lens.reporting.comparison import compare_items, regression_count
 from test_lens.reporting.gate import GateConclusion, GateInputs, decide
 from test_lens.shared.errors import CompileError
-from test_lens.suites.registry import AdapterCapabilities, registry
+from test_lens.suites.registry import registry
 from test_lens.suites.schemas import SuiteDefinition
 from test_lens.suites.validation import validate_suite
 
@@ -33,14 +33,6 @@ def _system() -> SystemSnapshot:
 
 def _build(build: str = "v2") -> BuildSnapshot:
     return BuildSnapshot(id=f"bld_{build}", system_id="test-lens", build=build)
-
-
-def _environment() -> EnvironmentSnapshot:
-    return EnvironmentSnapshot(id="sandbox", name="Sandbox", adapter="sandbox")
-
-
-def _capabilities() -> AdapterCapabilities:
-    return AdapterCapabilities(operations=registry.uses(), allowed_connections=("sandbox",))
 
 
 def _suite() -> SuiteVersionData:
@@ -331,12 +323,10 @@ def test_suite_and_run_compile_validation() -> None:
     compiled = compile_plan(
         system=_system(),
         build=_build("v2"),
-        environment=_environment(),
         suite=suite,
         selection=SelectionInput("all"),
         source=SourceInput("live"),
         repeats=1,
-        capabilities=_capabilities(),
         policy=CompilePolicy(),
     )
     assert len(compiled.trials) == 3
@@ -345,18 +335,17 @@ def test_suite_and_run_compile_validation() -> None:
         "text.inspect@1",
     ]
     assert compiled.manifest["plan"]["build"]["build"] == "v2"
+    assert compiled.manifest["plan"]["execution_mode"] == "sandbox"
     assert compiled.manifest["source"] == {"kind": "live"}
 
     # Build changes are comparison variables, not the comparison fingerprint.
     compiled_v3 = compile_plan(
         system=_system(),
         build=_build("v3"),
-        environment=_environment(),
         suite=suite,
         selection=SelectionInput("all"),
         source=SourceInput("live"),
         repeats=1,
-        capabilities=_capabilities(),
         policy=CompilePolicy(),
     )
     assert compiled_v3.comparison_sha == compiled.comparison_sha
@@ -365,12 +354,10 @@ def test_suite_and_run_compile_validation() -> None:
     compiled_subset = compile_plan(
         system=_system(),
         build=_build("v2"),
-        environment=_environment(),
         suite=suite,
         selection=SelectionInput("selected", pairs=(("metadata", "commit"),)),
         source=SourceInput("live"),
         repeats=1,
-        capabilities=_capabilities(),
         policy=CompilePolicy(),
     )
     assert compiled_subset.comparison_sha != compiled.comparison_sha
@@ -379,47 +366,39 @@ def test_suite_and_run_compile_validation() -> None:
     compiled_device = compile_plan(
         system=_system(),
         build=_build("v2"),
-        environment=_environment(),
         suite=suite,
         selection=SelectionInput("all"),
         source=SourceInput("live"),
         repeats=1,
-        capabilities=_capabilities(),
         policy=CompilePolicy(device="desktop"),
     )
     compiled_other_device = compile_plan(
         system=_system(),
         build=_build("v2"),
-        environment=_environment(),
         suite=suite,
         selection=SelectionInput("all"),
         source=SourceInput("live"),
         repeats=1,
-        capabilities=_capabilities(),
         policy=CompilePolicy(device="mobile"),
     )
     assert compiled_device.comparison_sha != compiled_other_device.comparison_sha
     compiled_other_evaluator = compile_plan(
         system=_system(),
         build=_build("v2"),
-        environment=_environment(),
         suite=suite,
         selection=SelectionInput("all"),
         source=SourceInput("live"),
         repeats=1,
-        capabilities=_capabilities(),
         policy=CompilePolicy(evaluator_version="v2"),
     )
     assert compiled_other_evaluator.comparison_sha != compiled.comparison_sha
     compiled_other_window = compile_plan(
         system=_system(),
         build=_build("v2"),
-        environment=_environment(),
         suite=suite,
         selection=SelectionInput("all"),
         source=SourceInput("live"),
         repeats=1,
-        capabilities=_capabilities(),
         policy=CompilePolicy(trial_timeout_ms=90_000),
     )
     assert compiled_other_window.comparison_sha != compiled.comparison_sha
@@ -438,13 +417,11 @@ def test_suite_and_run_compile_validation() -> None:
     retest = compile_plan(
         system=_system(),
         build=_build("v3"),
-        environment=_environment(),
         suite=suite,
         selection=SelectionInput("failed", parent_run_id="run_B"),
         source=SourceInput("live"),
         repeats=1,
         parent=parent,
-        capabilities=_capabilities(),
         policy=CompilePolicy(),
     )
     assert [(t.row_id, t.rep) for t in retest.trials] == [("commit", 1)]
@@ -463,13 +440,11 @@ def test_suite_and_run_compile_validation() -> None:
         compile_plan(
             system=_system(),
             build=_build("v3"),
-            environment=_environment(),
             suite=suite,
             selection=SelectionInput("failed", parent_run_id="run_B"),
             source=SourceInput("live"),
             repeats=1,
             parent=wrong_parent,
-            capabilities=_capabilities(),
         )
     assert exc.value.code == "VALIDATION_ERROR"
 
@@ -487,32 +462,39 @@ def test_suite_and_run_compile_validation() -> None:
         compile_plan(
             system=_system(),
             build=_build("v3"),
-            environment=_environment(),
             suite=suite,
             selection=SelectionInput("failed", parent_run_id="run_B"),
             source=SourceInput("live"),
             repeats=1,
             parent=no_failures,
-            capabilities=_capabilities(),
         )
     assert exc.value.code == "EMPTY_SCOPE"
 
-    # Environment capability mismatch is rejected during compilation.
+    # 执行方式由选中步骤推导；跨执行方式的步骤不能在同一次运行中执行。
+    mixed_spec = copy.deepcopy(_suite_spec("build-suite"))
+    mixed_spec["cases"][0]["steps"].append(
+        {
+            "id": "lookup",
+            "uses": "catalog.lookup@1",
+            "role": "reader",
+            "args": {"system_id": "test-lens", "build_id": "bld_v2"},
+            "timeout_ms": 1000,
+        }
+    )
+    mixed_suite = SuiteVersionData(
+        id="metadata", version=1, name=mixed_spec["name"], spec=mixed_spec
+    )
     with pytest.raises(CompileError) as exc:
         compile_plan(
             system=_system(),
             build=_build("v2"),
-            environment=_environment(),
-            suite=suite,
+            suite=mixed_suite,
             selection=SelectionInput("all"),
             source=SourceInput("live"),
             repeats=1,
-            capabilities=AdapterCapabilities(
-                operations=frozenset({"build.field@1"}),
-                allowed_connections=("sandbox",),
-            ),
         )
-    assert exc.value.code == "UNSUPPORTED_OPERATION"
+    assert exc.value.code == "VALIDATION_ERROR"
+    assert exc.value.field == "suite"
 
 
 def test_sandbox_exposes_only_read_only_metadata_operations() -> None:

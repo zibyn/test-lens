@@ -267,7 +267,6 @@ def _origin_response(data: _FindingsData, finding: FindingModel) -> FindingOrigi
         suite_version=run.suite_version,
         source=cast(Literal["live", "imported"], run.source_kind),
         source_label=source.get("source_label"),
-        environment_id=run.environment_id,
         repeats=run.repeats,
         conditions=comparison_conditions(run.manifest),
         check=check_payload,

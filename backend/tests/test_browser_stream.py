@@ -20,7 +20,6 @@ import uvicorn
 import websockets
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     save_suite,
     seed_browser_targets,
@@ -42,7 +41,7 @@ from test_lens.shared.errors import ApiError
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER_DIR = ROOT / "runner"
 ONLINE_SUITE = json.loads((ROOT / "selftest" / "online-suite.json").read_text(encoding="utf-8"))
-EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run"
+EXECUTOR_IMAGE = "test-lens-browser-executor:test-stream"
 
 
 def _free_port() -> int:
@@ -68,7 +67,7 @@ def _fetch_json(url: str, *, token: str | None = None, timeout: float = 2.0) -> 
         return exc.code, payload
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def browser_executor() -> Any:
     build = subprocess.run(
         [
@@ -296,12 +295,6 @@ async def _seed_browser(
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(
-        client,
-        "browser",
-        "服务器浏览器",
-        "browser",
-    )
     await save_suite(client, "health-check", ONLINE_SUITE)
     await _configure_target(
         monkeypatch,
@@ -315,7 +308,6 @@ def _run_payload(build_id: str, *, selection: dict[str, Any] | None = None) -> d
     return {
         "system_id": "test-lens",
         "build_id": build_id,
-        "environment_id": "browser",
         "target_id": "health",
         "suite": {"id": "health-check", "version": 1},
         "repeats": 1,

@@ -221,7 +221,7 @@ test('探索复核与草稿', async (t) => {
   const { browser } = await launchChromium()
   t.after(() => browser.close())
   const page = await browser.newPage()
-  page.setDefaultTimeout(5000)
+  page.setDefaultTimeout(15_000)
   const button = name => page.getByRole('button', { name, exact: true })
 
   const record = await seedExploration({

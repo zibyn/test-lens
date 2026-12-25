@@ -362,7 +362,7 @@ function SuitesPage({
               <AlertDescription>
                 {assistantPublished
                   ? '发布不会自动开始测试或调用模型。下一步在导入评测填写助手答复与独立业务记录，由服务端按标准判定。'
-                  : '发布不会自动开始测试。下一步在运行页选择被测对象、被测版本与已配置的运行环境。'}
+                  : '发布不会自动开始测试。下一步在运行页选择被测对象、被测版本与测试集版本；执行方式按步骤自动推导。'}
               </AlertDescription>
             </Alert>
             <div className="flex flex-wrap gap-2">
@@ -456,9 +456,9 @@ function SuitesPage({
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {templateKind === 'catalog-build'
-                    ? '示例会查询被测版本记录并核对登记版本：需要已配置 catalog 只读环境。套用后可以修改被测对象、编号、期望版本、查询步骤和检查项。'
+                    ? '示例会查询被测版本记录并核对登记版本：需要在被测版本下配置构建历史查询配置。套用后可以修改被测对象、编号、期望版本、查询步骤和检查项。'
                     : templateKind === 'browser-health'
-                      ? '示例会打开 /selftest、点击“展开”并逐行读取 PostgreSQL、Redis、RustFS 的状态：需要已配置的浏览器环境。套用后可以修改步骤、定位方式和期望值。'
+                      ? '示例会打开 /selftest、点击“展开”并逐行读取 PostgreSQL、Redis、RustFS 的状态：需要为被测对象配置访问入口。套用后可以修改步骤、定位方式和期望值。'
                       : '示例面向“助手重试后只创建一次”的评测标准：按业务对象核对助手声称已创建与独立业务记录的实际创建数量，固定 assistant 与 business 两类外部证据。无需先探索或手写 JSON，填写业务对象并确认关键检查“恰好 1 条”即可保存草稿并发布。'}
                 </p>
               </div>

@@ -48,10 +48,6 @@ class RunModel(Base):
             name="runs_source_label_check",
         ),
         CheckConstraint(
-            "(source_kind = 'live') = (environment_id IS NOT NULL)",
-            name="runs_environment_check",
-        ),
-        CheckConstraint(
             "(selection_kind = 'failed') = (parent_run_id IS NOT NULL)",
             name="runs_parent_check",
         ),
@@ -76,7 +72,6 @@ class RunModel(Base):
     )
     system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), nullable=False)
     build_id: Mapped[str] = mapped_column(ForeignKey("builds.id"), nullable=False)
-    environment_id: Mapped[str | None] = mapped_column(ForeignKey("environments.id"), nullable=True)
     suite_id: Mapped[str] = mapped_column(Text, nullable=False)
     suite_version: Mapped[int] = mapped_column(Integer, nullable=False)
     selection_kind: Mapped[str] = mapped_column(Text, nullable=False)

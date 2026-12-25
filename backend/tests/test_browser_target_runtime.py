@@ -15,7 +15,6 @@ import pytest
 from asgi_lifespan import LifespanManager
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     save_suite,
     seed_browser_targets,
@@ -203,7 +202,6 @@ async def test_target_changes_and_deletion_apply_to_start_reauthorization(
 async def test_browser_run_creation_reads_database_target(client: AsyncClient, monkeypatch) -> None:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", ONLINE_SUITE)
     origin = "http://127.0.0.1:9"
     target = {
@@ -247,7 +245,6 @@ async def test_browser_run_creation_reads_database_target(client: AsyncClient, m
         return {
             "system_id": "test-lens",
             "build_id": build["id"],
-            "environment_id": "browser",
             "target_id": "health",
             "suite": {"id": "health-check", "version": 1},
             "repeats": 1,
@@ -424,7 +421,6 @@ class _RecordingBrowserExecutor:
 async def _seed_online_run(client: AsyncClient, *, target_id: str = "health") -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", ONLINE_SUITE)
     await seed_browser_targets(
         [
@@ -448,7 +444,6 @@ async def _create_single_browser_run(client: AsyncClient, build_id: str, key: st
         json={
             "system_id": "test-lens",
             "build_id": build_id,
-            "environment_id": "browser",
             "target_id": "health",
             "suite": {"id": "health-check", "version": 1},
             "repeats": 1,

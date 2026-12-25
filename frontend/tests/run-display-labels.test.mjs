@@ -45,7 +45,7 @@ test('未知原因码回退原始码且不读取对象原型键', () => {
   assert.equal(reasonLabel('ASSERTION_FAILED'), '检查未通过（ASSERTION_FAILED）')
 })
 
-test('内置环境显示为内置，运行详情使用代次与中文原因并保留原始码', async (t) => {
+test('运行详情使用代次与中文原因并保留原始码', async (t) => {
   const platform = await startIsolatedPlatform({
     label: 'run_display_labels',
     worker: true,
@@ -64,23 +64,6 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   page.setDefaultTimeout(15_000)
   page.setDefaultNavigationTimeout(15_000)
-
-  // 内置 sandbox 环境（created_ms = 0）不显示 1970 年；新建环境显示真实时间。
-  await api.request('POST', '/api/v1/environments', {
-    body: { id: 'label-env', name: '正常环境', adapter: 'sandbox' },
-    expect: [201],
-  })
-  await page.goto(`${root}environments`)
-  const sandboxRow = page.getByRole('row').filter({ hasText: /Sandbox/ }).first()
-  await sandboxRow.waitFor()
-  const sandboxTime = await sandboxRow.getByRole('cell').last().innerText()
-  assert.equal(sandboxTime.trim(), '内置')
-  assert.doesNotMatch(await sandboxRow.innerText(), /1970/)
-  const normalRow = page.getByRole('row').filter({ hasText: 'label-env' }).first()
-  await normalRow.waitFor()
-  const normalTime = await normalRow.getByRole('cell').last().innerText()
-  assert.match(normalTime, new RegExp(`${new Date().getFullYear()}年`))
-  assert.doesNotMatch(normalTime, /1970/)
 
   // 导入受控运行，覆盖失败与缺证原因及对比定位。
   await api.createSystem(demo.system)
@@ -235,7 +218,6 @@ test('内置环境显示为内置，运行详情使用代次与中文原因并�
       body: {
         system_id: 'label-live',
         build_id: brokenBuild.id,
-        environment_id: 'sandbox',
         suite: { id: 'label-live', version: 1 },
         repeats: 1,
         selection: { kind: 'all' },

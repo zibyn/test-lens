@@ -309,7 +309,7 @@ async def main():
             )
         for run in payload["runs"]:
             await conn.execute(
-                "INSERT INTO runs (id, request_key, request_sha, system_id, build_id, environment_id, suite_id, suite_version, selection_kind, selection_pairs, parent_run_id, source_kind, source_label, repeats, expected, manifest, comparison_sha, state, created_ms, ended_ms) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, NULL, NULL, $9, $10, $11, $12, $13::jsonb, $14, 'QUEUED', $15, NULL)",
+                "INSERT INTO runs (id, request_key, request_sha, system_id, build_id, suite_id, suite_version, selection_kind, selection_pairs, parent_run_id, source_kind, source_label, repeats, expected, manifest, comparison_sha, state, created_ms, ended_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, NULL, $9, $10, $11, $12, $13::jsonb, $14, 'QUEUED', $15, NULL)",
                 run["id"], run["request_key"], run["request_sha"], run["system_id"], run["build_id"],
                 run["suite_id"], run["suite_version"], run["selection_kind"], run["source_kind"],
                 run["source_label"], run["repeats"], run["expected"], json.dumps(run["manifest"]),

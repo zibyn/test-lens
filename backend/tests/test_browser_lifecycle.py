@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     save_suite,
     seed_browser_targets,
@@ -43,7 +42,7 @@ from test_lens.shared.db import async_session_factory
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER_DIR = ROOT / "runner"
 ONLINE_SUITE = json.loads((ROOT / "selftest" / "online-suite.json").read_text(encoding="utf-8"))
-EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run"
+EXECUTOR_IMAGE = "test-lens-browser-executor:test-lifecycle"
 
 
 def _free_port() -> int:
@@ -69,7 +68,7 @@ def _fetch_json(url: str, *, token: str | None = None, timeout: float = 2.0) -> 
         return exc.code, payload
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def browser_executor() -> Any:
     build = subprocess.run(
         [
@@ -271,12 +270,6 @@ async def _seed_browser(
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(
-        client,
-        "browser",
-        "服务器浏览器",
-        "browser",
-    )
     await save_suite(client, "health-check", ONLINE_SUITE)
     await _configure_target(
         monkeypatch,
@@ -291,12 +284,10 @@ def _run_payload(
     *,
     selection: dict[str, Any] | None = None,
     repeats: int = 1,
-    environment_id: str = "browser",
 ) -> dict[str, Any]:
     return {
         "system_id": "test-lens",
         "build_id": build_id,
-        "environment_id": environment_id,
         "target_id": "health",
         "suite": {"id": "health-check", "version": 1},
         "repeats": repeats,

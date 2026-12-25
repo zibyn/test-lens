@@ -4,7 +4,6 @@ from typing import Any
 
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     fixture,
     save_suite,
@@ -57,28 +56,6 @@ async def test_catalog_and_suite_validation(client: AsyncClient) -> None:
     assert builds["total"] == 2
     assert {b["build"] for b in builds["items"]} == {"v1", "v2"}
     assert (await client.get("/api/v1/systems/missing/builds")).status_code == 404
-
-    env = await create_environment(client, "sandbox")
-    assert env["adapter"] == "sandbox"
-    bad_adapter = await client.post(
-        "/api/v1/environments",
-        json={"id": "real", "name": "Real", "adapter": "http"},
-    )
-    assert bad_adapter.status_code == 422
-    assert bad_adapter.json()["field"] == "adapter"
-    legacy_config = await client.post(
-        "/api/v1/environments",
-        json={"id": "other", "name": "Other", "adapter": "sandbox", "config": {"x": 1}},
-    )
-    assert legacy_config.status_code == 422
-    assert "config" not in env
-    duplicate_env = await client.post(
-        "/api/v1/environments",
-        json={"id": "sandbox", "name": "Sandbox", "adapter": "sandbox"},
-    )
-    assert duplicate_env.status_code == 409
-    envs = (await client.get("/api/v1/environments")).json()
-    assert envs["total"] == 1
 
     base = fixture("build-suite")
     duplicate_check = copy.deepcopy(base)
@@ -190,12 +167,10 @@ async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -
     await create_system(client, "test-lens")
     await create_build(client, "test-lens", "v1")
     build_v2 = await create_build(client, "test-lens", "v2")
-    await create_environment(client, "sandbox")
     await save_suite(client, "metadata", fixture("build-suite"))
     payload = {
         "system_id": "test-lens",
         "build_id": build_v2["id"],
-        "environment_id": "sandbox",
         "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
@@ -225,7 +200,7 @@ async def test_run_idempotency_contract_and_pending_reads(client: AsyncClient) -
     assert run["ended_ms"] is None
     assert run["system"] == {"id": "test-lens", "name": "test-lens"}
     assert run["build"] == {"id": build_v2["id"], "build": "v2", "commit": None}
-    assert run["environment"] == {"id": "sandbox", "name": "Sandbox", "adapter": "sandbox"}
+    assert run["execution_mode"] == "sandbox"
     assert run["target"] is None
     assert run["suite"] == {"id": "metadata", "version": 1, "name": "构建登记信息"}
     assert run["selection"] == {"kind": "all"}
@@ -288,13 +263,11 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
     await create_system(client, "other")
     build_v1 = await create_build(client, "test-lens", "v1")
     other_build = await create_build(client, "other", "v1")
-    await create_environment(client, "sandbox")
     await save_suite(client, "metadata", fixture("build-suite"))
 
     base = {
         "system_id": "test-lens",
         "build_id": build_v1["id"],
-        "environment_id": "sandbox",
         "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},
@@ -364,11 +337,10 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
     assert res.status_code == 422
     assert res.json()["field"] == "build_id"
 
-    missing_env = copy.deepcopy(base)
-    missing_env["environment_id"] = "missing"
-    res = await submit(missing_env, "missing-env-01")
+    legacy_env = copy.deepcopy(base)
+    legacy_env["environment_id"] = "sandbox"
+    res = await submit(legacy_env, "legacy-env-01")
     assert res.status_code == 422
-    assert res.json()["field"] == "environment_id"
 
     missing_suite = copy.deepcopy(base)
     missing_suite["suite"] = {"id": "metadata", "version": 99}
@@ -444,7 +416,6 @@ async def test_selection_reference_and_validation_errors(client: AsyncClient) ->
 async def test_trial_limit_exceeded(client: AsyncClient) -> None:
     await create_system(client, "test-lens")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "sandbox")
     spec = fixture("build-suite")
     case = spec["cases"][0]
     case["rows"] = [{**case["rows"][0], "id": f"r{i}"} for i in range(101)]
@@ -452,7 +423,6 @@ async def test_trial_limit_exceeded(client: AsyncClient) -> None:
     body = {
         "system_id": "test-lens",
         "build_id": build["id"],
-        "environment_id": "sandbox",
         "suite": {"id": "many", "version": 1},
         "repeats": 10,
         "selection": {"kind": "all"},
@@ -466,12 +436,10 @@ async def test_worker_offline_and_storage_low(client: AsyncClient, monkeypatch) 
     await create_system(client, "test-lens")
     await create_build(client, "test-lens", "v1")
     build_v2 = await create_build(client, "test-lens", "v2")
-    await create_environment(client, "sandbox")
     await save_suite(client, "metadata", fixture("build-suite"))
     body = {
         "system_id": "test-lens",
         "build_id": build_v2["id"],
-        "environment_id": "sandbox",
         "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},

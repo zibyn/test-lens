@@ -130,51 +130,6 @@ test('提交前选择解析：失效预选与未加载完整分页不悄悄切�
   assert.equal(noDefault.status, 'empty')
   assert.equal(noDefault.value, '')
 
-  const environments = [
-    { id: 'env-a', name: '环境甲', adapter: 'browser' },
-    { id: 'env-b', name: '环境乙', adapter: 'browser' },
-    { id: 'env-catalog', name: '清单环境', adapter: 'catalog' },
-  ]
-  const incompatible = runStatus.resolveEnvironmentSelection({
-    selectedId: 'env-catalog',
-    environments,
-    total: 3,
-    requiredAdapter: 'browser',
-  })
-  assert.equal(incompatible.status, 'invalid')
-  assert.equal(incompatible.value, '')
-
-  const selectedEnv = runStatus.resolveEnvironmentSelection({
-    selectedId: 'env-b',
-    environments,
-    total: 3,
-    requiredAdapter: 'browser',
-  })
-  assert.equal(selectedEnv.status, 'valid')
-  assert.equal(selectedEnv.value, 'env-b')
-  assert.equal(selectedEnv.item?.name, '环境乙')
-
-  const noDefaultEnv = runStatus.resolveEnvironmentSelection({
-    selectedId: '',
-    environments,
-    total: 3,
-    requiredAdapter: 'browser',
-    allowDefault: false,
-  })
-  assert.equal(noDefaultEnv.status, 'empty')
-  assert.equal(noDefaultEnv.value, '')
-
-  const wrongExpectedEnv = runStatus.resolveEnvironmentSelection({
-    selectedId: 'env-b',
-    environments,
-    total: 3,
-    requiredAdapter: null,
-    expectedAdapter: 'catalog',
-  })
-  assert.equal(wrongExpectedEnv.status, 'invalid')
-  assert.equal(wrongExpectedEnv.value, '')
-  assert.equal(wrongExpectedEnv.incompatible, true)
-
   const failedOption = runStatus.resolveOptionSelection({
     selectedId: 'later-page',
     items,
@@ -208,11 +163,26 @@ test('提交前选择解析：失效预选与未加载完整分页不悄悄切�
       },
     ],
   }
-  assert.equal(runStatus.requiredAdapterForSuite(sandboxStepSpec), 'sandbox')
-  assert.equal(runStatus.requiredAdapterForSuite(browserHealthTemplateSpec()), 'browser')
-  assert.equal(runStatus.requiredAdapterForSuite(catalogSpec), 'catalog')
+  const mixedSpec = {
+    name: 'mixed',
+    cases: [
+      {
+        id: 'case',
+        name: 'case',
+        rows: [],
+        steps: [
+          { id: 'read', uses: 'build.field@1', role: 'reader', args: {}, timeout_ms: 1000 },
+          { id: 'lookup', uses: 'catalog.lookup@1', role: 'reader', args: {}, timeout_ms: 1000 },
+        ],
+      },
+    ],
+  }
+  assert.equal(runStatus.executionModeForSuite(sandboxStepSpec), 'sandbox')
+  assert.equal(runStatus.executionModeForSuite(browserHealthTemplateSpec()), 'browser')
+  assert.equal(runStatus.executionModeForSuite(catalogSpec), 'catalog')
+  assert.equal(runStatus.executionModeForSuite(mixedSpec), 'mixed')
   assert.equal(
-    runStatus.requiredAdapterForSuite({ name: 'external', cases: [{ id: 'case', name: 'case', rows: [] }] }),
+    runStatus.executionModeForSuite({ name: 'external', cases: [{ id: 'case', name: 'case', rows: [] }] }),
     null,
   )
 
@@ -222,10 +192,7 @@ test('提交前选择解析：失效预选与未加载完整分页不悄悄切�
     build: { status: 'empty', systemId: '' },
     suite: { status: 'valid' },
     suiteVersion: { status: 'valid', suiteId: 'suite-1' },
-    environment: { status: 'valid', adapter: 'sandbox' },
-    target: runStatus.summarizeRunTarget({ mode: 'imported', environment: null }),
-    environmentRequired: false,
-    requiredAdapter: 'sandbox',
+    target: runStatus.summarizeRunTarget({ mode: 'imported' }),
   })
   assert.deepEqual(
     failedSystem.map((issue) => [issue.field, issue.kind]),
@@ -270,7 +237,7 @@ test('提交前失败列表翻页读取按用例与样例去重', async () => {
   ])
 })
 
-test('提交前目标摘要关联公开站点与构建历史，导入不要求环境', () => {
+test('提交前目标摘要关联公开站点与构建历史，导入不推导执行方式', () => {
   const browserTargets = [
     {
       id: 'site-a',
@@ -287,10 +254,9 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
       system_id: 'sys-b',
     },
   ]
-  const envB = { id: 'env-b', name: '环境乙', adapter: 'browser' }
   const ready = runStatus.summarizeRunTarget({
     mode: 'live',
-    environment: envB,
+    executionMode: 'browser',
     browserTargets,
     targetId: 'site-b',
   })
@@ -302,7 +268,7 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
 
   const mismatched = runStatus.summarizeRunTarget({
     mode: 'live',
-    environment: envB,
+    executionMode: 'browser',
     browserTargets,
     systemId: 'sys-a',
     targetId: 'site-b',
@@ -312,7 +278,7 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
 
   const invalid = runStatus.summarizeRunTarget({
     mode: 'live',
-    environment: { id: 'env-a', name: '环境甲', adapter: 'browser' },
+    executionMode: 'browser',
     browserTargets: [browserTargets[1]],
     targetId: 'site-a',
   })
@@ -322,18 +288,18 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
 
   const catalog = runStatus.summarizeRunTarget({
     mode: 'live',
-    environment: { id: 'catalog-env', name: '清单环境', adapter: 'catalog' },
+    executionMode: 'catalog',
     catalogQuerySystems: ['sample-system', 'sample-system', 'other-system'],
   })
   assert.equal(catalog.status, 'ready')
-  assert.equal(catalog.adapter, 'catalog')
+  assert.equal(catalog.executionMode, 'catalog')
   assert.deepEqual(catalog.catalogQuerySystems, ['sample-system', 'other-system'])
   assert.equal(catalog.catalogConfigState, 'server-check')
 
-  const imported = runStatus.summarizeRunTarget({ mode: 'imported', environment: null })
+  const imported = runStatus.summarizeRunTarget({ mode: 'imported' })
   assert.equal(imported.modeLabel, '导入评测')
   assert.equal(imported.status, 'import')
-  assert.equal(imported.environment, null)
+  assert.equal(imported.executionMode, null)
 
   const fresh = runStatus.runReadinessIssues({
     mode: 'live',
@@ -341,14 +307,11 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
     build: { status: 'empty', systemId: '' },
     suite: { status: 'empty' },
     suiteVersion: { status: 'empty', suiteId: '' },
-    environment: { status: 'empty', adapter: null },
     target: imported,
-    environmentRequired: true,
-    requiredAdapter: null,
   })
   assert.deepEqual(
     fresh.map((issue) => issue.field),
-    ['system', 'suite', 'environment'],
+    ['system', 'suite'],
   )
   assert.ok(fresh.every((issue) => issue.href && issue.linkLabel))
 
@@ -358,21 +321,30 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
     build: { status: 'empty', systemId: 'system-1' },
     suite: { status: 'valid' },
     suiteVersion: { status: 'empty', suiteId: 'suite-1' },
-    environment: { status: 'empty', adapter: null },
     target: imported,
-    environmentRequired: true,
-    requiredAdapter: null,
   })
   assert.deepEqual(
     missingVersion.map((issue) => issue.field),
-    ['build', 'suiteVersion', 'environment'],
+    ['build', 'suiteVersion'],
   )
   assert.match(missingVersion[0].message, /缺少被测版本/)
   assert.match(missingVersion[1].message, /缺少测试集标准/)
-  assert.match(missingVersion[2].message, /缺少运行环境/)
   assert.equal(missingVersion[0].href, '/systems/system-1')
   assert.equal(missingVersion[1].href, '/suites/suite-1')
-  assert.equal(missingVersion[2].href, '/environments')
+
+  const mixedMode = runStatus.runReadinessIssues({
+    mode: 'live',
+    system: { status: 'valid', systemId: 'system-1' },
+    build: { status: 'valid', systemId: 'system-1' },
+    suite: { status: 'valid' },
+    suiteVersion: { status: 'valid', suiteId: 'suite-1' },
+    target: ready,
+    executionModeIssue: '选中的步骤混合了多种执行方式',
+  })
+  assert.deepEqual(
+    mixedMode.map((issue) => [issue.field, issue.kind]),
+    [['suite', 'invalid']],
+  )
 
   const stale = runStatus.runReadinessIssues({
     mode: 'live',
@@ -380,10 +352,7 @@ test('提交前目标摘要关联公开站点与构建历史，导入不要求�
     build: { status: 'empty', systemId: '' },
     suite: { status: 'valid' },
     suiteVersion: { status: 'valid', suiteId: 'suite-1' },
-    environment: { status: 'valid', adapter: 'browser' },
     target: invalid,
-    environmentRequired: true,
-    requiredAdapter: 'browser',
   })
   assert.deepEqual(
     stale.map((issue) => [issue.field, issue.kind]),
@@ -694,14 +663,6 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
     },
     expect: [201],
   })
-  await api.request('POST', '/api/v1/environments', {
-    body: { id: 'env-a', name: '环境甲', adapter: 'browser' },
-    expect: [201],
-  })
-  await api.request('POST', '/api/v1/environments', {
-    body: { id: 'env-b', name: '环境乙', adapter: 'browser' },
-    expect: [201],
-  })
   const buildA1 = (await api.createBuild('sys-a', { build: 'v-a1' })).data
   const buildA2 = (await api.createBuild('sys-a', { build: 'v-a2' })).data
   const buildB1 = (await api.createBuild('sys-b', { build: 'v-b1' })).data
@@ -736,10 +697,9 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
     }
   })
 
-  async function choose(targetPage, systemId, buildId, environmentId, targetId, repeats) {
+  async function choose(targetPage, systemId, buildId, targetId, repeats) {
     await targetPage.getByLabel('被测对象', { exact: true }).selectOption(systemId)
     await targetPage.getByLabel('被测版本', { exact: true }).selectOption(buildId)
-    await targetPage.getByLabel('运行环境', { exact: true }).selectOption(environmentId)
     if (targetId) {
       await targetPage.getByLabel('访问入口', { exact: true }).selectOption(targetId)
     }
@@ -748,7 +708,7 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
 
   await page.goto(`${root}runs?suiteId=browser-check&suiteVersion=1`)
   await preview.filter({ hasText: 'browser-check v1' }).waitFor()
-  await choose(page, 'sys-a', buildA2.id, 'env-a', 'site-a', 2)
+  await choose(page, 'sys-a', buildA2.id, 'site-a', 2)
   await preview.filter({ hasText: /站点甲/ }).waitFor()
   await preview.filter({ hasText: 'https://site-a.example/app/' }).waitFor()
   let previewText = await preview.innerText()
@@ -756,7 +716,7 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
   assert.match(previewText, new RegExp(`v-a2（${buildA2.id}）`))
   assert.match(previewText, /browser-check v1/)
   assert.match(previewText, /平台执行/)
-  assert.match(previewText, /环境甲/)
+  assert.match(previewText, /操作服务器浏览器/)
   assert.match(previewText, /站点甲（site-a）/)
   assert.match(previewText, /样例数\s*3 个样例/)
   assert.match(previewText, /计划次数\s*6 次/)
@@ -768,7 +728,6 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
   )
   assert.equal(await page.getByLabel('测试集', { exact: true }).inputValue(), 'browser-check')
   assert.equal(await page.getByLabel('测试集版本', { exact: true }).inputValue(), '1')
-  await page.getByLabel('运行环境', { exact: true }).selectOption('env-b')
   await page.getByLabel('访问入口', { exact: true }).selectOption('site-b')
   await preview.filter({ hasText: /站点乙/ }).waitFor()
   await preview.filter({ hasText: 'https://site-b.example/' }).waitFor()
@@ -776,7 +735,7 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
   assert.match(previewText, /系统乙（sys-b）/)
   assert.match(previewText, new RegExp(`v-b1（${buildB1.id}）`))
   assert.match(previewText, /browser-check v1/)
-  assert.match(previewText, /环境乙/)
+  assert.match(previewText, /操作服务器浏览器/)
   assert.match(previewText, /站点乙（site-b）/)
   assert.doesNotMatch(previewText, /站点甲/)
   assert.match(previewText, /样例数\s*3 个样例/)
@@ -792,7 +751,7 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
   assert.ok(publicTargetRequests.length > 0, '应只读取普通用户可见的站点摘要')
   assert.deepEqual(sensitive, [])
 
-  await choose(page, 'sys-b', buildB1.id, 'env-b', 'site-b', 2)
+  await choose(page, 'sys-b', buildB1.id, 'site-b', 2)
   await preview.filter({ hasText: /站点乙/ }).waitFor()
   const runsBefore = (await api.request('GET', '/api/v1/runs?limit=100', { expect: [200] })).data
     .total
@@ -816,7 +775,6 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
   assert.deepEqual(submitted, {
     system_id: 'sys-b',
     build_id: buildB1.id,
-    environment_id: 'env-b',
     target_id: 'site-b',
     suite: { id: 'browser-check', version: 1 },
     repeats: 2,
@@ -867,12 +825,12 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
   // 删除授权后只拒绝执行，不自动改用其他站点。
   await page.goto(`${root}runs?suiteId=browser-check&suiteVersion=1`)
   await preview.filter({ hasText: 'browser-check v1' }).waitFor()
-  await choose(page, 'sys-a', buildA1.id, 'env-a', 'site-a', 1)
+  await choose(page, 'sys-a', buildA1.id, 'site-a', 1)
   await preview.filter({ hasText: /站点甲/ }).waitFor()
   await api.request('DELETE', '/api/v1/browser-targets/site-a', { expect: [204] })
   await page.reload()
   await preview.filter({ hasText: 'browser-check v1' }).waitFor()
-  await choose(page, 'sys-a', buildA1.id, 'env-a', '', 1)
+  await choose(page, 'sys-a', buildA1.id, '', 1)
   await page.getByText(/缺少访问入口/).first().waitFor()
   previewText = await preview.innerText()
   assert.doesNotMatch(previewText, /站点乙/)
@@ -887,7 +845,6 @@ test('提交前核对跨系统跨访问入口选择、失效预选与删除授�
     body: {
       system_id: 'sys-a',
       build_id: buildA1.id,
-      environment_id: 'env-a',
       target_id: 'site-a',
       suite: { id: 'browser-check', version: 1 },
       repeats: 1,
@@ -913,7 +870,7 @@ test('列表区分阻断与局部通过，返回保留筛选，可从历史版�
   const { browser } = await launchChromium()
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
-  page.setDefaultTimeout(5000)
+  page.setDefaultTimeout(15_000)
 
   const id = 'test-lens'
   await api.createSystem({ id, name: 'Test Lens' })
@@ -1159,7 +1116,7 @@ test('混合失败与缺证分开计数并提示修复与补证，旧响应不�
   assert.doesNotMatch(oldSummaryText, /缺证检查/)
 })
 
-test('环境按测试集实际能力匹配，sandbox 不因首项浏览器环境受阻，站点读取可重查', async (t) => {
+test('执行方式按测试集步骤推导，sandbox 不请求访问入口，站点读取可重查', async (t) => {
   const platform = await startIsolatedPlatform({ label: 'run_check_adapter' })
   t.after(() => platform.stop())
   const api = new PlatformClient(platform.baseUrl)
@@ -1221,26 +1178,12 @@ test('环境按测试集实际能力匹配，sandbox 不因首项浏览器环境
     },
     expect: [201],
   })
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  await api.request('POST', '/api/v1/environments', {
-    body: { id: 'env-browser', name: '浏览器环境', adapter: 'browser' },
-    expect: [201],
-  })
-
   const preview = page.locator('section[aria-label="提交前核对"]')
   await page.goto(`${root}runs?suiteId=sandbox-suite&suiteVersion=1`)
   await preview.filter({ hasText: 'sandbox-suite v1' }).waitFor()
-  await waitUntil(
-    async () => (await page.getByLabel('运行环境', { exact: true }).locator('option').count()) >= 1,
-    '运行环境选项未加载',
-  )
-  assert.equal(
-    await page.getByLabel('运行环境', { exact: true }).inputValue(),
-    'sandbox',
-    'sandbox 测试集应默认选中 sandbox 环境，而不是列表首项的浏览器环境',
-  )
+  await preview.filter({ hasText: '检查登记信息' }).waitFor()
   const sandboxPreview = await preview.innerText()
-  assert.match(sandboxPreview, /适配器 sandbox/)
+  assert.match(sandboxPreview, /检查登记信息/)
   assert.doesNotMatch(sandboxPreview, /无法读取访问入口摘要/)
   assert.doesNotMatch(sandboxPreview, /已失效或未授权/)
   assert.equal(await page.getByText(/无法读取访问入口摘要/).count(), 0)
@@ -1262,7 +1205,7 @@ test('环境按测试集实际能力匹配，sandbox 不因首项浏览器环境
   })
   await page.getByRole('button', { name: '开始测试', exact: true }).click()
   await page.getByText('测试拦截提交', { exact: true }).waitFor()
-  assert.equal(submitted.environment_id, 'sandbox')
+  assert.equal('environment_id' in submitted, false)
   await page.unroute('**/api/v1/runs')
 
   const targetsPattern = '**/api/v1/browser-targets'
@@ -1417,26 +1360,4 @@ test('选项查询失败区分加载失败、保留输入并可重查', async (t
     '重查被测版本后选项未恢复',
   )
   await page.unroute(/\/api\/v1\/systems\/[^/]+\/builds(?:\?|$)/)
-
-  let environmentsFail = true
-  await page.route(/\/api\/v1\/environments(?:\?|$)/, failOnce(() => environmentsFail))
-  await page.goto(
-    `${root}runs?systemId=error-sys&buildId=${build.id}&suiteId=error-suite&suiteVersion=1`,
-  )
-  await page.locator('#run-environment').waitFor()
-  await page.getByText(/读取运行环境失败/).waitFor()
-  await page.getByRole('button', { name: '重查运行环境', exact: true }).waitFor()
-  assert.equal(await page.getByText(/缺少运行环境/).count(), 0)
-  assert.equal(await page.getByText('暂无运行环境').count(), 0)
-  await page.locator('#run-device').fill('desktop')
-  environmentsFail = false
-  await page.getByRole('button', { name: '重查运行环境', exact: true }).click()
-  await waitUntil(
-    async () =>
-      (await page.locator('#run-environment').inputValue()) === 'sandbox' &&
-      (await page.locator('#run-environment option').count()) >= 1,
-    '重查运行环境后选项未恢复',
-  )
-  assert.equal(await page.locator('#run-device').inputValue(), 'desktop')
-  await page.unroute(/\/api\/v1\/environments(?:\?|$)/)
 })

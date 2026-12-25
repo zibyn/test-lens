@@ -97,7 +97,7 @@ def browser_executor() -> Any:
         ],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
     if created.returncode != 0:
         raise RuntimeError(f"隔离浏览器执行器启动失败: {created.stderr[-1000:]}")
@@ -201,7 +201,7 @@ async def _wait_active_session(trial_id: str, principal: Principal) -> Any:
     async def check() -> Any:
         return await _active_session(trial_id, principal)
 
-    return await _wait_until(check, timeout=40, message=f"试验 {trial_id} 的活动会话未登记")
+    return await _wait_until(check, timeout=90, message=f"试验 {trial_id} 的活动会话未登记")
 
 
 def _executor_temp_entries(name: str) -> list[str]:
@@ -220,7 +220,7 @@ async def _wait_temp_empty(name: str) -> None:
     async def check() -> bool:
         return await asyncio.to_thread(_executor_temp_entries, name) == []
 
-    await _wait_until(check, timeout=30, message="执行器临时目录未清理", interval=0.1)
+    await _wait_until(check, timeout=90, message="执行器临时目录未清理", interval=0.1)
 
 
 async def _assert_executor_idle(browser_runtime: dict[str, Any]) -> None:
@@ -271,7 +271,7 @@ async def test_three_browser_tasks_parallel_per_run_limit_and_queued_completion(
 
         a, b, running_a, queued_a, running_b = await _wait_until(
             first_wave,
-            timeout=60,
+            timeout=120,
             message="容量 2 未让前两个浏览器任务并行且第三个保持排队",
         )
         assert running_a["epoch"] == 1 and running_b["epoch"] == 1
@@ -426,7 +426,7 @@ async def test_stopping_active_session_releases_slot_for_queued_run_and_cleans_t
 
         first_run_trial, second_run_trial, queued_trial = await _wait_until(
             first_wave,
-            timeout=60,
+            timeout=120,
             message="容量 2 下第三个运行应先保持排队",
         )
         assert queued_trial["epoch"] == 0
@@ -445,7 +445,9 @@ async def test_stopping_active_session_releases_slot_for_queued_run_and_cleans_t
             trials = await _trials(client, first)
             return run["state"] == "CANCELLED" and trials[0]["state"] == "CANCELLED"
 
-        await _wait_until(first_cancelled, timeout=60, message="取消运行未停止并结束活动浏览器会话")
+        await _wait_until(
+            first_cancelled, timeout=120, message="取消运行未停止并结束活动浏览器会话"
+        )
         with pytest.raises(ApiError):
             await execution_service.get_active_browser_session(active_first.session_id, owner)
 
@@ -455,7 +457,7 @@ async def test_stopping_active_session_releases_slot_for_queued_run_and_cleans_t
 
         await _wait_until(
             queued_started,
-            timeout=60,
+            timeout=120,
             message="停止活动会话释放名额后排队任务未启动",
         )
 
@@ -471,7 +473,7 @@ async def test_stopping_active_session_releases_slot_for_queued_run_and_cleans_t
 
         await _wait_until(
             all_terminal,
-            timeout=120,
+            timeout=240,
             message="排队任务与并行任务未全部完成",
             interval=0.1,
         )

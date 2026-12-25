@@ -7,6 +7,7 @@ from collections.abc import Collection, Sequence
 from typing import Any
 
 from test_lens.evaluation.results import evaluate, row_summaries
+from test_lens.execution.mode import manifest_execution_mode
 from test_lens.shared.errors import CompileError
 
 
@@ -81,10 +82,7 @@ def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
     plan = _mapping(manifest.get("plan"))
     system = _mapping(plan.get("system"))
     suite = _mapping(plan.get("suite"))
-    environment = plan.get("environment")
-    environment_map = _mapping(environment)
-    environment_config = environment_map.get("config")
-    config = _mapping(environment_config)
+    config: dict[str, Any] = {}
     target = _mapping(manifest.get("target"))
     selection_rows = manifest.get("selection_rows")
     if not isinstance(selection_rows, list):
@@ -122,7 +120,7 @@ def comparison_conditions(manifest: dict[str, Any]) -> dict[str, Any]:
         "repeats": plan.get("repeats", manifest.get("repeats")),
         "source_kind": _mapping(manifest.get("source")).get("kind"),
         "operations": sorted(operations) if isinstance(operations, list) else operations,
-        "environment_adapter": environment_map.get("adapter") if environment is not None else None,
+        "execution_mode": manifest_execution_mode(plan),
         "target_id": target.get("id"),
         "target_policy_version": target.get("policy_version"),
         "executor_version": target.get("executor_version"),
@@ -146,10 +144,10 @@ COMPARISON_DIMENSIONS: tuple[tuple[str, str], ...] = (
     ("suite_id", "测试集"),
     ("suite_version", "测试集版本"),
     ("rows", "样例"),
-    ("source_kind", "执行方式"),
+    ("source_kind", "运行来源"),
     ("repeats", "重复次数"),
-    ("operations", "执行入口"),
-    ("environment_adapter", "运行环境"),
+    ("operations", "步骤操作"),
+    ("execution_mode", "执行方式"),
     ("target_id", "访问入口"),
     ("target_policy_version", "访问入口策略"),
     ("executor_version", "执行器版本"),

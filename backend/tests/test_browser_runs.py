@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     save_suite,
     seed_browser_targets,
@@ -32,7 +31,7 @@ from test_lens.execution.worker import drain_run
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER_DIR = ROOT / "runner"
 ONLINE_SUITE = json.loads((ROOT / "selftest" / "online-suite.json").read_text(encoding="utf-8"))
-EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run"
+EXECUTOR_IMAGE = "test-lens-browser-executor:test-runs"
 
 
 def _free_port() -> int:
@@ -58,7 +57,7 @@ def _fetch_json(url: str, *, token: str | None = None, timeout: float = 2.0) -> 
         return exc.code, payload
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def browser_executor() -> Any:
     build = subprocess.run(
         [
@@ -260,12 +259,6 @@ async def _seed_browser(
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(
-        client,
-        "browser",
-        "服务器浏览器",
-        "browser",
-    )
     await save_suite(client, "health-check", ONLINE_SUITE)
     await _configure_target(
         monkeypatch,
@@ -274,11 +267,10 @@ async def _seed_browser(
     return build
 
 
-def _run_payload(build_id: str, environment_id: str = "browser") -> dict[str, Any]:
+def _run_payload(build_id: str) -> dict[str, Any]:
     return {
         "system_id": "test-lens",
         "build_id": build_id,
-        "environment_id": environment_id,
         "target_id": "health",
         "suite": {"id": "health-check", "version": 1},
         "repeats": 1,
@@ -486,14 +478,7 @@ async def test_browser_target_guards(
 ) -> None:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", ONLINE_SUITE)
-
-    legacy_config = await client.post(
-        "/api/v1/environments",
-        json={"id": "bad", "name": "坏配置", "adapter": "browser", "config": {}},
-    )
-    assert legacy_config.status_code == 422
 
     missing_target = await client.post(
         "/api/v1/runs",
@@ -504,8 +489,8 @@ async def test_browser_target_guards(
     assert missing_target.json()["code"] == "VALIDATION_ERROR"
     assert missing_target.json()["field"] == "target_id"
 
-    def payload(environment_id: str = "browser"):
-        body = _run_payload(build["id"], environment_id)
+    def payload():
+        body = _run_payload(build["id"])
         body["system_id"] = "test-lens"
         return body
 
@@ -545,7 +530,6 @@ async def test_browser_ready_check_does_not_block_event_loop(
 ) -> None:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser", "服务器浏览器", "browser")
     await save_suite(client, "health-check", ONLINE_SUITE)
     await _configure_target(
         monkeypatch,

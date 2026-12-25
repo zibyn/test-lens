@@ -3,7 +3,6 @@ from typing import Any
 
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     fixture,
     save_suite,
@@ -166,14 +165,12 @@ async def test_finding_origin(client: AsyncClient) -> None:
     gap_trial = (await _trials(client, gap_run["id"]))[0]
     assert gap_trial["verdict"] == "UNKNOWN"
 
-    await create_environment(client, "finding-sandbox")
     await save_suite(client, "finding-live", fixture("build-suite"))
     live_res = await client.post(
         "/api/v1/runs",
         json={
             "system_id": "finding-sys",
             "build_id": builds["v1"]["id"],
-            "environment_id": "finding-sandbox",
             "suite": {"id": "finding-live", "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},
@@ -907,7 +904,6 @@ async def test_retest_rejects_different_source_kind(client: AsyncClient) -> None
         "v1": await create_build(client, "retest-source-sys", "v1"),
         "v2": await create_build(client, "retest-source-sys", "v2"),
     }
-    await create_environment(client, "retest-sandbox")
     await save_suite(client, "retest-steps", fixture("build-suite"))
     origin_res = await client.post(
         "/api/v1/runs/import",
@@ -952,7 +948,6 @@ async def test_retest_rejects_different_source_kind(client: AsyncClient) -> None
         json={
             "system_id": "retest-source-sys",
             "build_id": builds["v2"]["id"],
-            "environment_id": "retest-sandbox",
             "suite": {"id": "retest-steps", "version": 1},
             "repeats": 1,
             "selection": {

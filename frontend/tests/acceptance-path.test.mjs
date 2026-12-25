@@ -156,10 +156,6 @@ test('普通用户从登录到复验的网页路径，保留旧报告并共享�
   await api.createSystem({ id: SYSTEM_ID, name: '验收应用' })
   const v1 = (await api.createBuild(SYSTEM_ID, { build: 'v1' })).data
   const v2 = (await api.createBuild(SYSTEM_ID, { build: 'v2', commit: 'b123456' })).data
-  await api.request('POST', '/api/v1/environments', {
-    body: { id: 'sandbox', name: '默认沙盒', adapter: 'sandbox' },
-    expect: [201, 409],
-  })
   await api.saveSuiteVersion(SUITE_ID, {
     name: '验收复验样例',
     cases: [
@@ -247,7 +243,6 @@ test('普通用户从登录到复验的网页路径，保留旧报告并共享�
   })
   await page.getByLabel('被测对象', { exact: true }).selectOption(SYSTEM_ID)
   await page.getByLabel('被测版本', { exact: true }).selectOption(v1.id)
-  await page.getByLabel('运行环境', { exact: true }).selectOption('sandbox')
   await page.getByRole('button', { name: '开始测试', exact: true }).click()
   await page.waitForURL(/\/runs\/run_[0-9a-f]+/)
   const originRunId = page.url().split('/').pop()
@@ -516,10 +511,6 @@ test('系统路径从登记版本到全量核对，显示版本不符与无权�
   const deploySystem = 'deploy-app'
   await api.createSystem({ id: deploySystem, name: '被测部署' })
   const deployBuild = (await api.createBuild(deploySystem, { build: 'deploy-v1' })).data
-  await api.request('POST', '/api/v1/environments', {
-    body: { id: 'catalog', name: 'Catalog 只读环境', adapter: 'catalog' },
-    expect: [201, 409],
-  })
   await adminApi.request('POST', '/api/v1/catalog-targets', {
     body: {
       build_id: deployBuild.id,
@@ -566,7 +557,6 @@ test('系统路径从登记版本到全量核对，显示版本不符与无权�
   })
   await page.getByLabel('被测对象', { exact: true }).selectOption(deploySystem)
   await page.getByLabel('被测版本', { exact: true }).selectOption(deployBuild.id)
-  await page.getByLabel('运行环境', { exact: true }).selectOption('catalog')
   const preview = page.locator('section[aria-label="提交前核对"]')
   await preview.filter({ hasText: 'catalog-lookup v1' }).waitFor()
   await preview.filter({ hasText: /样例数\s*3 个样例/ }).waitFor()
@@ -623,7 +613,6 @@ test('系统路径从登记版本到全量核对，显示版本不符与无权�
   })
   await page.getByLabel('被测对象', { exact: true }).selectOption(deploySystem)
   await page.getByLabel('被测版本', { exact: true }).selectOption(deployBuild.id)
-  await page.getByLabel('运行环境', { exact: true }).selectOption('catalog')
   await page.getByRole('radio', { name: '复测失败样例' }).click()
   await page.getByLabel('原运行（必选）', { exact: true }).selectOption(runId)
   await preview.filter({ hasText: '复测失败样例（1 条）' }).waitFor()

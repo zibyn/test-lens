@@ -33,15 +33,35 @@ from test_lens.config import settings  # noqa: E402
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
-# 测试使用独立的数据库和 Redis DB，避免影响开发数据、也避免被开发 worker 消费
+# 测试使用独立的数据库和 Redis DB，避免影响开发数据、也避免被开发 worker 消费。
+# 并行执行（pytest-xdist）时每个 worker 使用自己的测试库与 Redis DB；串行时保持原有命名。
 _base_url = make_url(settings.database_url)
-TEST_DB_NAME = f"{_base_url.database}_test"
+_worker_name = os.environ.get("PYTEST_XDIST_WORKER", "")
+_worker_index = (
+    int(_worker_name[2:]) if _worker_name.startswith("gw") and _worker_name[2:].isdigit() else None
+)
+TEST_DB_NAME = (
+    f"{_base_url.database}_test"
+    if _worker_index is None
+    else f"{_base_url.database}_gw{_worker_index}_test"
+)
 settings.database_url = _base_url.set(database=TEST_DB_NAME).render_as_string(hide_password=False)
 _redis_prefix, _, _ = settings.redis_url.rpartition("/")
-settings.redis_url = f"{_redis_prefix}/15"
+_redis_db = 15 if _worker_index is None else 4 + _worker_index
+if _redis_db > 7 and _worker_index is not None:
+    raise RuntimeError("pytest-xdist 最多支持 4 个 worker，请使用 -n <= 4")
+settings.redis_url = f"{_redis_prefix}/{_redis_db}"
+
+from pwdlib import PasswordHash  # noqa: E402
+from pwdlib.hashers.argon2 import Argon2Hasher  # noqa: E402
 
 from test_lens.execution.heartbeat import HEARTBEAT_KEY  # noqa: E402
 from test_lens.identity import service as identity_service  # noqa: E402
+
+# 测试只验证认证流程本身，不验证 Argon2 的耗时参数；降低成组哈希成本可显著缩短测试时间。
+identity_service.HASHER = PasswordHash(
+    (Argon2Hasher(time_cost=1, memory_cost=1024, parallelism=1),)
+)
 from test_lens.main import app  # noqa: E402
 from test_lens.shared.clock import now_ms  # noqa: E402
 from test_lens.shared.db import engine  # noqa: E402
@@ -78,7 +98,7 @@ async def _clean_state() -> AsyncIterator[None]:
                 "catalog_targets, finding_retests, findings, reports, "
                 "comparisons, summaries, trial_results, observations, artifacts, "
                 "browser_login_sessions, browser_sessions, attempts, trials, runs, "
-                "suite_drafts, suite_versions, suites, environments, builds, systems, "
+                "suite_drafts, suite_versions, suites, builds, systems, "
                 "exploration_browser_sessions, "
                 "exploration_artifacts, exploration_executions, exploration_requests, "
                 "explorations RESTART IDENTITY CASCADE"
@@ -155,24 +175,6 @@ async def create_build(
     if commit is not None:
         body["commit"] = commit
     res = await client.post(f"/api/v1/systems/{system_id}/builds", json=body)
-    assert res.status_code == 201, res.text
-    return res.json()
-
-
-async def create_environment(
-    client: AsyncClient,
-    environment_id: str = "sandbox",
-    name: str = "Sandbox",
-    adapter: str = "sandbox",
-) -> dict[str, Any]:
-    res = await client.post(
-        "/api/v1/environments",
-        json={
-            "id": environment_id,
-            "name": name,
-            "adapter": adapter,
-        },
-    )
     assert res.status_code == 201, res.text
     return res.json()
 

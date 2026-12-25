@@ -13,7 +13,6 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SelftestRouteImport } from './routes/selftest'
 import { Route as TargetsRouteImport } from './routes/targets'
-import { Route as EnvironmentsIndexRouteImport } from './routes/environments.index'
 import { Route as ExplorationsIndexRouteImport } from './routes/explorations.index'
 import { Route as ExplorationsExplorationIdRouteImport } from './routes/explorations.$explorationId'
 import { Route as ExplorationsNewRouteImport } from './routes/explorations.new'
@@ -48,11 +47,6 @@ const SelftestRoute = SelftestRouteImport.update({
 const TargetsRoute = TargetsRouteImport.update({
   id: '/targets',
   path: '/targets',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const EnvironmentsIndexRoute = EnvironmentsIndexRouteImport.update({
-  id: '/environments/',
-  path: '/environments/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ExplorationsIndexRoute = ExplorationsIndexRouteImport.update({
@@ -148,7 +142,6 @@ export interface FileRoutesByFullPath {
   '/targets/catalog': typeof TargetsCatalogRoute
   '/targets/credentials': typeof TargetsCredentialsRoute
   '/targets/new': typeof TargetsNewRoute
-  '/environments/': typeof EnvironmentsIndexRoute
   '/explorations/': typeof ExplorationsIndexRoute
   '/runs/': typeof RunsIndexRoute
   '/suites/': typeof SuitesIndexRoute
@@ -170,7 +163,6 @@ export interface FileRoutesByTo {
   '/targets/catalog': typeof TargetsCatalogRoute
   '/targets/credentials': typeof TargetsCredentialsRoute
   '/targets/new': typeof TargetsNewRoute
-  '/environments': typeof EnvironmentsIndexRoute
   '/explorations': typeof ExplorationsIndexRoute
   '/runs': typeof RunsIndexRoute
   '/suites': typeof SuitesIndexRoute
@@ -193,7 +185,6 @@ export interface FileRoutesById {
   '/targets/catalog': typeof TargetsCatalogRoute
   '/targets/credentials': typeof TargetsCredentialsRoute
   '/targets/new': typeof TargetsNewRoute
-  '/environments/': typeof EnvironmentsIndexRoute
   '/explorations/': typeof ExplorationsIndexRoute
   '/runs/': typeof RunsIndexRoute
   '/suites/': typeof SuitesIndexRoute
@@ -217,7 +208,6 @@ export interface FileRouteTypes {
     | '/targets/catalog'
     | '/targets/credentials'
     | '/targets/new'
-    | '/environments/'
     | '/explorations/'
     | '/runs/'
     | '/suites/'
@@ -239,7 +229,6 @@ export interface FileRouteTypes {
     | '/targets/catalog'
     | '/targets/credentials'
     | '/targets/new'
-    | '/environments'
     | '/explorations'
     | '/runs'
     | '/suites'
@@ -261,7 +250,6 @@ export interface FileRouteTypes {
     | '/targets/catalog'
     | '/targets/credentials'
     | '/targets/new'
-    | '/environments/'
     | '/explorations/'
     | '/runs/'
     | '/suites/'
@@ -280,7 +268,6 @@ export interface RootRouteChildren {
   RunsImportRoute: typeof RunsImportRoute
   SuitesSuiteIdRoute: typeof SuitesSuiteIdRoute
   SystemsSystemIdRoute: typeof SystemsSystemIdRoute
-  EnvironmentsIndexRoute: typeof EnvironmentsIndexRoute
   ExplorationsIndexRoute: typeof ExplorationsIndexRoute
   RunsIndexRoute: typeof RunsIndexRoute
   SuitesIndexRoute: typeof SuitesIndexRoute
@@ -316,13 +303,6 @@ declare module '@tanstack/react-router' {
       path: '/targets'
       fullPath: '/targets'
       preLoaderRoute: typeof TargetsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/environments/': {
-      id: '/environments/'
-      path: '/environments'
-      fullPath: '/environments/'
-      preLoaderRoute: typeof EnvironmentsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/explorations/': {
@@ -461,7 +441,6 @@ const rootRouteChildren: RootRouteChildren = {
   RunsImportRoute: RunsImportRoute,
   SuitesSuiteIdRoute: SuitesSuiteIdRoute,
   SystemsSystemIdRoute: SystemsSystemIdRoute,
-  EnvironmentsIndexRoute: EnvironmentsIndexRoute,
   ExplorationsIndexRoute: ExplorationsIndexRoute,
   RunsIndexRoute: RunsIndexRoute,
   SuitesIndexRoute: SuitesIndexRoute,

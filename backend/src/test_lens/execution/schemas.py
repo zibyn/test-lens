@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from test_lens.evaluation.results import Verdict
+from test_lens.execution.mode import ExecutionMode
 from test_lens.reporting.gate import GateConclusion
 from test_lens.shared.evidence import Evidence
 from test_lens.shared.schemas import IdStr, StrictModel
@@ -86,7 +87,6 @@ RunSource = Annotated[SourceLive | SourceImported, Field(discriminator="kind")]
 class LiveRunRequest(StrictModel):
     system_id: IdStr
     build_id: IdStr
-    environment_id: IdStr
     suite: SuiteRef
     repeats: int = Field(ge=1, le=10)
     selection: RunSelection
@@ -104,12 +104,6 @@ class BuildRef(StrictModel):
     id: IdStr
     build: str = Field(min_length=1)
     commit: str | None
-
-
-class EnvironmentRef(StrictModel):
-    id: IdStr
-    name: str = Field(min_length=1)
-    adapter: IdStr
 
 
 class SuiteSnapshot(StrictModel):
@@ -130,7 +124,7 @@ class Run(StrictModel):
     state: RunState
     system: SystemRef
     build: BuildRef
-    environment: EnvironmentRef | None
+    execution_mode: ExecutionMode | None
     target: TargetRef | None = None
     suite: SuiteSnapshot
     selection: RunSelection

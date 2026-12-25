@@ -11,6 +11,7 @@ export type Trial = components['schemas']['Trial']
 export type TrialState = components['schemas']['TrialState']
 export type AttemptState = components['schemas']['AttemptState']
 export type CheckStatus = components['schemas']['CheckResult']['status']
+export type ExecutionMode = components['schemas']['ExecutionMode']
 
 export type BadgeVariant =
   | 'default'
@@ -86,6 +87,16 @@ export const sourceKindLabels: Record<RunSource['kind'], string> = {
   imported: '导入评测',
 }
 
+export const executionModeLabels: Record<ExecutionMode, string> = {
+  sandbox: '检查登记信息',
+  catalog: '查询构建历史',
+  browser: '操作服务器浏览器',
+}
+
+export function executionModeLabel(mode: ExecutionMode | null | undefined): string {
+  return mode ? executionModeLabels[mode] : '—'
+}
+
 export type OptionStatus =
   | 'empty'
   | 'pending'
@@ -131,89 +142,6 @@ export function resolveOptionSelection<T extends { id: string }>(input: {
     return { ...base, status: 'defaulted', value: items[0].id, item: items[0] }
   }
   return { ...base, status: 'empty', value: '', item: null }
-}
-
-export interface EnvironmentLike {
-  id: string
-  name: string
-  adapter: string
-}
-
-export function resolveEnvironmentSelection(input: {
-  selectedId: string
-  environments: EnvironmentLike[]
-  total?: number | null
-  pending?: boolean
-  error?: boolean
-  requiredAdapter: string | null
-  expectedAdapter?: string | null
-  allowDefault?: boolean
-}): OptionResolution<EnvironmentLike> & { incompatible: boolean } {
-  const {
-    selectedId,
-    environments,
-    pending = false,
-    error = false,
-    requiredAdapter,
-    expectedAdapter = null,
-    allowDefault = true,
-  } = input
-  const total = input.total ?? environments.length
-  const optionsIncomplete = total > environments.length
-  const base = { selectedId, total, optionsIncomplete }
-  const adapterMatches = (environment: EnvironmentLike) =>
-    (!requiredAdapter || environment.adapter === requiredAdapter) &&
-    (!expectedAdapter || environment.adapter === expectedAdapter)
-  if (error) {
-    return { ...base, status: 'error', value: selectedId, item: null, incompatible: false }
-  }
-  if (selectedId !== '') {
-    const found = environments.find((item) => item.id === selectedId) ?? null
-    if (found) {
-      if (!adapterMatches(found)) {
-        return {
-          ...base,
-          status: 'invalid',
-          value: '',
-          item: null,
-          incompatible: true,
-        }
-      }
-      return { ...base, status: 'valid', value: found.id, item: found, incompatible: false }
-    }
-    if (pending) {
-      return {
-        ...base,
-        status: 'pending',
-        value: selectedId,
-        item: null,
-        incompatible: false,
-      }
-    }
-    if (optionsIncomplete) {
-      return {
-        ...base,
-        status: 'incomplete',
-        value: selectedId,
-        item: null,
-        incompatible: false,
-      }
-    }
-    return { ...base, status: 'invalid', value: '', item: null, incompatible: false }
-  }
-  if (pending) return { ...base, status: 'pending', value: '', item: null, incompatible: false }
-  if (!allowDefault) return { ...base, status: 'empty', value: '', item: null, incompatible: false }
-  const compatible = environments.filter(adapterMatches)
-  if (compatible.length > 0) {
-    return {
-      ...base,
-      status: 'defaulted',
-      value: compatible[0].id,
-      item: compatible[0],
-      incompatible: false,
-    }
-  }
-  return { ...base, status: 'empty', value: '', item: null, incompatible: false }
 }
 
 export interface BuildOption {
@@ -334,23 +262,22 @@ export function resolvePrefillBuild(input: {
   }
 }
 
-export function requiredAdapterForSuite(
+export function executionModeForSuite(
   spec: components['schemas']['SuiteDefinition'],
-): string | null {
-  let hasCatalog = false
-  let hasBrowser = false
-  let hasOtherStep = false
+  caseIds?: Set<string>,
+): ExecutionMode | 'mixed' | null {
+  const modes = new Set<ExecutionMode>()
   for (const testCase of spec.cases) {
+    if (caseIds && !caseIds.has(testCase.id)) continue
     for (const step of testCase.steps ?? []) {
-      if (step.uses.startsWith('catalog.')) hasCatalog = true
-      else if (step.uses.startsWith('browser.')) hasBrowser = true
-      else hasOtherStep = true
+      if (step.uses.startsWith('browser.')) modes.add('browser')
+      else if (step.uses.startsWith('catalog.')) modes.add('catalog')
+      else modes.add('sandbox')
     }
   }
-  if (hasCatalog) return 'catalog'
-  if (hasBrowser) return 'browser'
-  if (hasOtherStep) return 'sandbox'
-  return null
+  if (modes.size === 0) return null
+  if (modes.size > 1) return 'mixed'
+  return [...modes][0]
 }
 
 export interface FailedTrialPair {
@@ -395,7 +322,6 @@ export type RunCheckMode = 'live' | 'imported'
 
 export type RunTargetStatus =
   | 'import'
-  | 'environment-missing'
   | 'ready'
   | 'target-unconfigured'
   | 'target-pending'
@@ -414,9 +340,8 @@ export interface BrowserTargetSummary {
 export interface RunTargetSummary {
   mode: RunCheckMode
   modeLabel: string
+  executionMode: ExecutionMode | null
   status: RunTargetStatus
-  environment: EnvironmentLike | null
-  adapter: string | null
   systemId: string | null
   targetId: string | null
   browserTarget: BrowserTargetSummary | null
@@ -431,7 +356,7 @@ const MODE_LABELS: Record<RunCheckMode, string> = {
 
 export function summarizeRunTarget(input: {
   mode: RunCheckMode
-  environment?: EnvironmentLike | null
+  executionMode?: ExecutionMode | null
   browserTargets?: BrowserTargetSummary[] | null
   browserTargetsPending?: boolean
   browserTargetsUnavailable?: boolean
@@ -440,12 +365,12 @@ export function summarizeRunTarget(input: {
   catalogQuerySystems?: string[]
 }): RunTargetSummary {
   const { mode } = input
+  const executionMode = input.executionMode ?? null
   const base: RunTargetSummary = {
     mode,
     modeLabel: MODE_LABELS[mode],
+    executionMode,
     status: 'ready',
-    environment: null,
-    adapter: null,
     systemId: input.systemId ?? null,
     targetId: null,
     browserTarget: null,
@@ -453,44 +378,41 @@ export function summarizeRunTarget(input: {
     catalogConfigState: null,
   }
   if (mode === 'imported') return { ...base, status: 'import' }
-  const environment = input.environment ?? null
-  if (!environment) return { ...base, status: 'environment-missing' }
-  const withEnv = { ...base, environment, adapter: environment.adapter }
-  if (environment.adapter === 'browser') {
+  if (executionMode === 'browser') {
     const targetId =
       typeof input.targetId === 'string' && input.targetId !== '' ? input.targetId : null
     if (input.browserTargetsPending) {
-      return { ...withEnv, status: 'target-pending', targetId }
+      return { ...base, status: 'target-pending', targetId }
     }
     if (input.browserTargetsUnavailable || !input.browserTargets) {
-      return { ...withEnv, status: 'target-unavailable', targetId }
+      return { ...base, status: 'target-unavailable', targetId }
     }
-    if (!targetId) return { ...withEnv, status: 'target-unconfigured' }
+    if (!targetId) return { ...base, status: 'target-unconfigured' }
     const browserTarget =
       input.browserTargets.find((target) => target.id === targetId) ?? null
-    if (!browserTarget) return { ...withEnv, status: 'target-invalid', targetId }
+    if (!browserTarget) return { ...base, status: 'target-invalid', targetId }
     if (
       input.systemId &&
       browserTarget.system_id &&
       browserTarget.system_id !== input.systemId
     ) {
-      return { ...withEnv, status: 'target-mismatch', targetId, browserTarget }
+      return { ...base, status: 'target-mismatch', targetId, browserTarget }
     }
-    return { ...withEnv, status: 'ready', targetId, browserTarget }
+    return { ...base, status: 'ready', targetId, browserTarget }
   }
-  if (environment.adapter === 'catalog') {
+  if (executionMode === 'catalog') {
     const systems: string[] = []
     for (const raw of input.catalogQuerySystems ?? []) {
       if (typeof raw === 'string' && raw !== '' && !systems.includes(raw)) systems.push(raw)
     }
     return {
-      ...withEnv,
+      ...base,
       status: 'ready',
       catalogQuerySystems: systems,
       catalogConfigState: 'server-check',
     }
   }
-  return withEnv
+  return base
 }
 
 export type ReadinessField =
@@ -498,7 +420,6 @@ export type ReadinessField =
   | 'build'
   | 'suite'
   | 'suiteVersion'
-  | 'environment'
   | 'target'
 
 export type ReadinessIssueKind = 'missing' | 'invalid' | 'incomplete' | 'pending' | 'error'
@@ -582,10 +503,8 @@ export function runReadinessIssues(input: {
   build: { status: OptionStatus; systemId: string }
   suite: { status: OptionStatus }
   suiteVersion: { status: OptionStatus; suiteId: string }
-  environment: { status: OptionStatus; adapter: string | null }
   target: RunTargetSummary
-  environmentRequired: boolean
-  requiredAdapter: string | null
+  executionModeIssue?: string | null
 }): ReadinessIssue[] {
   const issues: ReadinessIssue[] = []
   const systemUsable =
@@ -648,86 +567,63 @@ export function runReadinessIssues(input: {
     if (versionIssue) issues.push(versionIssue)
   }
 
-  if (input.environmentRequired) {
-    const adapter = input.requiredAdapter
-    const missingEnv =
-      adapter === 'catalog'
-        ? '缺少运行环境：请先新增适配器为 catalog 的运行环境。'
-        : adapter === 'browser'
-          ? '缺少运行环境：请先新增适配器为 browser 的浏览器运行环境。'
-          : adapter === 'sandbox'
-            ? '缺少运行环境：请先新增适配器为 sandbox 的运行环境。'
-            : '缺少运行环境：请先新增运行环境。'
-    const envIssue = optionIssue('environment', input.environment.status, {
-      subject: '运行环境',
-      missing: missingEnv,
-      invalid: '所选运行环境已失效或不适用于当前测试集，请重新选择。',
-      loading: '正在加载运行环境…',
-      failed: '读取运行环境失败，请重查后再提交。',
-      href: '/environments',
-      linkLabel: '前往运行环境',
+  if (input.executionModeIssue) {
+    issues.push({
+      field: 'suite',
+      kind: 'invalid',
+      message: input.executionModeIssue,
+      blocking: true,
+      href: '/suites',
+      linkLabel: '前往测试集',
     })
-    if (envIssue) issues.push(envIssue)
-
-    const envUsable =
-      input.environment.status === 'valid' ||
-      input.environment.status === 'defaulted' ||
-      input.environment.status === 'incomplete'
-    if (envUsable) {
-      const targetHref = input.target.systemId
-        ? `/systems/${input.target.systemId}`
-        : '/systems'
-      if (input.target.status === 'target-invalid') {
-        issues.push({
-          field: 'target',
-          kind: 'invalid',
-          message:
-            '访问入口已失效或未授权：所选访问入口不存在，请重新选择访问入口；不会自动改用其他访问入口。',
-          blocking: true,
-          href: targetHref,
-          linkLabel: '前往被测对象',
-        })
-      } else if (input.target.status === 'target-mismatch') {
-        issues.push({
-          field: 'target',
-          kind: 'invalid',
-          message: '访问入口不属于当前被测对象，请重新选择当前被测对象下的访问入口。',
-          blocking: true,
-          href: targetHref,
-          linkLabel: '前往被测对象',
-        })
-      } else if (
-        input.target.status === 'target-unconfigured' &&
-        input.target.environment?.adapter === 'browser'
-      ) {
-        issues.push({
-          field: 'target',
-          kind: 'missing',
-          message: '缺少访问入口：请选择当前被测对象的访问入口。',
-          blocking: true,
-          href: targetHref,
-          linkLabel: '前往被测对象',
-        })
-      } else if (input.target.status === 'target-pending') {
-        issues.push({
-          field: 'target',
-          kind: 'pending',
-          message: '正在读取访问入口摘要…',
-          blocking: true,
-          href: null,
-          linkLabel: null,
-        })
-      } else if (input.target.status === 'target-unavailable') {
-        issues.push({
-          field: 'target',
-          kind: 'error',
-          message: '无法读取访问入口摘要，请稍后重试。',
-          blocking: true,
-          href: null,
-          linkLabel: null,
-        })
-      }
-    }
+  }
+  const targetHref = input.target.systemId ? `/systems/${input.target.systemId}` : '/systems'
+  if (input.target.status === 'target-invalid') {
+    issues.push({
+      field: 'target',
+      kind: 'invalid',
+      message:
+        '访问入口已失效或未授权：所选访问入口不存在，请重新选择访问入口；不会自动改用其他访问入口。',
+      blocking: true,
+      href: targetHref,
+      linkLabel: '前往被测对象',
+    })
+  } else if (input.target.status === 'target-mismatch') {
+    issues.push({
+      field: 'target',
+      kind: 'invalid',
+      message: '访问入口不属于当前被测对象，请重新选择当前被测对象下的访问入口。',
+      blocking: true,
+      href: targetHref,
+      linkLabel: '前往被测对象',
+    })
+  } else if (input.target.status === 'target-unconfigured') {
+    issues.push({
+      field: 'target',
+      kind: 'missing',
+      message: '缺少访问入口：请选择当前被测对象的访问入口。',
+      blocking: true,
+      href: targetHref,
+      linkLabel: '前往被测对象',
+    })
+  } else if (input.target.status === 'target-pending') {
+    issues.push({
+      field: 'target',
+      kind: 'pending',
+      message: '正在读取访问入口摘要…',
+      blocking: true,
+      href: null,
+      linkLabel: null,
+    })
+  } else if (input.target.status === 'target-unavailable') {
+    issues.push({
+      field: 'target',
+      kind: 'error',
+      message: '无法读取访问入口摘要，请稍后重试。',
+      blocking: true,
+      href: null,
+      linkLabel: null,
+    })
   }
   return issues
 }
@@ -842,7 +738,7 @@ export const reasonLabels: Record<string, string> = {
   AUTHORIZATION_DENIED: '越权被拒',
   CANCELLED: '已取消',
   EFFECT_UNKNOWN: '效果未知',
-  ENVIRONMENT_PREPARE_FAILED: '环境准备失败',
+  ENVIRONMENT_PREPARE_FAILED: '执行准备失败',
   EXECUTOR_LOST: '执行器失联',
   LEASE_LOST: '租约丢失',
   LOGIN_REQUIRED: '需要登录',

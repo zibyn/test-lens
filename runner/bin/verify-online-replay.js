@@ -246,7 +246,6 @@ async function createRunViaApi(api, { buildId, selection, key }) {
     body: {
       system_id: SYSTEM_ID,
       build_id: buildId,
-      environment_id: "browser",
       target_id: "health",
       suite: { id: SUITE_ID, version: 1 },
       repeats: 1,
@@ -264,7 +263,6 @@ async function startRunFromWeb({ root, page, buildId, expectSelection = "全量�
   });
   await page.getByLabel("被测对象", { exact: true }).selectOption(SYSTEM_ID);
   await page.getByLabel("被测版本", { exact: true }).selectOption(buildId);
-  await page.getByLabel("运行环境", { exact: true }).selectOption("browser");
   await page.getByLabel("访问入口", { exact: true }).selectOption("health");
   await page.getByRole("radio", { name: expectSelection, exact: true }).click();
   await page.getByRole("button", { name: "开始测试", exact: true }).click();
@@ -359,14 +357,6 @@ async function main() {
       });
       builds[label] = created.data.id;
     }
-    await api.request("POST", "/api/v1/environments", {
-      body: {
-        id: "browser",
-        name: "服务器浏览器（回放健康检查）",
-        adapter: "browser",
-      },
-      expect: [201],
-    });
 
     // Start from an authorized, redacted exploration record loaded into the isolated database.
     const explorationId = "exp_verify_replay01";

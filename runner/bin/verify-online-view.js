@@ -169,7 +169,7 @@ async function startExecutor() {
 }
 
 const SEED_SCRIPT = `import asyncio
-from test_lens.catalog.models import BuildModel, EnvironmentModel, SystemModel
+from test_lens.catalog.models import BuildModel, SystemModel
 from test_lens.identity.service import create_user
 from test_lens.shared.db import async_session_factory, engine
 
@@ -180,12 +180,6 @@ async def main():
             session.add(SystemModel(id="test-lens", name="见微测试部署", description="", created_ms=1))
             await session.flush()
             session.add(BuildModel(id="bld_online_v1", system_id="test-lens", build="online-v1", commit=None, created_ms=2))
-            session.add(EnvironmentModel(
-                id="browser",
-                name="服务器浏览器（实时观看）",
-                adapter="browser",
-                created_ms=10,
-            ))
     await engine.dispose()
 
 asyncio.run(main())
@@ -360,7 +354,6 @@ async function main() {
       body: {
         system_id: SYSTEM_ID,
         build_id: BUILD_ID,
-        environment_id: "browser",
         target_id: "health",
         suite: { id: SUITE_ID, version: 1 },
         repeats: 1,

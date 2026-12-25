@@ -59,5 +59,5 @@ class SandboxAdapter(EnvironmentAdapter):
         target: dict[str, Any] | None = None,
     ) -> SandboxEnvironment:
         if target is not None:
-            raise ValueError("sandbox 环境不接受访问入口")
+            raise ValueError("sandbox 执行不接受访问入口")
         return SandboxEnvironment(build)

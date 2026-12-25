@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from conftest import create_build, create_environment, create_system, fixture, save_suite
+from conftest import create_build, create_system, fixture, save_suite
 from httpx import AsyncClient
 
 EXAMPLES_PATH = (
@@ -538,7 +538,7 @@ async def test_claim_vs_outcome(client: AsyncClient) -> None:
     build = await _seed_demo(client)
     run = await _import_batch(client, demo, build["id"], "baseline")
     assert run["state"] == "FINISHED"
-    assert run["environment"] is None
+    assert run["execution_mode"] is None
     assert run["source"] == {"kind": "imported", "source_label": "controlled-baseline"}
     assert run["expected"] == 4
     assert run["settled"] == 4
@@ -679,13 +679,11 @@ async def test_same_source_comparison(client: AsyncClient) -> None:
     assert candidate["repeats"] == baseline["repeats"]
 
     # 外部事实用例不能走实时入口，避免把导入与实时查询混为同一入口。
-    await create_environment(client, "sandbox")
     live = await client.post(
         "/api/v1/runs",
         json={
             "system_id": demo["system"]["id"],
             "build_id": build["id"],
-            "environment_id": "sandbox",
             "suite": {"id": demo["suite"]["id"], "version": 1},
             "repeats": 1,
             "selection": {"kind": "all"},

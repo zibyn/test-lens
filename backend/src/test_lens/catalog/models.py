@@ -1,4 +1,4 @@
-"""Systems under test, immutable builds and shared execution environments."""
+"""Systems under test and immutable builds."""
 
 from __future__ import annotations
 
@@ -36,19 +36,6 @@ class BuildModel(Base):
     system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), nullable=False)
     build: Mapped[str] = mapped_column(Text, nullable=False)
     commit: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
-
-
-class EnvironmentModel(Base):
-    __tablename__ = "environments"
-    __table_args__ = (
-        CheckConstraint("length(name) > 0", name="environments_name_check"),
-        CheckConstraint("length(adapter) > 0", name="environments_adapter_check"),
-    )
-
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    name: Mapped[str] = mapped_column(Text, nullable=False)
-    adapter: Mapped[str] = mapped_column(Text, nullable=False)
     created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 

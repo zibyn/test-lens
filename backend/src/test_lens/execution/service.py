@@ -17,10 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from test_lens.catalog import target_service as catalog_target_service
 from test_lens.catalog.service import (
     BuildSnapshot,
-    EnvironmentSnapshot,
     SystemSnapshot,
     load_build_snapshot,
-    load_environment_snapshot,
     load_system_snapshot,
 )
 from test_lens.config import settings
@@ -28,9 +26,9 @@ from test_lens.evaluation import service as evaluation_service
 from test_lens.evaluation.models import ObservationModel, SummaryModel, TrialResultModel
 from test_lens.evaluation.results import count_unknown_checks, minimal_result, summarize
 from test_lens.evaluation.schemas import ImportRunRequest
-from test_lens.execution.adapters import get_adapter
 from test_lens.execution.adapters.browser import ExecutorClientError, check_executor_ready
 from test_lens.execution.heartbeat import worker_online
+from test_lens.execution.mode import ExecutionMode, manifest_execution_mode
 from test_lens.execution.models import (
     ArtifactModel,
     AttemptModel,
@@ -45,6 +43,7 @@ from test_lens.execution.plan import (
     SourceInput,
     SuiteVersionData,
     compile_plan,
+    planned_execution_mode,
 )
 from test_lens.execution.schemas import (
     TERMINAL_RUN_STATES,
@@ -120,7 +119,6 @@ async def _load_plan_inputs(
     *,
     system_id: str,
     build_id: str,
-    environment_id: str | None,
     suite_id: str,
     suite_version: int,
     selection: Any,
@@ -129,26 +127,11 @@ async def _load_plan_inputs(
 ) -> tuple[
     SystemSnapshot,
     BuildSnapshot,
-    EnvironmentSnapshot | None,
     SuiteVersionData,
     ParentInfo | None,
-    Any,
 ]:
     system = await load_system_snapshot(session, system_id)
     build = await load_build_snapshot(session, build_id, system_id)
-    environment: EnvironmentSnapshot | None = None
-    capabilities = None
-    if environment_id is not None:
-        environment = await load_environment_snapshot(session, environment_id)
-        adapter = get_adapter(environment.adapter)
-        if adapter is None:
-            raise ApiError(
-                422,
-                "VALIDATION_ERROR",
-                f"未知的适配器: {environment.adapter}",
-                "environment_id",
-            )
-        capabilities = adapter.capabilities()
     suite_row = await session.get(SuiteVersionModel, (suite_id, suite_version))
     if suite_row is None:
         raise ApiError(
@@ -191,7 +174,6 @@ async def _load_plan_inputs(
     return (
         system,
         build,
-        environment,
         SuiteVersionData(
             id=suite_row.suite_id,
             version=suite_row.version,
@@ -199,7 +181,6 @@ async def _load_plan_inputs(
             spec=suite_row.spec,
         ),
         parent_info,
-        capabilities,
     )
 
 
@@ -218,7 +199,6 @@ async def _run_response(session: AsyncSession, run: RunModel) -> Run:
 
 def _run_fields(run: RunModel, settled: int) -> dict[str, Any]:
     plan = run.manifest["plan"]
-    environment = plan.get("environment")
     target = run.manifest.get("target")
     target_wire = target if isinstance(target, dict) else None
     return {
@@ -230,15 +210,7 @@ def _run_fields(run: RunModel, settled: int) -> dict[str, Any]:
             "build": plan["build"]["build"],
             "commit": plan["build"].get("commit"),
         },
-        "environment": (
-            {
-                "id": environment["id"],
-                "name": environment["name"],
-                "adapter": environment["adapter"],
-            }
-            if environment is not None
-            else None
-        ),
+        "execution_mode": manifest_execution_mode(plan),
         "target": (
             {
                 "id": target_wire.get("id"),
@@ -530,7 +502,6 @@ async def _insert_run_and_trials(
     owner_user_id: str | None,
     system_id: str,
     build_id: str,
-    environment_id: str | None,
     suite_id: str,
     suite_version: int,
     selection: Any,
@@ -556,7 +527,6 @@ async def _insert_run_and_trials(
             owner_user_id=owner_user_id,
             system_id=system_id,
             build_id=build_id,
-            environment_id=environment_id,
             suite_id=suite_id,
             suite_version=suite_version,
             selection_kind=selection_kind,
@@ -603,9 +573,7 @@ async def _resolve_browser_target(system_id: str, target_id: str) -> dict[str, A
     try:
         versions = await asyncio.to_thread(check_executor_ready)
     except ExecutorClientError as exc:
-        raise ApiError(
-            503, "EXECUTOR_NOT_READY", exc.message, "environment_id", retryable=True
-        ) from exc
+        raise ApiError(503, "EXECUTOR_NOT_READY", exc.message, "target_id", retryable=True) from exc
     return {
         "id": target.id,
         "name": target.name,
@@ -632,23 +600,30 @@ async def create_live_run(
         (
             system,
             build,
-            environment,
             suite,
             parent,
-            capabilities,
         ) = await _load_plan_inputs(
             session,
             system_id=request.system_id,
             build_id=request.build_id,
-            environment_id=request.environment_id,
             suite_id=request.suite.id,
             suite_version=request.suite.version,
             selection=request.selection,
             source_kind="live",
             user_id=principal.user_id,
         )
+    try:
+        execution_mode = planned_execution_mode(
+            suite=suite,
+            system_id=system.id,
+            selection=_selection_input(request.selection),
+            repeats=request.repeats,
+            parent=parent,
+        )
+    except CompileError as exc:
+        raise _translate_compile_error(exc) from exc
     target_snapshot: dict[str, Any] | None = None
-    if environment is not None and environment.adapter == "browser":
+    if execution_mode is ExecutionMode.BROWSER:
         if request.target_id is None:
             raise ApiError(422, "VALIDATION_ERROR", "浏览器运行必须选择访问入口", "target_id")
         target_snapshot = await _resolve_browser_target(system.id, request.target_id)
@@ -658,13 +633,11 @@ async def create_live_run(
         compiled = compile_plan(
             system=system,
             build=build,
-            environment=environment,
             suite=suite,
             selection=_selection_input(request.selection),
             source=SourceInput("live"),
             repeats=request.repeats,
             parent=parent,
-            capabilities=capabilities,
             policy=CompilePolicy(
                 trial_timeout_ms=settings.trial_timeout_ms,
                 device=request.device,
@@ -676,7 +649,7 @@ async def create_live_run(
     except CompileError as exc:
         raise _translate_compile_error(exc) from exc
 
-    if environment is not None and environment.adapter == "catalog":
+    if execution_mode is ExecutionMode.CATALOG:
         try:
             catalog_target = await catalog_target_service.resolve_catalog_target(build.id)
         except ValueError as exc:
@@ -727,7 +700,6 @@ async def create_live_run(
                         owner_user_id=principal.user_id,
                         system_id=request.system_id,
                         build_id=request.build_id,
-                        environment_id=request.environment_id,
                         suite_id=request.suite.id,
                         suite_version=request.suite.version,
                         selection=request.selection,
@@ -775,15 +747,12 @@ async def create_import_run(
         (
             system,
             build,
-            _environment,
             suite,
             parent,
-            _capabilities,
         ) = await _load_plan_inputs(
             session,
             system_id=request.system_id,
             build_id=request.build_id,
-            environment_id=None,
             suite_id=request.suite.id,
             suite_version=request.suite.version,
             selection=request.selection,
@@ -794,13 +763,11 @@ async def create_import_run(
         compiled = compile_plan(
             system=system,
             build=build,
-            environment=None,
             suite=suite,
             selection=_selection_input(request.selection),
             source=SourceInput("imported", source_label=request.source_label),
             repeats=request.repeats,
             parent=parent,
-            capabilities=None,
             policy=CompilePolicy(
                 trial_timeout_ms=settings.trial_timeout_ms,
                 device=request.device,
@@ -854,7 +821,6 @@ async def create_import_run(
                         owner_user_id=principal.user_id,
                         system_id=request.system_id,
                         build_id=request.build_id,
-                        environment_id=None,
                         suite_id=request.suite.id,
                         suite_version=request.suite.version,
                         selection=request.selection,

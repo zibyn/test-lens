@@ -11,7 +11,7 @@ export const CHECKLIST_LOOKUP_STEP_ID = 'lookup'
 export const CHECKLIST_LOOKUP_USES = 'catalog.lookup@1'
 export const CHECKLIST_LOOKUP_TIMEOUT_MS = 10_000
 export const CHECKLIST_EVIDENCE =
-  '证据来自维护者配置的受信任 catalog 只读环境：它按样例查询被测部署的构建历史，记录是否找到编号、实际版本、已查范围与缺口原因。期望版本由清单独立提供，不参与查询。'
+  '证据来自维护者配置的受信任的构建历史查询配置：它按样例查询被测部署的构建历史，记录是否找到编号、实际版本、已查范围与缺口原因。期望版本由清单独立提供，不参与查询。'
 
 export interface ChecklistSample {
   id: string

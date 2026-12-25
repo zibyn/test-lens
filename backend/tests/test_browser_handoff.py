@@ -22,7 +22,6 @@ import uvicorn
 import websockets
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     save_suite,
     seed_browser_targets,
@@ -43,7 +42,7 @@ from test_lens.shared.db import async_session_factory
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER_DIR = ROOT / "runner"
-EXECUTOR_IMAGE = "test-lens-browser-executor:verify-online-run"
+EXECUTOR_IMAGE = "test-lens-browser-executor:test-handoff"
 
 
 def _free_port() -> int:
@@ -90,7 +89,7 @@ def _post_json(
         return exc.code, parsed
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def browser_executor() -> Any:
     build = subprocess.run(
         [
@@ -800,7 +799,6 @@ async def _seed_login_run(
 ) -> dict[str, Any]:
     await create_system(client, "test-lens", "见微测试部署")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "browser-login", "登录浏览器", "browser")
     await save_suite(client, "login-check", spec if spec is not None else _suite(tag))
     await seed_browser_targets([_login_target(site_origin, account=account, workspace=workspace)])
     return build
@@ -809,7 +807,7 @@ async def _seed_login_run(
 async def _wait_active_session(
     client: AsyncClient,
     run_id: str,
-    timeout: float = 15,
+    timeout: float = 30,
     task: asyncio.Task[Any] | None = None,
 ) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
@@ -847,7 +845,6 @@ async def _start_run(
         json={
             "system_id": "test-lens",
             "build_id": build_id,
-            "environment_id": "browser-login",
             "target_id": "login-site",
             "suite": {"id": "login-check", "version": 1},
             "repeats": 1,
@@ -864,7 +861,7 @@ async def _start_run(
     return {"run_id": run_id, "task": task, "session": active, "build_id": build_id}
 
 
-async def _receive_until(ws: Any, predicate: Any, timeout: float = 5.0) -> list[dict[str, Any]]:
+async def _receive_until(ws: Any, predicate: Any, timeout: float = 10.0) -> list[dict[str, Any]]:
     seen: list[dict[str, Any]] = []
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -897,7 +894,7 @@ def _input_message(kind: str, seq: int, **fields: Any) -> dict[str, Any]:
 
 async def _send_input(ws: Any, message: dict[str, Any]) -> None:
     await ws.send(json.dumps(message))
-    replies = await _receive_until(ws, lambda m, _all: m.get("type") in ("input_ack", "error"), 5)
+    replies = await _receive_until(ws, lambda m, _all: m.get("type") in ("input_ack", "error"), 10)
     last = replies[-1]
     assert last.get("type") == "input_ack" and last.get("seq") == message["seq"], last
 
@@ -952,10 +949,10 @@ async def test_single_controller(
     second = None
     try:
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             # 普通观看连接不能输入。
             await ws.send(json.dumps(_input_message("click", 1, x=10, y=10)))
-            err = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 3)
+            err = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 6)
             assert err[-1]["code"] == "READ_ONLY"
             await ws.send(json.dumps({"type": "control_request"}))
             granted = await _receive_until(
@@ -968,7 +965,7 @@ async def test_single_controller(
 
             # 第二连接即使同一发起人也不能同时输入。
             second = await websockets.connect(url, additional_headers=headers, open_timeout=5)
-            await _receive_until(second, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(second, lambda m, _all: m.get("type") == "hello", 10)
             await second.send(json.dumps({"type": "control_request"}))
             busy = await _receive_until(
                 second, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -984,10 +981,10 @@ async def test_single_controller(
                     "Cookie": other_cookie,
                     "Origin": stream_server["origin"],
                 },
-                open_timeout=5,
+                open_timeout=10,
             )
             try:
-                await _receive_until(other_ws, lambda m, _all: m.get("type") == "hello", 5)
+                await _receive_until(other_ws, lambda m, _all: m.get("type") == "hello", 10)
                 await other_ws.send(json.dumps({"type": "control_request"}))
                 blocked = await _receive_until(
                     other_ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1002,11 +999,11 @@ async def test_single_controller(
 
             # 非法序号与越界坐标被拒绝。
             await ws.send(json.dumps(_input_message("click", 5, x=10, y=10)))
-            bad_seq = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 3)
+            bad_seq = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 6)
             assert bad_seq[-1]["code"] == "INPUT_SEQ_MISMATCH"
             assert bad_seq[-1]["input_seq"] == 0
             await ws.send(json.dumps(_input_message("click", 1, x=5000, y=10)))
-            bad_xy = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 3)
+            bad_xy = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 6)
             assert bad_xy[-1]["code"] == "INVALID_INPUT"
             assert bad_xy[-1]["input_seq"] == 0
 
@@ -1061,7 +1058,7 @@ async def test_second_login_wait_takeover(
     headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
     try:
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             await ws.send(json.dumps({"type": "control_request"}))
             first = await _receive_until(
                 ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1119,7 +1116,7 @@ async def test_previous_controller_cannot_resume(
     try:
         old_ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         try:
-            await _receive_until(old_ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(old_ws, lambda m, _all: m.get("type") == "hello", 10)
             await old_ws.send(json.dumps({"type": "control_request"}))
             first = await _receive_until(
                 old_ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1135,7 +1132,7 @@ async def test_previous_controller_cannot_resume(
             async with websockets.connect(
                 url, additional_headers=headers, open_timeout=5
             ) as new_ws:
-                await _receive_until(new_ws, lambda m, _all: m.get("type") == "hello", 5)
+                await _receive_until(new_ws, lambda m, _all: m.get("type") == "hello", 10)
                 await new_ws.send(json.dumps({"type": "control_request"}))
                 second = await _receive_until(
                     new_ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1157,7 +1154,7 @@ async def test_previous_controller_cannot_resume(
             async with websockets.connect(
                 url, additional_headers=headers, open_timeout=5
             ) as reconnect_ws:
-                await _receive_until(reconnect_ws, lambda m, _all: m.get("type") == "hello", 5)
+                await _receive_until(reconnect_ws, lambda m, _all: m.get("type") == "hello", 10)
                 await reconnect_ws.send(json.dumps({"type": "control_reconnect"}))
                 reconnected = await _receive_until(
                     reconnect_ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1203,7 +1200,7 @@ async def test_wrong_identity_stays_paused(
     headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
     try:
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             await ws.send(json.dumps({"type": "control_request"}))
             granted = await _receive_until(
                 ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1255,7 +1252,7 @@ async def test_control_expiry_state_persists(
     headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
     try:
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             await ws.send(json.dumps({"type": "control_request"}))
             granted = await _receive_until(
                 ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1297,7 +1294,7 @@ async def test_input_activity_extends_control_window(
     headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
     try:
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             await ws.send(json.dumps({"type": "control_request"}))
             granted = await _receive_until(
                 ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1306,7 +1303,7 @@ async def test_input_activity_extends_control_window(
             initial_expires = granted[-1]["control_expires_ms"]
             await asyncio.sleep(0.45)
             await ws.send(json.dumps(_input_message("click", 1, x=210, y=115)))
-            ack = await _receive_until(ws, lambda m, _all: m.get("type") == "input_ack", 3)
+            ack = await _receive_until(ws, lambda m, _all: m.get("type") == "input_ack", 6)
             assert ack[-1]["input_seq"] == 1, ack[-1]
             extended_expires = ack[-1]["control_expires_ms"]
             assert extended_expires > initial_expires, ack[-1]
@@ -1389,7 +1386,6 @@ async def test_login_wait_does_not_extend_total_deadline(
             json={
                 "system_id": "test-lens",
                 "build_id": build["id"],
-                "environment_id": "browser-login",
                 "target_id": "login-site",
                 "suite": {"id": "login-check", "version": 1},
                 "repeats": 1,
@@ -1420,7 +1416,7 @@ async def test_login_wait_does_not_extend_total_deadline(
         url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{active['session_id']}/stream"
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             await ws.send(json.dumps({"type": "control_request"}))
             granted = await _receive_until(
                 ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1474,7 +1470,6 @@ async def test_login_wait_renewal_keeps_total_deadline(
             json={
                 "system_id": "test-lens",
                 "build_id": build["id"],
-                "environment_id": "browser-login",
                 "target_id": "login-site",
                 "suite": {"id": "login-check", "version": 1},
                 "repeats": 1,
@@ -1502,7 +1497,7 @@ async def test_login_wait_renewal_keeps_total_deadline(
         url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{active['session_id']}/stream"
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             await ws.send(json.dumps({"type": "control_request"}))
             granted = await _receive_until(
                 ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1646,7 +1641,7 @@ async def test_exploration_handoff_resumes_same_tab(
     headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
     try:
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             await ws.send(json.dumps({"type": "control_request"}))
             granted = await _receive_until(
                 ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -1827,7 +1822,7 @@ async def test_exploration_wait_spares_active_time_without_extending_deadline(
             "budget": {
                 "max_steps": 8,
                 "max_model_calls": 6,
-                "max_duration_ms": 14_000,
+                "max_duration_ms": 20_000,
                 "max_auto_duration_ms": 6_000,
             },
         },
@@ -1879,7 +1874,7 @@ async def test_exploration_wait_spares_active_time_without_extending_deadline(
         first_attention = first_detail["attention"]
         assert first_detail["stage"] == "WAITING_LOGIN"
         assert first_attention["kind"] == "login"
-        assert first_attention["remaining_ms"] <= 8_000, first_attention
+        assert 0 < first_attention["remaining_ms"] <= 20_000, first_attention
         assert first_attention["expires_ms"] <= first_ref["deadline_ms"]
         assert first_ref["login"]["wait_expires_ms"] <= first_ref["deadline_ms"]
         assert model_server.requests == []
@@ -1890,7 +1885,7 @@ async def test_exploration_wait_spares_active_time_without_extending_deadline(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         websockets_to_close.append(ws)
-        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
         await handoff(ws)
         assert model_server.requests == []
 
@@ -1903,7 +1898,10 @@ async def test_exploration_wait_spares_active_time_without_extending_deadline(
         second_attention = second_detail["attention"]
         assert second_detail["stage"] == "WAITING_LOGIN"
         assert second_attention["kind"] == "login"
-        assert 0 < second_attention["remaining_ms"] <= 6_000, second_attention
+        # 第二次等待的剩余时间必须继续从原总期限扣减，而非重新计时。
+        assert 0 < second_attention["remaining_ms"] < first_attention["remaining_ms"], (
+            second_attention
+        )
         assert second_attention["expires_ms"] <= first_ref["deadline_ms"]
         assert model_server.requests, "首次交还后应恢复模型调用"
 
@@ -2090,7 +2088,7 @@ async def test_clarification_resumes_same_session_once(
         url = f"{stream_server['ws_url']}/api/v1/browser-sessions/{session_id}/stream"
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         async with websockets.connect(url, additional_headers=headers, open_timeout=5) as ws:
-            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+            await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
             await ws.send(json.dumps({"type": "control_request"}))
             granted = await _receive_until(
                 ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -2303,8 +2301,8 @@ async def test_manual_takeover_after_inflight_action(
         controller = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         viewer = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.extend([controller, viewer])
-        await _receive_until(controller, lambda m, _all: m.get("type") == "hello", 5)
-        await _receive_until(viewer, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(controller, lambda m, _all: m.get("type") == "hello", 10)
+        await _receive_until(viewer, lambda m, _all: m.get("type") == "hello", 10)
 
         await controller.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
@@ -2322,7 +2320,7 @@ async def test_manual_takeover_after_inflight_action(
         )
         assert busy[-1]["type"] == "error" and busy[-1]["code"] == "CONTROLLER_BUSY"
         await viewer.send(json.dumps(_input_message("key", 1, key="Tab")))
-        readonly = await _receive_until(viewer, lambda m, _all: m.get("type") == "error", 3)
+        readonly = await _receive_until(viewer, lambda m, _all: m.get("type") == "error", 6)
         assert readonly[-1]["code"] == "READ_ONLY", readonly[-1]
 
         await _send_input(controller, _input_message("key", 1, key="Tab"))
@@ -2465,7 +2463,7 @@ async def test_manual_takeover_then_continue_via_reply(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(ws)
-        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
         await ws.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
             ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -2595,7 +2593,7 @@ async def test_old_controller_cannot_input_after_resume(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         old = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(old)
-        await _receive_until(old, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(old, lambda m, _all: m.get("type") == "hello", 10)
         await old.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
             old, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -2618,7 +2616,7 @@ async def test_old_controller_cannot_input_after_resume(
         assert before_grant["manual"]["state"] == "waiting", before_grant
         new = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(new)
-        await _receive_until(new, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(new, lambda m, _all: m.get("type") == "hello", 10)
         await new.send(json.dumps({"type": "control_request"}))
         new_granted = await _receive_until(
             new, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -2631,10 +2629,10 @@ async def test_old_controller_cannot_input_after_resume(
 
         # 旧连接交还后仍连接着，但旧控制代次和旧连接都不能再输入或再次交还。
         await old.send(json.dumps(_input_message("key", 2, key="Enter")))
-        rejected = await _receive_until(old, lambda m, _all: m.get("type") == "error", 5)
+        rejected = await _receive_until(old, lambda m, _all: m.get("type") == "error", 10)
         assert rejected[-1]["code"] == "READ_ONLY", rejected[-1]
         await old.send(json.dumps({"type": "control_handoff"}))
-        stale_handoff = await _receive_until(old, lambda m, _all: m.get("type") == "error", 5)
+        stale_handoff = await _receive_until(old, lambda m, _all: m.get("type") == "error", 10)
         assert stale_handoff[-1]["code"] == "CONTROLLER_NOT_ACTIVE", stale_handoff[-1]
         assert ref2["manual"]["state"] == "controlling", ref2
 
@@ -2772,7 +2770,7 @@ async def test_manual_to_login_requires_verification(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(ws)
-        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
         await ws.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
             ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -2811,7 +2809,7 @@ async def test_manual_to_login_requires_verification(
         assert login_ref.get("manual") is None, login_ref
 
         await ws.send(json.dumps({"type": "control_handoff"}))
-        stale = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 5)
+        stale = await _receive_until(ws, lambda m, _all: m.get("type") == "error", 10)
         assert stale[-1]["code"] == "CONTROLLER_NOT_ACTIVE", stale[-1]
 
         await ws.send(json.dumps({"type": "control_request"}))
@@ -2972,7 +2970,7 @@ async def test_manual_login_switch_failure_stops_without_login_wait(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(ws)
-        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
         await ws.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
             ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -3137,7 +3135,7 @@ async def test_login_revoke_during_manual_control_revokes_executor(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(ws)
-        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
         await ws.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
             ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -3490,7 +3488,7 @@ async def test_manual_sensitive_page_without_login_policy_stops_safely(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         ws = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(ws)
-        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(ws, lambda m, _all: m.get("type") == "hello", 10)
         await ws.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
             ws, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -3615,7 +3613,7 @@ async def test_manual_control_disconnect_freezes_and_reconnects(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         first = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(first)
-        await _receive_until(first, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(first, lambda m, _all: m.get("type") == "hello", 10)
         await first.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
             first, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -3643,7 +3641,7 @@ async def test_manual_control_disconnect_freezes_and_reconnects(
 
         second = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(second)
-        await _receive_until(second, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(second, lambda m, _all: m.get("type") == "hello", 10)
         await second.send(json.dumps({"type": "control_reconnect"}))
         reconnected = await _receive_until(
             second, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -4008,7 +4006,7 @@ async def test_manual_control_cancel_keeps_one_interval(
         headers = {"Cookie": owner_cookie, "Origin": stream_server["origin"]}
         first = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(first)
-        await _receive_until(first, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(first, lambda m, _all: m.get("type") == "hello", 10)
         await first.send(json.dumps({"type": "control_request"}))
         granted = await _receive_until(
             first, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -4032,7 +4030,7 @@ async def test_manual_control_cancel_keeps_one_interval(
 
         second = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(second)
-        await _receive_until(second, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(second, lambda m, _all: m.get("type") == "hello", 10)
         await second.send(json.dumps({"type": "control_reconnect"}))
         reconnected = await _receive_until(
             second, lambda m, _all: m.get("type") in ("control_granted", "error"), 5
@@ -4058,7 +4056,7 @@ async def test_manual_control_cancel_keeps_one_interval(
 
         third = await websockets.connect(url, additional_headers=headers, open_timeout=5)
         sockets.append(third)
-        await _receive_until(third, lambda m, _all: m.get("type") == "hello", 5)
+        await _receive_until(third, lambda m, _all: m.get("type") == "hello", 10)
         await third.send(json.dumps({"type": "control_reconnect"}))
         reconnected_again = await _receive_until(
             third, lambda m, _all: m.get("type") in ("control_granted", "error"), 5

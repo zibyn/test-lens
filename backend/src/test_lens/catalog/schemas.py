@@ -1,4 +1,4 @@
-"""Request and response models for systems, builds and environments."""
+"""Request and response models for systems, builds and catalog targets."""
 
 from __future__ import annotations
 
@@ -62,24 +62,6 @@ class Build(StrictModel):
 
 class BuildList(StrictModel):
     items: list[Build]
-    total: int = Field(ge=0)
-
-
-class EnvironmentCreate(StrictModel):
-    id: IdStr
-    name: str = Field(min_length=1)
-    adapter: IdStr
-
-
-class Environment(StrictModel):
-    id: IdStr
-    name: str = Field(min_length=1)
-    adapter: IdStr
-    created_ms: int = Field(ge=0)
-
-
-class EnvironmentList(StrictModel):
-    items: list[Environment]
     total: int = Field(ge=0)
 
 

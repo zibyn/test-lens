@@ -260,16 +260,13 @@ function startModelProxy(targetBaseUrl, apiKey) {
   });
 }
 
-async function startRunFromWeb({ root, page, systemId, buildId, suiteId, version, environmentId }) {
+async function startRunFromWeb({ root, page, systemId, buildId, suiteId, version }) {
   await page.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=${version}`, {
     waitUntil: "domcontentloaded",
   });
   await page.getByLabel("被测对象", { exact: true }).selectOption(systemId);
   await page.getByLabel("被测版本", { exact: true }).selectOption(buildId);
-  await page.getByLabel("运行环境", { exact: true }).selectOption(environmentId);
-  if (environmentId === "browser") {
-    await page.getByLabel("访问入口", { exact: true }).selectOption("health");
-  }
+  await page.getByLabel("访问入口", { exact: true }).selectOption("health");
   await page.getByRole("radio", { name: "全量测试", exact: true }).click();
   await page.getByRole("button", { name: "开始测试", exact: true }).click();
   await page.waitForURL(/\/runs\/run_[0-9a-f]+/);
@@ -596,14 +593,6 @@ async function main() {
       body: { build: "explore-v1" },
       expect: [201],
     });
-    await api.request("POST", "/api/v1/environments", {
-      body: {
-        id: "browser",
-        name: "服务器浏览器（真实探索回放）",
-        adapter: "browser",
-      },
-      expect: [201],
-    });
     await modelProxy.close();
     const modelCallsAtClose = modelProxy.count();
     assert.equal(modelProxy.isClosed(), true);
@@ -614,7 +603,6 @@ async function main() {
       buildId: build.data.id,
       suiteId: replaySuiteId,
       version: 1,
-      environmentId: "browser",
     });
     const runState = await waitUntil(async () => {
       const run = await api.getRun(runId);

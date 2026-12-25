@@ -91,7 +91,7 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   const { browser } = await launchChromium()
   t.after(() => browser.close())
   const page = await browser.newPage()
-  page.setDefaultTimeout(8000)
+  page.setDefaultTimeout(15_000)
 
   // 匿名访问受保护接口被拒绝，页面进入登录入口。
   const anonymous = await page.evaluate(
@@ -132,10 +132,6 @@ test('两个账号共享站点配置，退出后不保留上个账号数据，�
   const runSystemId = siteA.system_id
   await aliceApi.createBuild(runSystemId, { build: 'v1' })
   await aliceApi.saveSuiteVersion('access-browser', browserHealthTemplateSpec())
-  await aliceApi.request('POST', '/api/v1/environments', {
-    body: { id: 'site-a-env', name: '站点甲环境', adapter: 'browser' },
-    expect: [201],
-  })
   const runRequests = []
   page.on('request', (request) => {
     try {

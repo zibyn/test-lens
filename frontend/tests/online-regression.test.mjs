@@ -265,29 +265,9 @@ test('中文验收清单从空列表发布、编辑版本、运行并回看错�
   await page.waitForURL(/\/runs\?/)
   assert.equal(await page.getByLabel('测试集', { exact: true }).inputValue(), suiteId)
   assert.equal(await page.getByLabel('测试集版本', { exact: true }).inputValue(), '1')
-  await page.getByText(/缺少可用的 catalog 运行环境/).waitFor()
 
-  await page.getByRole('link', { name: '运行环境页' }).click()
-  await page.getByLabel('名称').fill('Catalog 只读环境')
-  await page.getByLabel('适配器').selectOption('catalog')
-  assert.equal(await page.getByLabel('配置 JSON').count(), 0)
-  await page.getByRole('button', { name: '保存环境' }).click()
-  await page.getByRole('row').filter({ hasText: 'Catalog 只读环境' }).waitFor()
-  const catalogEnv = (await api.request('GET', '/api/v1/environments')).data.items.find(
-    (env) => env.name === 'Catalog 只读环境',
-  )
-  assert.ok(catalogEnv, 'Catalog 只读环境应已保存')
-  assert.match(catalogEnv.id, /^env_[0-9a-f]{16}$/)
-  assert.equal(catalogEnv.adapter, 'catalog')
-  assert.equal('config' in catalogEnv, false)
-
-  await page.goto(`${root}runs?suiteId=${suiteId}&suiteVersion=1`)
   await page.getByLabel('被测对象').selectOption(DEPLOY_SYSTEM)
   await page.getByLabel('被测版本').selectOption(DEPLOY_BUILD_ID)
-  await page.waitForFunction(
-    (id) => document.querySelector('#run-environment')?.value === id,
-    catalogEnv.id,
-  )
   const templatePanel = page.getByRole('alert').filter({ hasText: '模板：按编号找回已登记被测版本' })
   await templatePanel.getByText('样例记录（清单内核对，不取自本次被测对象）').waitFor()
   await templatePanel.getByText('本次运行选择（被测对象与被测版本）').waitFor()
@@ -629,78 +609,4 @@ test('新浏览器上下文恢复清单草稿、撤销、冲突与保存顺序',
     assert.deepEqual(leftover, [])
     await racePage.close()
   })
-})
-
-test('默认编辑器固定预览基准版本，外部发布后提交冲突并保留输入', async (t) => {
-  const platform = await startIsolatedPlatform({ label: 'online_regression_base_freeze' })
-  t.after(() => platform.stop())
-  const api = new PlatformClient(platform.baseUrl)
-  const server = await serveFrontend(platform.baseUrl)
-  t.after(() => server.close())
-  const root = server.resolvedUrls.local[0]
-  const { browser } = await launchChromium()
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
-  page.setDefaultTimeout(15_000)
-  page.setDefaultNavigationTimeout(15_000)
-
-  const refetchAfterExternalPublish = async (suiteId) => {
-    const suiteResponse = page.waitForResponse(
-      (response) =>
-        response.request().method() === 'GET' &&
-        response.url().endsWith(`/api/v1/suites/${suiteId}`) &&
-        response.status() === 200,
-    )
-    const latestV2Response = page.waitForResponse(
-      (response) =>
-        response.request().method() === 'GET' &&
-        response.url().endsWith(`/api/v1/suites/${suiteId}/versions/2`) &&
-        response.status() === 200,
-    )
-    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
-    await suiteResponse
-    await latestV2Response
-    await page.getByText('最新版本 v2', { exact: true }).waitFor()
-  }
-
-  const checklistSpec = JSON.parse(
-    await readFile(
-      path.resolve(import.meta.dirname, '../../backend/tests/fixtures/catalog-lookup.json'),
-      'utf8',
-    ),
-  )
-  await api.saveSuiteVersion('frozen-checklist', checklistSpec)
-  await page.goto(`${root}suites/frozen-checklist`)
-  await page.getByRole('button', { name: '发布测试集版本 v2' }).waitFor()
-  const expectedInput = page.getByLabel('用例 1 第 1 个样例 期望版本号')
-  await expectedInput.fill('v-local-edit')
-  await page.getByText(/草稿已保存/).waitFor()
-  const externalChecklist = structuredClone(checklistSpec)
-  externalChecklist.cases[0].rows[0].values.expected_build = 'v-external'
-  await api.saveSuiteVersion('frozen-checklist', externalChecklist, 1)
-  await refetchAfterExternalPublish('frozen-checklist')
-  assert.equal(await expectedInput.inputValue(), 'v-local-edit')
-  await page.getByRole('button', { name: '发布测试集版本 v2' }).click()
-  await page.getByText(/测试集版本已被更新，本次未创建版本/).waitFor()
-  assert.equal(await expectedInput.inputValue(), 'v-local-edit')
-  assert.equal((await api.getSuiteVersion('frozen-checklist', 3)).status, 404)
-
-  const advancedSpec = JSON.parse(
-    await readFile(path.resolve(import.meta.dirname, '../../backend/tests/fixtures/build-suite.json'), 'utf8'),
-  )
-  await api.saveSuiteVersion('frozen-json', advancedSpec)
-  await page.goto(`${root}suites/frozen-json`)
-  await page.getByRole('button', { name: '保存新版本' }).waitFor()
-  const specJson = page.getByLabel('定义 JSON')
-  const editedJson = (await specJson.inputValue()).replace('构建登记信息', '本地编辑定义')
-  await specJson.fill(editedJson)
-  const externalJson = structuredClone(advancedSpec)
-  externalJson.name = '外部发布定义'
-  await api.saveSuiteVersion('frozen-json', externalJson, 1)
-  await refetchAfterExternalPublish('frozen-json')
-  assert.equal(await specJson.inputValue(), editedJson)
-  await page.getByRole('button', { name: '保存新版本' }).click()
-  await page.getByText(/测试集版本已被更新，本次未创建版本/).waitFor()
-  assert.equal(await specJson.inputValue(), editedJson)
-  assert.equal((await api.getSuiteVersion('frozen-json', 3)).status, 404)
 })

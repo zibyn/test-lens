@@ -6,6 +6,8 @@ import json
 import re
 from typing import Any
 
+from test_lens.execution.mode import manifest_execution_mode
+
 _PARTIAL_NOTICE = (
     "本次为指定样例（局部范围），即使选全也属于局部；结论仅适用于所选样例，不能代替全量测试。"
 )
@@ -56,7 +58,7 @@ _REASON_LABELS = {
     "AUTHORIZATION_DENIED": "越权被拒",
     "CANCELLED": "已取消",
     "EFFECT_UNKNOWN": "效果未知",
-    "ENVIRONMENT_PREPARE_FAILED": "环境准备失败",
+    "ENVIRONMENT_PREPARE_FAILED": "执行准备失败",
     "EXECUTOR_LOST": "执行器失联",
     "LEASE_LOST": "租约丢失",
     "LOGIN_REQUIRED": "需要登录",
@@ -193,20 +195,17 @@ def _plan_lines(run: dict[str, Any]) -> list[str]:
     plan = run["plan"]
     system = plan["system"]
     build = plan["build"]
-    environment = plan.get("environment")
+    execution_mode = manifest_execution_mode(plan)
     suite = plan["suite"]
     lines = [
         f"- 被测对象：{code(system['id'])} 名称 {code(system['name'])}",
         f"- 被测版本：{code(build['build'])}（ID {code(build['id'])}，"
         f"commit {code(build.get('commit')) if build.get('commit') else '无'}）",
     ]
-    if environment:
-        lines.append(
-            f"- 运行环境：{code(environment['id'])} 名称 {code(environment['name'])} "
-            f"适配器 {code(environment['adapter'])}"
-        )
+    if execution_mode:
+        lines.append(f"- 执行方式：{code(execution_mode)}")
     else:
-        lines.append("- 运行环境：无（导入评测）")
+        lines.append("- 执行方式：无（导入评测）")
     target = run.get("target")
     if isinstance(target, dict):
         policy = target.get("policy") if isinstance(target.get("policy"), dict) else {}

@@ -10,7 +10,6 @@ from typing import Any, cast
 import pytest
 from conftest import (
     create_build,
-    create_environment,
     create_system,
     fixture,
     save_suite,
@@ -38,7 +37,6 @@ from test_lens.shared.errors import ProtocolError
 async def _seed(client: AsyncClient) -> dict:
     await create_system(client, "test-lens")
     build = await create_build(client, "test-lens", "v1")
-    await create_environment(client, "sandbox")
     await save_suite(client, "metadata", fixture("build-suite"))
     return build
 
@@ -47,7 +45,6 @@ def _single_trial_payload(build_id: str) -> dict:
     return {
         "system_id": "test-lens",
         "build_id": build_id,
-        "environment_id": "sandbox",
         "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {
@@ -210,7 +207,6 @@ async def test_cancel_running_and_ready_trials_e10(client: AsyncClient) -> None:
     cancel_body = {
         "system_id": "test-lens",
         "build_id": build["id"],
-        "environment_id": "sandbox",
         "suite": {"id": "metadata", "version": 1},
         "repeats": 1,
         "selection": {"kind": "all"},

@@ -562,9 +562,9 @@ function ImportWorkspace({
     failedPairs: failedTrialsQuery.data,
     repeats,
   })
-  const targetSummary = summarizeRunTarget({ mode: 'imported', environment: null })
+  const targetSummary = summarizeRunTarget({ mode: 'imported' })
   const targetSummaryText =
-    '导入评测不访问运行环境；观测记录由服务端按测试集标准判定。'
+    '导入评测不访问被测对象；观测记录由服务端按测试集标准判定。'
   const targetKey = JSON.stringify([
     effectiveSystemId,
     effectiveBuildId,
@@ -619,10 +619,7 @@ function ImportWorkspace({
     build: { status: buildResolution.status, systemId: effectiveSystemId },
     suite: { status: suiteResolution.status },
     suiteVersion: { status: suiteVersionResolution.status, suiteId: effectiveSuiteId },
-    environment: { status: 'empty', adapter: null },
     target: targetSummary,
-    environmentRequired: false,
-    requiredAdapter: null,
   })
   const readinessIssues =
     finding && buildPrompt
@@ -1042,7 +1039,7 @@ function ImportWorkspace({
         <CardHeader>
           <CardTitle>新建导入评测</CardTitle>
           <CardDescription>
-            导入评测不需要运行环境或 Worker；观测记录列表中的每条记录对应一次计划中的样例测试。
+            导入评测不需要 Worker；观测记录列表中的每条记录对应一次计划中的样例测试。
           </CardDescription>
         </CardHeader>
         <CardContent>

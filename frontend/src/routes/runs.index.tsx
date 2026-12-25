@@ -53,8 +53,7 @@ import {
   activePollInterval,
   collectFailedPairs,
   isActive,
-  requiredAdapterForSuite,
-  resolveEnvironmentSelection,
+  executionModeForSuite,
   resolveOptionSelection,
   resolvePrefillBuild,
   runReadinessIssues,
@@ -88,7 +87,6 @@ type SelectionKind = RunSelection['kind']
 type RunField =
   | 'systemId'
   | 'buildId'
-  | 'environmentId'
   | 'targetId'
   | 'suiteId'
   | 'suiteVersion'
@@ -108,7 +106,6 @@ const RUNS_PAGE_SIZE = 50
 const FIELD_IDS: Record<RunField, string> = {
   systemId: 'run-system',
   buildId: 'run-build',
-  environmentId: 'run-environment',
   targetId: 'run-target',
   suiteId: 'run-suite',
   suiteVersion: 'run-suite-version',
@@ -189,7 +186,7 @@ function newIdempotencyKey(): string {
 function mapServerField(field: string): RunField | null {
   if (field === 'system_id') return 'systemId'
   if (field === 'build_id') return 'buildId'
-  if (field === 'environment_id') return 'environmentId'
+  if (field === 'target_id') return 'targetId'
   if (field === 'suite' || field.startsWith('suite.')) return 'suiteId'
   if (field === 'repeats') return 'repeats'
   if (field === 'selection.parent_run_id') return 'parentId'
@@ -329,11 +326,6 @@ function RunsWorkspace({
         : ''
       : (search.buildId ?? ''),
   )
-  const [environmentId, setEnvironmentId] = useState(
-    finding && origin?.source === 'live' && typeof origin.environment_id === 'string'
-      ? origin.environment_id
-      : '',
-  )
   const [targetId, setTargetId] = useState(
     finding &&
       origin?.source === 'live' &&
@@ -392,12 +384,6 @@ function RunsWorkspace({
     queryKey: ['systems'],
     queryFn: async () =>
       unwrap(await api.GET('/api/v1/systems', { params: { query: { limit: 100 } } })),
-    retry: false,
-  })
-  const environments = useQuery({
-    queryKey: ['environments'],
-    queryFn: async () =>
-      unwrap(await api.GET('/api/v1/environments', { params: { query: { limit: 100 } } })),
     retry: false,
   })
   const suites = useQuery({
@@ -518,40 +504,6 @@ function RunsWorkspace({
     () => (selectedSpec ? parseAssistantOutcomeTemplate(selectedSpec.spec) : null),
     [selectedSpec],
   )
-  const requiredAdapter = useMemo(
-    () => (selectedSpec ? requiredAdapterForSuite(selectedSpec.spec) : null),
-    [selectedSpec],
-  )
-  const requiresCatalog = requiredAdapter === 'catalog'
-  const requiresBrowser = requiredAdapter === 'browser'
-  const expectedAdapter =
-    finding &&
-    origin?.source === 'live' &&
-    typeof origin.conditions?.environment_adapter === 'string'
-      ? origin.conditions.environment_adapter
-      : null
-  const environmentResolution = resolveEnvironmentSelection({
-    selectedId: environmentId,
-    environments: environments.data?.items ?? [],
-    total: environments.data?.total,
-    pending: environments.isPending,
-    error: environments.isError,
-    requiredAdapter,
-    expectedAdapter,
-    allowDefault: !finding,
-  })
-  const effectiveEnvironmentId = environmentResolution.value
-  const effectiveEnvironment = environmentResolution.item
-  const compatibleEnvironments = useMemo(
-    () =>
-      (environments.data?.items ?? []).filter(
-        (env) =>
-          (!requiredAdapter || env.adapter === requiredAdapter) &&
-          (!expectedAdapter || env.adapter === expectedAdapter),
-      ),
-    [environments.data, requiredAdapter, expectedAdapter],
-  )
-  const environmentIds = compatibleEnvironments.map((item) => item.id)
   const suiteRows = useMemo<SelectionRow[]>(() => {
     if (!selectedSpec) return []
     return selectedSpec.spec.cases.flatMap((testCase) =>
@@ -583,28 +535,17 @@ function RunsWorkspace({
     : suiteRows
   const external = selectionKind !== 'failed' && selectedRows.some((row) => row.external)
   const mixed = external && selectedRows.some((row) => !row.external)
-  let environmentPrefillPrompt: string | null = null
-  if (
-    finding &&
-    origin?.source === 'live' &&
-    !external &&
-    !mixed &&
-    environmentResolution.status !== 'pending' &&
-    environmentResolution.status !== 'error'
-  ) {
-    if (environmentResolution.status === 'valid') {
-      environmentPrefillPrompt = null
-    } else if (typeof origin.environment_id !== 'string' || origin.environment_id === '') {
-      environmentPrefillPrompt = '原问题缺少原运行环境编号，无法自动带入，请显式重新选择运行环境。'
-    } else if (environmentResolution.status === 'incomplete') {
-      environmentPrefillPrompt = `原运行环境 ${origin.environment_id} 尚未加载完整，无法确认是否可用，请显式重新选择运行环境。`
-    } else if (environmentResolution.status === 'invalid') {
-      environmentPrefillPrompt = `原运行环境 ${origin.environment_id} 已失效或不适用于当前测试集，请显式重新选择运行环境。`
-    } else {
-      environmentPrefillPrompt = `原运行环境 ${origin.environment_id} 无法确认，请显式重新选择运行环境。`
-    }
-  }
-
+  const selectedCaseIds = new Set(selectedRows.map((row) => row.caseId))
+  const rawExecutionMode = selectedSpec
+    ? executionModeForSuite(selectedSpec.spec, selectedCaseIds)
+    : null
+  const executionModeMixed = rawExecutionMode === 'mixed'
+  const executionMode = rawExecutionMode === 'mixed' ? null : rawExecutionMode
+  const requiresCatalog = executionMode === 'catalog'
+  const browserExecution = executionMode === 'browser'
+  const executionModeIssue = executionModeMixed
+    ? '选中的步骤混合了多种执行方式，不能在同一次运行中执行，请调整样例范围或测试集。'
+    : null
   const runs = useQuery({
     queryKey: ['runs', { offset, state: stateFilter }],
     queryFn: async () =>
@@ -657,8 +598,6 @@ function RunsWorkspace({
   const effectiveParentId = parentResolution.value
   const effectiveParent = parentResolution.item
 
-  const environmentIsBrowser = effectiveEnvironment?.adapter === 'browser'
-  const browserExecution = requiresBrowser || environmentIsBrowser
   const browserTargetsQuery = useQuery({
     queryKey: ['browser-targets'],
     queryFn: async () => unwrap(await api.GET('/api/v1/browser-targets')),
@@ -745,7 +684,7 @@ function RunsWorkspace({
 
   const targetSummary = summarizeRunTarget({
     mode: external && !mixed ? 'imported' : 'live',
-    environment: effectiveEnvironment,
+    executionMode,
     browserTargets: browserTargetsQuery.data?.items,
     browserTargetsPending: browserTargetsQuery.isPending && browserExecution,
     browserTargetsUnavailable: browserTargetsQuery.isError && browserExecution,
@@ -760,13 +699,8 @@ function RunsWorkspace({
     build: { status: buildResolution.status, systemId: effectiveSystemId },
     suite: { status: suiteResolution.status },
     suiteVersion: { status: suiteVersionResolution.status, suiteId: effectiveSuiteId },
-    environment: {
-      status: environmentResolution.status,
-      adapter: effectiveEnvironment?.adapter ?? requiredAdapter,
-    },
     target: targetSummary,
-    environmentRequired: !external && !mixed,
-    requiredAdapter,
+    executionModeIssue,
   })
   const readinessIssues =
     finding && buildPrompt
@@ -784,32 +718,30 @@ function RunsWorkspace({
     : '未选择'
   let targetSummaryText: string
   if (targetSummary.status === 'import') {
-    targetSummaryText = '导入评测不访问运行环境；观测记录由服务端按测试集标准判定。'
-  } else if (!targetSummary.environment) {
-    targetSummaryText = '未选择运行环境'
-  } else if (targetSummary.adapter === 'browser') {
-    const envLabel = `${targetSummary.environment.name}（${targetSummary.environment.id}）`
+    targetSummaryText = '导入评测不访问被测对象；观测记录由服务端按测试集标准判定。'
+  } else if (targetSummary.executionMode === 'browser') {
     if (targetSummary.status === 'ready' && targetSummary.browserTarget) {
-      targetSummaryText = `运行环境：${envLabel} · 访问入口：${targetSummary.browserTarget.name}（${targetSummary.browserTarget.id}） · 入口：${targetSummary.browserTarget.entry_url}`
+      targetSummaryText = `执行方式：操作服务器浏览器 · 访问入口：${targetSummary.browserTarget.name}（${targetSummary.browserTarget.id}） · 入口：${targetSummary.browserTarget.entry_url}`
     } else if (targetSummary.status === 'target-mismatch' && targetSummary.browserTarget) {
-      targetSummaryText = `运行环境：${envLabel} · 访问入口 ${targetSummary.browserTarget.name}（${targetSummary.browserTarget.id}）属于其他被测对象（${targetSummary.browserTarget.system_id ?? '未知'}），与本次被测对象不符`
+      targetSummaryText = `执行方式：操作服务器浏览器 · 访问入口 ${targetSummary.browserTarget.name}（${targetSummary.browserTarget.id}）属于其他被测对象（${targetSummary.browserTarget.system_id ?? '未知'}），与本次被测对象不符`
     } else if (targetSummary.status === 'target-pending') {
-      targetSummaryText = `运行环境：${envLabel} · 正在读取访问入口摘要…`
+      targetSummaryText = '执行方式：操作服务器浏览器 · 正在读取访问入口摘要…'
     } else if (targetSummary.status === 'target-unavailable') {
-      targetSummaryText = `运行环境：${envLabel} · 无法读取访问入口摘要，请稍后重试`
+      targetSummaryText = '执行方式：操作服务器浏览器 · 无法读取访问入口摘要，请稍后重试'
     } else if (targetSummary.status === 'target-unconfigured') {
-      targetSummaryText = `运行环境：${envLabel} · 请选择访问入口`
+      targetSummaryText = '执行方式：操作服务器浏览器 · 请选择访问入口'
     } else {
-      targetSummaryText = `运行环境：${envLabel} · 访问入口 ${targetSummary.targetId ?? ''} 已失效或未授权`
+      targetSummaryText = `执行方式：操作服务器浏览器 · 访问入口 ${targetSummary.targetId ?? ''} 已失效或未授权`
     }
-  } else if (targetSummary.adapter === 'catalog') {
-    const envLabel = `${targetSummary.environment.name}（${targetSummary.environment.id}）`
+  } else if (targetSummary.executionMode === 'catalog') {
     const queryObjects = targetSummary.catalogQuerySystems.length
       ? targetSummary.catalogQuerySystems.join('、')
       : '未声明'
-    targetSummaryText = `运行环境：${envLabel} · 查询对象：${queryObjects} · 配置状态：提交时由服务端核对（不读取管理员配置详情）`
+    targetSummaryText = `执行方式：查询构建历史 · 查询对象：${queryObjects} · 配置状态：提交时由服务端核对（不读取管理员配置详情）`
+  } else if (targetSummary.executionMode === 'sandbox') {
+    targetSummaryText = '执行方式：检查登记信息'
   } else {
-    targetSummaryText = `运行环境：${targetSummary.environment.name}（${targetSummary.environment.id}，适配器 ${targetSummary.environment.adapter}）`
+    targetSummaryText = '未推导出执行方式'
   }
   const scopeText =
     selectionKind === 'failed'
@@ -968,23 +900,11 @@ function RunsWorkspace({
     const versionIssue = blocking('suiteVersion')
     if (versionIssue) errors.suiteVersion = versionIssue.message
     else if (!effectiveSuiteVersion) errors.suiteVersion = '请选择测试集版本'
-    if (!external && !mixed) {
-      const envIssue = blocking('environment')
-      if (environmentPrefillPrompt) errors.environmentId = environmentPrefillPrompt
-      else if (envIssue) errors.environmentId = envIssue.message
-      else if (!effectiveEnvironmentId) {
-        errors.environmentId = requiresCatalog
-          ? '请选择 catalog 运行环境'
-          : requiresBrowser
-            ? '请选择浏览器运行环境'
-            : '请选择运行环境'
-      }
-      if (browserExecution) {
-        const targetIssue = blocking('target')
-        if (targetPrefillPrompt) errors.targetId = targetPrefillPrompt
-        else if (targetIssue) errors.targetId = targetIssue.message
-        else if (!effectiveTargetId) errors.targetId = '请选择访问入口'
-      }
+    if (!external && !mixed && browserExecution) {
+      const targetIssue = blocking('target')
+      if (targetPrefillPrompt) errors.targetId = targetPrefillPrompt
+      else if (targetIssue) errors.targetId = targetIssue.message
+      else if (!effectiveTargetId) errors.targetId = '请选择访问入口'
     }
     const repeatsNumber = Number(repeats)
     if (!Number.isInteger(repeatsNumber) || repeatsNumber < 1 || repeatsNumber > 10) {
@@ -1043,7 +963,7 @@ function RunsWorkspace({
       repeats: repeatsNumber,
     }
     if (external && selection.kind !== 'failed') return
-    const body: LiveRunRequest = { ...task, environment_id: effectiveEnvironmentId, selection }
+    const body: LiveRunRequest = { ...task, selection }
     if (browserExecution) body.target_id = effectiveTargetId
     const deviceValue = device.trim()
     if (deviceValue) body.device = deviceValue
@@ -1376,113 +1296,6 @@ function RunsWorkspace({
                 <FieldError>{fieldErrors.suiteVersion}</FieldError>
               </Field>
 
-              {selectedSpec && !external && (
-                <Field
-                  data-invalid={
-                    fieldErrors.environmentId || environmentPrefillPrompt ? true : undefined
-                  }
-                >
-                  <FieldLabel htmlFor="run-environment">运行环境</FieldLabel>
-                  <NativeSelect
-                    id="run-environment"
-                    className="w-full"
-                    value={effectiveEnvironmentId}
-                    disabled={compatibleEnvironments.length === 0}
-                    aria-invalid={
-                      fieldErrors.environmentId || environmentPrefillPrompt ? true : undefined
-                    }
-                    onChange={(event) => {
-                      setEnvironmentId(event.target.value)
-                      clearFieldError('environmentId')
-                    }}
-                  >
-                    {effectiveEnvironmentId === '' && (
-                      <NativeSelectOption value="" disabled>
-                        {environmentResolution.status === 'error'
-                          ? '加载失败'
-                          : environmentResolution.status === 'invalid'
-                            ? `已失效或不适用：${environmentId}，请重新选择`
-                            : environments.isPending
-                              ? '加载中…'
-                              : finding
-                                ? '请显式选择运行环境'
-                                : requiresCatalog
-                                  ? '暂无 catalog 环境'
-                                  : requiresBrowser
-                                    ? '暂无浏览器环境'
-                                    : requiredAdapter === 'sandbox'
-                                      ? '暂无 sandbox 环境'
-                                      : '暂无运行环境'}
-                      </NativeSelectOption>
-                    )}
-                    {environmentResolution.status === 'error' &&
-                      environmentId &&
-                      !(environments.data?.items ?? []).some((item) => item.id === environmentId) && (
-                        <NativeSelectOption value={environmentId}>
-                          {environmentId}（加载失败，保留原选择）
-                        </NativeSelectOption>
-                      )}
-                    {environmentResolution.status === 'incomplete' && (
-                      <NativeSelectOption value={environmentId}>
-                        {environmentId}（未在已加载选项中）
-                      </NativeSelectOption>
-                    )}
-                    {environmentResolution.status === 'pending' &&
-                      environmentId &&
-                      !(environments.data?.items ?? []).some((item) => item.id === environmentId) && (
-                        <NativeSelectOption value={environmentId}>
-                          {environmentId}（加载中…）
-                        </NativeSelectOption>
-                      )}
-                    {compatibleEnvironments.map((env) => (
-                      <NativeSelectOption key={env.id} value={env.id}>
-                        {env.name}（{env.adapter}）
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                  <FieldDescription>
-                    {requiresCatalog ? (
-                      environmentIds.length === 0 && environments.isSuccess ? (
-                        <>
-                          缺少可用的 catalog 运行环境：请先到{' '}
-                          <Link to="/environments">运行环境页</Link>{' '}
-                          新增适配器为 catalog 的环境；目标地址与允许查询的系统由维护者部署配置提供。
-                        </>
-                      ) : (
-                        '此清单使用 catalog 只读核验，只接受已配置的 catalog 环境。'
-                      )
-                    ) : requiresBrowser ? (
-                      environmentIds.length === 0 && environments.isSuccess ? (
-                        <>
-                          缺少可用的浏览器运行环境：请先到{' '}
-                          <Link to="/environments">运行环境页</Link>{' '}
-                          新增适配器为 browser 的环境；访问入口在被测对象页维护，执行器由维护者部署配置提供。
-                        </>
-                      ) : (
-                        '此模板使用服务器浏览器步骤，只接受已配置的浏览器环境；模型未配置时也可执行。'
-                      )
-                    ) : requiredAdapter === 'sandbox' ? (
-                      environmentIds.length === 0 && environments.isSuccess ? (
-                        <>
-                          缺少可用的 sandbox 运行环境：请先到{' '}
-                          <Link to="/environments">运行环境页</Link>{' '}
-                          新增适配器为 sandbox 的环境。
-                        </>
-                      ) : (
-                        '此测试集使用 sandbox 步骤，只接受 sandbox 运行环境。'
-                      )
-                    ) : environmentIds.length === 0 && environments.isSuccess ? (
-                      <>
-                        还没有运行环境，先到 <Link to="/environments">运行环境页</Link> 创建。
-                      </>
-                    ) : (
-                      '当前只有 sandbox 时保持默认环境即可。'
-                    )}
-                  </FieldDescription>
-                  <FieldError>{fieldErrors.environmentId ?? environmentPrefillPrompt}</FieldError>
-                </Field>
-              )}
-
               {selectedSpec && !external && browserExecution && (
                 <Field
                   data-invalid={fieldErrors.targetId || targetPrefillPrompt ? true : undefined}
@@ -1690,8 +1503,8 @@ function RunsWorkspace({
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {browserTemplate
-                        ? '浏览器环境按部署配置打开受限自测视图，点击“展开”后逐行读取稳定标识状态；只对界面显示作结论。'
-                        : 'catalog 环境按本次选择的被测版本记录选择受信任的查询目标，再按上面的样例记录核对被测对象、编号与期望版本。'}
+                        ? '浏览器执行按访问入口打开受限自测视图，点击“展开”后逐行读取稳定标识状态；只对界面显示作结论。'
+                        : 'catalog 执行按本次选择的被测版本记录选择受信任的查询目标，再按上面的样例记录核对被测对象、编号与期望版本。'}
                     </p>
                   </div>
                 </AlertDescription>
@@ -1907,22 +1720,6 @@ function RunsWorkspace({
                 被测版本列表加载失败：{formatApiError(buildsQuery.error)}。输入已保留。
               </ErrorAlert>
             )}
-            {environments.isError && (
-              <ErrorAlert
-                action={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void environments.refetch()}
-                  >
-                    重查运行环境
-                  </Button>
-                }
-              >
-                运行环境列表加载失败：{formatApiError(environments.error)}。输入已保留。
-              </ErrorAlert>
-            )}
             {suiteDetailQuery.isError ? (
               <ErrorAlert
                 action={
@@ -1954,7 +1751,7 @@ function RunsWorkspace({
                 {formatApiError(versionSpecQuery.error)}
               </ErrorAlert>
             )}
-            {browserTargetsQuery.isError && environmentIsBrowser && !external && (
+            {browserTargetsQuery.isError && browserExecution && !external && (
               <ErrorAlert>
                 读取访问入口摘要失败：{formatApiError(browserTargetsQuery.error)}。输入已保留。
               </ErrorAlert>
