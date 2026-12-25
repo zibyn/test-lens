@@ -32,6 +32,7 @@ import {
   HOSTED_ROLE_OPTIONS,
   OPS,
   autoSuiteName,
+  checkRequiresWindow,
   columnLabel,
   describeCheck,
   describeCheckPreview,
@@ -401,9 +402,7 @@ function ExternalCheckEditor({
   const expectedType = expectedTypeForCheck(caseItem, check)
   const label = (key: string) => `用例 ${caseIndex + 1} 检查项 ${index + 1} ${key}`
   const implicit = isImplicitWindowProtected(caseItem, check)
-  const windowChecked =
-    check.dependsOnWindow === true ||
-    (check.dependsOnWindow === undefined && check.implicitWindow === true)
+  const windowChecked = checkRequiresWindow(caseItem, check)
   const preview = describeCheckPreview(check, caseItem, row)
 
   function changeActual(value: string) {
@@ -563,6 +562,7 @@ function ExternalCheckEditor({
           <Checkbox
             aria-label={label('依赖完整观察窗口')}
             checked={windowChecked}
+            disabled={implicit}
             onCheckedChange={(checked) =>
               onChange({
                 ...check,
@@ -1101,10 +1101,7 @@ function CaseEditor({
   }
 
   function changeColumn(index: number, next: EditorColumn) {
-    let updated =
-      next.key === caseItem.columns[index]?.key
-        ? caseItem
-        : renameColumnInCase(caseItem, index, next.key)
+    let updated = renameColumnInCase(caseItem, index, next.key)
     if (updated.columns[index]?.type !== next.type) {
       updated = {
         ...updated,
@@ -1851,13 +1848,6 @@ function substitutedExpectedText(
   return { text: check.expectedLiteral, missing: false }
 }
 
-function checkNeedsWindow(check: EditorCheck): boolean {
-  return (
-    check.dependsOnWindow === true ||
-    (check.dependsOnWindow === undefined && check.implicitWindow === true)
-  )
-}
-
 function editorCaseTableSpec(caseItem: EditorCase) {
   const sources = Object.fromEntries(
     caseItem.sources.map((source) => [
@@ -2208,7 +2198,7 @@ function SuiteCasePreview({
                     {expected.text}
                   </span>
                   （{check.block ? '关键项' : '非关键项'}
-                  {checkNeedsWindow(check) ? '，依赖完整观察窗口' : ''}）
+                  {checkRequiresWindow(caseItem, check) ? '，依赖完整观察窗口' : ''}）
                   {countPreview && (
                     <span className="block text-muted-foreground">{countPreview}</span>
                   )}
@@ -2581,13 +2571,17 @@ export function SuiteEditor({
   function fixIssue(issue: EditorIssue) {
     const path = issue.path
     if (path === 'cases') {
-      addCase()
-      requestAnimationFrame(() => {
-        const root = document.querySelector<HTMLElement>(
-          `[data-case-index="${state.cases.length}"]`,
-        )
-        focusElement(root?.querySelector<HTMLElement>('input, select, textarea'))
-      })
+      if (state.cases.length === 0) {
+        addCase()
+        requestAnimationFrame(() => {
+          const root = document.querySelector<HTMLElement>(
+            `[data-case-index="${state.cases.length}"]`,
+          )
+          focusElement(root?.querySelector<HTMLElement>('input, select, textarea'))
+        })
+        return
+      }
+      focusCaseFallback(0)
       return
     }
     const match = path.match(/^cases\.(\d+)(?:\.(.*))?$/)
@@ -2759,6 +2753,11 @@ export function SuiteEditor({
           <div className="flex flex-col gap-2 rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
             <p>还没有用例。点击“添加用例”或“添加外部来源用例”后继续补充样例、取证来源、步骤和检查项。</p>
             {casesIssues.length > 0 && <IssueGaps issues={casesIssues} onFix={fixIssue} />}
+          </div>
+        )}
+        {state.cases.length > 0 && casesIssues.length > 0 && (
+          <div className="rounded-md border border-destructive/30 bg-destructive/5 p-2">
+            <IssueGaps issues={casesIssues} onFix={fixIssue} />
           </div>
         )}
         {state.cases.map((caseItem, caseIndex) => {

@@ -88,6 +88,50 @@ test('外部来源用例可编辑，旧助手改规则时显式保留隐式窗�
   assert.equal('depends_on_window' in ordinarySpec.cases[0].checks[0], false)
 })
 
+test('旧助手改业务来源字段离开旧结构后仍显示并保存窗口依赖', () => {
+  const legacy = windowDefinitions.definitions['legacy-missing-marker']
+  const state = suiteEditor.editorStateFromSpec(legacy)
+  const check = state.cases[0].checks[0]
+  const editedCase = {
+    ...state.cases[0],
+    sources: state.cases[0].sources.map((source) =>
+      source.name === 'business'
+        ? { ...source, fields: [...source.fields, { name: 'retry_count', type: 'int' }] }
+        : source,
+    ),
+  }
+  assert.match(suiteEditor.describeCheck(check, editedCase), /依赖完整观察窗口/)
+  assert.doesNotMatch(suiteEditor.describeCheck(check, editedCase), /不要求完整观察窗口/)
+  const preview = suiteEditor.describeCheckPreview(check, editedCase, editedCase.rows[0])
+  assert.ok(preview)
+  assert.match(preview, /窗口未核实：无法判定/)
+  const { spec, issues } = suiteEditor.validateSuiteEditor({ ...state, cases: [editedCase] })
+  assert.deepEqual(issues, [])
+  assert.equal(spec.cases[0].checks[0].depends_on_window, true)
+})
+
+test('旧助手确切规则显式取消窗口依赖后仍按后端语义保留', () => {
+  const legacy = windowDefinitions.definitions['legacy-missing-marker']
+  const state = suiteEditor.editorStateFromSpec(legacy)
+  const unchecked = {
+    ...state.cases[0].checks[0],
+    dependsOnWindow: false,
+    implicitWindow: undefined,
+  }
+  assert.equal(suiteEditor.isImplicitWindowProtected(state.cases[0], unchecked), true)
+  assert.equal(suiteEditor.checkRequiresWindow(state.cases[0], unchecked), true)
+  assert.match(suiteEditor.describeCheck(unchecked, state.cases[0]), /依赖完整观察窗口/)
+  const preview = suiteEditor.describeCheckPreview(unchecked, state.cases[0], state.cases[0].rows[0])
+  assert.ok(preview)
+  assert.match(preview, /窗口未核实：无法判定/)
+  const { spec, issues } = suiteEditor.validateSuiteEditor({
+    ...state,
+    cases: [{ ...state.cases[0], checks: [unchecked] }],
+  })
+  assert.deepEqual(issues, [])
+  assert.equal(spec.cases[0].checks[0].depends_on_window, true)
+})
+
 test('外部数量检查按完整窗口的零一二次和缺证展示判定', () => {
   assert.deepEqual(suiteEditor.previewCountOutcomes('eq', 1), {
     zero: 'FAIL',
@@ -263,6 +307,45 @@ test('手工外部来源用例可建多个并定位类型不匹配、缺预期�
   )
 })
 
+test('步骤型草稿加入外部来源用例时校验阻止混合执行方式', () => {
+  const stepsState = suiteEditor.templateSuiteState('catalog-build')
+  stepsState.cases[0].rows[0].values = {
+    system_id: 'sys-1',
+    build_id: 'bld-1',
+    expected_build: 'v1',
+  }
+  const external = suiteEditor.newExternalCase(stepsState.cases)
+  external.name = '后台创建数量核对'
+  external.rows = [{ id: 'sample-1', values: { object: '订单-甲' } }]
+  external.sources = [{ name: 'business', fields: [{ name: 'issued_count', type: 'int' }] }]
+  external.checks = [suiteEditor.newExternalCheck(external, 'created_at_most_once')]
+  external.checks[0].op = 'lte'
+  external.checks[0].expectedLiteral = '1'
+
+  const stepsOnly = suiteEditor.validateSuiteEditor(stepsState)
+  assert.deepEqual(stepsOnly.issues, [])
+  const externalOnly = suiteEditor.validateSuiteEditor({
+    ...stepsState,
+    binding: 'external_sources',
+    cases: [external],
+  })
+  assert.deepEqual(externalOnly.issues, [])
+
+  const mixed = suiteEditor.validateSuiteEditor({
+    ...stepsState,
+    cases: [...stepsState.cases, external],
+  })
+  assert.ok(
+    mixed.issues.some(
+      (issue) =>
+        issue.path === 'cases' &&
+        issue.message.includes('步骤') &&
+        issue.message.includes('外部'),
+    ),
+  )
+  assert.equal(mixed.spec.execution_binding, 'steps')
+})
+
 function conditionedDefinition() {
   return {
     name: '条件步骤保留',
@@ -394,6 +477,68 @@ test('增删样例、重命名字段与草稿回读保留步骤、条件和检�
       { path: '/new', expected_version: 2 },
     ],
   )
+})
+
+test('列重命名为已存在的字段名时保留原字段值和字段并提示重复', () => {
+  const caseItem = {
+    id: 'case-1',
+    name: '样例',
+    mode: 'external',
+    columns: [
+      { key: 'a', type: 'text' },
+      { key: 'b', type: 'text' },
+    ],
+    rows: [{ id: 'sample-1', values: { a: 'A', b: 'B' } }],
+    sources: [{ name: 'business', fields: [{ name: 'issued_count', type: 'int' }] }],
+    steps: [],
+    checks: [
+      {
+        id: 'check-1',
+        actual: 'facts.business.issued_count',
+        op: 'eq',
+        expectedSource: 'literal',
+        expectedLiteral: '1',
+        expectedType: 'int',
+        expectedRowKey: '',
+        block: true,
+      },
+    ],
+  }
+  const state = {
+    name: '列重命名保护',
+    goal: '核对列重命名不丢失输入',
+    binding: 'external_sources',
+    cases: [caseItem],
+  }
+  assert.deepEqual(suiteEditor.validateSuiteEditor(state).issues, [])
+
+  const renamedCase = suiteEditor.renameColumnInCase(caseItem, 0, 'b')
+  assert.deepEqual(
+    renamedCase.columns.map((column) => column.key),
+    ['a', 'b'],
+  )
+  assert.deepEqual(renamedCase.rows[0].values, { a: 'A', b: 'B' })
+  const renamed = { ...state, cases: [renamedCase] }
+  assert.ok(
+    suiteEditor
+      .validateSuiteEditor(renamed)
+      .issues.some(
+        (issue) =>
+          issue.path === 'cases.0.columns.0' && issue.message.includes('重复的列字段名：b'),
+      ),
+  )
+  assert.deepEqual(
+    suiteEditor.editorStateToDraftContent(renamed).spec.cases[0].rows[0].values,
+    { a: 'A', b: 'B' },
+  )
+
+  const fixed = suiteEditor.renameColumnInCase(renamedCase, 0, 'c')
+  assert.deepEqual(
+    fixed.columns.map((column) => column.key),
+    ['c', 'b'],
+  )
+  assert.deepEqual(fixed.rows[0].values, { c: 'A', b: 'B' })
+  assert.deepEqual(suiteEditor.validateSuiteEditor({ ...state, cases: [fixed] }).issues, [])
 })
 
 test('无法无损回读的定义保留高级入口，不进入会丢失字段的转换', () => {
@@ -633,6 +778,56 @@ test('手工新建外部来源用例，编辑至多规则并保留未完成草�
   await page.getByText('版本详情', { exact: true }).waitFor()
   await page.getByText('后台创建数量至多 1 条').first().waitFor()
   await page.getByText(/零条（0 条）：通过/).first().waitFor()
+})
+
+test('旧助手确切规则的高级编辑禁用取消窗口保护并保留隐式提示', async (t) => {
+  const platform = await startIsolatedPlatform({ label: 'suite_legacy_window' })
+  t.after(() => platform.stop())
+  const api = new PlatformClient(platform.baseUrl)
+  const server = await serveFrontend(platform.baseUrl)
+  t.after(() => server.close())
+  const root = server.resolvedUrls.local[0]
+  const { browser } = await launchChromium()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(15_000)
+
+  const legacy = windowDefinitions.definitions['legacy-missing-marker']
+  await api.request('POST', '/api/v1/suite-drafts', {
+    body: {
+      kind: 'manual',
+      target_suite_id: 'legacy-window',
+      base_version: 0,
+      content: {
+        spec: structuredClone(legacy),
+        ui: { mode: 'suite-editor', columns: [[{ key: 'object', type: 'text' }]] },
+      },
+    },
+  })
+  await page.goto(`${root}suites`)
+  await page
+    .getByRole('row')
+    .filter({ hasText: 'legacy-window' })
+    .getByRole('button', { name: '继续编辑' })
+    .click()
+  await page.getByRole('button', { name: '高级编辑用例 1' }).click()
+  const checkbox = page.getByLabel('用例 1 检查项 1 依赖完整观察窗口')
+  await checkbox.waitFor()
+  assert.equal(await checkbox.isChecked(), true)
+  assert.equal(await checkbox.isDisabled(), true)
+  await page
+    .getByText('此规则沿用旧版助手隐式观察窗口保护；修改规则后会显式保留“依赖完整观察窗口”。')
+    .waitFor()
+  const saved = await waitUntil(async () => {
+    const res = await api.request('GET', '/api/v1/suite-drafts')
+    const item = res.data.items.find((draft) => draft.target_suite_id === 'legacy-window')
+    return item ?? null
+  }, '旧助手草稿未载入')
+  assert.equal(
+    saved.content.spec.cases[0].checks[0].depends_on_window,
+    undefined,
+  )
 })
 
 test('普通模式默认控件数受限，且必需预期与关键项仍可见', async (t) => {

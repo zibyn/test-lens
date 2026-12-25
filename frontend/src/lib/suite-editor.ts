@@ -28,6 +28,7 @@ export interface EditorSource {
 export interface EditorColumn {
   key: string
   type: ColumnType
+  duplicateKey?: string
 }
 
 export interface EditorRow {
@@ -697,12 +698,12 @@ function isLegacyAssistantCheckShape(check: EditorCheck): boolean {
   )
 }
 
+function isLegacyAssistantWindowShape(caseItem: EditorCase, check: EditorCheck): boolean {
+  return isLegacyAssistantCaseShape(caseItem) && isLegacyAssistantCheckShape(check)
+}
+
 export function isImplicitWindowProtected(caseItem: EditorCase, check: EditorCheck): boolean {
-  return (
-    check.implicitWindow === true &&
-    isLegacyAssistantCaseShape(caseItem) &&
-    isLegacyAssistantCheckShape(check)
-  )
+  return isLegacyAssistantWindowShape(caseItem, check)
 }
 
 function rawCheckHadWindow(raw: unknown): boolean {
@@ -1224,11 +1225,9 @@ function compileCheck(
     }
   }
   let dependsOnWindow = check.dependsOnWindow
-  if (
-    check.implicitWindow === true &&
-    dependsOnWindow === undefined &&
-    !(isLegacyAssistantCaseShape(caseItem) && isLegacyAssistantCheckShape(check))
-  ) {
+  if (isLegacyAssistantWindowShape(caseItem, check)) {
+    if (dependsOnWindow === false) dependsOnWindow = true
+  } else if (check.implicitWindow === true && dependsOnWindow === undefined) {
     dependsOnWindow = true
   }
   return {
@@ -1254,6 +1253,12 @@ function buildSpec(
   const allSteps = state.cases.every(
     (caseItem) => caseItem.mode === 'steps' && caseItem.sources.length === 0,
   )
+  if (state.cases.length > 0 && !allExternal && !allSteps) {
+    issues?.push({
+      path: 'cases',
+      message: '不能用同一个自动执行计划混合执行步骤和外部来源用例',
+    })
+  }
   let binding: 'steps' | 'external_sources' =
     state.binding ?? (allExternal && state.cases.length > 0 ? 'external_sources' : 'steps')
   if (state.cases.length > 0) {
@@ -1290,6 +1295,8 @@ function buildSpec(
           path: columnPath,
           message: '列字段名需以字母开头，仅包含字母、数字、下划线或短横线',
         })
+      } else if (column.duplicateKey !== undefined) {
+        issues?.push({ path: columnPath, message: `重复的列字段名：${column.duplicateKey}` })
       } else if (seenColumns.has(key)) {
         issues?.push({ path: columnPath, message: `重复的列字段名：${key}` })
       }
@@ -1598,10 +1605,10 @@ function checkActualIsInt(caseItem: EditorCase, check: EditorCheck): boolean {
   return output?.type === 'int'
 }
 
-function checkRequiresWindow(caseItem: EditorCase, check: EditorCheck): boolean {
+export function checkRequiresWindow(caseItem: EditorCase, check: EditorCheck): boolean {
   if (check.dependsOnWindow === true) return true
-  if (check.dependsOnWindow === false) return false
-  return check.implicitWindow === true && isLegacyAssistantCaseShape(caseItem)
+  if (isLegacyAssistantWindowShape(caseItem, check)) return true
+  return check.dependsOnWindow === undefined && check.implicitWindow === true
 }
 
 export function describeCheckPreview(
@@ -1687,9 +1694,29 @@ export function renameColumnInCase(
   nextKey: string,
 ): EditorCase {
   const previous = caseItem.columns[index]
-  if (!previous || previous.key === nextKey) return caseItem
+  if (!previous) return caseItem
+  const targetKey = nextKey.trim()
+  if (previous.key === nextKey) {
+    if (previous.duplicateKey === undefined) return caseItem
+    return {
+      ...caseItem,
+      columns: caseItem.columns.map((column, i) =>
+        i === index ? { key: column.key, type: column.type } : column,
+      ),
+    }
+  }
+  if (
+    caseItem.columns.some((column, i) => i !== index && column.key.trim() === targetKey)
+  ) {
+    return {
+      ...caseItem,
+      columns: caseItem.columns.map((column, i) =>
+        i === index ? { ...column, duplicateKey: targetKey } : column,
+      ),
+    }
+  }
   const columns = caseItem.columns.map((column, i) =>
-    i === index ? { ...column, key: nextKey } : column,
+    i === index ? { key: targetKey, type: column.type } : column,
   )
   const rows = caseItem.rows.map((row) => {
     const values: Record<string, string> = {}
